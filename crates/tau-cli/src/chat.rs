@@ -934,11 +934,9 @@ pub(crate) fn queue_prompt_draft_snapshot(
 ) {
     let (mtx, cv) = handle;
     if let Ok(mut g) = mtx.lock() {
-        let text = g.send_content.then(|| {
-            let canonical = tau_cli_term::canonical_literal_colon_prompt(text.trim());
-            let classification_text = canonical.as_deref().unwrap_or_else(|| text.trim());
-            redact_sensitive_action_line(classification_text).unwrap_or(text)
-        });
+        let text = g
+            .send_content
+            .then(|| redact_sensitive_draft(&text).unwrap_or(text));
         g.pending = Some((
             g.epoch,
             UiPromptDraft {
@@ -1460,6 +1458,7 @@ fn run_chat_session(
         terminal_options,
         completion_data.clone(),
     )?;
+    handle.set_prompt_register_policy(prompt_register_allowed);
     let cold_attach_redraw = attach.then(|| handle.suppress_redraws());
     *input_shutdown_handle.lock().expect(MUTEX_POISONED) = Some(handle.clone());
     if remote_disconnected.load(Ordering::Acquire) {
@@ -2131,8 +2130,10 @@ fn load_terminal_configuration(
 pub(crate) fn terminal_options_from_settings(
     settings: &path_tau_config_settings::CliSettings,
 ) -> tau_cli_term::TerminalOptions {
+    let helix_dpc = settings.editing_mode == path_tau_config_settings::EditingMode::HelixDpc;
     tau_cli_term::TerminalOptions {
-        cursor_shape: if settings.bar_cursor {
+        helix_dpc,
+        cursor_shape: if settings.bar_cursor || helix_dpc {
             tau_cli_term::CursorShape::Bar
         } else {
             tau_cli_term::CursorShape::Block
@@ -3710,6 +3711,9 @@ impl<'a> TerminalInputSession<'a> {
 
     /// Keeps Tab useful if a response preview has not populated the menu yet.
     fn retry_edit_prompt_completion(&self) -> bool {
+        if !self.term.handle().prompt_completions_enabled() {
+            return false;
+        }
         let Some(agent_id) = self.selected_agent_id() else {
             return false;
         };
@@ -5875,6 +5879,16 @@ pub(crate) fn redacted_command_echo_line(text: &str) -> Cow<'_, str> {
 
 pub(crate) fn redacted_prompt_history_line<'a>(line: &'a str, text: &str) -> Cow<'a, str> {
     redact_sensitive_action_line(text).map_or(Cow::Borrowed(line), Cow::Owned)
+}
+
+/// The modal register can outlive submission and a switch to another agent.
+pub(crate) fn prompt_register_allowed(text: &str) -> bool {
+    redact_sensitive_draft(text).is_none()
+}
+
+fn redact_sensitive_draft(text: &str) -> Option<String> {
+    let canonical = tau_cli_term::canonical_literal_colon_prompt(text.trim());
+    redact_sensitive_action_line(canonical.as_deref().unwrap_or_else(|| text.trim()))
 }
 
 fn redact_sensitive_action_line(text: &str) -> Option<String> {

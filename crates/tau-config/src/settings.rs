@@ -404,6 +404,16 @@ pub fn parse_enable_extensions_env(
 // CLI settings
 // ---------------------------------------------------------------------------
 
+/// Startup policy for interactive prompt editing.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum EditingMode {
+    /// Use Tau's nonmodal editing controls.
+    Default,
+    /// Use selection-first Helix editing with an edge cursor.
+    HelixDpc,
+}
+
 /// CLI display settings loaded from `cli.yaml`.
 ///
 /// Has no `Default` impl on purpose — the baseline lives in
@@ -420,6 +430,8 @@ pub struct CliSettings {
     /// Use a bar-shaped cursor in the CLI. When false, use a steady
     /// block cursor instead.
     pub bar_cursor: bool,
+    /// Prompt editing style; helix-dpc always uses a bar cursor.
+    pub editing_mode: EditingMode,
     /// Whether the CLI UI responds to mouse activity.
     ///
     /// This static `cli.yaml` setting defaults to true. When false, the CLI

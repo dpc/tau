@@ -2,6 +2,8 @@
 # greeting: true
 # show_logo: true
 # bar_cursor: true
+# Use selection-first prompt editing with a steady bar cursor (default: default).
+# editing_mode: helix-dpc
 # Disable terminal mouse reporting while Tau owns the CLI UI. The terminal keeps
 # wheel scrolling, text selection, and link handling native.
 # mouse: false

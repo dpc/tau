@@ -2118,6 +2118,21 @@ fn cli_settings_enable_osc8_links_by_default() {
     assert!(CliSettings::built_in().osc8_links);
 }
 
+#[test]
+fn cli_settings_editing_mode() {
+    assert_eq!(CliSettings::built_in().editing_mode, EditingMode::Default);
+    let td = TempDir::new().expect("tempdir");
+    let path = td.path().join("cli.yaml");
+    let dirs = dirs_with_config(td.path());
+    std::fs::write(&path, "editing_mode: helix-dpc").expect("write");
+    assert_eq!(
+        load_cli_settings_in(&dirs).expect("modal").editing_mode,
+        EditingMode::HelixDpc
+    );
+    std::fs::write(path, "editing_mode: helix").expect("write");
+    assert!(load_cli_settings_in(&dirs).is_err());
+}
+
 /// Mouse input remains enabled unless the user opts out in static CLI config.
 #[test]
 fn cli_settings_mouse_defaults_true() {

@@ -1,7 +1,7 @@
 //! Tests for prompt input behavior.
 
 use super::super::DispatchCommand;
-use super::super::chat::send_event;
+use super::super::chat::{prompt_register_allowed, send_event};
 use super::*;
 
 /// The dump-initial-prompt dispatch is an internal validation path, not a
@@ -3447,5 +3447,63 @@ fn captured_turn_rows_keep_each_body_voice_pitch_and_correlation() {
         }
         assert!(!view.contains("unsplit fallback"));
         renderer.toggle_verbose_mode();
+    }
+}
+
+/// Yanks and destructive edits must classify the original prompt before
+/// copying any part of it to a register that survives submission.
+#[test]
+fn modal_register_respects_sensitive_draft_policy() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tau_cli_term_raw::{Event as InputEvent, RawEvent, TerminalOptions};
+    let (term, handle, tx) = Term::new_virtual_with_options(
+        40,
+        12,
+        "> ",
+        Box::new(std::io::sink()),
+        TerminalOptions {
+            helix_dpc: true,
+            ..TerminalOptions::default()
+        },
+    );
+    handle.set_prompt_register_policy(prompt_register_allowed);
+    let send = |code, modifiers| {
+        tx.send(RawEvent::Key(KeyEvent::new(code, modifiers)))
+            .expect("send key")
+    };
+    for (text, keys, expected) in [
+        ("ordinary", "%y", "ordinary"),
+        (" :email auth google finish work PRIVATE", "by", ""),
+        ("::gccp connect PRIVATE", "%d", ""),
+        (":gccp connect PRIVATE", "%c", ""),
+        (":gccp connect PRIVATE", "gg;3wd%yu", ""),
+        ("external edit", "%y", ""),
+        ("new draft", "%y", "new draft"),
+    ] {
+        if text == "external edit" {
+            // A prompt editor can return just the original argument.
+            handle.set_buffer(":gccp connect external edit".into(), 0);
+        }
+        handle.set_buffer(text.into(), text.len());
+        send(KeyCode::Esc, KeyModifiers::NONE);
+        for ch in keys.chars() {
+            send(KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        send(KeyCode::Enter, KeyModifiers::CONTROL);
+        send(KeyCode::Esc, KeyModifiers::NONE);
+        send(KeyCode::Char('p'), KeyModifiers::NONE);
+        send(KeyCode::Enter, KeyModifiers::CONTROL);
+        for index in 0..2 {
+            let mut event = term.get_next_event().expect("command");
+            while matches!(event, InputEvent::BufferChanged) {
+                event = term.get_next_event().expect("submit");
+            }
+            let InputEvent::Line(line, _) = event else {
+                panic!("expected line")
+            };
+            if index == 1 {
+                assert_eq!(line, expected);
+            }
+        }
     }
 }

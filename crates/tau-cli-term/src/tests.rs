@@ -1963,3 +1963,101 @@ fn agent_picker_leaked_stdout_resumes_terminal_and_kills_descendants() {
         ),
     }
 }
+
+/// Real binding dispatch must leave menus, pending commands, modes and queue
+/// recall in that order. Background refresh cannot reopen a dismissed menu.
+#[test]
+fn modal_escape_binding_and_completion_ownership() {
+    let (raw, handle, tx) = tau_cli_term_raw::Term::new_virtual_with_options(
+        40,
+        12,
+        "> ",
+        Box::new(std::io::sink()),
+        TerminalOptions {
+            helix_dpc: true,
+            ..TerminalOptions::default()
+        },
+    );
+    let (mut term, _) = HighTerm::new_for_test_with_completion_rules(
+        raw,
+        handle.clone(),
+        vec![CommandCompletion::new(":quit", "Exit")],
+        Theme::new(),
+        [
+            ("Esc".into(), "escape".into()),
+            ("Left".into(), "cursor-left".into()),
+            ("M-;".into(), "cursor-start".into()),
+        ],
+        CompletionRules::new(vec![CompletionRule {
+            prefix: "#/".into(),
+            kind: CompletionRuleKind::Command(Vec::new()),
+        }]),
+    );
+    tx.send(TestRawEvent::Paste(":q".into())).expect("paste");
+    assert!(matches!(
+        term.get_next_event().expect("menu"),
+        Event::BufferChanged
+    ));
+    assert!(term.term.completion_state().is_some());
+    send_key(&tx, KeyCode::Esc);
+    assert!(matches!(
+        term.get_next_event().expect("dismiss"),
+        Event::BufferChanged
+    ));
+    assert!(handle.prompt_completions_enabled());
+    let generation = handle.completion_refresh_generation();
+    send_key(&tx, KeyCode::Esc);
+    tx.send(TestRawEvent::CompletionRefreshIfGeneration(generation))
+        .expect("late");
+    tx.send(TestRawEvent::CompletionRefresh).expect("refresh");
+    for code in [
+        KeyCode::Char('v'),
+        KeyCode::Char('g'),
+        KeyCode::Esc,
+        KeyCode::Esc,
+        KeyCode::Esc,
+    ] {
+        send_key(&tx, code);
+    }
+    send_submit(&tx);
+    assert!(matches!(
+        term.get_next_event().expect("recall"),
+        Event::Escape
+    ));
+    assert!(!handle.prompt_completions_enabled());
+    assert!(term.term.completion_state().is_none());
+    assert!(matches!(term.get_next_event().expect("submit"),Event::Line(text,_) if text==":q"));
+    assert!(handle.prompt_completions_enabled());
+    handle.set_buffer("#/x".into(), 3);
+    send_key(&tx, KeyCode::Esc);
+    send_key(&tx, KeyCode::Left);
+    send_key(&tx, KeyCode::Char('d'));
+    assert!(matches!(
+        term.get_next_event().expect("delete"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), "#/");
+    assert_eq!(
+        handle.output_snapshot().block_count(),
+        0,
+        "command diagnostic"
+    );
+    send_key_with_modifiers(&tx, KeyCode::Char(';'), KeyModifiers::ALT);
+    send_key(&tx, KeyCode::Char('d'));
+    send_submit(&tx);
+    assert!(matches!(
+        term.get_next_event().expect("rebound meta"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), "");
+    assert!(matches!(
+        term.get_next_event().expect("empty submit"),
+        Event::Line(_, _)
+    ));
+    send_key(&tx, KeyCode::Char('d'));
+    assert!(matches!(
+        term.get_next_event().expect("fresh"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), "d");
+}

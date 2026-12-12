@@ -9,6 +9,59 @@ handling in `crates/tau-cli-term/src/lib.rs` and
 sample `config/cli.yaml`.
 
 
+## Helix-style editing
+
+Set `editing_mode: helix-dpc` in `cli.yaml` and restart Tau. With `default`,
+you keep ordinary editing and your `bar_cursor` setting. In modal editing,
+you get a steady bar cursor **between** characters. Look for the letter after
+the prompt: `I` for Insert (where you start), `N` for Normal, or `S` for Select.
+The marker is underlined for any selection, including newlines, and appears
+again above scrolled input when space allows.
+
+Press `Esc` to leave Insert. In Normal, horizontal and other selecting
+motions start a new selection. From `|one two`, `wd` leaves `|two` and `ed`
+leaves `| two`. `ll` selects only the second grapheme; `2l` selects both.
+In Normal, `j`/`k`, `ge`, and `gg` with a line number move the bar without
+selecting text. In Select, you extend the selection from a fixed anchor.
+
+Look for bold underline to see what’s selected. With nothing selected, `d`,
+`c`, `y` and `r` act on the grapheme to the right of the bar. At the end of the
+prompt, with nothing selected, these keys do nothing.
+
+| Keys in Normal or Select | Action |
+| --- | --- |
+| `v` | Start Select at the bar, or return to Normal keeping the selection. |
+| `;`, `Alt-;` | Collapse the selection to the bar, or swap its ends. |
+| `h`, `l`, Left, Right | Move one grapheme, including across lines. |
+| `j`, `k`, Down, Up | Move by wrapped rows within the prompt; clear selection in Normal. |
+| `w`, `b`, `e` | Next word start, previous word start, next word end. `W`, `B`, `E` group punctuation with words. |
+| `f`, `F`, `t`, `T` then a character | Find the character forward or backward. Include it with `f` or `F`, or exclude it with `t` or `T`. |
+| `gh`, `gl`, `gs` | Line start, end, first nonblank. The cursor-start/end bindings (Home/End and `C-a`/`C-e`) use line boundaries too. |
+| `gg`, `ge` | Select to prompt start, or jump to the last line (skip the trailing empty line). A numbered `gg` jumps to that line. |
+| `x`, `%` | Extend by whole lines, or select all. |
+| `i`, `a`, `I`, `A` | Insert at the bar (`i` and `a`), first nonblank (`I`), or line end (`A`). |
+| `d`, `c`, `y` | Delete, change (delete and enter Insert), or copy. All three save text in one terminal-local register. |
+| `r` then a character | Replace each selected grapheme with that character. |
+| `p`, `P` | Paste the register at the bar and select the inserted text. Text ending in a line break goes at the start of the current line. |
+| `u`, `U` | Undo, redo. |
+
+Use a count up to 9999 before `h`/`l`, `j`/`k`, word motions, find or till
+motions, `x`, or `p`/`P`. Before `gg`, the count gives the line number.
+You can paste up to 16 MiB with a repeat count.
+
+Tau clears and disables the register for drafts containing a recognized
+sensitive command (`:email auth google finish` or `:gccp connect`), even if
+you later edit away the command prefix.
+
+Each press of `Esc` takes the first applicable action: dismiss completion or
+cancel a pending key sequence, return to Normal, or invoke Tau’s usual Escape
+action.
+
+Configured bindings take precedence. You can still submit, queue, insert
+explicit newlines, use history shortcuts and paste from your terminal. Type
+Tau commands like `:help` in Insert, the only mode with completion. In
+Normal and Select, unsupported printable keys do nothing.
+
 ## Built-in bindings
 
 | Key | Action | Description |

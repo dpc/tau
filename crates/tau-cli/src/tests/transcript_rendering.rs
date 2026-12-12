@@ -2529,8 +2529,18 @@ fn static_mouse_setting_propagates_to_terminal_options() {
         tau_cli_term::TerminalOptions {
             cursor_shape: tau_cli_term::CursorShape::Bar,
             mouse: false,
+            helix_dpc: false,
         }
     );
+    settings.bar_cursor = false;
+    assert_eq!(
+        terminal_options_from_settings(&settings).cursor_shape,
+        tau_cli_term::CursorShape::Block
+    );
+    settings.editing_mode = path_tau_config_settings::EditingMode::HelixDpc;
+    let options = terminal_options_from_settings(&settings);
+    assert!(options.helix_dpc);
+    assert_eq!(options.cursor_shape, tau_cli_term::CursorShape::Bar);
 }
 
 /// Ensures ANSI emission preserves user/assistant base styling through

@@ -1,6 +1,7 @@
 //! Owns prompt contents, editing history, and prompt-local viewport state.
 
 use crate::clipboard_paste::ClipboardPaste;
+use crate::modal::Modal;
 use crate::{CompletionMenu, HistoryNav, PromptDraft, PromptSnapshot, StyledText};
 
 /// Prompt contents, editing history, and prompt-local viewport state.
@@ -22,6 +23,8 @@ pub(super) struct PromptEditorState {
     pub(super) input_placeholder: StyledText,
     /// Background painted across every column of the live input element.
     pub(super) input_background: Option<crate::Color>,
+    /// Transient selection, command parser and attachment-local register.
+    pub(super) modal: Modal,
     /// Current editable input.
     pub(super) buffer: String,
     /// Monotonic revision advanced before every raw key/paste edit attempt and
@@ -80,6 +83,7 @@ impl PromptEditorState {
             right_prompt: StyledText::new(),
             input_placeholder: StyledText::new(),
             input_background: None,
+            modal: Modal::default(),
             buffer: String::new(),
             revision: 0,
             completion_generation: 0,

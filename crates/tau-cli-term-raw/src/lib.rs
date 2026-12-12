@@ -21,6 +21,7 @@ mod clipboard_fence;
 mod clipboard_file_name;
 mod clipboard_files;
 mod clipboard_paste;
+mod modal;
 mod pending_paste;
 pub use clipboard_export_limit::ClipboardExportLimit;
 pub use clipboard_file_name::ClipboardFileName;
@@ -195,6 +196,8 @@ impl CursorShape {
 pub struct TerminalOptions {
     /// Cursor shape Tau uses while it owns raw terminal input.
     pub cursor_shape: CursorShape,
+    /// Enable selection-first prompt editing.
+    pub helix_dpc: bool,
     /// Whether mouse activity remains enabled for the CLI UI.
     ///
     /// When false, the raw terminal layer explicitly disables terminal mouse
@@ -207,6 +210,7 @@ impl Default for TerminalOptions {
     fn default() -> Self {
         Self {
             cursor_shape: CursorShape::Bar,
+            helix_dpc: false,
             mouse: true,
         }
     }
@@ -284,6 +288,8 @@ struct PromptSnapshot {
 
 #[derive(Clone)]
 struct PromptDraft {
+    /// Register policy follows this draft across navigation and undo.
+    copy_blocked: bool,
     buffer: String,
     cursor: usize,
     undo: Vec<PromptSnapshot>,
@@ -294,6 +300,7 @@ impl PromptDraft {
     fn submitted(buffer: String) -> Self {
         let cursor = buffer.len();
         Self {
+            copy_blocked: false,
             buffer,
             cursor,
             undo: Vec::new(),
@@ -483,6 +490,7 @@ impl SharedState {
 
     fn current_draft(&self) -> PromptDraft {
         PromptDraft {
+            copy_blocked: self.editor.modal.copy_blocked,
             buffer: self.editor.buffer.clone(),
             cursor: self.editor.cursor,
             undo: self.editor.current_undo.clone(),
@@ -561,6 +569,7 @@ impl SharedState {
     /// immediately replace with a canonical submitted draft.
     fn take_submitted_draft(&mut self) -> PromptDraft {
         PromptDraft {
+            copy_blocked: self.editor.modal.copy_blocked,
             buffer: self.editor.buffer.clone(),
             cursor: self.editor.cursor,
             undo: std::mem::take(&mut self.editor.current_undo),
@@ -569,11 +578,11 @@ impl SharedState {
     }
 
     fn load_draft(&mut self, draft: PromptDraft) {
+        self.editor.modal.copy_blocked = draft.copy_blocked;
         self.editor.buffer = draft.buffer;
         self.editor.current_undo = draft.undo;
         self.editor.current_redo = draft.redo;
-        self.editor.cursor = draft.cursor.min(self.editor.buffer.len());
-        self.ensure_input_cursor_visible();
+        self.write_cursor_keep_sticky(draft.cursor.min(self.editor.buffer.len()));
     }
 
     fn record_undo(&mut self) {
@@ -601,14 +610,14 @@ impl SharedState {
     /// by the prompt width.
     fn visual_cursor_position(&self) -> (usize, usize) {
         let width = self.terminal.width.max(1);
-        let left_cols = self.editor.left_prompt.char_count();
+        let left_cols = self.editor.prompt_width(width);
         buffer_position_for_byte(&self.editor.buffer, self.editor.cursor, width, left_cols)
     }
 
     /// Last visual row index of the current buffer.
     fn last_visual_row(&self) -> usize {
         let width = self.terminal.width.max(1);
-        let left_cols = self.editor.left_prompt.char_count();
+        let left_cols = self.editor.prompt_width(width);
         let (max_row, _) = buffer_end_position(&self.editor.buffer, width, left_cols);
         max_row
     }
@@ -618,7 +627,7 @@ impl SharedState {
     /// position.
     fn cursor_byte_at(&self, target_row: usize, target_col: usize) -> usize {
         let width = self.terminal.width.max(1);
-        let left_cols = self.editor.left_prompt.char_count();
+        let left_cols = self.editor.prompt_width(width);
         byte_offset_for_buffer_position(
             &self.editor.buffer,
             target_row,
@@ -640,22 +649,46 @@ impl SharedState {
         col
     }
 
-    /// Sets the cursor as part of a horizontal motion or edit and
-    /// invalidates the sticky vertical column. All cursor mutations
-    /// outside of vertical motion must go through this — the sticky
-    /// column only stays valid as long as the cursor is moving
-    /// purely up/down.
+    /// Nonmodal cursor changes also discard any pending command or selection.
     fn write_cursor(&mut self, new_cursor: usize) {
-        self.editor.cursor = new_cursor;
         self.editor.sticky_col = None;
-        self.ensure_input_cursor_visible();
+        self.write_cursor_keep_sticky(new_cursor);
     }
 
-    /// Sets the cursor as part of a vertical motion. Preserves the
-    /// sticky column so consecutive vertical moves can replay the
-    /// original column over short or empty rows.
+    /// Vertical motion and history navigation retain the preferred column.
     fn write_cursor_keep_sticky(&mut self, new_cursor: usize) {
-        self.editor.cursor = new_cursor;
+        let cursor = if self.editor.modal.enabled() {
+            clamp_cursor_to_grapheme_boundary(&self.editor.buffer, new_cursor)
+        } else {
+            new_cursor
+        };
+        self.editor
+            .modal
+            .reset(cursor, self.editor.buffer.is_empty());
+        self.write_selection_head_keep_sticky(cursor);
+    }
+
+    /// Insertion can join a following mark. Continue typing after the new
+    /// cluster.
+    fn write_after_insertion(&mut self, end: usize) {
+        let cursor = if self.editor.modal.enabled() && 0 < end && end < self.editor.buffer.len() {
+            next_grapheme_boundary(&self.editor.buffer, end - 1)
+        } else {
+            end
+        };
+        self.editor.modal.reset(cursor, false);
+        self.write_selection_head(cursor);
+    }
+
+    /// Commit an aligned head without disturbing the command's anchor or mode.
+    fn write_selection_head(&mut self, head: usize) {
+        self.editor.sticky_col = None;
+        self.write_selection_head_keep_sticky(head);
+    }
+
+    fn write_selection_head_keep_sticky(&mut self, head: usize) {
+        self.editor.observe_register_policy();
+        self.editor.cursor = head;
         self.ensure_input_cursor_visible();
     }
 
@@ -663,7 +696,7 @@ impl SharedState {
         let total_rows = self.last_visual_row() + 1;
         let cap_rows = prompt_input_max_rows(self.terminal.height);
         let indicator_rows = prompt_scroll_indicator_rows(
-            self.editor.show_prompt_scroll_indicator,
+            self.editor.show_prompt_scroll_indicator || self.editor.modal.enabled(),
             !self.editor.buffer.is_empty(),
             total_rows,
             cap_rows,
@@ -700,6 +733,7 @@ impl SharedState {
             self.limit_input_history();
         }
         self.editor.buffer.clear();
+        self.editor.modal.copy_blocked = false;
         self.write_cursor(0);
         true
     }
@@ -1575,6 +1609,11 @@ impl TermHandle {
             st.terminal.clipboard_export = None;
         }
         let _ = self.input_tx.send(InputMessage::Shutdown);
+    }
+
+    /// Whether prompt edits may offer candidates or invoke completion commands.
+    pub fn prompt_completions_enabled(&self) -> bool {
+        self.lock().editor.completions_enabled()
     }
 
     /// Requests a completion-source refresh without changing the prompt buffer.
@@ -2608,11 +2647,11 @@ impl Term {
         terminal_options: TerminalOptions,
     ) -> io::Result<(Self, TermHandle)> {
         let (width, height) = term_size();
-        let state = Arc::new(Mutex::new(SharedState::new(
-            width,
-            height,
-            left_prompt.into(),
-        )));
+        let mut state = SharedState::new(width, height, left_prompt.into());
+        if terminal_options.helix_dpc {
+            state.editor.modal.enable();
+        }
+        let state = Arc::new(Mutex::new(state));
 
         let (redraw_tx, redraw_rx) = tau_blocking_notify_channel::channel();
         let sync_condvar = Arc::new(path_std_sync::Condvar::new());
@@ -2708,11 +2747,31 @@ impl Term {
         output: Box<dyn Write + Send>,
         cursor_shape: CursorShape,
     ) -> (Self, TermHandle, path_std_sync::mpsc::Sender<RawEvent>) {
-        let state = Arc::new(Mutex::new(SharedState::new(
+        Self::new_virtual_with_options(
             width,
             height,
-            left_prompt.into(),
-        )));
+            left_prompt,
+            output,
+            TerminalOptions {
+                cursor_shape,
+                ..TerminalOptions::default()
+            },
+        )
+    }
+
+    /// Creates a virtual terminal with the same editing options as a real one.
+    pub fn new_virtual_with_options(
+        width: usize,
+        height: usize,
+        left_prompt: impl Into<StyledText>,
+        output: Box<dyn Write + Send>,
+        terminal_options: TerminalOptions,
+    ) -> (Self, TermHandle, path_std_sync::mpsc::Sender<RawEvent>) {
+        let mut state = SharedState::new(width, height, left_prompt.into());
+        if terminal_options.helix_dpc {
+            state.editor.modal.enable();
+        }
+        let state = Arc::new(Mutex::new(state));
 
         let (redraw_tx, redraw_rx) = tau_blocking_notify_channel::channel();
         let sync_condvar = Arc::new(path_std_sync::Condvar::new());
@@ -2768,10 +2827,7 @@ impl Term {
             real_reader_handoff: LocalCell::new(false),
             redraw_thread: Some(redraw_thread),
             owns_raw_mode: false,
-            terminal_options: TerminalOptions {
-                cursor_shape,
-                ..TerminalOptions::default()
-            },
+            terminal_options,
             completion_source: None,
             bindings: HashMap::new(),
             defer_submitted_input_history_limit: false,
@@ -3005,7 +3061,7 @@ impl Term {
                             st.record_undo();
                             let cursor = st.editor.cursor;
                             st.editor.buffer.insert_str(cursor, &reference);
-                            st.write_cursor(cursor + reference.len());
+                            st.write_after_insertion(cursor + reference.len());
                             st.sync_buffer_to_history_nav();
                         }
                     }
@@ -3286,7 +3342,7 @@ impl Term {
             st.record_undo();
             let cursor = st.editor.cursor;
             st.editor.buffer.insert_str(cursor, &text);
-            st.write_cursor(cursor + text.len());
+            st.write_after_insertion(cursor + text.len());
             st.sync_buffer_to_history_nav();
             tracing::trace!(
                 target: "tau_cli_term_raw::frontend_progress",
@@ -3400,6 +3456,9 @@ impl Term {
         };
         let (buffer, cursor) = {
             let st = self.handle.lock();
+            if !st.editor.completions_enabled() {
+                return;
+            }
             (st.editor.buffer.clone(), st.editor.cursor)
         };
         let candidates = source
@@ -4086,6 +4145,20 @@ impl Term {
     /// These action names make built-in editing and prompt UI behaviors
     /// available to the configurable binding layer.
     pub fn trigger_named_action(&self, action: &str) -> Option<Event> {
+        let motion = match action {
+            "cursor-left" => Some(KeyCode::Left),
+            "cursor-right" => Some(KeyCode::Right),
+            "cursor-up" | "move-up" => Some(KeyCode::Up),
+            "cursor-down" | "move-down" => Some(KeyCode::Down),
+            "cursor-start" => Some(KeyCode::Home),
+            "cursor-end" => Some(KeyCode::End),
+            _ => None,
+        };
+        if let Some(key) = motion
+            && self.modal_cursor(key)
+        {
+            return None;
+        }
         named_action_handler(action).and_then(|handler| handler(self))
     }
 
@@ -4126,6 +4199,15 @@ impl Term {
     }
 
     fn escape_action(&self) -> Option<Event> {
+        let mut st = self.handle.lock();
+        if st.editor.modal.enabled() && st.dismiss_completion() {
+            return Some(Event::BufferChanged);
+        }
+        if st.editor.modal.escape() {
+            drop(st);
+            self.handle.redraw();
+            return None;
+        }
         Some(Event::Escape)
     }
 
@@ -4165,7 +4247,7 @@ impl Term {
             st.record_undo();
             let cursor = st.editor.cursor;
             st.editor.buffer.insert(cursor, '\n');
-            st.write_cursor(cursor + 1);
+            st.write_after_insertion(cursor + 1);
             st.sync_buffer_to_history_nav();
         }
         self.refresh_completion();
@@ -4191,6 +4273,14 @@ impl Term {
             st.editor.history_nav = None;
             let line = st.editor.buffer.clone();
             st.push_current_as_history_entry(!self.defer_submitted_input_history_limit);
+            // Empty submissions skip history and retain undo by default. A
+            // protected draft must not carry those snapshots across the reset.
+            if st.editor.modal.copy_blocked {
+                st.editor.current_undo.clear();
+                st.editor.current_redo.clear();
+                st.editor.modal.copy_blocked = false;
+            }
+            st.editor.modal.reset(0, true);
             st.editor.last_submitted_input_retained = st
                 .editor
                 .input_history
@@ -4320,7 +4410,7 @@ impl Term {
             st.record_undo();
             let cursor = st.editor.cursor;
             st.editor.buffer.insert(cursor, ch);
-            st.write_cursor(cursor + ch.len_utf8());
+            st.write_after_insertion(cursor + ch.len_utf8());
             st.sync_buffer_to_history_nav();
         }
         self.refresh_completion();
@@ -4381,7 +4471,7 @@ impl Term {
             }
             KeyCode::Up | KeyCode::Down => self.handle_vertical_key(key.code, ctrl),
             KeyCode::BackTab => Ok(Some(Event::BackTab)),
-            KeyCode::Esc => Ok(Some(Event::Escape)),
+            KeyCode::Esc => Ok(self.escape_action()),
             _ => Ok(None),
         }
     }
@@ -4421,6 +4511,9 @@ impl Term {
             return Ok(Some(Event::Binding(action)));
         }
 
+        if !ctrl && let Some(event) = self.modal_key(key.code, alt) {
+            return Ok(event);
+        }
         self.handle_unbound_key(key, ctrl, shift, alt)
     }
 }
@@ -5126,12 +5219,13 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
     let above_end = history_height + lines.len();
 
     let mut input_content = st.editor.left_prompt.clone();
+    st.editor.push_mode_marker(&mut input_content);
     if st.editor.buffer.is_empty() {
         for span in st.editor.input_placeholder.spans() {
             input_content.push(span.clone());
         }
     } else {
-        input_content.push(Span::plain(&st.editor.buffer));
+        st.editor.append_buffer(&mut input_content);
     }
     // Preserve a trailing-newline blank row so a buffer ending in
     // `\n` (the user just hit Shift+Enter / Alt+Enter) gives the
@@ -5143,7 +5237,7 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
         .preserve_last_newline(true)
         .call();
 
-    let left_cols = st.editor.left_prompt.char_count();
+    let left_cols = st.editor.prompt_width(width);
     let (buffer_cursor_row, cursor_col) =
         buffer_position_for_byte(&st.editor.buffer, st.editor.cursor, width, left_cols);
     // Prompt input is special because it owns a visible cursor. When the
@@ -5175,7 +5269,7 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
     let input_total_rows = input_lines.len().max(1);
     let cap_rows = prompt_input_max_rows(st.terminal.height);
     let indicator_rows = prompt_scroll_indicator_rows(
-        st.editor.show_prompt_scroll_indicator,
+        st.editor.show_prompt_scroll_indicator || st.editor.modal.enabled(),
         !st.editor.buffer.is_empty(),
         input_total_rows,
         cap_rows,
@@ -5190,14 +5284,22 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
     let cursor_row = above_end + indicator_rows + buffer_cursor_row.saturating_sub(viewport_start);
 
     if indicator_rows == 1 {
-        let indicator = prompt_scroll_indicator_text(
-            viewport_start,
-            visible_input_rows,
-            input_total_rows,
-            width,
-        );
+        let mut indicator = StyledText::new();
+        if viewport_start != 0 || !st.editor.show_prompt_scroll_indicator {
+            st.editor.push_mode_marker(&mut indicator);
+        }
+        let remaining = width.saturating_sub(indicator.char_count());
+        if st.editor.show_prompt_scroll_indicator && remaining != 0 {
+            indicator.push(Span::plain(prompt_scroll_indicator_text(
+                viewport_start,
+                visible_input_rows,
+                input_total_rows,
+                remaining,
+            )));
+        }
         sources.push(LineSource::InputScrollIndicator);
-        let mut row = StyledText::from(indicator).to_cells();
+        let mut row = indicator.to_cells();
+        row.truncate(width);
         fill_input_background(&mut row, width, st.editor.input_background);
         lines.push(row.into());
     }
@@ -6354,7 +6456,7 @@ where
 
 fn move_cursor_vertical(st: &SharedState, delta: isize, target_col: usize) -> Option<usize> {
     let width = st.terminal.width.max(1);
-    let left_cols = st.editor.left_prompt.char_count();
+    let left_cols = st.editor.prompt_width(width);
     let (current_row, _) =
         buffer_position_for_byte(&st.editor.buffer, st.editor.cursor, width, left_cols);
 
@@ -6442,7 +6544,7 @@ fn buffer_position_for_byte(
 ) -> (usize, usize) {
     let width = width.max(1);
     let mut pos = initial_buffer_position(initial_cols, width);
-    let mut pending_exact_wrap = false;
+    let mut pending_exact_wrap = initial_cols != 0 && initial_cols.is_multiple_of(width.max(1));
 
     for (byte, grapheme) in UnicodeSegmentation::grapheme_indices(s, true) {
         if byte_pos <= byte || byte_pos < byte + grapheme.len() {
@@ -6508,7 +6610,7 @@ fn byte_offset_for_buffer_position(
     initial_cols: usize,
 ) -> usize {
     let mut row_col = initial_buffer_position(initial_cols, width);
-    let mut pending_exact_wrap = false;
+    let mut pending_exact_wrap = initial_cols != 0 && initial_cols.is_multiple_of(width.max(1));
 
     for (byte, grapheme) in UnicodeSegmentation::grapheme_indices(s, true) {
         let (row, col) = row_col;

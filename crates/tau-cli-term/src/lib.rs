@@ -1190,6 +1190,10 @@ impl HighTerm {
     }
 
     fn maybe_run_command_completion(&mut self) -> io::Result<bool> {
+        if !self.handle.prompt_completions_enabled() {
+            self.last_command_completion_token = None;
+            return Ok(false);
+        }
         let buffer = self.handle.get_buffer();
         let cursor = self.handle.get_cursor();
         let Some((command, before, after)) = self
