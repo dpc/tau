@@ -244,6 +244,22 @@ project refresh, while later loads read current bodies. Malformed filters warn
 and fail open. These filters are not ACLs. Discovery follows symlinks: trust the
 project's instruction and skill files before running Tau there.
 
+## Forwarded providers
+
+On Unix, `extensions.core-shell.config.forwarded_providers: [provider-builtin/development]`
+exposes that publisher's `development` export on the shell host. Select up to
+eight exact publisher/export pairs with unique export names. The shell sets
+`TAU_FORWARDED_CONFIG_DIR` for model and user commands, overriding `extra_env`.
+If forwarding is disabled, the shell clears inherited values. Read
+`endpoints.json` in that directory for active Unix sockets. Attachments can
+appear after startup. Reload when an export is replaced: the old paths stop
+working. Processes with socket access share the grant and limits.
+
+For Chat Completions v1, try
+`tau --harness-config-dir "$TAU_FORWARDED_CONFIG_DIR" provider list`.
+See `tau-self-knowledge-ext-provider-builtin` for HTTP and usage examples, and
+`docs/providers.md` for evaluation with independent configurations and scopes.
+
 ## Configuration
 
 ```json5

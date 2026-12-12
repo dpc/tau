@@ -1146,6 +1146,7 @@ dependencies = [
  "dpc-tau-blob",
  "dpc-tau-client",
  "dpc-tau-proto",
+ "dpc-tau-provider",
  "dpc-tau-shell-interaction",
  "dpc-tau-skills",
  "dpc-tau-vcr",

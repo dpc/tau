@@ -225,7 +225,10 @@ A [forwarded provider](docs/providers.md#forwarding-a-chat-completions-provider)
 grants inference to every process reaching the projected endpoint. The provider
 keeps the upstream credentials and enforces rolling limits per export in memory.
 Restarting the publisher resets those limits. Scope IDs attribute usage; they
-confer no isolation.
+confer no isolation. The shell creates a mode-0700 directory on its execution
+host. Other processes running as the same user may reach the socket. Use a
+separate execution environment for narrower grants. Clients can send any data
+they can access to the exported models.
 
 The broker limits endpoints to 64 per connection and 512 total, and caps pending
 offers at 16 per publisher. One 8192-byte chunk per direction can await consumption.

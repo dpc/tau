@@ -473,3 +473,25 @@ Report back:
 * discrepancies between this document and actual usage,
 * things that are wrong, confusing, inconsistent or unclear in both this document and actual tool output
 * ideas for improvements both in the tool behavior and this document
+
+## Forwarded shell providers
+
+Run this test against a simulated broker with a stale value in the parent
+environment:
+
+```sh
+TAU_FORWARDED_CONFIG_DIR=stale cargo nextest run -p dpc-tau-ext-shell forwarded_providers
+```
+
+The fixture also seeds `TAU_FORWARDED_CONFIG_DIR` in `shell.extra_env` with a
+stale value. With forwarding disabled, neither model nor user commands should
+see the variable. With forwarding configured, both should see the same fresh
+directory. Check the Unix socket path, keyless profile, and `endpoints.json`
+entry. Withdraw the export and verify that all three disappear, active streams
+abort, and new connections to the old path fail even after replacement.
+Check that other exports remain available.
+
+Run `cargo nextest run -p dpc-tau --test provider_forwarding` for a disposable
+publisher, a real Tau client, and a fake upstream. If you configure the shell
+by hand, use `GET /v1/models` over its Unix socket to check availability without
+spending inference quota.

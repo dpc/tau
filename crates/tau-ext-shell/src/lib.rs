@@ -36,6 +36,8 @@ mod config;
 mod cwd_state;
 mod diff;
 mod dir_lock;
+#[cfg(unix)]
+mod forwarding;
 mod lock_receipts;
 
 mod project_catalog;

@@ -473,7 +473,11 @@ allowance again.
 Set `limits.scope: provider_generation` to acknowledge that a publisher or
 harness restart resets enforcement and measurement.
 
-For a receiver-provided Unix socket `$sock`, use `GET /v1/models` and
+Set `extensions.core-shell.config.forwarded_providers` to
+`[provider-builtin/development]` to expose `development`.
+Once the export attaches, run this in a receiving command:
+`sock=$(jq -er '.development.unix_socket' "$TAU_FORWARDED_CONFIG_DIR/endpoints.json")`.
+Use `$sock` for `GET /v1/models` and
 streaming `POST /v1/chat/completions` with no API key. Use a fresh cooperative
 scope per workload. Configure the client with the returned base URL, including
 the scope prefix. Take a snapshot to start a new measurement phase; this

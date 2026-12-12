@@ -36,6 +36,8 @@ pub(crate) struct ExtConfig {
     /// startup configuration. After configuration it becomes the frozen
     /// missing-key fallback for per-agent instance workdirs.
     pub(crate) working_directory: Option<PathBuf>,
+    /// Exact publisher/export selectors to expose on this execution host.
+    pub(crate) forwarded_providers: Vec<String>,
     pub(crate) shell: ShellConfig,
     pub(crate) dir_lock: DirLockConfig,
 }
@@ -110,6 +112,9 @@ pub(crate) struct ShellConfig {
     /// override this map unless `non_interactive_pager` is false. Does
     /// not affect the `rg` child used by `grep`.
     extra_env: BTreeMap<String, String>,
+    /// Owned by this live extension, never taken from operator or parent env.
+    #[serde(skip)]
+    pub(crate) forwarded_root: Option<PathBuf>,
     /// Whether Tau overrides common pager variables with `cat` after
     /// `extra_env`. This defaults to true. Setting it to false is the single
     /// explicit opt-out from the protected pager environment.
@@ -129,6 +134,7 @@ impl Default for ShellConfig {
             prefix: Vec::new(),
             user_command_timeout: Duration::from_secs(60 * 60),
             extra_env: BTreeMap::new(),
+            forwarded_root: None,
             non_interactive_pager: true,
             allowlist: None,
         }
@@ -245,6 +251,12 @@ impl ShellConfig {
             } else {
                 child_cmd.env(key, value);
             }
+        }
+        const ROOT: &str = "TAU_FORWARDED_CONFIG_DIR";
+        if let Some(root) = &self.forwarded_root {
+            child_cmd.env(ROOT, root);
+        } else {
+            child_cmd.env_remove(ROOT);
         }
         if self.non_interactive_pager {
             child_cmd.envs(NON_INTERACTIVE_PAGER_ENV);

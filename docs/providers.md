@@ -2375,6 +2375,9 @@ control which processes get access.
 ```yaml
 # harness.yaml; alternatively put extensions under a named profile
 extensions:
+  core-shell:
+    config:
+      forwarded_providers: [provider-builtin/development]
   provider-builtin:
     config:
       forward:
@@ -2402,7 +2405,54 @@ again. Use a plain route without extra body fields, hosted capabilities, effort
 overrides, prompt-cache options or vendor-specific cache counters. No Codex,
 OAuth product or Responses translation is involved.
 
+### Using a forwarded provider from the shell
+
+Set `extensions.core-shell.config.forwarded_providers` to a list of up to eight
+`publisher-instance/export` selectors. The receiving shell watches for exact
+matches, including publishers that start later. Each export's public name
+doubles as its profile name. There are no aliases, and names must be unique
+under ASCII case-insensitive comparison.
+
+With forwarding enabled, the shell sets `TAU_FORWARDED_CONFIG_DIR` for both
+model and user commands. It points to a private directory on the shell
+extension's host that stays at the same path as publishers come and go. Any
+process that can reach a socket shares its grant. The shell accepts up to 20
+concurrent connections per export and 48 total.
+
+If the variable is unset, forwarding is disabled. If `endpoints.json` contains
+an empty object, no exports are attached. If a selected export stays absent,
+check both extension configurations and logs. Older harnesses without named
+socket support reject configurations that enable forwarding.
+
+```sh
+: "${TAU_FORWARDED_CONFIG_DIR:?enable forwarded_providers first}"
+sock=$(jq -er '.development.unix_socket' "$TAU_FORWARDED_CONFIG_DIR/endpoints.json") || exit 1
+tau --harness-config-dir "$TAU_FORWARDED_CONFIG_DIR" provider list
+```
+
+For Chat Completions v1, Tau writes a standalone keyless profile at
+`providers/provider-builtin/development.json` in this directory. The profile
+points to an absolute Unix socket path; `http://localhost/v1` serves only as the
+HTTP URL. Other protocols can expose a socket without a Tau profile. Select
+the configuration and model explicitly. Reload the profile when the export is
+replaced: the old profile points to a retired socket. Use the directory only
+for discovery. If your launcher changes the command's mount namespace, it must
+preserve access to the paths.
+
+You can run a different Tau build, try a new prompt with `tau exec`, connect
+a local editor assistant, test a streaming client or compare models from a
+script. These clients can use the forwarded service without the publisher's
+credentials, account configuration, or harness runtime sockets. The grant
+applies to the entire receiving environment. Run untrusted software in a
+separate environment.
+
 ### Client contract
+
+The shell continues sending the response after the client half-closes its
+write side. On Linux and Android, the shell detects a subsequent full
+disconnect even if the provider sends no data. On other Unix hosts, the shell
+may detect the disconnect only on a response write, provider timeout, or
+export withdrawal.
 
 Use HTTP/1.1 with Content-Length, one request per connection. Omit auth and
 compression. The provider owns the upstream URL, Unix or network transport,
@@ -2498,3 +2548,28 @@ by `latency_samples` and `first_token_samples` respectively. Absent counters
 mean no observations; missing usage is unknown, not zero. `/limits` reports
 policy, active reservations, remaining requests and tokens per window, and
 retry timing for the configured maximum.
+
+### Example: compare two candidate harnesses
+
+For each trial, prepare a fresh configuration, state, cache, and runtime inside
+the receiving environment. Create a new scope as above. Copy the public
+profile into the trial's config, set its base URL to the scoped URL, and run the
+candidate before deleting the scope. Set `$trial` to a fresh, short absolute
+path and `$candidate` to the Tau build:
+
+```sh
+dir="$trial/config/providers/provider-builtin"
+mkdir -p "$dir"
+jq --arg url "$base_url" '.base_url = $url' \
+  "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/development.json" > "$dir/development.json"
+printf 'agents:\n  model: development/model-a\n' > "$trial/config/harness.yaml"
+"$candidate" --harness-config-dir "$trial/config" --harness-state-dir "$trial/state" \
+  --harness-cache-dir "$trial/cache" --harness-runtime-dir "$trial/run" exec - < task.txt
+```
+
+To run the candidate in another VM, make the socket reachable from that VM as
+well as copying the JSON.
+Keep the upstream model fixed across builds and record the route, mediation,
+provider generation, settled scope usage, elapsed time and independent verdict.
+Use the candidate's own traces for tool and agent diagnostics. The same steps
+work in an evaluation runner because forwarding is independent of the command.

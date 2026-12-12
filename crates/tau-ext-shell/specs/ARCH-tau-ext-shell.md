@@ -29,6 +29,16 @@ Image inspection is not shell-owned. `std-utils` consumes stored originals by
 canonical blob reference, so no-shell roles can inspect an already-permitted blob
 without inheriting workdir, import, or local filesystem authority.
 
+## Forwarded providers
+
+The shell owns the client-facing Unix listeners and keyless profiles for the
+configured publisher/export pairs on its execution host. The shell service
+produces both directly, outside extension state. Each listener serves one broker
+registration. On withdrawal or shell shutdown, the shell retires the
+corresponding paths and streams. Replacements use fresh paths. The provider
+retains credentials and policy. Commands sharing the environment can reach the
+same endpoints.
+
 ## Per-agent instance workdir metadata
 
 The extension instance name from `configure.instance_name` defines the workdir

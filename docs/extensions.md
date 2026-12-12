@@ -174,6 +174,16 @@ For a content-free mount-namespace diagnostic, see the
 
 ### Provider services
 
+On Unix, set `extensions.core-shell.config.forwarded_providers` to a list such
+as `[provider-builtin/development, local/fast]`. The shell binds each selected
+service on its execution host, even if an extension prefix runs the shell remotely.
+`$TAU_FORWARDED_CONFIG_DIR/endpoints.json` maps active exports to `version`,
+`protocol`, `unix_socket`, and, for Chat Completions v1, `base_url`. The shell
+reserves `TAU_FORWARDED_CONFIG_DIR` even when forwarding is disabled. The shell
+can forward providers without ambient access to the parent harness runtime
+sockets. Leave `tau_runtime_socket_access` at its default. See the
+[client and evaluation examples](providers.md#using-a-forwarded-provider-from-the-shell).
+
 To publish `tau-provider-<export>` from a third-party Provider, use `listen_named`
 with a public JSON descriptor that includes `version` and `protocol`. For example,
 an Anthropic-compatible extension could advertise `{"version":1,"protocol":"messages"}`

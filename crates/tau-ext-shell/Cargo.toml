@@ -47,11 +47,15 @@ tau-actions.workspace = true
 tau-blob.workspace = true
 tau-client.workspace = true
 tau-proto.workspace = true
+tau-provider.workspace = true
 tau-shell-interaction.workspace = true
 tau-skills.workspace = true
 tau-vcr.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix-v1 = { workspace = true, features = ["event"] }
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 rustix-openpty.workspace = true

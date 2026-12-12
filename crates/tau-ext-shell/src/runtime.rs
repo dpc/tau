@@ -30,6 +30,8 @@ use crate::blob_transfer::BlobTransferManager;
 use crate::config::ExtConfig;
 use crate::cwd_state::{CwdState, WorkdirSnapshot};
 use crate::dir_lock::DirLockManager;
+#[cfg(unix)]
+use crate::forwarding::Projection;
 use crate::scheduler::WorkScheduler;
 use crate::tool_lifecycle::{CancelOutcome, ToolCancellationState};
 
@@ -48,6 +50,9 @@ pub(super) struct ShellRuntime {
     /// Endpoint-owned admission tombstones and active command snapshots.
     user_commands: Arc<Mutex<crate::user_shell_output::UserCommandRegistry>>,
     config: ExtConfig,
+    /// Live provider watches and the receiving shell’s private endpoints.
+    #[cfg(unix)]
+    forwarding: Option<Projection>,
     /// Whether session discovery may read process HOME and working-directory
     /// inputs.
     discovery_policy: DiscoverySourcePolicy,
@@ -156,6 +161,8 @@ impl ShellRuntime {
         blob_transfers: BlobTransferManager,
     ) -> Self {
         Self {
+            #[cfg(unix)]
+            forwarding: None,
             lock_receipts: Default::default(),
             interaction_target: tau_shell_interaction::Target {
                 instance: "unconfigured".parse().expect("static instance"),
@@ -195,6 +202,8 @@ impl ShellRuntime {
     }
 
     pub(super) fn shutdown(&mut self) {
+        #[cfg(unix)]
+        self.forwarding.take();
         self.blob_transfers.shutdown();
         self.shutdown_generation_counter.advance();
         // Dir-lock waiters must be woken before the scheduler is dropped,
@@ -262,6 +271,21 @@ impl ShellRuntime {
         let dir_lock_was_enabled = self.config.dir_lock.enable;
         let dir_lock_changed = dir_lock_was_enabled != cfg.dir_lock.enable;
         let dir_lock_disabling = dir_lock_was_enabled && !cfg.dir_lock.enable;
+        #[cfg(unix)]
+        if self.config.forwarded_providers == cfg.forwarded_providers {
+            cfg.shell
+                .forwarded_root
+                .clone_from(&self.config.shell.forwarded_root);
+        } else {
+            self.forwarding = Projection::start(&self.tx, &cfg.forwarded_providers)?;
+            cfg.shell.forwarded_root = self.forwarding.as_ref().map(|p| p.root.clone());
+        }
+        #[cfg(not(unix))]
+        if !cfg.forwarded_providers.is_empty() {
+            return Err(tau_client::ClientError::handler(
+                "forwarded_providers requires Unix",
+            ));
+        }
         self.config = cfg;
         if dir_lock_disabling {
             let _ = self.lock_manager.disable();

@@ -540,6 +540,14 @@ fn spawn_extension_with_exit() -> (TestExtensionReader, TestExtensionWriter, Tes
 fn spawn_extension_with_exit_and_prefix(
     tool_prefix: Option<tau_proto::ToolNamePrefix>,
 ) -> (TestExtensionReader, TestExtensionWriter, TestExtensionDone) {
+    spawn_configured(tool_prefix, None, CborValue::Map(Vec::new()))
+}
+
+fn spawn_configured(
+    tool_prefix: Option<tau_proto::ToolNamePrefix>,
+    harness_protocol_version: Option<tau_proto::ProtocolVersion>,
+    config: CborValue,
+) -> (TestExtensionReader, TestExtensionWriter, TestExtensionDone) {
     let (runtime_stream, harness_stream) = UnixStream::pair().expect("stream pair should open");
     let reader_stream = runtime_stream
         .try_clone()
@@ -565,11 +573,11 @@ fn spawn_extension_with_exit_and_prefix(
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
             blob_limits: Default::default(),
-            harness_protocol_version: None,
+            harness_protocol_version,
             tool_prefix,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
                 .expect("test extension name must satisfy the identifier grammar"),
-            config: CborValue::Map(Vec::new()),
+            config,
             state_dir: None,
             secrets: Default::default(),
             absent_optional_secrets: Default::default(),
@@ -1277,5 +1285,6 @@ mod deadline_reader;
 mod directory_locking;
 mod extension_lifecycle;
 mod filesystem_tools;
+mod forwarding;
 mod process_lifecycle;
 mod scheduler_queue;
