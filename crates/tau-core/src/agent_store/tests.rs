@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 #[cfg(unix)]
 use std::os::unix::fs as unix_fs;
 use std::sync as path_std_sync;
+use std::time::Duration;
 
 use super::*;
 

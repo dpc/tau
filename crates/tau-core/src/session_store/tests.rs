@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tau_proto::{
     CborValue, MessageAgentTarget, MessageDelivered, MessageFactId, MessageParty, PromptOriginator,
     SessionAgentLoaded, ToolCallId, ToolName, ToolRequest, ToolStarted, ToolType,

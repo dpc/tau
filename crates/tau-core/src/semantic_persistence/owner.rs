@@ -1450,6 +1450,24 @@ impl SemanticPersistenceOwner {
         report_capacity_recovered(&self.shared, &mut state);
     }
 
+    /// Require durable fixture writes before a test opens a separate reader.
+    /// Parallel fixture setup can queue many real filesystem syncs at once.
+    #[cfg(any(test, feature = "test-persistence"))]
+    pub(crate) fn wait_for_fixture_durability(&self) -> Result<(), PersistenceAdmissionError> {
+        let timeout = Duration::from_secs(15);
+        match self.wait_for_latest_durability_for_test(timeout) {
+            DurabilityBarrierOutcome::Durable => Ok(()),
+            DurabilityBarrierOutcome::DeadlineExpired => Err(PersistenceAdmissionError::Lifecycle(
+                format!("fixture durability deadline expired after {timeout:?}"),
+            )),
+            DurabilityBarrierOutcome::UnavailableOrFailed => {
+                Err(PersistenceAdmissionError::Lifecycle(
+                    "fixture durability barrier unavailable or failed".to_owned(),
+                ))
+            }
+        }
+    }
+
     /// Waits within `timeout` for every currently accepted frame to become
     /// durable.
     ///

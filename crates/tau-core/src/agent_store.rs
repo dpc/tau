@@ -25,8 +25,6 @@ use std::io::Write;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-persistence"))]
-use std::time::Duration;
 
 use agent_history::AgentHistory;
 use fs2::FileExt;
@@ -518,17 +516,9 @@ impl AgentStore {
             .persistence_owner
             .as_ref()
             .expect("managed fixture retains its persistence owner");
-        if owner.wait_for_latest_durability_for_test(Duration::from_secs(2))
-            == crate::DurabilityBarrierOutcome::Durable
-        {
-            Ok(())
-        } else {
-            Err(AgentStoreError::Persistence(
-                PersistenceAdmissionError::Lifecycle(
-                    "managed fixture persistence did not become durable".to_owned(),
-                ),
-            ))
-        }
+        owner
+            .wait_for_fixture_durability()
+            .map_err(AgentStoreError::Persistence)
     }
 
     #[cfg(any(test, feature = "test-persistence"))]

@@ -24,8 +24,6 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(any(test, feature = "test-persistence"))]
-use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fs2::FileExt;
@@ -606,17 +604,9 @@ impl SessionStore {
             .persistence_owner
             .as_ref()
             .expect("managed fixture retains its persistence owner");
-        if owner.wait_for_latest_durability_for_test(Duration::from_secs(2))
-            == crate::DurabilityBarrierOutcome::Durable
-        {
-            Ok(())
-        } else {
-            Err(SessionStoreError::Persistence(
-                PersistenceAdmissionError::Lifecycle(
-                    "managed fixture persistence did not become durable".to_owned(),
-                ),
-            ))
-        }
+        owner
+            .wait_for_fixture_durability()
+            .map_err(SessionStoreError::Persistence)
     }
 
     #[cfg(any(test, feature = "test-persistence"))]
