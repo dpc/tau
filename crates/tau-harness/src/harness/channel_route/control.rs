@@ -11,6 +11,8 @@ pub(super) struct PendingMutation {
     change: SessionChannelRouteChanged,
     /// Loaded incarnation of the actual calling canonical main.
     owner: RouteEndpoint,
+    /// Displaced policy, retained until the mutation commits.
+    old: Option<Forwarding>,
     /// Loaded worker at assign time, absent when clearing an existing rule.
     target: Option<RouteEndpoint>,
     /// Exact current catalog binding; only assignment requires it.
@@ -173,16 +175,23 @@ impl Harness {
             let id = generation
                 .as_deref()
                 .ok_or("assignment generation required")?;
-            let f = self
-                .forwardings()
-                .find(|f| {
-                    f.assignment.generation.to_string() == id && f.assignment.issuer == owner.member
-                })
+            let note = self
+                .retry_note(id, &owner.member)
                 .ok_or("original assignment unavailable")?;
-            if f.assignment.purpose.is_none() {
+            if note.action != transition::Action::Removed && note.route.assignment.purpose.is_none()
+            {
                 return Err("this assignment has no recorded purpose or pending notice");
             }
-            self.notify_route_worker(f, (call.id.clone(), visible, call.tool_type));
+            let result = if note.action == transition::Action::Removed {
+                CborValue::Text("removed".into())
+            } else {
+                tau_proto::json_to_cbor(&note.route.row())
+            };
+            self.publish_route_notes(
+                vec![note],
+                (call.id.clone(), visible, call.tool_type),
+                result,
+            );
             return Ok(None);
         }
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
@@ -265,12 +274,14 @@ impl Harness {
                         .catalogs
                         .get_mut(&connection)
                         .ok_or("connection unavailable")?;
-                    cat.live.insert(
+                    let old = cat.live.insert(
                         resource.scope.clone(),
                         (locator.clone(), assignment.clone()),
                     );
-                    self.notify_route_worker(
-                        Forwarding::new(&locator, &assignment),
+                    self.notify_route_change(
+                        old.map(|(l, a)| Forwarding::new(l, &a)),
+                        Some(Forwarding::new(&locator, &assignment)),
+                        true,
                         (call.id.clone(), visible, call.tool_type),
                     );
                     return Ok(None);
@@ -292,11 +303,20 @@ impl Harness {
             }
             ("clear", None, None, Some(generation)) => {
                 for cat in self.extensions.channel_routes.catalogs.values_mut() {
-                    let old = cat.live.len();
-                    cat.live
-                        .retain(|_, (_, a)| a.generation.to_string() != generation);
-                    if cat.live.len() != old {
-                        return Ok(Some(CborValue::Text("cleared".into())));
+                    if let Some(scope) = cat
+                        .live
+                        .iter()
+                        .find(|(_, (_, a))| a.generation.to_string() == generation)
+                        .map(|(s, _)| s.clone())
+                    {
+                        let (l, a) = cat.live.remove(&scope).expect("matched live scope");
+                        self.notify_route_change(
+                            Some(Forwarding::new(l, &a)),
+                            None,
+                            true,
+                            (call.id.clone(), visible, call.tool_type),
+                        );
+                        return Ok(None);
                     }
                 }
                 let mut change = self
@@ -319,6 +339,11 @@ impl Harness {
             }
         };
         self.extensions.channel_routes.pending = Some(PendingMutation {
+            old: self
+                .stable_routes()
+                .iter()
+                .find(|r| r.instance == change.instance && r.scope == change.scope)
+                .and_then(|r| Some(Forwarding::new(&r.locator, r.assignment.as_ref()?))),
             generation: self.session_runtime.current_session_generation,
             change: change.clone(),
             owner,
@@ -403,18 +428,11 @@ impl Harness {
             .and_then(|r| r.assignment.as_ref());
         let (call, visible, ty) = pending.call;
         if admitted && actual == change.assignment.as_ref() {
-            if let Some(a) = &change.assignment {
-                self.notify_route_worker(Forwarding::new(&change.locator, a), (call, visible, ty));
-                return;
-            }
-            let value = CborValue::Text("cleared".into());
-            self.finish_harness_owned_tool_with_cbor_result(
-                &pending.owner.member.agent,
-                call,
-                visible,
-                ty,
-                value,
-                None,
+            self.notify_route_change(
+                pending.old,
+                actual.map(|a| Forwarding::new(&change.locator, a)),
+                false,
+                (call, visible, ty),
             );
         } else {
             self.finish_harness_owned_tool_with_error(

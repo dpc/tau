@@ -3758,6 +3758,7 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerConsentProbe(probe) => {
+                use tau_proto::peer_lane::PeerLaneOperation;
                 if self
                     .peer_messaging
                     .external_message_peers
@@ -3768,7 +3769,10 @@ impl Harness {
                         .get(client_id)
                         .is_some_and(|v| {
                             v.supports_peer_consent()
-                                && (!matches!(probe.worker,Some(tau_proto::peer_lane::PeerLaneOperation::RequestMember{..})) || v.supports_route_requests())
+                                && (!matches!(
+                                    probe.worker,
+                                    Some(PeerLaneOperation::RequestMember { .. })
+                                ) || v.supports_route_requests())
                                 && (probe.lane.is_none() || v.supports_connected_messages())
                                 && (probe.worker.is_none()
                                     || (v.supports_worker_routes()
@@ -3786,7 +3790,11 @@ impl Harness {
                         let origin = &probe.counterparty;
                         snapshot.selection = match &probe.worker {
                             None => self.direct_landing(origin, &origin.main),
-                            Some(tau_proto::peer_lane::PeerLaneOperation::Select(actor)) if actor.agent != origin.main.agent => self.direct_landing(origin, actor),
+                            Some(PeerLaneOperation::Select(actor))
+                                if actor.agent != origin.main.agent =>
+                            {
+                                self.direct_landing(origin, actor)
+                            }
                             _ => None,
                         };
                     }

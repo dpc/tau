@@ -273,7 +273,7 @@ fn requester_owns_fresh_native_send_after_main_decision() {
         &main,
         json!({"operation":"assign","source":locator,"target":worker,"purpose":"investigate the incident"}),
     );
-    assert!(event_log_events(&h).iter().any(|e|matches!(e,Event::AgentMessageReceived(m) if m.recipient_id==worker && m.delivery_delay==Some(std::time::Duration::MAX) && matches!(m.route_request.as_deref(),Some(RouteRequestReceipt::Decided{request,granted:Some(_),..}) if *request==second) && m.message.body().contains("investigate the incident"))));
+    assert!(event_log_events(&h).iter().any(|e|matches!(e,Event::AgentMessageReceived(m) if m.recipient_id==worker && m.delivery_delay.is_none() && matches!(m.route_request.as_deref(),Some(RouteRequestReceipt::Decided{request,granted:Some(_),..}) if *request==second) && m.message.body().contains("investigate the incident"))));
     assert!(
         !sink
             .lock()

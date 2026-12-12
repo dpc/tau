@@ -47,9 +47,11 @@ survive shutdown/unload; rewatch after reload.
   With protocol 29.22 on both sides, B's main can assign `&A/@alice` to `bob`
   before or after A's assignment. While both routes are live, Alice and Bob can
   message each other without `session_connect`.
-  Supply a `purpose` for every assignment. The worker receives the source and
-  purpose in a pull-only notice. If delivery fails, use `route notify` with the
-  assignment generation to retry only the notice.
+  Supply a `purpose` for every assignment. The main can see it in `route list`.
+  Adding, changing, or removing a route wakes each affected worker with a normal
+  message that names the source, purpose, and assignment generation. If delivery
+  fails, use `route notify` with the generation from the error to retry only the
+  missing messages. Removal retries use a distinct ID.
 
 - On protocol 29.24, a worker can address an exact peer worker. If the route is
   missing, the tool names the main that received your request and attempted

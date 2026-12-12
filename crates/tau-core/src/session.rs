@@ -5712,11 +5712,11 @@ impl AgentTree {
                 Some(
                     if matches!(message.kind, AgentMessageKind::RouteAssignment(_))
                         && (message.sender_session_id.is_some()
-                            || message.delivery_delay != Some(Duration::MAX)
+                            || !matches!(message.delivery_delay, None | Some(Duration::MAX))
                             || message.sender_id == message.recipient_id)
                     {
                         Err(AgentEventValidationError::new(
-                            "assignment receipt must be local and pull-only",
+                            "route receipt must be local with ordinary or historical pull-only delivery",
                         ))
                     } else if !review_valid {
                         Err(AgentEventValidationError::new(

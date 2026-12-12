@@ -119,9 +119,19 @@ routes. For every `assign`, supply a `source`, a `target`, and a nonblank
 `purpose` of at most 4096 UTF-8 bytes. Use the assignment's `generation` to
 `clear` it.
 
-Once the assignment takes effect, the worker receives the source and the
-main's purpose as pull-only local input. If notice delivery fails after
-assignment, call `notify` with the same `generation` to retry only the notice.
+After a route change commits, the main sends each affected worker a normal local
+message that wakes it if idle. The message names the source, assignment
+generation, and purpose. Reassigning the route to the same worker sends one
+update. If the target changes, the old worker gets a removal with the old purpose
+and the new worker gets a grant. Clearing a route or revoking its peer connection
+also notifies the old worker.
+
+If delivery fails, the tool reports the outcome for each worker. For each missing
+message, run `notify` with the `generation` from the error. For a removal, that ID
+differs from the original assignment generation. `notify` retries delivery
+without reapplying policy. Retry state for stable and peer routes survives
+restart. Live routes retain up to 256 pending notices in memory only. You can
+retry a grant only while its assignment is current.
 
 For a new native occurrence, the bridge revalidates its resource and
 calls `SelectFresh`. The most specific matching native scope wins. `Ordinary`

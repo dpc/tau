@@ -22,6 +22,12 @@ routing policy for stable native resources. The session projection is
 independent of agent branches. Replay restores assignments without selecting
 recipients or delivering messages. Live resources are connection-local.
 
+After a route change commits, each affected worker receives a separate local
+`agent.message_received` with ordinary activation. The `RouteAssignment` value
+identifies the notice by assignment generation for a grant or edit and by a
+distinct ID for a removal. Replay preserves historical pull-only receipts without
+publishing new notices.
+
 ## External-message reports and canonical facts
 
 Delivered reports and facts may include a positive integer `connection_id` for

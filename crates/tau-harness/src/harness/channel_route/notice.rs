@@ -1,53 +1,117 @@
-//! Deliver the main's reason for forwarding independently of the route effect.
-use std::time::Duration;
+//! Publish each local note independently after policy commits.
+use std::sync::{Arc, Mutex};
 
+use super::transition::{Action, Note};
 use super::*;
 use crate::harness::subagents_tool;
 
-/// Original tool result and recipient fence held until the worker receipt
-/// commits.
-pub(crate) struct NoticeCompletion {
-    /// Agent creation authorized to see the main-authored purpose.
-    target: RouteMember,
-    /// Main whose call should observe the receipt.
+type Call = (ToolCallId, ToolName, tau_proto::ToolType);
+
+/// One tool settlement shared by the independently intercepted receipts.
+struct Batch {
+    /// Main whose call should observe the receipts.
     owner: AgentId,
     /// Original live tool, never executed again.
-    call: (ToolCallId, ToolName, tau_proto::ToolType),
-    /// Immutable identity for notice-only retry.
-    generation: tau_proto::ObservationId,
-    /// Route whose peer may need a content-free decision notification.
-    request: Option<tau_proto::ObservationId>,
-    /// Assignment result, including native selectors when applicable.
+    call: Call,
+    /// Successful policy result including any native selectors.
     result: CborValue,
+    /// Per-worker outcomes, only surfaced on partial failure.
+    outcomes: Mutex<Vec<(bool, String)>>,
+}
+
+pub(crate) struct NoticeCompletion {
+    /// Exact transition, retained even when the assignment is gone.
+    note: Note,
+    /// Original assignment request, never resolved again on removal.
+    request: Option<tau_proto::ObservationId>,
+    /// The last completion settles the tool.
+    batch: Arc<Batch>,
 }
 
 impl NoticeCompletion {
     /// Check the original worker creation again after interception.
     pub(in crate::harness) fn recipient_is_current(&self, h: &Harness) -> bool {
-        h.peer_member(&self.target.agent)
-            .is_some_and(|(m, _)| m == self.target)
+        let target = &self.note.route.assignment.target;
+        h.peer_member(&target.agent)
+            .is_some_and(|(m, _)| &m == target)
     }
 }
 
 impl Harness {
-    /// Publish only a worker receipt. The caller has already committed the
-    /// assignment or has explicitly selected it for notice-only retry.
-    pub(in crate::harness) fn notify_route_worker(
+    /// Compute the worker-facing delta of a single committed route mutation.
+    pub(in crate::harness) fn notify_route_change(
         &mut self,
-        f: Forwarding,
-        call: (ToolCallId, ToolName, tau_proto::ToolType),
+        old: Option<Forwarding>,
+        new: Option<Forwarding>,
+        live: bool,
+        call: Call,
     ) {
-        let result = tau_proto::json_to_cbor(&f.row());
-        let source = f.notice_source();
-        let a = f.assignment;
-        let n = NoticeCompletion {
-            target: a.target.clone(),
-            owner: a.issuer.agent.clone(),
+        let result = new.as_ref().map_or_else(
+            || CborValue::Text("cleared".into()),
+            |f| tau_proto::json_to_cbor(&f.row()),
+        );
+        let changed = old
+            .as_ref()
+            .zip(new.as_ref())
+            .is_some_and(|(a, b)| a.assignment.target == b.assignment.target);
+        let mut notes = Vec::new();
+        if !changed && let Some(route) = old {
+            notes.push(Note::removed(route, live));
+        }
+        if let Some(route) = new {
+            notes.push(Note {
+                route,
+                action: if changed {
+                    Action::Changed
+                } else {
+                    Action::Added
+                },
+                live,
+            });
+        }
+        self.publish_route_notes(notes, call, result);
+    }
+
+    /// A single revoke can remove several exact peer lanes.
+    pub(in crate::harness) fn notify_revoked_routes(
+        &mut self,
+        old: Vec<Forwarding>,
+        call: Call,
+        result: CborValue,
+    ) {
+        self.publish_route_notes(
+            old.into_iter().map(|f| Note::removed(f, false)).collect(),
             call,
-            generation: a.generation,
-            request: a.request,
             result,
-        };
+        );
+    }
+
+    pub(super) fn publish_route_notes(&mut self, notes: Vec<Note>, call: Call, result: CborValue) {
+        let batch = Arc::new(Batch {
+            owner: notes[0].route.assignment.issuer.agent.clone(),
+            call,
+            result,
+            outcomes: Mutex::default(),
+        });
+        for note in notes {
+            let request = if note.action == Action::Removed {
+                None
+            } else {
+                note.route.assignment.request
+            };
+            self.publish_route_note(NoticeCompletion {
+                note,
+                request,
+                batch: batch.clone(),
+            });
+        }
+        // A synchronous completion may have released all other references.
+        self.settle_route_notes(batch);
+    }
+
+    fn publish_route_note(&mut self, n: NoticeCompletion) {
+        let id = n.note.id();
+        let a = &n.note.route.assignment;
         if !n.recipient_is_current(self) {
             self.finish_route_notice(n, Some("original worker unavailable"));
             return;
@@ -56,12 +120,12 @@ impl Harness {
             .session_runtime
             .agent_store
             .agent(a.target.agent.as_str())
-            .is_some_and(|t| t.has_route_notice(a.generation))
+            .is_some_and(|t| t.has_route_notice(id))
         {
             self.finish_route_notice(n, None);
             return;
         }
-        let kind = tau_proto::AgentMessageKind::RouteAssignment(a.generation);
+        let kind = tau_proto::AgentMessageKind::RouteAssignment(id);
         let pending = &self.peer_messaging.pending_external_receive_acks;
         if pending.len() >= subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS
             || pending.values().any(|p| p.expected_receive.kind == kind)
@@ -69,13 +133,20 @@ impl Harness {
             self.finish_route_notice(n, Some("worker receipt queue busy"));
             return;
         }
+        let source = n.note.route.notice_source();
+        let action = match n.note.action {
+            Action::Added => format!("I assigned {source} to you"),
+            Action::Changed => format!("I changed your assignment for {source}"),
+            Action::Removed => format!("I removed your assignment for {source}"),
+        };
         let mut body = format!(
-            "I assigned {source} to you. Purpose: {}",
+            "{action} (generation {}). Purpose: {}",
+            a.generation,
             a.purpose
-                .expect("notice requires recorded purpose")
-                .as_str()
+                .as_ref()
+                .map_or("not recorded", RoutePurpose::as_str)
         );
-        let decision = a.request.and_then(|request| {
+        let decision = n.request.and_then(|request| {
             let r = self.asked_route(&a.issuer.agent, request)?;
             match &r.destination {
                 RouteRequestDestination::Peer { parent: None, .. } => {
@@ -95,7 +166,7 @@ impl Harness {
             sender_id: a.issuer.agent.clone(),
             recipient_id: a.target.agent.clone(),
             message_id: subagents_tool::next_agent_message_id(&a.issuer.agent),
-            delivery_delay: Some(Duration::MAX),
+            delivery_delay: None,
             sender_session_id: None,
             cli_origin: None,
             watch_provider_status: None,
@@ -141,7 +212,9 @@ impl Harness {
         error: Option<&str>,
     ) {
         if error.is_none()
-            && let Some(r) = n.request.and_then(|id| self.asked_route(&n.owner, id))
+            && let Some(r) = n
+                .request
+                .and_then(|id| self.asked_route(&n.batch.owner, id))
             && matches!(r.destination, RouteRequestDestination::Peer { .. })
             && let Err(reason) = self.reconcile_peer_route(&r)
         {
@@ -150,14 +223,64 @@ impl Harness {
                 r.id
             ));
         }
-        let (call, name, ty) = n.call;
-        if self.tool_routing.tool_runtime.tool_agents.get(&call) != Some(&n.owner) {
+        let id = n.note.id();
+        let worker = &n.note.route.assignment.target.agent;
+        let outcome = match error {
+            None => format!("@{worker}: delivered"),
+            Some(reason) => format!(
+                "@{worker}: notice pending ({reason}). Retry route notify with generation {id}."
+            ),
+        };
+        n.batch
+            .outcomes
+            .lock()
+            .expect("notice outcomes")
+            .push((error.is_some(), outcome));
+        if n.note.live {
+            let pending = &mut self.extensions.channel_routes.failed_live_notes;
+            pending.retain(|p| p.id() != id);
+            if error.is_some() {
+                if pending.len() >= 256 {
+                    pending.pop_front();
+                }
+                pending.push_back(n.note);
+            }
+        }
+        self.settle_route_notes(n.batch);
+    }
+
+    fn settle_route_notes(&mut self, batch: Arc<Batch>) {
+        let Some(batch) = Arc::into_inner(batch) else {
+            return;
+        };
+        let (call, name, ty) = batch.call;
+        if self.tool_routing.tool_runtime.tool_agents.get(&call) != Some(&batch.owner) {
             return;
         }
-        match error {
-            None => self.finish_harness_owned_tool_with_cbor_result(&n.owner, call, name, ty, n.result, None),
-            Some(reason) => self.finish_harness_owned_tool_with_error(&n.owner, call, name, ty,
-                format!("Route assigned; worker notice pending: {reason}. Retry route notify with generation {}.", n.generation), None),
+        let outcomes = batch.outcomes.into_inner().expect("notice outcomes");
+        if outcomes.iter().any(|(failed, _)| *failed) {
+            let summary = outcomes
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+                .join("; ");
+            self.finish_harness_owned_tool_with_error(
+                &batch.owner,
+                call,
+                name,
+                ty,
+                format!("Route change committed; {summary}"),
+                None,
+            );
+        } else {
+            self.finish_harness_owned_tool_with_cbor_result(
+                &batch.owner,
+                call,
+                name,
+                ty,
+                batch.result,
+                None,
+            );
         }
     }
 }

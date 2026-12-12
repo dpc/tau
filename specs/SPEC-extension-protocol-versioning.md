@@ -115,10 +115,12 @@ still reads existing connection-backed lane policy. Subscribers on older
 revisions skip the new independent worker lane facts.
 
 Protocol 29.21 requires a purpose for each new route assignment and adds a
-pull-only receipt for the worker tied to the assignment's generation. The
-harness can still read older assignments with no recorded purpose and owes no
-worker receipt for those assignments. Older wire subscribers skip the new
-receipt kind. The native handoff and peer message pins do not carry the purpose.
+worker receipt tied to the assignment's generation. Removals use the same wire
+kind with distinct notice IDs. New notices use ordinary activation; historical
+pull-only receipts retain their original delivery advice. The harness can read
+older assignments without a recorded purpose and need not send receipts for them.
+Older wire subscribers skip the new receipt kind. The native handoff and peer
+message pins do not carry the purpose.
 
 Protocol 29.20 adds submission and callback frames for direct messages
 pinned to the sending and receiving mains. Both processes check the negotiated

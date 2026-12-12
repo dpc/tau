@@ -2,6 +2,7 @@
 //! recovery.
 use super::*;
 
+#[derive(Clone)]
 pub(in crate::harness) struct Forwarding {
     /// Operator-facing source, never a dispatch capability.
     pub source: String,

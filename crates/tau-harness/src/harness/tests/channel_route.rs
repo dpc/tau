@@ -210,7 +210,7 @@ pub(super) fn assert_worker_receipt(
     assert_eq!(receipts.len(), 1);
     let m = receipts[0];
     assert_eq!((&m.sender_id, &m.recipient_id), (main, worker));
-    assert_eq!(m.delivery_delay, Some(Duration::MAX));
+    assert_eq!(m.delivery_delay, None);
     assert!(m.message.body().contains(source));
     assert!(m.message.body().contains("Triage incoming reports"));
 }
@@ -548,5 +548,148 @@ fn channel_route_dispatch_uses_tracked_internal_name() {
         invocation_policy: Default::default(),
     };
     assert!(!crate::InternalToolHost::new(&mut h).try_handle_channel_route(&presented));
+    h.shutdown().expect("shutdown");
+}
+
+/// Reassignment publishes independently intercepted receipts. Losing one and
+/// retrying after restart must not repeat the policy effect or the other note.
+#[test]
+fn changed_reassigned_and_removed_routes_wake_each_affected_worker_once() {
+    use serde_json::json;
+    use tau_proto::AgentMessageKind;
+
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let alice =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let bob = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::Advertise {
+            resource: channel.clone(),
+        },
+    );
+    let assign = |h: &mut Harness, worker: &AgentId, purpose: &str| {
+        control(
+            h,
+            &main,
+            json!({"operation":"assign","source":channel.locator,"target":worker,"purpose":purpose}),
+        )
+    };
+    let notes = |h: &Harness, worker: &AgentId| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(worker.as_str())
+            .expect("worker events")
+            .iter()
+            .filter_map(|record| match &record.event {
+                Event::AgentMessageReceived(m)
+                    if matches!(m.kind, AgentMessageKind::RouteAssignment(_)) =>
+                {
+                    assert_eq!(m.delivery_delay, None);
+                    assert_eq!(m.sender_id, main);
+                    assert!(m.message.body().contains(channel.locator.as_str()));
+                    Some(m.message.body().to_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assign(&mut h, &alice, "investigate");
+    assign(&mut h, &alice, "monitor");
+    let before = notes(&h, &alice);
+    assert_eq!(before.len(), 2);
+    assert!(before[0].contains("assigned") && before[0].contains("investigate"));
+    assert!(before[1].contains("changed") && before[1].contains("monitor"));
+    let observer = connect_ready_configured_extension(
+        &mut h,
+        "route-observer",
+        "route-observer",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "route-observer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    let call = assign(&mut h, &bob, "resolve");
+    let Event::AgentMessageReceived(removal) = intercepted_payload(&observer).0 else {
+        panic!("missing removal")
+    };
+    assert_eq!(removal.recipient_id, alice);
+    let AgentMessageKind::RouteAssignment(id) = removal.kind else {
+        panic!("missing receipt ID")
+    };
+    for action in [InterceptAction::Drop, InterceptAction::Pass(None)] {
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .pending_tools
+                .contains_key(&call)
+        );
+        h.handle_extension_event(
+            "route-observer",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("reply");
+    }
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .pending_tools
+            .contains_key(&call)
+    );
+    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(err) if err.call_id==call && err.message.contains(&id.to_string()) && err.message.contains(&format!("@{bob}: delivered")) && err.message.contains(&format!("@{alice}: notice pending")))));
+    assert_eq!(notes(&h, &alice), before);
+    let grant = notes(&h, &bob);
+    assert_eq!(grant.len(), 1);
+    assert!(grant[0].contains("assigned") && grant[0].contains("resolve"));
+    let ChannelRouteOutcome::Assigned { generation, .. } = rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::SelectFresh {
+            resource: channel.clone(),
+        },
+    ) else {
+        panic!("reassignment missing")
+    };
+    assert!(grant[0].contains(&generation.to_string()));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    assert_eq!(notes(&h, &alice), before);
+    for _ in 0..2 {
+        control(&mut h, &main, json!({"operation":"notify","generation":id}));
+    }
+    let after = notes(&h, &alice);
+    assert_eq!(after.len(), 3);
+    assert!(after[2].contains("removed") && after[2].contains("monitor"));
+    assert_eq!(notes(&h, &bob), grant);
+    for _ in 0..2 {
+        control(
+            &mut h,
+            &main,
+            json!({"operation":"clear","generation":generation}),
+        );
+    }
+    let after = notes(&h, &bob);
+    assert_eq!(after.len(), 2);
+    assert!(
+        after[1].contains("removed")
+            && after[1].contains("resolve")
+            && after[1].contains(&generation.to_string())
+    );
     h.shutdown().expect("shutdown");
 }

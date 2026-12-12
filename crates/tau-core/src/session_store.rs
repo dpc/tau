@@ -1477,6 +1477,16 @@ impl SessionStore {
         Ok(self.sessions.get(&sid))
     }
 
+    /// Borrow the current runtime's ordinary replay window without disk I/O or
+    /// copying the journal. Excludes any predecessor hidden by a fresh binding.
+    pub fn loaded_session_events(&self, id: &SessionId) -> &[PersistedSessionEvent] {
+        self.managed
+            .get(id)
+            .map(|p| p.events.as_slice())
+            .or_else(|| self.ephemeral_events.get(id).map(Vec::as_slice))
+            .unwrap_or_default()
+    }
+
     /// Returns one already-loaded session membership view.
     #[must_use]
     pub fn session(&self, session_id: &str) -> Option<&SessionMembership> {

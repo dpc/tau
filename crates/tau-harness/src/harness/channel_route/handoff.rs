@@ -403,48 +403,36 @@ impl Harness {
             .and_then(|s| s.get_mut(&b.slot.resource.locator))
             .filter(|s| s.descriptor == b.slot && s.issuer == b.issuer && s.revision == b.revision);
         let adopted = error.is_some() || (slot.is_some() && still_current);
-        let outcome = match (error, slot) {
-            (Some(error), _) => Err(error),
+        let reason = match (error, slot) {
+            (Some(error), _) => error,
             (None, Some(s)) if still_current => {
                 s.revision = s
                     .revision
                     .checked_add(1)
                     .expect("adapter confirmed a revision increment");
                 b.revision = s.revision;
+                let old = s.binding.take().map(|(b, p)| Forwarding::native(&b, &p));
                 s.binding = p.purpose.map(|purpose| (b.clone(), purpose));
-                if let Some((b, purpose)) = &s.binding {
-                    let forwarding = Forwarding::native(b, purpose);
-                    self.notify_route_worker(
-                        forwarding,
-                        (p.call, p.visible, tau_proto::ToolType::Function),
-                    );
-                    return Ok(());
-                }
-                Ok(CborValue::Text("cleared".into()))
+                let new = s.binding.as_ref().map(|(b, p)| Forwarding::native(b, p));
+                self.notify_route_change(
+                    old,
+                    new,
+                    true,
+                    (p.call, p.visible, tau_proto::ToolType::Function),
+                );
+                return Ok(());
             }
-            (None, _) => {
-                Err("native control no longer current; inspect slot, do not replay".into())
-            }
+            (None, _) => "native control no longer current; inspect slot, do not replay".into(),
         };
         if self.tool_routing.tool_runtime.tool_agents.get(&p.call) == Some(&b.issuer.member.agent) {
-            match outcome {
-                Ok(value) => self.finish_harness_owned_tool_with_cbor_result(
-                    &b.issuer.member.agent,
-                    p.call,
-                    p.visible,
-                    tau_proto::ToolType::Function,
-                    value,
-                    None,
-                ),
-                Err(reason) => self.finish_harness_owned_tool_with_error(
-                    &b.issuer.member.agent,
-                    p.call,
-                    p.visible,
-                    tau_proto::ToolType::Function,
-                    reason,
-                    None,
-                ),
-            }
+            self.finish_harness_owned_tool_with_error(
+                &b.issuer.member.agent,
+                p.call,
+                p.visible,
+                tau_proto::ToolType::Function,
+                reason,
+                None,
+            );
         }
         adopted
             .then_some(())

@@ -55,11 +55,13 @@ Peer lane assignment records distinguish connection-backed authority from
 independent exact-worker routes.
 
 Protocol 29.21 requires a purpose for each new route assignment and adds a
-pull-only receipt for the worker. An older assignment with no recorded purpose
-remains valid: `RouteAssignment::purpose` is `None`, and no receipt is required
-for that assignment. Construct a `RoutePurpose` with `TryFrom<String>`.
+worker receipt. The receipt was pull-only at first. Current harnesses use ordinary
+activation and give each removal receipt a distinct ID. Older assignments without
+a recorded purpose remain valid: `RouteAssignment::purpose` is `None`, and the
+harness need not send a receipt for those assignments. Construct a `RoutePurpose`
+with `TryFrom<String>`.
 Exhaustive `AgentMessageKind` matches must handle
-`RouteAssignment(generation)`. This change is source-only: proto and client
+`RouteAssignment(notice_id)`. This change is source-only: proto and client
 0.65.0, and skills 0.22.0.
 
 Protocol 29.20 support is in the source SDK: client and proto 0.64.0 and

@@ -46,6 +46,7 @@ impl Harness {
                 return Err("another peer control is in progress");
             }
             let controller = |peer| Controller {
+                displaced: Vec::new(),
                 owner,
                 peer,
                 generation: self.session_runtime.current_session_generation,
@@ -150,10 +151,17 @@ impl Harness {
 
     pub(super) fn publish_peer_lane(
         &mut self,
-        p: Controller,
+        mut p: Controller,
         change: SessionPeerLaneChanged,
         load: Option<u64>,
     ) {
+        let lane = change.lane();
+        p.displaced.extend(
+            self.peer_lanes()
+                .iter()
+                .find(|l| l.peer == lane.peer && l.source.agent == lane.source.agent)
+                .map(Forwarding::peer),
+        );
         self.peer_messaging.consent_control = Some(Pending::Lane(p, change.clone(), load));
         self.publish_event(
             Some(super::harness_connection_id()),
@@ -194,16 +202,22 @@ impl Harness {
         {
             return;
         }
-        let Some(Pending::Lane(p, ..)) = self.peer_messaging.consent_control.take() else {
+        let Some(Pending::Lane(mut p, ..)) = self.peer_messaging.consent_control.take() else {
             unreachable!("exact lane")
         };
         let result = match change {
             SessionPeerLaneChanged::Assign(l) if admitted && self.peer_lanes().contains(l) => {
-                self.notify_route_worker(Forwarding::peer(l), p.call);
+                self.notify_route_change(
+                    p.displaced.pop(),
+                    Some(Forwarding::peer(l)),
+                    false,
+                    p.call,
+                );
                 return;
             }
             SessionPeerLaneChanged::Clear(l) if admitted && !self.peer_lanes().contains(l) => {
-                Ok(CborValue::Text("cleared".into()))
+                self.notify_route_change(Some(Forwarding::peer(l)), None, false, p.call);
+                return;
             }
             _ => Err("peer lane was not committed"),
         };

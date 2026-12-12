@@ -65,6 +65,9 @@ fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Er
         ("retry incident", INCIDENT, RETRY, false),
         ("attempt restricted", RESTRICTED, DENIED, true),
     ] {
+        if label == "retry incident" {
+            worker.push(text("route-added", "observed grant"));
+        }
         tool(
             &mut worker,
             label,
@@ -137,7 +140,10 @@ fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Er
     assert_no_native_action(&trace)?;
 
     submit(&mut ui, MAIN, "grant incident")?;
-    wait_turns(&mut ui, &[(MAIN, "review action complete")])?;
+    wait_turns(
+        &mut ui,
+        &[(MAIN, "review action complete"), (WORKER, "observed grant")],
+    )?;
     assert_no_native_action(&trace)?;
 
     submit(&mut ui, WORKER, "retry incident")?;

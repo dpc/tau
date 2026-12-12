@@ -307,10 +307,12 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
                             user_text: "prepare worker".into(),
                             response: "Ready.".into(),
                         },
+                        route_wake("route-added"),
                         ScenarioActionV2::Text {
                             user_text: "prepare worker".into(),
                             response: "I received the fresh followup.".into(),
                         },
+                        route_wake("route-removed"),
                     ],
                 },
             ],
@@ -336,19 +338,21 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     drive(&mut first_b, MAIN_B, "accept")?;
     drive(&mut first_a, MAIN_A, "greet-connected")?;
     wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, CONNECTED)?;
+    let mut worker_observer = observe_worker(a.runtime_dir(), &first_b.session)?;
     drive(&mut first_b, MAIN_B, "route")?;
-    let mut worker_observer = connect_session_ui(
-        &socket_path(a.runtime_dir(), SESSION_B),
-        &[],
-        Some(SESSION_B.parse()?),
-    )?;
-    wait_for_live_session(&mut worker_observer, &first_b.session)?;
+    wait_for_turn(&mut worker_observer, WORKER_B.parse()?, None, "I assigned")?;
     drive(&mut first_a, MAIN_A, "mismatch")?;
     drive(&mut first_a, MAIN_A, "follow-route")?;
     wait_for_turn(&mut worker_observer, WORKER_B.parse()?, None, FRESH)?;
     drive(&mut first_b, MAIN_B, "local-generation")?;
     drive(&mut first_a, MAIN_A, "revoke")?;
     drive(&mut first_b, MAIN_B, "revoke")?;
+    wait_for_turn(
+        &mut worker_observer,
+        WORKER_B.parse()?,
+        None,
+        "I removed your assignment",
+    )?;
     drive(&mut first_a, MAIN_A, "fresh-greeting")?;
     wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello again")?;
     first_a.stop()?;
@@ -458,7 +462,11 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     old_rpc_rejected(runtime, &MAIN_A.parse()?, &MAIN_B.parse()?)?;
 
     drive(&mut first_b, MAIN_B, "release-local")?;
+    drive(&mut first_a, WORKER_A, "prepare worker")?;
+    let mut worker_observer = observe_worker(runtime, &first_a.session)?;
     drive(&mut first_a, MAIN_A, "assign-local-worker")?;
+    wait_for_turn(&mut worker_observer, WORKER_A.parse()?, None, "I assigned")?;
+    drop(worker_observer);
     drive(&mut first_a, WORKER_A, "missing-reciprocal")?;
     drive_pending_route_request(&mut first_b)?;
     wait_for_turn(&mut first_a.ui, WORKER_A.parse()?, None, "reciprocal route")?;
@@ -696,6 +704,25 @@ fn fixture(name: &str, scenario: ScenarioV2) -> Result<DeterministicFixture, Err
     Ok(fixture)
 }
 
+// A successful route call confirms receipt, not completion of worker inference.
+// Start a separate cursor before the call to capture either completion order.
+fn observe_worker(runtime: &Path, session: &SessionId) -> Result<SocketPeer, Error> {
+    let mut ui = connect_session_ui(
+        &socket_path(runtime, session.as_str()),
+        &[],
+        Some(session.clone()),
+    )?;
+    wait_for_live_session(&mut ui, session)?;
+    Ok(ui)
+}
+
+fn route_wake(action: &str) -> ScenarioActionV2 {
+    ScenarioActionV2::Text {
+        user_text: action.into(),
+        response: "Noted the route change.".into(),
+    }
+}
+
 fn defer_message_wakes(fixture: &DeterministicFixture) -> Result<(), Error> {
     let path = fixture.config_dir().join("harness.yaml");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -732,34 +759,43 @@ fn drive(live: &mut Live, agent: &str, label: &str) -> Result<(), Error> {
 }
 
 fn drive_pending_route_request(live: &mut Live) -> Result<(), Error> {
-    let id: AgentId = MAIN_B.parse()?;
+    drive_pending_receipt(&mut live.ui, &live.session, MAIN_B, |r| {
+        matches!(r, RouteRequestReceipt::Requested { .. })
+    })
+}
+
+fn drive_pending_receipt(
+    ui: &mut SocketPeer,
+    session: &SessionId,
+    recipient: &str,
+    matches_receipt: impl Fn(&RouteRequestReceipt) -> bool,
+) -> Result<(), Error> {
+    let id: AgentId = recipient.parse()?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let body = loop {
-        if let Event::AgentMessageReceived(message) =
-            recv_observed_before(&mut live.ui, deadline)?.event
+        if let Event::AgentMessageReceived(message) = recv_observed_before(ui, deadline)?.event
             && message.recipient_id == id
-            && matches!(
-                message.route_request.as_deref(),
-                Some(RouteRequestReceipt::Requested { .. })
-            )
+            && message
+                .route_request
+                .as_deref()
+                .is_some_and(&matches_receipt)
         {
             break message.message;
         }
     };
-    live.ui
-        .send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
-            tau_proto::UiPromptSubmitted {
-                delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
-                literal: false,
-                session_id: live.session.clone(),
-                text: String::new(),
-                agent_id: id.clone(),
-                message_class: tau_proto::PromptMessageClass::User,
-                originator: tau_proto::PromptOriginator::User,
-                ctx_id: None,
-            },
-        )))?;
-    wait_for_turn(&mut live.ui, id, None, body.body())
+    ui.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
+        tau_proto::UiPromptSubmitted {
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
+            literal: false,
+            session_id: session.clone(),
+            text: String::new(),
+            agent_id: id.clone(),
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+    )))?;
+    wait_for_turn(ui, id, None, body.body())
 }
 
 fn wait_for_turn(
@@ -970,7 +1006,7 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
         false,
         Some(ToolCallId::new("offer")),
     );
-    let mut worker = Vec::new();
+    let mut worker = vec![route_wake("prepare worker"), route_wake("route-added")];
     for (label, target, body, rejected) in [
         ("missing-reciprocal", &bob, "one worker route only", true),
         ("first-worker-send", &bob, FIRST_WORKER, false),
@@ -1325,6 +1361,9 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     let reject_b = case == Journey::RejectRemote;
     let lose_final = case == Journey::LoseFinalReceipt;
     let pregrant_b = case == Journey::RemoteAlreadyGranted || lose_final;
+    // An immediate remote decision may share a turn with the local grant.
+    // In those cases collect both explicitly instead of racing the scheduler.
+    let collect_both = case == Journey::RemoteAlreadyGranted || reject_b;
     let connected = case == Journey::ConnectedWithLocalGrant;
     const ORIGINAL: &str = "local body only\n<tau-blob:123456789abcdef012345678>";
     const FRESH: &str = "fresh worker send after both decisions";
@@ -1398,6 +1437,10 @@ fn request_journey(case: Journey) -> Result<(), Error> {
         );
     }
     let mut wa = vec![];
+    if connected {
+        wa.push(setup("prepare worker"));
+        wa.push(route_wake("route-added"));
+    }
     peer(
         &mut wa,
         "request worker route",
@@ -1406,6 +1449,9 @@ fn request_journey(case: Journey) -> Result<(), Error> {
                "attachments":[{"blob":"123456789abcdef012345678"}],"attachment_mode":"reference"}),
         true,
     );
+    if !connected && !reject_a && !collect_both {
+        wa.push(route_wake("route-added"));
+    }
     wa.push(setup("request worker route"));
     if !reject_a && !reject_b {
         peer(
@@ -1453,6 +1499,9 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     )?;
     seed(&b, SESSION_B, MAIN_B, &[WORKER_B], legacy_inbound()?)?;
     let marker = a.root().join("artifacts/dropped-decision.json");
+    if collect_both {
+        defer_message_wakes(&a)?;
+    }
     if !reject_b {
         defer_message_wakes(&b)?;
     }
@@ -1483,7 +1532,10 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     drive(&mut left, MAIN_A, "prepare A")?;
     drive(&mut right, MAIN_B, "prepare B")?;
     if connected {
+        drive(&mut left, WORKER_A, "prepare worker")?;
+        let mut worker_observer = observe_worker(a.runtime_dir(), &left.session)?;
         drive(&mut left, MAIN_A, "assign before request")?;
+        wait_for_turn(&mut worker_observer, WORKER_A.parse()?, None, "I assigned")?;
         drive(&mut left, MAIN_A, "offer before request")?;
         drive(&mut right, MAIN_B, "accept before request")?;
     }
@@ -1496,12 +1548,26 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     let observe = || {
         connect_session_ui(
             &socket_path(a.runtime_dir(), SESSION_A),
-            &[],
+            &[EventName::AGENT_MESSAGE_RECEIVED],
             Some(SESSION_A.parse()?),
         )
     };
+    // Keep a separate cursor so the main's terminal cannot consume an early
+    // worker receipt from a pre-existing reciprocal assignment.
+    let mut collected = if collect_both { Some(observe()?) } else { None };
     let mut audit = if lose_final { Some(observe()?) } else { None };
     drive(&mut left, WORKER_A, "request worker route")?;
+    if collect_both {
+        drive(&mut left, MAIN_A, "prepare A")?;
+    }
+    if !connected && !reject_a && !collect_both {
+        wait_for_turn(
+            &mut left.ui,
+            WORKER_A.parse()?,
+            None,
+            "only the local grant",
+        )?;
+    }
     if !reject_a && !pregrant_b && !reject_b {
         drive_pending_route_request(&mut right)?;
     }
@@ -1541,12 +1607,18 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     } else {
         "granted the reciprocal route"
     };
-    wait_for_turn(
-        audit.as_mut().unwrap_or(&mut left.ui),
-        WORKER_A.parse()?,
-        None,
-        outcome,
-    )?;
+    if let Some(mut ui) = collected.take() {
+        drive_pending_receipt(&mut ui, &left.session, WORKER_A, |r| {
+            matches!(r, RouteRequestReceipt::PeerDecision { .. })
+        })?;
+    } else {
+        wait_for_turn(
+            audit.as_mut().unwrap_or(&mut left.ui),
+            WORKER_A.parse()?,
+            None,
+            outcome,
+        )?;
+    }
     if lose_final {
         drive(&mut left, MAIN_A, "check completed request")?;
     }
@@ -1590,6 +1662,9 @@ fn request_journey(case: Journey) -> Result<(), Error> {
         );
         assert_eq!(sa.agent_events[&WORKER_A.parse::<AgentId>()?].iter().filter(|e| matches!(&e.event, Event::AgentMessageReceived(r) if matches!(r.route_request.as_deref(),Some(tau_proto::channel_route::RouteRequestReceipt::PeerDecision { .. })))).count(), 1);
     }
+    assert!(sa.agent_events[&WORKER_A.parse::<AgentId>()?].iter().any(
+        |e| matches!(&e.event,Event::AgentMessageReceived(m) if m.message.body().contains(outcome))
+    ));
     assert_eq!(sent_count(&sa, ORIGINAL), 0);
     assert!(sa.agent_events.get(MAIN_A).into_iter().flatten().any(|e|matches!(&e.event,Event::AgentMessageReceived(m) if m.sender_id.as_str()==WORKER_A && m.message.body().contains(ORIGINAL))));
     assert!(!sb.agent_events.values().flatten().any(|e|matches!(&e.event,Event::AgentMessageReceived(m) if m.message.body().contains("local body only") || m.message.body().contains("123456789abcdef012345678"))));

@@ -13,6 +13,7 @@ mod control;
 mod forwarding;
 pub(super) use forwarding::Forwarding;
 mod notice;
+mod transition;
 pub(super) use notice::NoticeCompletion;
 mod facts;
 mod handoff;
@@ -40,6 +41,8 @@ struct BridgeCatalog {
 /// Run-local state only. Stable policy lives in the session store.
 #[derive(Default)]
 pub(super) struct ChannelRouting {
+    /// Bounded retry records for live changes absent from session history.
+    failed_live_notes: std::collections::VecDeque<transition::Note>,
     /// Directed controls awaiting the adapter's atomic decision.
     transfers: HashMap<tau_proto::ObservationId, handoff::Pending>,
     /// Evidence for native creates in this session generation.

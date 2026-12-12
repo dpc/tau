@@ -2341,6 +2341,30 @@ impl FakeState {
         expected: &str,
     ) -> ClientResult<()> {
         let scenario_name = self.v2()?.name.as_str();
+        if matches!(
+            scenario_name,
+            "native-route" | "peer-cutover-a" | "direct-b" | "requesting-worker"
+        ) && matches!(expected, "route-added" | "route-removed")
+        {
+            let action = if expected == "route-added" {
+                "I assigned "
+            } else {
+                "I removed your assignment for "
+            };
+            if provider_texts(prompt, &[ContextRole::ToolData])
+                .last()
+                .is_some_and(|text| {
+                    tau_proto::SemanticEnvelope::AgentMessage
+                        .family()
+                        .matches_whole(text)
+                        && text.contains(action)
+                        && text.contains("Purpose: ")
+                })
+            {
+                return Ok(());
+            }
+            return Err(self.mismatch(0, "missing attributed route change"));
+        }
         if scenario_name == "native-route" {
             if let Some(locator) = expected.strip_prefix("native-request:") {
                 if peer_fixture::native_request_id(prompt, locator).is_some() {

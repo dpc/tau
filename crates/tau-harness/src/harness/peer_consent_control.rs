@@ -10,6 +10,7 @@ use tau_proto::peer_consent::*;
 use tau_proto::peer_lane::{PeerLaneOperation, PeerLaneQuery, SessionPeerLaneChanged};
 
 mod lanes;
+use super::channel_route::Forwarding;
 use super::route_exchange::io::exchange;
 use super::subagents_tool::PeerIoPermit;
 use super::*;
@@ -36,6 +37,8 @@ pub(super) struct Controller {
     owner: Owner,
     /// Fresh session binding captured before I/O.
     generation: SessionGeneration,
+    /// Local routes displaced if publication commits.
+    displaced: Vec<Forwarding>,
     /// Exact remote session selected by the caller.
     peer: tau_proto::SessionId,
     /// Original tool continuation.
@@ -174,6 +177,7 @@ impl Harness {
             return Err("another peer consent operation is in progress");
         }
         let pending = Controller {
+            displaced: Vec::new(),
             owner,
             generation: self.session_runtime.current_session_generation,
             peer: peer.clone(),
@@ -402,7 +406,15 @@ impl Harness {
         }))
     }
 
-    fn publish_peer_consent(&mut self, p: Controller, change: SessionPeerConsentChanged) {
+    fn publish_peer_consent(&mut self, mut p: Controller, change: SessionPeerConsentChanged) {
+        if change.decision == PeerDecision::Revoke {
+            p.displaced = self
+                .peer_lanes()
+                .iter()
+                .filter(|l| l.peer == p.peer)
+                .map(Forwarding::peer)
+                .collect();
+        }
         self.peer_messaging.consent_control = Some(Pending::Publication(p, change.clone()));
         self.publish_event(
             Some(super::harness_connection_id()),
@@ -442,6 +454,10 @@ impl Harness {
                     actual.is_some_and(|c| c.local == change.offer && c.accepted == Some(id))
                 }
             };
+        if committed && !p.displaced.is_empty() {
+            self.notify_revoked_routes(p.displaced, p.call, local_result(actual));
+            return;
+        }
         let result = committed
             .then(|| local_result(actual))
             .ok_or("peer consent was not committed");
