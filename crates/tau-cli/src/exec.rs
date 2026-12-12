@@ -13,6 +13,15 @@ use tau_proto::{AgentId, SessionId};
 use crate::daemon::{DaemonCliOverrides, daemon_output_for_session, resolve_daemon};
 use crate::{CliError, PromptStdinError, prompt_stdin, terminal_text};
 
+/// Startup defaults for a fresh session, independent of session persistence.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Nested {
+    /// Use forwarded providers, explicit inputs and disposable Tau directories.
+    Isolated,
+    /// Resolve configuration, discovery and directories as usual.
+    Inherit,
+}
+
 /// Options for one fresh non-interactive session.
 #[derive(clap::Args)]
 pub struct ExecArgs {
@@ -25,7 +34,12 @@ pub struct ExecArgs {
     /// Select comma-separated configuration profiles before CLI overrides.
     #[arg(long, value_name = "PROFILE")]
     pub(crate) profile: Option<String>,
-    /// Omit session persistence; agent transcripts still use normal storage.
+    /// Defaults to isolated when TAU_FORWARDED_CONFIG_DIR is present, otherwise
+    /// inherit.
+    #[arg(long, value_enum)]
+    nested: Option<Nested>,
+    /// Omit session persistence; agent transcripts still use the selected
+    /// storage.
     #[arg(long)]
     pub(crate) ephemeral: bool,
     /// Emit one JSON result instead of plain answer text.
@@ -128,10 +142,20 @@ impl ExecControl {
     }
 }
 
+/// Private roots retained through daemon teardown, including on error.
+struct Scratch {
+    /// Remove only this tree on drop, never an explicit override.
+    _root: tempfile::TempDir,
+    /// Whether log setup writes into this tree and must finish before cleanup.
+    owns_state: bool,
+}
+
 /// State retained through CLI startup so JSON can include partial identities.
 pub(crate) struct ExecRun {
     /// Input and output options from the command line.
     args: ExecArgs,
+    /// Set once when selecting isolated startup.
+    scratch: Option<Scratch>,
     /// Cancellation and deadline for this invocation.
     control: ExecControl,
     /// Registered signal handlers, removed after output.
@@ -150,11 +174,66 @@ impl ExecRun {
         Self {
             control: ExecControl::new(args.timeout),
             args,
+            scratch: None,
             signal_handlers: Vec::new(),
             session_id: None,
             agent_id: Arc::new(OnceLock::new()),
             answer: None,
         }
+    }
+
+    /// Supply isolated defaults before freezing the process-wide directory
+    /// selection.
+    pub(crate) fn configure_startup(
+        &mut self,
+        harness: &mut crate::cli::HarnessArgs,
+    ) -> Result<(), CliError> {
+        if self.scratch.is_some() {
+            return Ok(());
+        }
+        let forwarded = std::env::var_os("TAU_FORWARDED_CONFIG_DIR");
+        let isolated = match self.args.nested {
+            Some(Nested::Isolated) => true,
+            Some(Nested::Inherit) => false,
+            None => forwarded.is_some(),
+        };
+        if isolated {
+            // TMPDIR can be too long for the session's Unix socket, even
+            // before adding a random directory and the runtime subdirectory.
+            use std::fs::Permissions;
+            use std::os::unix::fs::PermissionsExt;
+            let scratch = tempfile::Builder::new()
+                .prefix("t")
+                .permissions(Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")?;
+            let root = scratch.path();
+            let owns_state = harness.harness_state_dir.is_none();
+            harness.harness_config_dir.get_or_insert_with(|| {
+                forwarded
+                    .filter(|p| !p.is_empty())
+                    .map(Into::into)
+                    .unwrap_or_else(|| root.join("config"))
+            });
+            harness
+                .harness_state_dir
+                .get_or_insert_with(|| root.join("state"));
+            harness
+                .harness_cache_dir
+                .get_or_insert_with(|| root.join("cache"));
+            harness
+                .harness_runtime_dir
+                .get_or_insert_with(|| root.join("r"));
+            self.scratch = Some(Scratch {
+                _root: scratch,
+                owns_state,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether to exclude ambient startup inputs from this invocation.
+    pub(crate) fn isolated(&self) -> bool {
+        self.scratch.is_some()
     }
 
     /// Install signal handling and acquire the literal prompt before startup.
@@ -216,9 +295,21 @@ impl ExecRun {
         let storage_mode = crate::daemon::storage_mode_from_ephemeral(ephemeral);
         let status = SessionLaunchStatus::New;
         let output_session = session_id.clone();
-        let output = self.await_io(move || {
-            daemon_output_for_session(output_session.as_str(), storage_mode, status)
-        })?;
+        let prepare_output =
+            move || daemon_output_for_session(output_session.as_str(), storage_mode, status);
+        // A detached worker could recreate private directories after cleanup.
+        // Only caller-supplied storage may contain a blocking log target.
+        let output = if self
+            .scratch
+            .as_ref()
+            .is_some_and(|scratch| scratch.owns_state)
+        {
+            let output = prepare_output()?;
+            self.control.remaining()?;
+            output
+        } else {
+            self.await_io(prepare_output)?
+        };
         let mut daemon = resolve_daemon(
             false,
             session_id.as_str(),

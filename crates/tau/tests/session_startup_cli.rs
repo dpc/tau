@@ -1,6 +1,7 @@
 mod support;
 
-use std::process::Command;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use support::isolated_tau_command;
 
@@ -10,6 +11,109 @@ fn tau_command(temp: &tempfile::TempDir) -> Command {
         std::env::var("CARGO_BIN_EXE_tau").expect("tau binary"),
         temp.path(),
     )
+}
+
+/// Inheritance restores normal ambient startup even inside a forwarded shell.
+#[test]
+fn nested_inherit_uses_the_ambient_config_file() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let output = tau_command(&temp)
+        .env("TAU_FORWARDED_CONFIG_DIR", "forwarded")
+        .env("TAU_HARNESS_CONFIG_FILE", "missing-ambient.yaml")
+        .args(["exec", "--nested=inherit", "--json", "task"])
+        .output()
+        .expect("run Tau");
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("exec report");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .expect("error message")
+            .contains("missing-ambient.yaml"),
+        "{report}"
+    );
+}
+
+/// Two simultaneous runs can both start a harness; neither keeps scratch
+/// directories after timing out during extension startup.
+#[test]
+fn isolated_exec_owns_only_its_temporary_roots() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("task.yaml");
+    let record = r#"set -eu
+test -z "${TAU_EXPLICIT_AGENTS_DIRS_ONLY+x}"
+printf '%s\n' "$TAU_HARNESS_STATE_DIR" "$TAU_HARNESS_CACHE_DIR" "$TAU_HARNESS_RUNTIME_DIR" > "$RECORD"
+: > "$RECORD.ready"
+exec sleep 30"#;
+    let settings = serde_json::json!({
+        "extensions": {"core-shell": {
+            "prefix": ["/bin/sh", "-c", record, "record"],
+            "startup_timeout_seconds": 20
+        }}
+    });
+    std::fs::write(&config, settings.to_string()).expect("write extension config");
+    let saved = temp.path().join("saved");
+    std::fs::create_dir(&saved).expect("create durable root");
+    let mut children = ["one", "two"].map(|name| {
+        let mut command = tau_command(&temp);
+        if name == "two" {
+            command.arg("--harness-state-dir").arg(&saved);
+        }
+        command
+            .env("PATH", std::env::var_os("PATH").expect("PATH"))
+            .env("RECORD", temp.path().join(name))
+            .arg("--harness-config-file")
+            .arg(&config)
+            .args([
+                "exec",
+                "--nested=isolated",
+                "--timeout",
+                "6s",
+                "--json",
+                "task",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start Tau")
+    });
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let [one, two] = ["one", "two"].map(|name| {
+        while !temp.path().join(format!("{name}.ready")).exists() {
+            assert!(Instant::now() < deadline, "missing {name} startup");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let paths = std::fs::read_to_string(temp.path().join(name)).expect("recorded paths");
+        let paths: Vec<_> = paths.lines().map(PathBuf::from).collect();
+        assert_eq!(paths.len(), 3);
+        let root = paths[2].parent().expect("runtime parent");
+        assert!(root.is_absolute());
+        assert_eq!(
+            root.metadata().expect("live scratch").permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(paths[1].starts_with(root));
+        if name == "two" {
+            assert_eq!(paths[0], saved);
+        } else {
+            assert!(paths[0].starts_with(root));
+        }
+        root.to_owned()
+    });
+    assert_ne!(one, two);
+    for child in &mut children {
+        assert!(child.try_wait().expect("live Tau").is_none());
+    }
+    for child in children {
+        let output = child.wait_with_output().expect("wait for timeout");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("exec report");
+        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+    }
+    assert!(saved.is_dir());
+    assert!(!one.exists() && !two.exists());
 }
 
 /// Omitted resume targets preserve resume mode through public normalization, so

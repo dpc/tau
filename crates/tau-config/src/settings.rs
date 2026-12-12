@@ -4250,9 +4250,8 @@ pub fn selected_profile_in(
 }
 
 /// Resolves an ordered profile selection from an explicit directory layout and
-/// already-read
-/// command-line and environment sources.
-fn selected_profile_in_from_sources(
+/// already-read command-line and environment sources.
+pub fn selected_profile_in_from_sources(
     dirs: &TauDirs,
     cli_profile: Option<&str>,
     environment_profile: Option<OsString>,

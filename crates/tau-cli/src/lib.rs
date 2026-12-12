@@ -834,15 +834,23 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     )));
                 }
                 invocation.prepare()?;
+                invocation.configure_startup(&mut harness)?;
                 None
             }
             other => other,
         };
         let mut harness_config_overrides = parse_harness_config_cli_overrides(std::env::args_os())
             .map_err(CliError::Participant)?;
-        let provider_alias_environment =
-            std::env::var_os(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
-        let model_alias_environment = std::env::var_os(tau_config::settings::TAU_MODEL_ALIASES_ENV);
+        let isolated = exec.as_ref().is_some_and(exec::ExecRun::isolated);
+        let ambient = move |key: &str| {
+            if isolated {
+                None
+            } else {
+                std::env::var_os(key)
+            }
+        };
+        let provider_alias_environment = ambient(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
+        let model_alias_environment = ambient(tau_config::settings::TAU_MODEL_ALIASES_ENV);
         let alias_input_presence = ModelReferenceAliasInputPresence {
             provider_flag: !harness.provider_alias.is_empty(),
             model_flag: !harness.model_alias.is_empty(),
@@ -1014,7 +1022,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             )?;
         }
         let profile_was_selected = profile_was_explicitly_selected
-            || std::env::var_os(tau_config::settings::TAU_PROFILE_ENV).is_some();
+            || ambient(tau_config::settings::TAU_PROFILE_ENV).is_some();
         let reads_extension_environment = match &command {
             DispatchCommand::Startup {
                 mode: StartupMode::New | StartupMode::Resume(_),
@@ -1035,7 +1043,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             _ => false,
         };
         let environment_extension_names = if reads_extension_environment {
-            tau_config::settings::parse_enable_extensions_env(std::env::var_os(
+            tau_config::settings::parse_enable_extensions_env(ambient(
                 tau_config::settings::TAU_ENABLE_EXTENSIONS_ENV,
             ))
             .map_err(|error| CliError::Participant(error.to_string()))?
@@ -1156,8 +1164,12 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             if let Some(exec) = exec.as_ref() {
                 let profile = harness.profile.clone();
                 exec.await_io(move || {
-                    tau_config::settings::selected_profile(profile.as_deref())
-                        .map_err(|error| CliError::Participant(error.to_string()))
+                    tau_config::settings::selected_profile_in_from_sources(
+                        &path_tau_config_settings::TauDirs::default(),
+                        profile.as_deref(),
+                        ambient(tau_config::settings::TAU_PROFILE_ENV),
+                    )
+                    .map_err(|error| CliError::Participant(error.to_string()))
                 })?
             } else {
                 tau_config::settings::selected_profile(harness.profile.as_deref())
@@ -1178,6 +1190,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             extension_environment: None,
             harness_config: &harness_config_overrides,
             extra_agents_dirs: &harness.extra_agents_dirs,
+            isolated,
             memory_only_agent_store: false,
         };
         if let Some(exec) = exec.as_mut() {

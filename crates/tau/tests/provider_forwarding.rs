@@ -4,7 +4,6 @@ mod blobs;
 mod support;
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Stdio;
 use std::sync::mpsc;
@@ -21,9 +20,6 @@ use tungstenite::handshake::server::Request;
 fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
     let root = bounded_runtime_tempdir();
     let child = bounded_runtime_tempdir();
-    let runtime = bounded_runtime_tempdir();
-    fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700))
-        .expect("private runtime");
     let socket = root.path().join("upstream.sock");
     let listener = UnixListener::bind(&socket).expect("fake upstream");
     let providers = root.path().join("providers/provider-builtin");
@@ -33,18 +29,35 @@ fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
         "credential":{"kind":"none"},"models":[{"id":"public","context_window":128000,"max_output_tokens":2000,"compat":{"stream_options":true,"max_completion_tokens":true,"parallel_tool_calls":true}}]
     });
     fs::write(providers.join("private.json"), profile.to_string()).expect("publisher profile");
+    for (dir, name) in [
+        (".agents", "personal"),
+        ("ambient", "ambient"),
+        ("extra", "explicit"),
+        ("work/.agents", "project"),
+    ] {
+        let dir = child.path().join(dir);
+        let skill = dir.join("skills").join(name);
+        fs::create_dir_all(&skill).expect("create skill");
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name} canary skill\nadvertise: true\n---\n"),
+        )
+        .expect("write skill");
+        fs::write(dir.join("AGENTS.md"), format!("{name} canary instruction"))
+            .expect("write instruction");
+    }
     fs::write(
-        child.path().join("child.yaml"),
-        "agents:\n  model: dev/public\n",
+        child.path().join("work/AGENTS.md"),
+        "project canary instruction",
     )
-    .expect("child role");
+    .expect("write project instruction");
     let config = json!({
         "agents":{"model":"private/public"},
         "extensions":{
             "core-shell":{"config":{
                 "forwarded_providers":["provider-builtin/dev"],
                 "shell":{"command":"/bin/sh", "extra_env":{
-                    "CLIENT":env!("CARGO_BIN_EXE_tau"),"TRIAL":child.path(),"TRIAL_RUNTIME":runtime.path()
+                    "CLIENT":env!("CARGO_BIN_EXE_tau"),"TRIAL":child.path()
                 }}
             }},
             "provider-builtin":{"config":{"forward":{"dev":{
@@ -69,6 +82,21 @@ fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
                         .any(|m| m["role"] == "user" && m.to_string().contains("forwarded-prompt"));
                     if child {
                         cap = body["max_completion_tokens"].clone();
+                        let context = body["messages"].to_string();
+                        for marker in ["instruction", "skill"] {
+                            for name in ["explicit", "project"] {
+                                assert!(
+                                    context.contains(&format!("{name} canary {marker}")),
+                                    "missing {name} {marker}"
+                                );
+                            }
+                            for name in ["personal", "ambient"] {
+                                assert!(
+                                    !context.contains(&format!("{name} canary {marker}")),
+                                    "unexpected {name} {marker}"
+                                );
+                            }
+                        }
                         answer(stream, json!({"content":"forwarded-answer"}), "stop");
                     } else if let Some(result) = messages.iter().find(|m| m["role"] == "tool") {
                         received = result.to_string();
@@ -119,11 +147,13 @@ fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
     );
 }
 
-// Discovery is asynchronous. Keep the profile unchanged and override only the
-// role through a standalone harness file, as an external client would.
+// Discovery is asynchronous. The forwarded marker alone selects isolation.
 const RUN_CLIENT: &str = r#"set -eu
 while ! test -f "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/dev.json"; do sleep 0.05; done
-exec "$CLIENT" --harness-config-dir "$TAU_FORWARDED_CONFIG_DIR" --harness-config-file "$TRIAL/child.yaml" --harness-state-dir "$TRIAL/state" --harness-cache-dir "$TRIAL/cache" --harness-runtime-dir "$TRIAL_RUNTIME" exec --ephemeral --timeout 15s forwarded-prompt"#;
+cd "$TRIAL/work"
+export HOME="$TRIAL" TAU_AGENTS_DIRS="$TRIAL/ambient" TAU_PROFILE="" TAU_ENABLE_EXTENSIONS=,
+export TAU_HARNESS_CONFIG_FILE=missing.yaml TAU_HARNESS_RUNTIME_DIR=/dev/null TAU_MODEL_ALIASES='{'
+exec "$CLIENT" --agents-dir ../extra --harness-config=agents.model=dev/public exec --ephemeral --timeout 15s forwarded-prompt"#;
 
 fn read_request(stream: &UnixStream) -> Value {
     stream.set_nonblocking(false).expect("blocking request");

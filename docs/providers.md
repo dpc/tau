@@ -2439,7 +2439,7 @@ replaced: the old profile points to a retired socket. Use the directory only
 for discovery. If your launcher changes the command's mount namespace, it must
 preserve access to the paths.
 
-You can run a different Tau build, try a new prompt with `tau exec`, connect
+You can run a different Tau build, try a new prompt with [nested `tau exec`](cli-exec.md#nested-runs), connect
 a local editor assistant, test a streaming client or compare models from a
 script. These clients can use the forwarded service without the publisher's
 credentials, account configuration, or harness runtime sockets. The grant

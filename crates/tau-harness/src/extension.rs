@@ -563,6 +563,7 @@ pub(crate) fn spawn_supervised(
         provider_settings,
     )?;
     scrub_secret_environment(&mut command);
+    command.env_remove(crate::EXPLICIT_AGENTS_DIRS_ONLY_ENV);
     command.env_remove(tau_config::settings::TAU_EXTENSION_TAU_STATE_ACCESS_ENV);
     let mut child = command.spawn().map_err(|source| {
         HarnessError::ExtensionSpawn(ExtensionSpawnError::new(

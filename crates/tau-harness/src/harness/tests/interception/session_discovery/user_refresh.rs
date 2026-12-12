@@ -125,7 +125,7 @@ fn user_refresh_shares_one_catalog_across_new_and_active_agents()
     h.config
         .available_roles
         .insert(restricted.into(), h.config.available_roles[&role].clone());
-    h.capture_user_roots(Some(home), [extra_root.clone()]);
+    h.capture_user_roots(Some(home), true, [extra_root.clone()]);
     let (active_cid, active) = load(&mut h, &role);
     let (idle_cid, idle) = load(&mut h, restricted);
     h.apply_fixture_session(

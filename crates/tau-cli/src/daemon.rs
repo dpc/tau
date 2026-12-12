@@ -519,6 +519,8 @@ pub(crate) struct DaemonCliOverrides<'a> {
     pub(crate) harness_config: &'a [tau_config::settings::HarnessConfigCliOverride],
     /// Additional core harness user discovery roots.
     pub(crate) extra_agents_dirs: &'a [PathBuf],
+    /// Exclude ambient discovery, secrets and startup overrides.
+    pub(crate) isolated: bool,
     /// Whether the owned child must keep agent storage process-local.
     pub(crate) memory_only_agent_store: bool,
 }
@@ -755,6 +757,20 @@ fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
         cmd.env_remove(key);
     }
 
+    if spec.cli_overrides.isolated {
+        cmd.env(tau_harness::EXPLICIT_AGENTS_DIRS_ONLY_ENV, "1")
+            .env_remove("TAU_AGENTS_DIRS")
+            .env_remove(tau_config::settings::TAU_ENABLE_EXTENSIONS_ENV)
+            .env_remove(tau_harness::STARTUP_ROLE_ENV)
+            .env_remove(tau_harness::ROLE_CLI_OVERRIDES_ENV);
+        for (key, _) in std::env::vars_os() {
+            if tau_config::secret_sources::is_secret_environment_key(&key) {
+                cmd.env_remove(key);
+            }
+        }
+    } else {
+        cmd.env_remove(tau_harness::EXPLICIT_AGENTS_DIRS_ONLY_ENV);
+    }
     if let Some(role) = spec.startup_role.filter(|role| !role.is_empty()) {
         cmd.env(tau_harness::STARTUP_ROLE_ENV, role);
     }

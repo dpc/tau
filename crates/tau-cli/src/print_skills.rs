@@ -71,6 +71,7 @@ pub(crate) fn run_print_discovery(
         Some(output),
         options.role,
         DaemonCliOverrides {
+            isolated: false,
             memory_only_agent_store: true,
             ..cli_overrides
         },

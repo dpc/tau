@@ -1,9 +1,8 @@
 # Run Tau from a script
 
 Use `tau exec` to run one literal prompt from a script or test without a
-terminal. Tau starts a new agent in a fresh session in your current directory,
-uses your normal configuration, and exits when the agent's foreground turn
-finishes.
+terminal. Tau starts a new agent in a fresh session in your current directory
+and exits when the agent's foreground turn finishes.
 
 ```sh
 tau exec -r reviewer 'Review the current patch'
@@ -38,9 +37,41 @@ Success means the root agent produced a successful terminal response and its
 turn settled. Check the answer against your own test expectations; success
 doesn't tell you whether detached child agents finished.
 
-The command uses normal configuration, provider credentials, and state. For
-isolated test runs, choose a scratch working directory and set
-`--harness-config-file`, `--harness-state-dir`, and `--harness-runtime-dir` as
-needed. `--ephemeral` omits session persistence but still uses normal agent
-and provider storage. Use the deterministic fake-provider tests when you
-need repeatable harness behavior rather than a real model's answer.
+## Nested runs
+
+The default depends on whether `TAU_FORWARDED_CONFIG_DIR` is present.
+With the variable present, as in a [shell with forwarded providers](providers.md),
+`tau exec` defaults to `--nested=isolated`. Without it, `tau exec` defaults to
+`--nested=inherit`. Both modes start a new session in your current directory.
+To run a task in another directory, change into it first:
+
+```sh
+(cd trial && tau --harness-config=agents.model=dev/public exec --ephemeral 'Run the tests')
+```
+
+Replace `dev/public` with the name of an available forwarded model.
+Forwarding is asynchronous: wait for the model's profile to appear in
+`$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/` before starting Tau.
+For `dev/public`, the profile file is `dev.json`.
+
+| Input | `isolated` | `inherit` |
+| --- | --- | --- |
+| Provider and harness configuration | Built-ins and the forwarded config directory (empty config root if unset or empty) | Ordinary resolution |
+| Personal profile, skills and instructions | Ignore | Ordinary discovery |
+| Project `AGENTS.md` and skills | Keep | Keep |
+| Tau state, cache and runtime | Private temporary directories | Ordinary directories |
+| Explicit CLI overrides | Respect | Respect |
+
+In isolated mode, Tau ignores ambient Tau aliases, extension enables and
+`TAU_SECRET_*`. It preserves `HOME`, project files and extension access
+restrictions. This is a startup policy, not a sandbox. If a task needs your
+usual settings, use `--nested=inherit`. To supply specific settings, pass
+options such as `--agents-dir` or `--harness-config-file` before `exec`.
+
+In isolated mode, Tau uses short paths under `/tmp` for Unix sockets and
+removes the temporary directories it allocated after the harness shuts down,
+even on timeout. To keep state, supply your own `--harness-state-dir`.
+This preserves only the state in that directory; Tau still removes its
+other temporary directories.
+In either mode, you can opt in to `--ephemeral` to skip session persistence.
+Tau still uses the selected agent and provider storage.

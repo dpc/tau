@@ -1008,7 +1008,12 @@ impl Harness {
         })?;
         harness.config.provider_settings_snapshots = provider_settings_snapshots;
         if !ignore_startup_environment {
-            let environment = std::env::var_os("TAU_AGENTS_DIRS");
+            // Keep HOME intact for shell-side project discovery: it excludes
+            // the user's roots when the workdir is below their home directory.
+            let ambient = std::env::var_os(crate::EXPLICIT_AGENTS_DIRS_ONLY_ENV).is_none();
+            let environment = ambient
+                .then(|| std::env::var_os("TAU_AGENTS_DIRS"))
+                .flatten();
             let extra_agents_dirs = environment
                 .iter()
                 .flat_map(std::env::split_paths)
@@ -1027,7 +1032,7 @@ impl Harness {
                     )));
                 }
             }
-            harness.capture_user_roots(dirs::home_dir(), extra_agents_dirs);
+            harness.capture_user_roots(dirs::home_dir(), ambient, extra_agents_dirs);
         }
         harness.extensions.enabled_names = config
             .extensions

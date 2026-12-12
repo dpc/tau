@@ -82,6 +82,7 @@ fn launch_render_daemon(
         Some(output),
         role,
         DaemonCliOverrides {
+            isolated: false,
             memory_only_agent_store: true,
             ..cli_overrides
         },

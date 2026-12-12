@@ -30,7 +30,9 @@ staging are bounded.
 At configured startup, the harness captures user skill metadata and AGENTS.md
 files from the default user roots on its host and from any additional user
 roots in its configuration, even if no extensions are configured. Startup
-modes that exclude ambient discovery skip this step.
+modes that exclude ambient discovery capture only explicitly supplied roots.
+This choice applies to one harness launch and leaves shell project discovery
+unchanged.
 
 Skill behavior should be consistent across harness-owned user roots and
 core-shell project roots. Document intentional differences and their reasons

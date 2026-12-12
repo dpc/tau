@@ -172,6 +172,8 @@ pub const MEMORY_ONLY_ENV: &str = "TAU_MEMORY_ONLY";
 /// Selects a process-local agent store without changing session or configured
 /// extension storage for owned diagnostic daemons.
 pub const MEMORY_ONLY_AGENT_STORE_ENV: &str = "TAU_MEMORY_ONLY_AGENT_STORE";
+/// Startup transport limiting user discovery to explicitly supplied roots.
+pub const EXPLICIT_AGENTS_DIRS_ONLY_ENV: &str = "TAU_EXPLICIT_AGENTS_DIRS_ONLY";
 /// Private marker set by the CLI only for its conversational terminal launch.
 pub const INITIAL_UI_INTRODUCTION_NOTICE_ENV: &str = "TAU_INITIAL_UI_INTRODUCTION_NOTICE";
 

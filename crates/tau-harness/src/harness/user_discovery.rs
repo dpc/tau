@@ -13,7 +13,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct UserDiscovery {
-    /// Startup-selected roots; absent when ambient discovery is disabled.
+    /// Startup-selected roots; absent when no roots were selected.
     roots: Option<UserDiscoveryRoots>,
     /// Checked only on activity, never scheduled as a wakeup.
     pub(super) next_scan: Option<Instant>,
@@ -39,10 +39,10 @@ struct UserDiscoveryRoots {
 }
 
 impl UserDiscoveryRoots {
-    fn new(home: Option<PathBuf>, extra: impl IntoIterator<Item = PathBuf>) -> Self {
-        let mut instructions = home.as_deref().map(user_agents_roots).unwrap_or_default();
-        let mut skills = home
-            .as_deref()
+    fn new(home: Option<PathBuf>, ambient: bool, extra: impl IntoIterator<Item = PathBuf>) -> Self {
+        let defaults = home.as_deref().filter(|_| ambient);
+        let mut instructions = defaults.map(user_agents_roots).unwrap_or_default();
+        let mut skills = defaults
             .map(tau_skills::user_skill_dirs)
             .unwrap_or_default();
         for path in extra {
@@ -119,9 +119,10 @@ impl Harness {
     pub(super) fn capture_user_roots(
         &mut self,
         home: Option<PathBuf>,
+        ambient: bool,
         extra: impl IntoIterator<Item = PathBuf>,
     ) {
-        let roots = UserDiscoveryRoots::new(home, extra);
+        let roots = UserDiscoveryRoots::new(home, ambient, extra);
         if roots.instructions.is_empty() {
             return;
         }
@@ -132,7 +133,7 @@ impl Harness {
 
     #[cfg(test)]
     pub(super) fn capture_user_instructions(&mut self, home: &Path) {
-        self.capture_user_roots(Some(home.to_owned()), []);
+        self.capture_user_roots(Some(home.to_owned()), true, []);
     }
 
     fn install_user_scan(&mut self, scan: UserScan, startup: bool) {
