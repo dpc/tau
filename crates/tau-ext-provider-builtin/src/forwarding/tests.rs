@@ -662,6 +662,7 @@ fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
             panic!("credential decision")
         };
         assert_eq!(resolved.config.model_id(), "gpt-5.6-sol");
+        verify_handshake(resolved.config);
         let generation = resolved.generation.expect("authenticated");
         assert!(!generation.has_changed().expect("open"));
         // An async read can sit in the SDK while a synchronous quota read
@@ -716,4 +717,42 @@ fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
             }
         }
     });
+}
+
+fn verify_handshake(config: tau_provider_codex::ResolvedConfig) {
+    use std::net::TcpListener;
+
+    use tungstenite::handshake::server::Request as WsRequest;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
+    let url = format!(
+        "http://{}/backend-api",
+        listener.local_addr().expect("addr")
+    );
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("handshake");
+        tungstenite::accept_hdr(
+            stream,
+            #[allow(clippy::result_large_err)]
+            |req: &WsRequest, res| {
+                assert_eq!(req.uri().path(), "/backend-api/codex/responses");
+                assert_eq!(req.headers()["authorization"], "Bearer access");
+                assert_eq!(req.headers()["chatgpt-account-id"], "account");
+                assert_eq!(req.headers()["thread-id"], "leaf");
+                assert_eq!(req.headers()["session-id"], "leaf");
+                Ok(res)
+            },
+        )
+        .expect("WS");
+    });
+    RuntimeBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(tau_provider_codex::relay::connect(
+            &config.with_test_base_url(url),
+            "leaf",
+            &OutboundNetworkPolicy::from_environment(Default::default(), None),
+        ))
+        .expect("dial");
+    server.join().expect("server");
 }

@@ -1550,12 +1550,47 @@ enum ConnectStage {
     ConnectWindow,
 }
 
+/// Dial one dedicated relay connection using the ordinary upgrade and transport
+/// policy.
+pub(super) async fn connect_relay(
+    config: &ResponsesConfig,
+    thread: &str,
+    network: &tau_provider::OutboundNetworkPolicy,
+) -> Result<SharedStream, (u16, Option<u64>)> {
+    let request = build_request(config, thread).map_err(|_| (503, None))?;
+    let local = config
+        .forwarded_socket
+        .clone()
+        .map(tau_provider::OutboundNetworkPolicy::for_unix_socket);
+    let url = super::responses_url(&config.base_url);
+    let target = if local.is_some() {
+        url.clone()
+    } else {
+        request.uri().to_string()
+    };
+    let connect = connect_with_policy(
+        request,
+        local.as_ref().unwrap_or(network),
+        &url,
+        &target,
+        true,
+    );
+    match path_tokio_time::timeout(CONNECT_TIMEOUT, connect).await {
+        Ok(Ok((ws, _))) => Ok(ws),
+        Ok(Err((_, tungstenite::Error::Http(response)))) => Err((
+            response.status().as_u16(),
+            upgrade_retry_after(response.headers()).map(|delay| delay.as_secs()),
+        )),
+        _ => Err((502, None)),
+    }
+}
+
 async fn connect_with_policy(
     request: Request,
     network: &tau_provider::OutboundNetworkPolicy,
     http_url: &str,
     target: &str,
-    forwarded: bool,
+    without_retries: bool,
 ) -> Result<
     (SharedStream, path_tungstenite_handshake::client::Response),
     (ConnectStage, tungstenite::Error),
@@ -1572,7 +1607,7 @@ async fn connect_with_policy(
                 ),
             )
         })?;
-    let client = if forwarded {
+    let client = if without_retries {
         network.client_for_without_retries(target)
     } else {
         network.client_for(target)
@@ -1598,13 +1633,17 @@ async fn connect_with_policy(
         if let Some(error) = network.proxy_response_error(target, status.as_u16()) {
             return Err(connect_outbound_error(ConnectStage::UpgradeResponse, error));
         }
+        let mut rejection = path_tungstenite_http::Response::builder().status(status);
+        // Forwarding transports preserve typed timing, never the provider's
+        // private body or arbitrary response headers.
+        if without_retries && let Some(delay) = response.headers().get(reqwest::header::RETRY_AFTER)
+        {
+            rejection = rejection.header(reqwest::header::RETRY_AFTER, delay);
+        }
         return Err((
             ConnectStage::UpgradeResponse,
             tungstenite::Error::Http(Box::new(
-                path_tungstenite_http::Response::builder()
-                    .status(status)
-                    .body(None)
-                    .expect("valid provider status"),
+                rejection.body(None).expect("valid provider status"),
             )),
         ));
     }
@@ -2137,6 +2176,15 @@ fn set_header(
     Ok(())
 }
 
+fn upgrade_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            tau_provider::retry_policy::parse_retry_after(value, path_std_time::SystemTime::now())
+        })
+}
+
 fn map_ws_connect_error(e: tungstenite::Error) -> LlmError {
     if let tungstenite::Error::Http(response) = &e {
         let code = response.status().as_u16();
@@ -2149,16 +2197,7 @@ fn map_ws_connect_error(e: tungstenite::Error) -> LlmError {
             .and_then(|b| std::str::from_utf8(b).ok())
             .map(str::to_owned)
             .unwrap_or_default();
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| {
-                tau_provider::retry_policy::parse_retry_after(
-                    value,
-                    path_std_time::SystemTime::now(),
-                )
-            });
+        let retry_after = upgrade_retry_after(response.headers());
         let request_id = ["x-request-id", "request-id", "openai-request-id"]
             .into_iter()
             .find_map(|name| response.headers().get(name))

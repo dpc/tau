@@ -80,6 +80,7 @@ pub use quota::{
     FullQuotaSnapshot, QuotaWindowObservation, RollingQuotaObservation, UsageFetchError,
 };
 pub use response_accounting::ResponseAccounting;
+pub use responses::relay;
 #[cfg(feature = "test-support")]
 pub use responses::test_context_input;
 pub use responses::ws::configure_request_difference_capture;

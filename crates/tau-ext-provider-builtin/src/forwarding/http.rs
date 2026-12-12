@@ -12,7 +12,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use super::meter::{Outcome, Ticket};
-use super::{Service, request, stream};
+use super::{Destination, Service, relay, request, stream};
 
 pub(super) fn serve(
     sockets: Sockets,
@@ -74,7 +74,10 @@ impl Drop for Reset {
 }
 async fn connection(socket: Stream, service: Arc<Service>) {
     let guard = Reset(socket.clone());
-    let limit = service.route.bytes;
+    let limit = match &service.route {
+        Destination::Chat(route) => route.bytes,
+        Destination::Native(_) => 1024,
+    };
     let reader = socket.clone();
     let read = spawn_blocking(move || read_request(reader, limit));
     let Ok(Ok(parsed)) = timeout(Duration::from_secs(15), read).await else {
@@ -83,18 +86,19 @@ async fn connection(socket: Stream, service: Arc<Service>) {
     let (req, mut reader) = match parsed {
         Ok(request) => request,
         Err(code) => {
-            error(&socket, code, None).await;
-            let _ = socket.shutdown_write();
-            // Give a client time to drain the framed error before resetting.
-            let mut reader = socket.clone();
-            let _ = timeout(
-                Duration::from_secs(5),
-                spawn_blocking(move || std::io::copy(&mut reader, &mut std::io::sink())),
-            )
-            .await;
+            reject(&socket, (code, None)).await;
             return;
         }
     };
+    if let Some(head) = req.upgrade {
+        match upgrade(&service, &req.path) {
+            Ok((native, scope, _permit)) => {
+                relay::serve(reader, head, native, &service, scope).await
+            }
+            Err(failure) => reject(&socket, failure).await,
+        }
+        return;
+    }
     // Keep reading while waiting for the first token. A reset cancels send and
     // response futures; a clean half-close still permits the whole response.
     let mut drain = spawn_blocking(move || {
@@ -116,7 +120,43 @@ async fn connection(socket: Stream, service: Arc<Service>) {
     let _ = timeout(Duration::from_secs(5), drain).await;
     drop(guard);
 }
+async fn reject(socket: &Stream, (status, delay): Failure) {
+    error(socket, status, delay).await;
+    // Give a client time to drain the framed error before resetting.
+    let mut reader = socket.clone();
+    let _ = timeout(
+        Duration::from_secs(5),
+        spawn_blocking(move || {
+            reader.shutdown_write()?;
+            std::io::copy(&mut reader, &mut std::io::sink())
+        }),
+    )
+    .await;
+}
+
+type Upgrade<'a> = (
+    &'a super::chatgpt::Native,
+    Option<&'a str>,
+    tokio::sync::SemaphorePermit<'a>,
+);
+fn upgrade<'a>(service: &'a Service, path: &'a str) -> Result<Upgrade<'a>, Failure> {
+    let (Destination::Native(native), (scope, "v1/codex/responses")) =
+        (&service.route, scoped_path(path)?)
+    else {
+        return Err((404, None));
+    };
+    native
+        .meter
+        .lock()
+        .expect("meter")
+        .check(scope, Instant::now())
+        .map_err(|status| (status, None))?;
+    let permit = service.pairs.try_acquire().map_err(|_| (429, Some(1)))?;
+    Ok((native, scope, permit))
+}
 struct Request {
+    /// Replay the complete upgrade to the WebSocket handshake parser.
+    upgrade: Option<Vec<u8>>,
     /// Case-sensitive HTTP verb.
     method: String,
     /// Origin form only.
@@ -144,9 +184,11 @@ fn read_request(socket: Stream, limit: usize) -> Result<(Request, BufReader<Stre
     if req.parse(&head).map_err(|_| 400u16)? != httparse::Status::Complete(head.len()) {
         return Err(400);
     }
+    let mut upgrade = false;
     let mut length = None;
     for h in req.headers.iter() {
         match h.name.to_ascii_lowercase().as_str() {
+            "upgrade" if !upgrade => upgrade = true,
             "content-length" if length.is_none() => {
                 length = Some(
                     std::str::from_utf8(h.value)
@@ -167,6 +209,9 @@ fn read_request(socket: Stream, limit: usize) -> Result<(Request, BufReader<Stre
     }
     let path = req.path.ok_or(400u16)?;
     let length = length.unwrap_or(0);
+    if upgrade && (length != 0 || req.method != Some("GET")) {
+        return Err(400);
+    }
     if limit < length || (path.starts_with("/tau/") && 1024 < length) {
         return Err(413);
     }
@@ -186,6 +231,7 @@ fn read_request(socket: Stream, limit: usize) -> Result<(Request, BufReader<Stre
         Request {
             method: req.method.ok_or(400u16)?.into(),
             path: path.into(),
+            upgrade: upgrade.then_some(head),
             body,
         },
         reader,
@@ -223,14 +269,24 @@ async fn error(socket: &Stream, code: u16, retry: Option<u64>) {
     respond(socket, code, json!({"error":{"message":message}}), retry).await;
 }
 type Failure = (u16, Option<u64>);
+fn scoped_path(path: &str) -> Result<(Option<&str>, &str), Failure> {
+    Ok(if let Some(scoped) = path.strip_prefix("/scopes/") {
+        let (id, path) = scoped.split_once('/').ok_or((404, None))?;
+        (Some(id), path)
+    } else {
+        (None, path.strip_prefix('/').ok_or((404, None))?)
+    })
+}
 async fn handle(socket: &Stream, service: &Service, req: Request) -> Result<(), Failure> {
-    let route = &service.route;
+    let meter = match &service.route {
+        Destination::Chat(route) => &route.meter,
+        Destination::Native(route) => &route.meter,
+    };
     if let Some(path) = req.path.strip_prefix("/tau/v1/") {
         if !req.body.is_empty() {
             return Err((400, None));
         }
-        let value = route
-            .meter
+        let value = meter
             .lock()
             .expect("meter")
             .control(&req.method, path, Instant::now())
@@ -238,23 +294,20 @@ async fn handle(socket: &Stream, service: &Service, req: Request) -> Result<(), 
         respond(socket, 200, value, None).await;
         return Ok(());
     }
-    let (scope, path) = if let Some(scoped) = req.path.strip_prefix("/scopes/") {
-        let (id, path) = scoped.split_once('/').ok_or((404, None))?;
-        (Some(id), path)
-    } else {
-        (None, req.path.strip_prefix('/').ok_or((404, None))?)
-    };
-    route
-        .meter
+    let (scope, path) = scoped_path(&req.path)?;
+    meter
         .lock()
         .expect("meter")
         .check(scope, Instant::now())
         .map_err(|code| (code, None))?;
     match (req.method.as_str(), path) {
         ("GET", "v1/models") => {
-            let list: Vec<_> = route
-                .models
-                .keys()
+            let models: Vec<_> = match &service.route {
+                Destination::Chat(route) => route.models.keys().collect(),
+                Destination::Native(route) => route.models.keys().collect(),
+            };
+            let list: Vec<_> = models
+                .into_iter()
                 .map(|id| json!({"id":id,"object":"model"}))
                 .collect();
             respond(socket, 200, json!({"object":"list","data":list}), None).await;
@@ -270,7 +323,9 @@ async fn inference(
     scope: Option<&str>,
     body: &[u8],
 ) -> Result<(), Failure> {
-    let route = &service.route;
+    let Destination::Chat(route) = &service.route else {
+        return Err((404, None));
+    };
     let value = serde_json::from_slice::<Value>(body).unwrap_or_default();
     let model = value["model"].as_str().and_then(|id| route.models.get(id));
     let Some((model, (bytes, max))) = model.and_then(|m| Some((m, request::validate(value, m)?)))

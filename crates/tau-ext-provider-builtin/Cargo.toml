@@ -30,6 +30,7 @@ blake3.workspace = true
 dialoguer.workspace = true
 dirs.workspace = true
 fs2.workspace = true
+futures-util.workspace = true
 httparse.workspace = true
 libc.workspace = true
 rand.workspace = true
@@ -50,6 +51,7 @@ tau-provider-responses.workspace = true
 tau-term-screen.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 url.workspace = true
 

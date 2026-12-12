@@ -5789,10 +5789,6 @@ impl PromptExecution {
 
 enum WorkerMessage {
     /// Native publisher requests a fresh credential decision.
-    #[cfg_attr(
-        not(all(test, unix)),
-        expect(dead_code, reason = "native relay follows separately")
-    )]
     Forward(forwarding::chatgpt::Request),
     /// Prompt or prewarm worker requesting one bounded Blob operation.
     ImageResolveRpc(image_resolution::Rpc),

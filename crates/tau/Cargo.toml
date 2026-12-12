@@ -39,6 +39,7 @@ tau-proto.workspace = true
 tau-socket.workspace = true
 tau-test-support.workspace = true
 tempfile.workspace = true
+tungstenite.workspace = true
 
 [[bin]]
 name = "tau"

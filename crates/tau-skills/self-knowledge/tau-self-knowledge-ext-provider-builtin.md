@@ -471,11 +471,17 @@ the Chat Completions route below serves a different protocol. Both clients
 support scoped base URLs.
 
 Enable named services with `extensions.provider-builtin.config.forward`. See
-`docs/providers.md` for the YAML example and HTTP contract. For each export,
-select exact `profile/model` IDs from one Chat Completions route. Forwarded
-requests do not run parent tools. All processes that can reach a projected
-socket share the export's rolling limits, and client retries can spend the
-allowance again.
+`docs/providers.md` for the YAML example and HTTP contract. Use exact
+`profile/model` IDs from one Chat Completions route. With `protocol: chatgpt`,
+use one standard ChatGPT OAuth profile or one `forwarded_chatgpt` profile.
+Omit token caps for ChatGPT, set `max_request_bytes` up to 16000000 and use
+normal service tier. To re-export a model from `bench`, list
+`bench/gpt-5.6-sol` in the receiving Tau's `forward.inner`, enable
+`provider-builtin/inner` in its shell and select `inner/gpt-5.6-sol` in the
+next Tau. Only the root needs OAuth. Run tools in the receiving Tau.
+Each hop checks every create against its own rolling request and concurrency
+limits. Processes that can reach a projected socket share the export's
+rolling limits, and retries can spend the allowance again.
 
 Set `limits.scope: provider_generation` to acknowledge that a publisher or
 harness restart resets enforcement and measurement.

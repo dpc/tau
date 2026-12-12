@@ -76,6 +76,8 @@ fn with_fingerprint_item_observer<R>(
 }
 
 pub mod pool;
+/// Native transport for dedicated forwarding pairs.
+pub mod relay;
 pub mod ws;
 pub mod ws_runtime;
 

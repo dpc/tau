@@ -4,12 +4,14 @@ mod support;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use serde_json::{Value, json};
 use support::{bounded_runtime_tempdir, isolated_tau_command};
+use tungstenite::handshake::server::Request;
 
 /// Drive the real publisher, broker, shell and a second Tau with independent
 /// settings and state. Only the upstream Chat Completions service is scripted.
@@ -146,4 +148,357 @@ fn answer(mut stream: UnixStream, delta: Value, finish: &str) {
     let event = json!({"id":"chatcmpl-test","model":"public","object":"chat.completion.chunk","created":1,"choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
     let body = format!("data: {event}\n\ndata: [DONE]\n\n");
     write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).expect("serve completion");
+}
+
+// The first two execs run a shell tool to expose their projected directories
+// to the test. Hold their next sampling open while driving the next Tau.
+#[test]
+fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
+    let root = bounded_runtime_tempdir();
+    let middle = bounded_runtime_tempdir();
+    let leaf = bounded_runtime_tempdir();
+    let socket = root.path().join("scripted.sock");
+    let listener = UnixListener::bind(&socket).expect("scripted upstream");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let providers = root.path().join("providers/provider-builtin");
+    fs::create_dir_all(&providers).expect("profiles");
+    fs::write(providers.join("private.json"),json!({"kind":"forwarded_chatgpt","credential":{"kind":"none"},"base_url":"http://localhost/scopes/fixed/v1","unix_socket":socket,"models":["gpt-5.6-sol"]}).to_string()).expect("root profile");
+    let mut directory = root.path().to_owned();
+    let mut parents = Vec::new();
+    let mut endpoints = vec![];
+    for (home, source, export) in [
+        (root.path(), "private", "bench"),
+        (middle.path(), "bench", "inner"),
+        (leaf.path(), "inner", ""),
+    ] {
+        let model = format!("{source}/gpt-5.6-sol");
+        let mut config = json!({"agents":{"model":model}});
+        if !export.is_empty() {
+            config["extensions"] = json!({
+                "core-shell":{"config":{"forwarded_providers":[format!("provider-builtin/{export}")],"shell":{"command":"/bin/sh"}}},
+                "provider-builtin":{"config":{"forward":{(export):{
+                    "protocol":"chatgpt","models":[model],"limits":{"scope":"provider_generation","concurrent_requests":4,"max_request_bytes":16000000,"rates":[{"window":"1h","requests":if export=="bench"{9}else{16}}]}
+                }}}}
+            });
+        }
+        let file = home.join("client.yaml");
+        fs::write(&file, config.to_string()).expect("Tau config");
+        let child = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home)
+            .env("PATH", std::env::var_os("PATH").expect("PATH"))
+            .arg("--harness-config-dir")
+            .arg(&directory)
+            .arg("--harness-config-file")
+            .arg(file)
+            .args(["exec", "--ephemeral", "--timeout", "45s", source])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("launch Tau");
+        let (mut ws, key) = accept(&listener);
+        let first = create(&mut ws, &key);
+        assert!(first["input"].to_string().contains(source));
+        let command = if export.is_empty() {
+            "printf leaf-tool-result".into()
+        } else {
+            format!(
+                r#"while ! test -f "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/{export}.json"; do sleep 0.05; done; printf %s "$TAU_FORWARDED_CONFIG_DIR" > '{}/projection'; printf projected"#,
+                home.display()
+            )
+        };
+        event(
+            &mut ws,
+            json!({"type":"codex.rate_limits","private":"quota"}),
+        );
+        event(
+            &mut ws,
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"shell_command","call_id":"call_test","arguments":json!({"command":command}).to_string()}}),
+        );
+        let id = format!("resp_{source}");
+        complete(&mut ws, &id);
+        let second = create(&mut ws, &key);
+        assert_eq!(second["previous_response_id"], id);
+        let result = second["input"].to_string();
+        if export.is_empty() {
+            assert!(result.contains("leaf-tool-result"), "{result}");
+            finish(child, ws);
+            break;
+        }
+        assert!(result.contains("projected"), "{result}");
+        directory = fs::read_to_string(home.join("projection"))
+            .expect("projected root")
+            .into();
+        let profile: Value = serde_json::from_slice(
+            &fs::read(directory.join(format!("providers/provider-builtin/{export}.json")))
+                .expect("profile"),
+        )
+        .expect("JSON");
+        assert_eq!(profile["credential"], json!({"kind":"none"}));
+        endpoints.push(profile["unix_socket"].as_str().expect("socket").to_owned());
+        parents.push((child, ws));
+    }
+    assert_ne!(endpoints[0], endpoints[1]);
+    for (i, endpoint) in endpoints.iter().enumerate() {
+        let sample = usage(endpoint);
+        assert_eq!(sample["totals"]["completed"], 3 - i, "{sample}");
+        assert_eq!(sample["totals"]["input_tokens"], 7 * (3 - i));
+        assert_eq!(sample["totals"]["output_tokens"], 3 * (3 - i));
+    }
+    exercise_native_pair(&listener, &endpoints);
+    cancel_blocked_create(&listener, &endpoints[0]);
+    // Remove only the scripted socket: already-open pairs still work, but a
+    // fresh admission through both publishers must fail without TCP fallback.
+    fs::remove_file(socket).expect("unlink upstream");
+    assert_eq!(
+        request(&endpoints[1], probe_body())["error"]["code"],
+        "server_error"
+    );
+    // The parent has now admitted nine creates. The middle still has room.
+    let rejection = request(&endpoints[1], probe_body());
+    assert_eq!(
+        rejection["error"]["code"], "rate_limit_exceeded",
+        "{rejection}"
+    );
+    assert!(
+        rejection["error"]["headers"]["retry-after"]
+            .as_u64()
+            .expect("retry hint")
+            > 0
+    );
+    check_upgrade_pressure(&endpoints);
+    assert_eq!(usage(&endpoints[0])["totals"]["upstream_attempts"], 8);
+    assert_eq!(usage(&endpoints[1])["totals"]["upstream_attempts"], 7);
+    assert_eq!(
+        listener
+            .accept()
+            .expect_err("no additional upstream")
+            .kind(),
+        ErrorKind::WouldBlock
+    );
+    for (child, ws) in parents.into_iter().rev() {
+        finish(child, ws);
+    }
+}
+
+type Ws = tungstenite::WebSocket<UnixStream>;
+fn create(ws: &mut Ws, key: &str) -> Value {
+    let body = read_json(ws);
+    assert_eq!(body["type"], "response.create");
+    assert_eq!(body["prompt_cache_key"], key);
+    body
+}
+fn read_json(ws: &mut Ws) -> Value {
+    loop {
+        let frame = ws.read().expect("WS frame");
+        if frame.is_text() {
+            return serde_json::from_str(frame.to_text().expect("text")).expect("JSON");
+        }
+    }
+}
+fn event(ws: &mut Ws, event: Value) {
+    ws.send(tungstenite::Message::text(event.to_string()))
+        .expect("send event");
+}
+fn complete(ws: &mut Ws, id: &str) {
+    event(
+        ws,
+        json!({"type":"response.completed","response":{"id":id,"usage":{"input_tokens":7,"output_tokens":3}}}),
+    );
+}
+fn finish(child: std::process::Child, mut ws: Ws) {
+    event(
+        &mut ws,
+        json!({"type":"response.output_text.delta","delta":"answer\n\ntau-status: done - Finished."}),
+    );
+    event(
+        &mut ws,
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"answer\n\ntau-status: done - Finished."}]}}),
+    );
+    complete(&mut ws, "resp_end");
+    let output = child.wait_with_output().expect("Tau output");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "answer");
+}
+fn usage(endpoint: &str) -> Value {
+    api(endpoint, "GET", "usage")
+}
+fn api(endpoint: &str, method: &str, path: &str) -> Value {
+    let mut stream = UnixStream::connect(endpoint).expect("usage socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("usage deadline");
+    write!(
+        stream,
+        "{method} /tau/v1/{path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .expect("request");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).expect("usage response");
+    serde_json::from_str(reply.split_once("\r\n\r\n").expect("HTTP head").1).expect("usage JSON")
+}
+fn probe(endpoint: &str) -> Ws {
+    upgrade(endpoint, "").expect("probe upgrade")
+}
+fn upgrade(endpoint: &str, prefix: &str) -> Result<Ws, u16> {
+    use tungstenite::client::IntoClientRequest;
+    let stream = UnixStream::connect(endpoint).expect("probe socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("probe deadline");
+    let mut req = format!("ws://localhost{prefix}/v1/codex/responses")
+        .into_client_request()
+        .expect("request");
+    for header in ["thread-id", "session-id"] {
+        req.headers_mut()
+            .insert(header, "probe".parse().expect("header"));
+    }
+    match tungstenite::client(req, stream) {
+        Ok((ws, _)) => Ok(ws),
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
+            Err(response.status().as_u16())
+        }
+        Err(err) => panic!("upgrade: {err}"),
+    }
+}
+fn accept(listener: &UnixListener) -> (Ws, String) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let stream = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "waiting for scripted upstream");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    stream.set_nonblocking(false).expect("blocking WS");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .expect("WS deadline");
+    let mut key = String::new();
+    let ws = tungstenite::accept_hdr(
+        stream,
+        #[allow(clippy::result_large_err)]
+        |req: &Request, res| {
+            assert_eq!(req.uri().path(), "/scopes/fixed/v1/codex/responses");
+            assert!(!req.headers().contains_key("authorization"));
+            assert!(!req.headers().contains_key("chatgpt-account-id"));
+            key = req.headers()["thread-id"]
+                .to_str()
+                .expect("thread ID")
+                .to_string();
+            assert_eq!(req.headers()["session-id"], key);
+            Ok(res)
+        },
+    )
+    .expect("upgrade");
+    (ws, key)
+}
+fn probe_body() -> Value {
+    json!({"type":"response.create","model":"gpt-5.6-sol","input":[],"store":false,"prompt_cache_key":"probe","client_metadata":{"originator":"tau","x-codex-routing-hint":"model=gpt-5.6-sol"}})
+}
+fn request(endpoint: &str, body: Value) -> Value {
+    let mut ws = probe(endpoint);
+    event(&mut ws, body);
+    read_json(&mut ws)
+}
+fn exercise_native_pair(listener: &UnixListener, endpoints: &[String]) {
+    let inner = &endpoints[1];
+    for (field, value) in [
+        ("service_tier", json!("fast")),
+        ("tools", json!([{"type":"web_search"}])),
+        ("prompt_cache_key", json!("mismatch")),
+        (
+            "client_metadata",
+            json!({"ws_request_header_x_openai_internal_codex_responses_lite":"true"}),
+        ),
+    ] {
+        let mut body = probe_body();
+        body[field] = value;
+        assert_eq!(request(inner, body)["status"], 400);
+    }
+    let mut ws = probe(inner);
+    let mut warm = probe_body();
+    warm["generate"] = json!(false);
+    event(&mut ws, warm.clone());
+    let (mut upstream, key) = accept(listener);
+    assert_eq!(key, "probe");
+    assert_eq!(create(&mut upstream, &key), warm);
+    event(
+        &mut upstream,
+        json!({"type":"codex.rate_limits","private":"private"}),
+    );
+    complete(&mut upstream, "warm");
+    assert_eq!(read_json(&mut ws)["response"]["id"], "warm");
+    event(&mut ws, probe_body());
+    assert_eq!(create(&mut upstream, &key), probe_body());
+    event(
+        &mut upstream,
+        json!({"type":"response.failed","response":{"id":"failed","usage":{"input_tokens":5},"error":{"code":"previous_response_not_found","message":"private","headers":{"private":"private","Retry-After":"12"}}}}),
+    );
+    let error = read_json(&mut ws);
+    assert!(!error.to_string().contains("private"));
+    assert_eq!(
+        error["response"]["error"]["code"],
+        "previous_response_not_found"
+    );
+    assert_eq!(error["response"]["error"]["headers"]["retry-after"], 12);
+    drop(ws);
+    let mut ws = probe(inner);
+    event(&mut ws, probe_body());
+    let (mut upstream, key) = accept(listener);
+    create(&mut upstream, &key);
+    drop(ws);
+    assert!(matches!(
+        upstream.read(),
+        Err(tungstenite::Error::Protocol(_) | tungstenite::Error::ConnectionClosed)
+    ));
+    for (i, endpoint) in endpoints.iter().enumerate() {
+        let sample = usage(endpoint);
+        assert_eq!(sample["in_flight"], 1 - i, "{sample}");
+        assert_eq!(sample["totals"]["canceled"], 1);
+        assert_eq!(sample["totals"]["input_samples"], 5 - i);
+        assert_eq!(sample["totals"]["output_samples"], 4 - i);
+    }
+}
+
+fn cancel_blocked_create(listener: &UnixListener, outer: &str) {
+    let mut ws = probe(outer);
+    let mut body = probe_body();
+    body["input"] = json!([{"type":"message","role":"user","content":"x".repeat(2_000_000)}]);
+    event(&mut ws, body);
+    let (_unread, _) = accept(listener);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while usage(outer)["totals"]["upstream_attempts"] != 8 {
+        assert!(Instant::now() < deadline, "dispatch never started");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(ws);
+    while usage(outer)["totals"]["canceled"] != 2 {
+        assert!(
+            Instant::now() < deadline,
+            "blocked write retained admission"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+fn check_upgrade_pressure(endpoints: &[String]) {
+    let outer = &endpoints[0];
+    let scope = api(outer, "POST", "scopes");
+    let path = format!("scopes/{}", scope["id"].as_str().expect("scope"));
+    let prefix = format!("/{path}");
+    let mut scoped = upgrade(outer, &prefix).expect("scoped upgrade");
+    api(outer, "DELETE", &path);
+    event(&mut scoped, probe_body());
+    assert_eq!(read_json(&mut scoped)["status"], 404);
+    drop(scoped);
+    assert_eq!(upgrade(outer, &prefix).err(), Some(404));
+    // The middle Tau already owns one of the sixteen persistent slots.
+    let _held: Vec<_> = (0..15).map(|_| probe(outer)).collect();
+    assert_eq!(upgrade(outer, "").err(), Some(429));
+    assert_eq!(usage(outer)["in_flight"], 1);
+    let error = request(&endpoints[1], probe_body());
+    assert_eq!(error["status"], 429);
+    assert_eq!(error["error"]["resets_in_seconds"], 1);
 }

@@ -9,19 +9,18 @@ use tau_client::{ClientError, ClientHandle, ClientResult};
 use tau_proto::{ExtensionDataResultPayload, ProviderName};
 use tau_provider::OutboundNetworkPolicy;
 use tau_provider::forwarding::{ChatDescriptor, ChatModel, service_name};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 use self::meter::Meter;
 use crate::{
     BuiltinProviderProfile, BuiltinProviderProfiles, ChatCompletionsCompat, ChatCompletionsModel,
     CredentialObservation, ProviderCredential,
 };
-// Native publication stays disabled until the WebSocket server is installed.
-#[cfg_attr(not(all(test, unix)), allow(dead_code))]
 pub(super) mod chatgpt;
 mod http;
 mod meter;
 mod rates;
+mod relay;
 mod request;
 mod stream;
 #[cfg(all(test, unix))]
@@ -258,9 +257,25 @@ impl Secret {
         )
     }
 }
+enum Destination {
+    Chat(Route),
+    Native(chatgpt::Native),
+}
+impl<R> Plan<R> {
+    fn into_service(self, route: fn(R) -> Destination) -> Plan<Destination> {
+        Plan {
+            name: self.name,
+            descriptor: self.descriptor,
+            provider: self.provider,
+            route: route(self.route),
+        }
+    }
+}
 struct Service {
     /// Validated export.
-    route: Route,
+    route: Destination,
+    /// Persistent pairs leave room for control requests.
+    pairs: Semaphore,
     /// Shared provider outbound policy.
     network: Arc<OutboundNetworkPolicy>,
     /// Absent for keyless profiles.
@@ -270,10 +285,6 @@ struct Service {
 }
 enum Binding {
     Fixed(Option<CredentialObservation>),
-    #[cfg_attr(
-        not(all(test, unix)),
-        expect(dead_code, reason = "native relay follows separately")
-    )]
     OAuth(chatgpt::Pin),
 }
 struct Lease {
@@ -332,6 +343,13 @@ impl Exports {
                     "invalid or unavailable provider forward route, model or limits",
                 )
             };
+            if export.protocol == "chatgpt" {
+                let (plan, binding) =
+                    chatgpt::plan(&name, export, usable, observations, exports.runtime.clone())
+                        .ok_or_else(invalid)?;
+                ready.push((plan.into_service(Destination::Native), binding, None));
+                continue;
+            }
             let plan = plan(&name, export, profiles).ok_or_else(invalid)?;
             usable.providers.get(&plan.provider).ok_or_else(invalid)?;
             let binding = observations.and_then(|o| o.get(&plan.provider)).cloned();
@@ -348,17 +366,22 @@ impl Exports {
                 }),
                 _ => return Err(invalid()),
             };
-            ready.push((plan, binding, secret));
+            ready.push((
+                plan.into_service(Destination::Chat),
+                Binding::Fixed(binding),
+                secret,
+            ));
         }
         for (plan, binding, secret) in ready {
             let (stop, rx) = watch::channel(false);
             exports.leases.push(Lease {
                 provider: plan.provider,
-                binding: Binding::Fixed(binding),
+                binding,
                 stop: stop.clone(),
             });
             let service = Arc::new(Service {
                 route: plan.route,
+                pairs: Semaphore::new(16),
                 network: network.clone(),
                 secret,
                 stop,

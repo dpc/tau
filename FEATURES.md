@@ -196,9 +196,10 @@ metadata drives model selection and filters supported reasoning effort, response
 verbosity, reasoning summaries, input modalities, and compaction. Provider- and
 role-specific behavior also includes service tiers and prompt caching.
 
-Operators can [forward selected Chat Completions models](docs/providers.md#forwarding-a-chat-completions-provider)
+You can [forward selected Chat Completions models](docs/providers.md#forwarding-a-chat-completions-provider)
 as a named service with shared rolling limits and scoped usage snapshots. The
-provider keeps the credentials.
+provider keeps the credentials. With [native ChatGPT forwarding](docs/providers.md#forwarding-chatgpt-through-nested-shells),
+each nested Tau can re-export the models it receives over persistent WebSockets.
 
 For retry-safe failures, the harness schedules fresh attempts within the same
 turn, rebuilding current context instead of parking a full request. Each attempt

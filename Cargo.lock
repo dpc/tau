@@ -868,6 +868,7 @@ dependencies = [
  "rustix-openpty",
  "serde_json",
  "tempfile",
+ "tungstenite",
 ]
 
 [[package]]
@@ -1119,6 +1120,7 @@ dependencies = [
  "dpc-tau-provider-responses",
  "dpc-tau-term-screen",
  "fs2",
+ "futures-util",
  "httparse",
  "libc",
  "proptest",
@@ -1129,6 +1131,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "tungstenite",

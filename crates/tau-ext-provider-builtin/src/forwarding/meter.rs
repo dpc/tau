@@ -378,10 +378,6 @@ impl Ticket {
     }
     /// Record each known total independently on prewarm or incomplete turns.
     /// Repeated cumulative observations replace rather than sum earlier counts.
-    #[cfg_attr(
-        not(all(test, unix)),
-        expect(dead_code, reason = "native relay follows separately")
-    )]
     pub(super) fn responses(&mut self, usage: &Value) {
         let input = usage["input_tokens"].as_u64();
         let output = usage["output_tokens"].as_u64();
