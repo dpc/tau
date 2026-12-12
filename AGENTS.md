@@ -42,9 +42,10 @@
   Address any findings, rerun affected checks, and do not repeat an
   already-passed equivalent test on an unchanged candidate merely because
   review began.
-- Before considering a change done, run final local CI with
-  `selfci check --candidate <change-id>` after the candidate is ready. This
-  final check remains mandatory; local tests do not cover every CI lane.
+- A change is ready once its focused checks and independent review pass.
+  Run SelfCI once for the ready stack when advancing a branch.
+  To advance trunk, use `selfci mq add --wait <commit-id>` on the finished tip;
+  the queue runs CI and advances trunk on success.
 
 ## General guidance
 
