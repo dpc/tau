@@ -1,0 +1,1 @@
+Use shell_command in this directory only to read input.tsv (name, signed count), sum per name, and create ranked.tsv as name TAB total sorted by descending total then ascending name, LF terminated, no header. No network or delegation. Return only the highest ranked name.

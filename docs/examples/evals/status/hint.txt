@@ -1,0 +1,1 @@
+Include a separate final `tau-status: done - Ranked totals` trailer on success. Tau strips it from the visible answer.

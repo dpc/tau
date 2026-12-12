@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+usage() {
+    echo "Usage: bash trial /absolute/path/to/tau profile/model {base|hint|adjacent} [--scope]" >&2
+    exit 2
+}
+
+[[ $# == 3 || ( $# == 4 && $4 == --scope ) ]] || usage
+candidate=$1
+route=$2
+variant=$3
+[[ $candidate == /* && -f $candidate && -x $candidate ]] || usage
+[[ $route =~ ^[[:alnum:]_.-]+/.+$ ]] || usage
+case "$variant" in base|hint|adjacent) ;; *) usage ;; esac
+
+fixture=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+forwarded=$(CDPATH='' cd -- "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}" && pwd -P)
+profile="providers/provider-builtin/${route%%/*}.json"
+if [[ ! -r $forwarded/$profile ]]; then
+    echo "Forwarded profile not readable: $forwarded/$profile" >&2
+    exit 2
+fi
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
+
+trial=$(mktemp -d)
+trial=$(CDPATH='' cd -- "$trial" && pwd -P)
+printf 'private trial: %s\n' "$trial"
+mkdir "$trial/work"
+cp "$fixture/input.tsv" "$trial/work/input.tsv"
+cp "$fixture/task.txt" "$trial/task.txt"
+if [[ $variant != base ]]; then
+    cat "$fixture/$variant.txt" >>"$trial/task.txt"
+fi
+# JSON strings are also valid in YAML; quote the route without interpreting it.
+jq -n --arg route "$route" '{agents: {model: $route}}' >"$trial/nested.yaml"
+
+api() {
+    curl -fsS --max-time 5 --unix-socket "$sock" -X "$1" "http://localhost/tau/v1/$2"
+}
+
+if [[ $# == 4 ]]; then
+    sock=$(jq -er '.unix_socket | strings | select(length > 0)' "$forwarded/$profile")
+    scope=$(api POST scopes)
+    path=scopes/$(jq -er '.id | strings | select(length > 0)' <<<"$scope")
+    trap 'api DELETE "$path" >/dev/null || echo "scope cleanup failed" >&2' EXIT
+    url=$(jq -er '.base_url | strings | select(length > 0)' <<<"$scope")
+    mkdir -p "$trial/cfg/$(dirname -- "$profile")"
+    jq --arg url "$url" '.base_url = $url' "$forwarded/$profile" >"$trial/cfg/$profile"
+    forwarded=$trial/cfg
+    snap=$(api POST "$path/usage/snapshot" | jq -er '.snapshot')
+fi
+
+cd "$trial/work"
+rc=0
+TIMEFORMAT=%3R
+{ time TAU_FORWARDED_CONFIG_DIR="$forwarded" "$candidate" \
+    --harness-config-file "$trial/nested.yaml" \
+    exec --nested=isolated --ephemeral --timeout 60s --json \
+    --accounting-file "$trial/accounting.jsonl" - \
+    <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log"; } \
+    2>"$trial/elapsed" || rc=$?
+printf '%s rc=%s elapsed_s=%s\n' "$variant" "$rc" "$(<"$trial/elapsed")" | tee "$trial/timing"
+
+exec_grade=FAIL answer_grade=FAIL file_grade=FAIL
+if [[ $rc == 0 ]] && jq -es 'length == 1 and (.[0] | objects | .ok == true)' "$trial/result.json" >/dev/null; then
+    exec_grade=PASS
+fi
+if jq -es 'length == 1 and (.[0] | objects | .answer == "oak")' "$trial/result.json" >/dev/null; then
+    answer_grade=PASS
+fi
+if cmp -s "$fixture/expected.tsv" ranked.tsv; then
+    file_grade=PASS
+fi
+printf 'exec=%s answer=%s file=%s\n' "$exec_grade" "$answer_grade" "$file_grade" | tee "$trial/grades"
+
+if [[ $# == 4 ]]; then
+    for (( n=0; n<20; n++ )); do
+        api GET "$path/usage?since=$snap" >"$trial/usage.json"
+        if jq -e '.in_flight == 0' "$trial/usage.json" >/dev/null; then
+            break
+        fi
+        sleep .1
+    done
+    if ! jq -e '.baseline_in_flight == 0 and .in_flight == 0' "$trial/usage.json" >/dev/null; then
+        echo "Scope usage did not settle between idle boundaries" >&2
+        exit 1
+    fi
+fi
+
+[[ $exec_grade == PASS && $answer_grade == PASS && $file_grade == PASS ]]

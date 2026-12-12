@@ -1,0 +1,1 @@
+On success, put `tau-status: done - Ranked totals` on the very next line after the name, with no blank line. Tau strips this trailer from the visible answer.
