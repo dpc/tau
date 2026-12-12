@@ -483,6 +483,39 @@ fn assistant_finished(
     }
 }
 
+/// A reasoning-only length failure reports volume without quoting reasoning.
+#[test]
+fn prompt_stdin_reports_reasoning_only_length_volume() {
+    let output = OneShotOutput::default();
+    let mut finished = assistant_finished("sp-length", "", ProviderStopReason::Length);
+    finished.backend = Some(tau_proto::ProviderBackend {
+        kind: tau_proto::ProviderBackendKind::ChatCompletions,
+        base_url: "http://localhost/v1".to_owned(),
+        transport: tau_proto::ProviderBackendTransport::HttpSse,
+        stale_chain_fallback: false,
+    });
+    finished.output_items = vec![ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
+        kind: tau_proto::ReasoningTextKind::Full,
+        text: "🦀abc".to_owned(),
+    })];
+    assert_eq!(
+        output.finished_failure(&finished).as_deref(),
+        Some(
+            "Output limit reached during reasoning (7 retained reasoning bytes). No assistant answer or executable tool call was produced."
+        )
+    );
+    finished.usage = Some(tau_proto::ProviderTokenUsage {
+        response_received_tokens: 8192,
+        ..Default::default()
+    });
+    assert_eq!(
+        output.finished_failure(&finished).as_deref(),
+        Some(
+            "Output limit reached during reasoning (8192 reported output tokens). No assistant answer or executable tool call was produced."
+        )
+    );
+}
+
 /// The one-shot client ignores streaming updates for display but keeps the
 /// appended streaming deltas so finished turns can print reasoning blocks
 /// and the final answer only once the agent is done.

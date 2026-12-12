@@ -803,6 +803,8 @@ fn profile_rotation_cancels_active_prewarm() {
 /// Minimal configured Chat Completions model for runtime routing fixtures.
 fn chat_model(id: &str) -> ChatCompletionsModel {
     ChatCompletionsModel {
+        extra_body: Default::default(),
+        effort_overrides: Default::default(),
         id: ModelName::new(id),
         display_name: None,
         context_window: tau_proto::TokenCount::new(128_000),

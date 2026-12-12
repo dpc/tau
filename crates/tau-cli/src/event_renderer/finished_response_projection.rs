@@ -635,7 +635,8 @@ impl EventRenderer {
     ) -> Option<tau_cli_term::StyledBlock> {
         use tau_themes::names;
 
-        let text = if let Some(error) = finished.error.as_deref() {
+        let reasoning_length = crate::output_length::chat_reasoning_length_message(finished);
+        let text = if let Some(error) = finished.error.as_deref().or(reasoning_length.as_deref()) {
             error
         } else if finished.stop_reason == tau_proto::ProviderStopReason::Length
             && finished.output_items.is_empty()

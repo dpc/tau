@@ -343,6 +343,16 @@ fn handle_prompt_stdin_message(
                         message,
                     }))
                 } else {
+                    if output.owns_finished(&finished)
+                        && matches!(
+                            finished.output_length_disposition,
+                            tau_proto::OutputLengthDisposition::ContinuationPlanned { .. }
+                        )
+                        && let Some(message) =
+                            crate::output_length::chat_reasoning_length_message(&finished)
+                    {
+                        let _ = writeln!(io::stderr().lock(), "{message}");
+                    }
                     Ok(output.capture_finished(&finished))
                 }
             }
@@ -484,6 +494,11 @@ impl OneShotOutput {
         failed.then(|| {
             finished.error.clone().unwrap_or_else(|| {
                 if finished.stop_reason == tau_proto::ProviderStopReason::Length {
+                    if let Some(message) =
+                        crate::output_length::chat_reasoning_length_message(finished)
+                    {
+                        return message;
+                    }
                     if finished
                         .output_items
                         .iter()

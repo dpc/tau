@@ -725,6 +725,8 @@ pub struct AttemptSuccess {
     pub output_items: Vec<ContextItem>,
     /// Provider stop reason.
     pub stop_reason: ProviderStopReason,
+    /// A length stop cut off a tool fragment before the tool name arrived.
+    pub length_cut_off_unnamed_tool: bool,
     /// Provider token usage, when reported.
     pub usage: Option<ProviderTokenUsage>,
     /// Cumulative transport/semantic response bytes at completion.
@@ -1191,6 +1193,14 @@ fn finish_attempt_with_facts(
     match result {
         Ok(state) => {
             let stop_reason = state.stop_reason;
+            let length_cut_off_unnamed_tool = stop_reason == ProviderStopReason::Length
+                && state.output_items.iter().any(|item| {
+                    matches!(
+                        item,
+                        OutputItemAccumulator::ToolCall(call)
+                            if call.name.is_empty() && (!call.id.is_empty() || !call.arguments.is_empty())
+                    )
+                });
             let usage = state.usage();
             let response_bytes_received = state.response_bytes_received();
             let has_timed_semantic_output = state.has_timed_semantic_output();
@@ -1199,6 +1209,7 @@ fn finish_attempt_with_facts(
                 facts,
                 output_items,
                 stop_reason,
+                length_cut_off_unnamed_tool,
                 usage,
                 response_bytes_received,
                 output_indices,

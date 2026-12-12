@@ -589,6 +589,8 @@ fn cache_usage_requires_stream_options() {
     );
 
     let model_override = ChatCompletionsModel {
+        extra_body: Default::default(),
+        effort_overrides: Default::default(),
         id: tau_proto::ModelName::new("deepseek-v4-flash"),
         display_name: None,
         context_window: tau_proto::TokenCount::new(128_000),
@@ -846,6 +848,8 @@ fn openrouter_enables_local_summary_compaction() {
 #[test]
 fn openrouter_defaults_to_telemetry_without_cache_policy() {
     let model = ChatCompletionsModel {
+        extra_body: Default::default(),
+        effort_overrides: Default::default(),
         id: tau_proto::ModelName::new("upstream/model"),
         display_name: None,
         context_window: tau_proto::TokenCount::new(128_000),
@@ -1331,6 +1335,8 @@ fn estimated_cost_prices_validate_and_publish() {
 fn unpriced_local_model_uses_central_fallback() {
     let provider = ChatCompletionsProvider {
         models: vec![ChatCompletionsModel {
+            extra_body: Default::default(),
+            effort_overrides: Default::default(),
             id: ModelName::new("local-free"),
             display_name: None,
             context_window: tau_proto::TokenCount::new(4096),
@@ -1424,6 +1430,8 @@ fn gpt_6_1_public_chat_completions_has_no_tools() {
 fn known_model_without_explicit_prices_uses_builtin_default() {
     let provider = ChatCompletionsProvider {
         models: vec![ChatCompletionsModel {
+            extra_body: Default::default(),
+            effort_overrides: Default::default(),
             id: ModelName::new("deepseek-v4-flash"),
             display_name: None,
             context_window: tau_proto::TokenCount::new(4096),
@@ -1509,6 +1517,8 @@ fn partial_profile_prices_keep_builtin_defaults_for_omitted_categories() {
 fn parallel_capability_false_is_independent_from_request_compatibility() {
     let provider = ChatCompletionsProvider {
         models: vec![ChatCompletionsModel {
+            extra_body: Default::default(),
+            effort_overrides: Default::default(),
             id: ModelName::new("serial-tools"),
             display_name: None,
             context_window: tau_proto::TokenCount::new(4096),

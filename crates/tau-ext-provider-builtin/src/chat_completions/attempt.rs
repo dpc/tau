@@ -245,17 +245,34 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
             progress: tau_provider_chat_completions::SemanticProgress::None,
         };
     }
+    let mut extra_body = provider.extra_body.clone();
+    let mut policy_cap = provider.max_output_tokens;
+    if prompt.operation.is_inference() {
+        extra_body.extend(model.extra_body.clone());
+        if let Some(tier) = prompt
+            .model_params
+            .effort
+            .effective
+            .selector()
+            .and_then(|selector| model.effort_overrides.get(&selector))
+        {
+            extra_body.extend(tier.extra_body.clone());
+            if let Some(cap) = tier.max_output_tokens {
+                policy_cap = policy_cap.min(cap.get());
+            }
+        }
+    }
     let config = tau_provider_chat_completions::AttemptConfig {
         application_idle_timeout_secs: provider.application_idle_timeout_secs,
         base_url: provider.base_url.clone(),
         unix_socket: provider.unix_socket.clone(),
         api_key: provider.api_key.clone(),
-        max_output_tokens: model.requested_output_tokens(provider.max_output_tokens),
+        max_output_tokens: model.requested_output_tokens(policy_cap),
         local_summary_compaction: super::resolved_local_summary_compaction(
             model.local_summary_compaction,
             model,
         ),
-        extra_body: provider.extra_body.clone(),
+        extra_body,
         compat: model_compat(provider, model),
     };
     let wire_model = tau_provider_chat_completions::AttemptModel {
@@ -331,6 +348,11 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
                     }
                 }
             }
+            // A partial tool without a name cannot become a ToolCall item.
+            // Keep its length terminal and usage, but don't authorize reasoning
+            // replay.
+            let error = (prompt.operation.is_inference() && success.length_cut_off_unnamed_tool)
+                .then(|| "Model reached its output-token limit while producing a tool call. The incomplete call was not executed.".to_owned());
             sampler.flush_from(agent_prompt_id, prompt, &success, writer);
             PromptAttemptOutcome::Finished(Box::new(finished(
                 agent_prompt_id,
@@ -338,7 +360,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
                 &provider.base_url,
                 success.output_items,
                 success.stop_reason,
-                None,
+                error,
                 None,
                 success.usage,
                 success.facts.backend_reached,

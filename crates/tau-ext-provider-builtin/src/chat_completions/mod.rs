@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::{Deserialize, Serialize};
-use tau_proto::{ModelName, TokenCount};
+use tau_proto::{ModelName, NativeReasoningEffort, TokenCount};
 use tau_provider::local_summary_compaction::{
     Config as SummaryCompactionConfig, ConfigError as SummaryCompactionConfigError,
 };
@@ -79,6 +79,12 @@ pub struct ChatCompletionsModel {
     /// Optional maximum output capability for this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<NonZeroU32>,
+    /// Extra inference request members, overriding provider defaults by key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
+    /// Inference overrides keyed by the resolved native reasoning selector.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effort_overrides: BTreeMap<NativeReasoningEffort, ChatCompletionsEffortOverride>,
     /// Optional model-level wire compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compat: Option<ChatCompletionsCompat>,
@@ -191,6 +197,18 @@ impl ChatCompletionsModel {
         }
         Ok(())
     }
+}
+
+/// Optional changes to the generation request for one reasoning selector.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCompletionsEffortOverride {
+    /// Narrow the provider's nonzero output policy for this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<NonZeroU32>,
+    /// Extra inference request members, overriding provider and model defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
 }
 
 /// Resolve an explicit profile or the generic no-byte-cap fallback.

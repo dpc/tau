@@ -1321,6 +1321,45 @@ from a provider name, model name, base URL, or OpenRouter route. `extra_body`
 cannot supply `prompt_cache_key`, retired `prompt_cache_retention`, or
 `prompt_cache_options`; typed compatibility owns those top-level fields.
 
+For ordinary Chat Completions inference, Tau merges top-level `extra_body` keys
+in provider, model, then reasoning-tier order. Each layer replaces nested values
+in full and follows the same reserved-field rules. This example uses the same
+sampling settings across tiers and gives higher tiers larger output budgets:
+
+```json
+{
+  "id": "qwen4:35b-a3b",
+  "extra_body": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 1.2
+  },
+  "effort_overrides": {
+    "low": {"max_output_tokens": 8192},
+    "high": {"max_output_tokens": 16384},
+    "xhigh": {"max_output_tokens": 32768}
+  }
+}
+```
+
+An `effort_overrides` entry can also contain `extra_body`. After resolving
+portable effort and aliases, Tau uses the native selector it sends to look up
+the override. If Tau sends no selector, as with omitted or fixed effort, it
+applies only the provider and model defaults. The optional tier cap must be a
+positive integer and can only lower the limit set by the provider cap and model
+output capability. Set the provider cap to at least `32768` to use all three
+budgets in the example. A provider cap of `0` still omits the wire limit. Set
+`compat.max_completion_tokens: true` on the effective route to send
+`max_completion_tokens` instead of `max_tokens`. Local summary compaction keeps
+its existing provider settings and summary-specific limits.
+
+If the model hits the output limit after emitting only replayable reasoning, Tau
+can continue once from the reasoning it retained. The diagnostic shows the
+reported output-token count, or the number of retained reasoning bytes if no
+count is available. Tau does not trigger this continuation for partial answers
+or truncated tool calls.
+
 Chat Completions provider or model compatibility selects cache mode and lifetime
 independently:
 

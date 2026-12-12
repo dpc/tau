@@ -4192,6 +4192,17 @@ fn output_length_eligibility_matrix_is_exact() {
             expect_plan: false,
         },
         Case {
+            name: "length with an unfinished tool diagnostic",
+            output_items: vec![full_reasoning.clone()],
+            stop_reason: tau_proto::ProviderStopReason::Length,
+            error: Some("Model reached its output-token limit while producing a tool call.".to_owned()),
+            failure_kind: None,
+            backend: Some(chat()),
+            originator: tau_proto::PromptOriginator::User,
+            operation: None,
+            expect_plan: false,
+        },
+        Case {
             name: "provider error",
             output_items: vec![full_reasoning.clone()],
             stop_reason: tau_proto::ProviderStopReason::Error,

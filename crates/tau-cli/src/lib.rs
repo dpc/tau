@@ -26,6 +26,7 @@ mod list_sessions;
 mod markdown_render;
 mod message;
 mod message_fact_render;
+mod output_length;
 mod papercut;
 mod peer_exit;
 mod preview_declarations;

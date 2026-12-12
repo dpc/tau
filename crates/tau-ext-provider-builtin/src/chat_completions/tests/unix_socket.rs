@@ -257,6 +257,190 @@ fn qwen4_family_selects_supported_efforts_and_honors_route_overrides() {
     );
 }
 
+/// Profile, model and selected tier shape only the intended inference request.
+#[test]
+fn unix_socket_resolves_chat_generation_policy() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let socket = directory.path().join("llama.sock");
+    let mut config = settings(&socket, "http://socket-only.invalid/prefix/v1");
+    config["max_output_tokens"] = json!(30_000);
+    config["extra_body"] = json!({"temperature": 0, "top_k": 20});
+    config["compat"] = json!({"max_completion_tokens": true});
+    config["models"] = json!([{
+        "id": "qwen4:35b-a3b",
+        "context_window": 65_536,
+        "max_output_tokens": 25_000,
+        "extra_body": {"temperature": 0.6, "top_p": 0.95, "presence_penalty": 1.2},
+        "effort_overrides": {
+            "low": {"max_output_tokens": 8192, "extra_body": {"temperature": 0.4}},
+            "high": {"max_output_tokens": 16_384},
+            "xhigh": {"max_output_tokens": 32_768}
+        }
+    }]);
+    let profile = parse_profile(&config);
+    let listener = UnixListener::bind(&socket).expect("bind fixture socket");
+    for (operation, millionths, provider_cap, cap, temperature) in [
+        (PromptOperation::Inference, Some(0), 30_000, Some(8192), 0.4),
+        (
+            PromptOperation::Inference,
+            Some(500_000),
+            30_000,
+            Some(16_384),
+            0.6,
+        ),
+        (
+            PromptOperation::Inference,
+            Some(900_000),
+            30_000,
+            Some(25_000),
+            0.6,
+        ),
+        (
+            PromptOperation::Inference,
+            Some(900_000),
+            20_000,
+            Some(20_000),
+            0.6,
+        ),
+        (PromptOperation::Inference, Some(500_000), 0, None, 0.6),
+        (PromptOperation::Inference, None, 30_000, Some(25_000), 0.6),
+        (
+            PromptOperation::StandaloneCompaction,
+            Some(0),
+            30_000,
+            Some(25_000),
+            0.0,
+        ),
+    ] {
+        let mut profile = profile.clone();
+        profile.max_output_tokens = provider_cap;
+        if millionths.is_none() {
+            profile.models[0].compat = Some(profile.compat.clone());
+        }
+        let listener = listener.try_clone().expect("clone fixture listener");
+        let server = thread::spawn(move || {
+            let chunk = json!({"choices": [{
+                "index": 0, "delta": {"content": SOCKET_RESPONSE}, "finish_reason": "stop"
+            }]});
+            serve_one(
+                listener,
+                "200 OK",
+                "Content-Type: text/event-stream\r\n",
+                &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            )
+        });
+        let outcome = run_attempt_with_intensity(
+            &profile,
+            &crate::test_network_policy(),
+            operation,
+            ReasoningIntensity::from_millionths(millionths.unwrap_or(0)),
+        );
+        assert!(matches!(outcome, PromptAttemptOutcome::Finished(_)));
+        let request = server.join().expect("Unix fixture completed");
+        assert_eq!(
+            request.get("max_completion_tokens").and_then(Value::as_u64),
+            cap
+        );
+        assert!(request.get("max_tokens").is_none());
+        assert_eq!(request["temperature"].as_f64(), Some(temperature));
+        assert_eq!(request["top_k"], 20);
+        if operation.is_inference() {
+            let selector = millionths.map(|effort| match effort {
+                0 => "low",
+                500_000 => "high",
+                _ => "xhigh",
+            });
+            assert_eq!(
+                request.get("reasoning_effort").and_then(Value::as_str),
+                selector
+            );
+            assert_eq!(request["top_p"], 0.95);
+            assert_eq!(request["presence_penalty"], 1.2);
+        } else {
+            assert!(request.get("top_p").is_none());
+            assert!(request.get("presence_penalty").is_none());
+        }
+    }
+}
+
+/// Only a wire length stop with reasoning and no visible output may continue.
+#[test]
+fn unix_socket_length_retains_partial_output_for_continuation_policy() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let socket = directory.path().join("llama.sock");
+    let profile = parse_profile(&settings(&socket, "http://socket-only.invalid/prefix/v1"));
+    let listener = UnixListener::bind(&socket).expect("bind fixture socket");
+    for (mut delta, reasoning_only, unfinished_tool) in [
+        (json!({"content": "", "tool_calls": []}), true, false),
+        (json!({"content": "partial answer"}), false, false),
+        (
+            json!({"tool_calls": [{
+                "index": 0,
+                "id": "call_1",
+                "function": {"name": "check", "arguments": "{"}
+            }]}),
+            false,
+            false,
+        ),
+        (
+            json!({"tool_calls": [{
+                "index": 0,
+                "id": "call_1",
+                "function": {"arguments": "{"}
+            }]}),
+            true,
+            true,
+        ),
+    ] {
+        delta["reasoning_content"] = json!("retained reasoning");
+        let listener = listener.try_clone().expect("clone fixture listener");
+        let server = thread::spawn(move || {
+            let chunk = json!({
+                "choices": [{"index": 0, "delta": delta, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 42}
+            });
+            serve_one(
+                listener,
+                "200 OK",
+                "Content-Type: text/event-stream\r\n",
+                &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            )
+        });
+        let outcome = run_attempt(
+            &profile,
+            &crate::test_network_policy(),
+            PromptOperation::Inference,
+        );
+        server.join().expect("Unix fixture completed");
+        let PromptAttemptOutcome::Finished(finished) = outcome else {
+            panic!("wire length must surface as a response terminal");
+        };
+        let finished = finished.into_canonical(tau_proto::FinalStatusDisposition::Accepted);
+        assert_eq!(finished.stop_reason, tau_proto::ProviderStopReason::Length);
+        assert_eq!(
+            finished.has_replay_safe_reasoning_only_output(),
+            reasoning_only
+        );
+        if unfinished_tool {
+            assert!(
+                finished
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("incomplete call"))
+            );
+        } else {
+            assert_eq!(finished.error, None);
+        }
+        assert_eq!(
+            finished
+                .usage
+                .expect("reported usage")
+                .response_received_tokens,
+            42
+        );
+    }
+}
+
 /// Both finite operations use the same prefix, HTTP authority and socket-only
 /// client even if startup network policy could not be prepared.
 #[test]

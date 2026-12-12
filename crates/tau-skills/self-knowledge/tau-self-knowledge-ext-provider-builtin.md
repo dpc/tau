@@ -286,6 +286,21 @@ the Qwen4 template.
 Custom provider effort mappings and explicit model `compat` objects take
 precedence over this default. Tau preserves other inherited controls.
 
+For ordinary Chat Completions inference, use model `extra_body` for sampling
+defaults such as `temperature`, `top_p`, `top_k`, and `presence_penalty`.
+Use `effort_overrides` to set optional `extra_body` and a positive
+`max_output_tokens` for a resolved native selector such as `low`, `high`, or
+`xhigh`. Tau merges request keys in provider, model, then tier order. If Tau sends
+no selector, it applies only the provider and model defaults. A tier cap can only
+lower the limit set by a nonzero provider cap and the model's output capability.
+A provider cap of `0` still omits the wire limit. Set
+`compat.max_completion_tokens: true` on the effective route to use that wire key.
+Local summaries keep their existing settings.
+
+When a response hits the output limit with only reasoning, Tau can continue once.
+The diagnostic shows the reported output-token count or, if no count is
+available, the number of retained reasoning bytes.
+
 For a verified vision-capable llama.cpp route, configure both
 `input_modalities: ["text", "image"]` and
 `tool_result_modalities: ["text", "image"]` on that model entry. Omission remains

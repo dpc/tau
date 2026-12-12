@@ -4037,6 +4037,8 @@ fn provider_profiles_reject_unknown_fields() {
 
 fn test_chat_model(id: &str) -> ChatCompletionsModel {
     ChatCompletionsModel {
+        extra_body: Default::default(),
+        effort_overrides: Default::default(),
         id: ModelName::try_new(id.to_owned()).expect("valid model name"),
         display_name: None,
         context_window: tau_proto::TokenCount::new(128_000),

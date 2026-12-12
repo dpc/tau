@@ -337,6 +337,8 @@ fn openrouter_model(entry: OpenRouterModelEntry) -> Option<ChatCompletionsModel>
     let supports_tools = supports("tools");
     let supports_parallel_tool_calls = supports_tools && supports("parallel_tool_calls");
     Some(ChatCompletionsModel {
+        extra_body: Default::default(),
+        effort_overrides: Default::default(),
         id,
         display_name: entry.name,
         context_window: tau_proto::TokenCount::new(context_window),

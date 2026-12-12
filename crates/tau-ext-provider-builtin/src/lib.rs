@@ -1794,6 +1794,8 @@ fn parse_chat_model_list(input: &str) -> Result<Vec<ChatCompletionsModel>, Box<d
             continue;
         }
         models.push(ChatCompletionsModel {
+            extra_body: Default::default(),
+            effort_overrides: Default::default(),
             id: ModelName::try_new(model.to_owned())?,
             display_name: None,
             context_window: tau_proto::TokenCount::new(128_000),
