@@ -959,6 +959,7 @@ dependencies = [
  "dpc-tau-crossterm",
  "dpc-tau-term-screen",
  "dpc-tau-themes",
+ "emojis",
  "nix 0.29.0",
  "tempfile",
  "tracing",
@@ -1569,6 +1570,15 @@ name = "either"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
+
+[[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
+]
 
 [[package]]
 name = "encode_unicode"

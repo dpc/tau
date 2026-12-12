@@ -21,6 +21,8 @@ use tau_themes::Theme;
 use crate::completion_token::{CompletionToken as PathToken, completion_token as word_token};
 use crate::resolve;
 
+mod emoji;
+
 /// Nonblocking application callback for extension-backed completion. `None`
 /// requests bang-instance completion; `Some(fuzzy)` requests path completion.
 /// The draft stays in the UI; implementations transmit only the decoded token.
@@ -684,7 +686,11 @@ pub fn build_candidates_with_rules(
         return Vec::new();
     };
     let Some(rule) = rules.matching_rule(token.prefix.trim_start_matches(['\'', '"'])) else {
-        return Vec::new();
+        return if buffer.starts_with('!') {
+            Vec::new()
+        } else {
+            emoji::candidates(buffer, cursor)
+        };
     };
 
     match &rule.kind {
