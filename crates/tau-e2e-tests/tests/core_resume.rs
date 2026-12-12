@@ -15,6 +15,8 @@ use tau_proto::{
 mod attached_dummy_tool;
 #[path = "core_resume/edit_prompt_completion.rs"]
 mod edit_prompt_completion;
+#[path = "core_resume/exec.rs"]
+mod exec;
 #[path = "core_resume/gate_fixture.rs"]
 mod gate_fixture;
 #[path = "core_resume/headless_process.rs"]

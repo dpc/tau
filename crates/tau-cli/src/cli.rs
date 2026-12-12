@@ -189,6 +189,9 @@ pub enum Command {
     #[command(hide = true)]
     Run(RunArgs),
 
+    /// Run one literal prompt in a fresh session without a terminal UI.
+    Exec(crate::exec::ExecArgs),
+
     /// Attach to a running session without taking daemon ownership.
     Attach {
         /// Running session id; omit to choose interactively.

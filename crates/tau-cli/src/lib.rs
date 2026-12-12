@@ -19,6 +19,7 @@ mod debug_commands;
 mod dev_tmux;
 mod estimated_cost;
 mod event_renderer;
+mod exec;
 mod kill_session;
 mod line_output;
 mod list_agents;
@@ -132,6 +133,8 @@ pub enum CliError {
     NoRunningDaemon,
     Participant(String),
     PromptStdin(PromptStdinError),
+    /// Non-interactive execution failed at a machine-readable boundary.
+    Exec(exec::ExecError),
     SessionNotFound(String),
     /// The attachment stopped because terminal foreground ownership is
     /// unconfirmed.
@@ -160,6 +163,7 @@ impl fmt::Display for CliError {
             }
             Self::Participant(msg) => write!(f, "participant error: {msg}"),
             Self::PromptStdin(error) => error.fmt(f),
+            Self::Exec(error) => error.fmt(f),
             Self::SessionNotFound(id) => write!(f, "session not found: `{id}`"),
             Self::ForegroundOwnershipUnconfirmed { message, .. } => f.write_str(message),
             Self::TerminalOutputFailed(message) => f.write_str(message),
@@ -350,6 +354,28 @@ fn mint_configured_session_id(
     )
     .map_err(|error| CliError::Participant(error.to_string()))?;
     crate::daemon::mint_session_id(cwd, &settings.session_id_template)
+}
+
+fn validate_startup_settings(
+    config_source: HarnessConfigSource<'_>,
+    role: &[tau_config::settings::RoleCliOverride],
+    extension: &[tau_config::settings::ExtensionCliOverride],
+    harness_config: &[tau_config::settings::HarnessConfigCliOverride],
+    extension_environment: Option<&[String]>,
+) -> Result<(), CliError> {
+    tau_harness::validate_cli_overrides_with_source(config_source, role, extension, harness_config)
+        .map_err(|error| CliError::Participant(error.to_string()))?;
+    if let Some(names) = extension_environment {
+        tau_harness::validate_extension_environment_and_cli_overrides_with_source(
+            config_source,
+            names,
+            extension,
+            role,
+            harness_config,
+        )
+        .map_err(|error| CliError::Participant(error.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Builds auxiliary IDs of the form `<prefix>-<6 base36 chars>`.
@@ -774,24 +800,46 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
     use clap::{CommandFactory, FromArgMatches};
     use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV, environment_path};
 
-    let run = || -> Result<(), CliError> {
+    let mut exec = None;
+    let mut run = || -> Result<(), CliError> {
         let role_cli_overrides = parse_role_cli_overrides(std::env::args_os());
         let extension_cli_overrides = parse_extension_cli_overrides(std::env::args_os());
-        let mut harness_config_overrides = parse_harness_config_cli_overrides(std::env::args_os())
-            .map_err(CliError::Participant)?;
         let clap_command = cli::Cli::command();
         let clap_matches = clap_command.get_matches();
-        let profile_was_explicitly_selected = matches!(
+        let mut profile_was_explicitly_selected = matches!(
             clap_matches.value_source("profile"),
             Some(clap::parser::ValueSource::CommandLine)
         );
         let cli::Cli {
             version,
-            harness,
-            run,
+            mut harness,
+            mut run,
             command,
         } = cli::Cli::from_arg_matches(&clap_matches)
             .expect("arguments accepted by Cli::command must parse as Cli");
+        let command = match command {
+            Some(cli::Command::Exec(mut args)) => {
+                if let Some(role) = args.role.take() {
+                    harness.role = Some(role);
+                }
+                if let Some(profile) = args.profile.take() {
+                    harness.profile = Some(profile);
+                    profile_was_explicitly_selected = true;
+                }
+                run.ephemeral |= args.ephemeral;
+                let invocation = exec.insert(exec::ExecRun::new(args));
+                if version || run.prompt_stdin {
+                    return Err(CliError::Exec(exec::ExecError::Input(
+                        "`tau exec` cannot be combined with --version or --prompt-stdin".to_owned(),
+                    )));
+                }
+                invocation.prepare()?;
+                None
+            }
+            other => other,
+        };
+        let mut harness_config_overrides = parse_harness_config_cli_overrides(std::env::args_os())
+            .map_err(CliError::Participant)?;
         let provider_alias_environment =
             std::env::var_os(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
         let model_alias_environment = std::env::var_os(tau_config::settings::TAU_MODEL_ALIASES_ENV);
@@ -1073,7 +1121,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 reject_harness_config_overrides(&harness_config_overrides, "component")?;
             }
             DispatchCommand::Other(cli::Command::Serve { .. }) => {}
-            DispatchCommand::Other(cli::Command::Run(_))
+            DispatchCommand::Other(cli::Command::Run(_) | cli::Command::Exec(_))
             | DispatchCommand::Other(cli::Command::Attach { .. })
             | DispatchCommand::Other(cli::Command::Resume { .. }) => {
                 unreachable!("startup variants normalize to DispatchCommand::Startup")
@@ -1105,8 +1153,16 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             );
         }
         let selected_profile = if consumes_harness_settings && harness_config_file.is_none() {
-            tau_config::settings::selected_profile(harness.profile.as_deref())
-                .map_err(|error| CliError::Participant(error.to_string()))?
+            if let Some(exec) = exec.as_ref() {
+                let profile = harness.profile.clone();
+                exec.await_io(move || {
+                    tau_config::settings::selected_profile(profile.as_deref())
+                        .map_err(|error| CliError::Participant(error.to_string()))
+                })?
+            } else {
+                tau_config::settings::selected_profile(harness.profile.as_deref())
+                    .map_err(|error| CliError::Participant(error.to_string()))?
+            }
         } else {
             None
         };
@@ -1124,6 +1180,42 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             extra_agents_dirs: &harness.extra_agents_dirs,
             memory_only_agent_store: false,
         };
+        if let Some(exec) = exec.as_mut() {
+            let file = harness_config_file.clone();
+            let profile = selected_profile.clone();
+            let role_overrides = role_cli_overrides.clone();
+            let extension_overrides = extension_cli_overrides.clone();
+            let config_overrides = harness_config_overrides.clone();
+            let session_id = exec.await_io(move || {
+                let source = file.as_deref().map_or(
+                    HarnessConfigSource::Discovered(profile.as_ref()),
+                    HarnessConfigSource::File,
+                );
+                validate_startup_settings(
+                    source,
+                    &role_overrides,
+                    &extension_overrides,
+                    &config_overrides,
+                    Some(&environment_extension_names),
+                )?;
+                mint_configured_session_id(
+                    &path_tau_config_settings::TauDirs::default(),
+                    &std::env::current_dir()?,
+                    source,
+                    &role_overrides,
+                    &config_overrides,
+                )
+            })?;
+            let DispatchCommand::Startup { args, .. } = command else {
+                unreachable!("exec normalizes to new session startup")
+            };
+            return exec.run(
+                session_id,
+                harness.role.as_deref(),
+                launch_overrides,
+                args.ephemeral,
+            );
+        }
         // The spawned component validates explicit-file settings when it
         // applies the parent's role and config overrides from the startup
         // transport.
@@ -1138,23 +1230,13 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     }) if name == "harness"
                 ));
         if validates_harness_settings {
-            tau_harness::validate_cli_overrides_with_source(
+            validate_startup_settings(
                 config_source,
                 &role_cli_overrides,
                 &extension_cli_overrides,
                 &harness_config_overrides,
-            )
-            .map_err(|error| CliError::Participant(error.to_string()))?;
-        }
-        if reads_extension_environment && validates_harness_settings {
-            tau_harness::validate_extension_environment_and_cli_overrides_with_source(
-                config_source,
-                &environment_extension_names,
-                &extension_cli_overrides,
-                &role_cli_overrides,
-                &harness_config_overrides,
-            )
-            .map_err(|error| CliError::Participant(error.to_string()))?;
+                reads_extension_environment.then_some(environment_extension_names.as_slice()),
+            )?;
         }
         match command {
             DispatchCommand::Startup {
@@ -1575,14 +1657,22 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 .map_err(|error| CliError::Participant(error.to_string()))
             }
             DispatchCommand::Other(
-                cli::Command::Run(_) | cli::Command::Attach { .. } | cli::Command::Resume { .. },
+                cli::Command::Run(_)
+                | cli::Command::Exec(_)
+                | cli::Command::Attach { .. }
+                | cli::Command::Resume { .. },
             ) => {
                 unreachable!("startup variants normalize to DispatchCommand::Startup")
             }
         }
     };
 
-    match run() {
+    let result = run();
+    let result = match exec {
+        Some(exec) => exec.finish(result),
+        None => result,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             if error.should_report_to_terminal() {

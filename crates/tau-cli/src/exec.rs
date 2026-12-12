@@ -1,0 +1,396 @@
+//! Process boundary for the first-class, non-interactive one-shot command.
+
+use std::io::{self, IsTerminal, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+use std::{fmt, thread as path_std_thread};
+
+use serde::Serialize;
+use tau_harness::SessionLaunchStatus;
+use tau_proto::{AgentId, SessionId};
+
+use crate::daemon::{DaemonCliOverrides, daemon_output_for_session, resolve_daemon};
+use crate::{CliError, PromptStdinError, prompt_stdin, terminal_text};
+
+/// Options for one fresh non-interactive session.
+#[derive(clap::Args)]
+pub struct ExecArgs {
+    /// Literal UTF-8 task; use `-` to read stdin through EOF.
+    #[arg(value_name = "PROMPT")]
+    prompt: String,
+    /// Select the agent role (uses the normal startup default if omitted).
+    #[arg(short = 'r', long)]
+    pub(crate) role: Option<String>,
+    /// Select comma-separated configuration profiles before CLI overrides.
+    #[arg(long, value_name = "PROFILE")]
+    pub(crate) profile: Option<String>,
+    /// Omit session persistence; agent transcripts still use normal storage.
+    #[arg(long)]
+    pub(crate) ephemeral: bool,
+    /// Emit one JSON result instead of plain answer text.
+    #[arg(long)]
+    json: bool,
+    /// Deadline including stdin and harness startup, before shutdown grace.
+    #[arg(long, default_value = "5m", value_parser = parse_timeout)]
+    timeout: Duration,
+}
+
+/// Failure at the process boundary of a non-interactive invocation.
+#[derive(Debug)]
+pub enum ExecError {
+    /// No usable literal prompt could be read.
+    Input(String),
+    /// The requested deadline elapsed.
+    Timeout,
+    /// SIGINT or SIGTERM interrupted the invocation.
+    Interrupted,
+    /// The peer connection ended before the owned turn finished.
+    Disconnected(String),
+    /// The turn settled without a successful terminal provider result.
+    MissingResult,
+    /// The initial prompt was canceled.
+    Canceled(String),
+    /// The daemon did not exit cleanly after the turn.
+    Shutdown(io::Error),
+}
+
+impl fmt::Display for ExecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(message) | Self::Disconnected(message) | Self::Canceled(message) => {
+                f.write_str(message)
+            }
+            Self::Timeout => f.write_str("exec deadline elapsed"),
+            Self::Interrupted => f.write_str("exec interrupted"),
+            Self::MissingResult => f.write_str("turn settled without a terminal answer"),
+            Self::Shutdown(error) => write!(f, "exec teardown failed: {error}"),
+        }
+    }
+}
+
+/// Deadline and signal state shared by the process owner and the protocol
+/// worker.
+#[derive(Clone)]
+pub(crate) struct ExecControl {
+    /// Absolute cutoff across input, startup, admission, and execution.
+    deadline: Instant,
+    /// Signal handlers set this flag without running cleanup in signal context.
+    interrupted: Arc<AtomicBool>,
+}
+
+impl ExecControl {
+    /// Check cancellation immediately before submitting work or accepting a
+    /// result.
+    pub(crate) fn remaining(&self) -> Result<Duration, CliError> {
+        if self.interrupted.load(Ordering::Relaxed) {
+            return Err(CliError::Exec(ExecError::Interrupted));
+        }
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(CliError::Exec(ExecError::Timeout))
+    }
+
+    /// Receive without letting a blocked worker or unrelated events hide a
+    /// signal.
+    pub(crate) fn receive<T>(&self, rx: &mpsc::Receiver<T>) -> Result<T, CliError> {
+        loop {
+            let wait = self.remaining()?.min(Duration::from_millis(25));
+            match rx.recv_timeout(wait) {
+                Ok(value) => return Ok(value),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(CliError::Exec(ExecError::Disconnected(
+                        "exec worker or daemon disconnected".to_owned(),
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// State retained through CLI startup so JSON can include partial identities.
+pub(crate) struct ExecRun {
+    /// Input and output options from the command line.
+    args: ExecArgs,
+    /// Cancellation and deadline for this invocation.
+    control: ExecControl,
+    /// Registered signal handlers, removed after output.
+    signal_handlers: Vec<signal_hook::SigId>,
+    /// Fresh session, once named.
+    session_id: Option<SessionId>,
+    /// Agent authenticated by the correlated admission result.
+    agent_id: Arc<OnceLock<AgentId>>,
+    /// Captured final answer after a successful turn.
+    answer: Option<String>,
+}
+
+impl ExecRun {
+    /// Start the deadline before reading stdin or resolving settings.
+    pub(crate) fn new(args: ExecArgs) -> Self {
+        Self {
+            control: ExecControl {
+                deadline: Instant::now() + args.timeout,
+                interrupted: Arc::new(AtomicBool::new(false)),
+            },
+            args,
+            signal_handlers: Vec::new(),
+            session_id: None,
+            agent_id: Arc::new(OnceLock::new()),
+            answer: None,
+        }
+    }
+
+    /// Install signal handling and acquire the literal prompt before startup.
+    pub(crate) fn prepare(&mut self) -> Result<(), CliError> {
+        use signal_hook::consts::{SIGINT, SIGTERM};
+        for signal in [SIGINT, SIGTERM] {
+            self.signal_handlers.push(signal_hook::flag::register(
+                signal,
+                self.control.interrupted.clone(),
+            )?);
+        }
+        if self.args.prompt == "-" {
+            self.args.prompt = self.await_io(|| {
+                let mut prompt = String::new();
+                io::stdin().read_to_string(&mut prompt).map_err(|error| {
+                    CliError::Exec(ExecError::Input(format!(
+                        "cannot read UTF-8 prompt: {error}"
+                    )))
+                })?;
+                Ok(prompt)
+            })?;
+        }
+        if self.args.prompt.is_empty() {
+            return Err(CliError::Exec(ExecError::Input(
+                "prompt is empty".to_owned(),
+            )));
+        }
+        self.control.remaining()?;
+        Ok(())
+    }
+
+    /// Bound input and settings I/O before an owned harness exists.
+    pub(crate) fn await_io<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T, CliError> + Send + 'static,
+    ) -> Result<T, CliError> {
+        self.control.remaining()?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        path_std_thread::Builder::new()
+            .name("tau-exec-io".to_owned())
+            .spawn(move || {
+                let _ = tx.send(operation());
+            })?;
+        let result = self.control.receive(&rx)?;
+        self.control.remaining()?;
+        result
+    }
+
+    /// Spawn, drive, and reap exactly one owned harness.
+    pub(crate) fn run(
+        &mut self,
+        session_id: SessionId,
+        role: Option<&str>,
+        overrides: DaemonCliOverrides<'_>,
+        ephemeral: bool,
+    ) -> Result<(), CliError> {
+        self.session_id = Some(session_id.clone());
+        self.control.remaining()?;
+        let storage_mode = crate::daemon::storage_mode_from_ephemeral(ephemeral);
+        let status = SessionLaunchStatus::New;
+        let output_session = session_id.clone();
+        let output = self.await_io(move || {
+            daemon_output_for_session(output_session.as_str(), storage_mode, status)
+        })?;
+        let mut daemon = resolve_daemon(
+            false,
+            session_id.as_str(),
+            status,
+            Some(output.for_one_shot()),
+            role,
+            overrides,
+            storage_mode,
+        )?;
+        let initial_ui = daemon
+            .take_initial_ui_stdio()
+            .expect("exec owns initial UI");
+        let role = role.map(str::to_owned);
+        let prompt = std::mem::take(&mut self.args.prompt);
+        let control = self.control.clone();
+        let agent_id = self.agent_id.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = path_std_thread::Builder::new()
+            .name("tau-exec-client".to_owned())
+            .spawn(move || {
+                let result = prompt_stdin::run_exec(
+                    initial_ui,
+                    &session_id,
+                    role.as_deref(),
+                    prompt,
+                    &control,
+                    &agent_id,
+                );
+                let _ = tx.send(result);
+            });
+        let (result, requested_shutdown) = match worker {
+            Err(error) => (Err(error.into()), false),
+            Ok(_) => match self.control.receive(&rx) {
+                Ok(result) => result,
+                // The protocol worker sees the same cutoff and can request
+                // canonical shutdown if its connection is still responsive.
+                Err(error) => (
+                    Err(error),
+                    rx.recv_timeout(Duration::from_millis(100))
+                        .is_ok_and(|(_, requested)| requested),
+                ),
+            },
+        };
+        let shutdown = daemon.reap_one_shot(requested_shutdown);
+        self.answer = Some(result?);
+        if self.control.interrupted.load(Ordering::Relaxed) {
+            return Err(CliError::Exec(ExecError::Interrupted));
+        }
+        shutdown.map_err(|error| CliError::Exec(ExecError::Shutdown(error)))
+    }
+
+    /// Write exactly one result after the worker and daemon are done.
+    pub(crate) fn finish(self, result: Result<(), CliError>) -> Result<(), CliError> {
+        if self.args.json {
+            let mut stdout = io::stdout().lock();
+            let error = result.as_ref().err().map(|error| ExecResultError {
+                kind: error_kind(error),
+                message: error.to_string(),
+            });
+            let report = ExecResult {
+                ok: result.is_ok(),
+                session_id: self.session_id.as_ref(),
+                agent_id: self.agent_id.get(),
+                answer: result.is_ok().then_some(self.answer.as_deref()).flatten(),
+                error,
+            };
+            if stdout.is_terminal() {
+                // JSON already quotes C0 controls. Escape the remaining control
+                // and formatting characters without changing decoded values.
+                let json = serde_json::to_string(&report).map_err(io::Error::other)?;
+                let mut start = 0;
+                for (index, ch) in json.char_indices() {
+                    if ch.is_control() || tau_proto::requires_visible_escape(ch) {
+                        stdout.write_all(&json.as_bytes()[start..index])?;
+                        for word in ch.encode_utf16(&mut [0; 2]) {
+                            write!(stdout, "\\u{word:04x}")?;
+                        }
+                        start = index + ch.len_utf8();
+                    }
+                }
+                stdout.write_all(&json.as_bytes()[start..])?;
+            } else {
+                serde_json::to_writer(&mut stdout, &report).map_err(io::Error::other)?;
+            }
+            writeln!(stdout)?;
+            stdout.flush()?;
+        } else if result.is_ok() {
+            let mut stdout = io::stdout().lock();
+            let answer = self
+                .answer
+                .as_deref()
+                .expect("successful exec has an answer");
+            if !answer.is_empty() {
+                if stdout.is_terminal() {
+                    writeln!(stdout, "{}", terminal_text::sanitize_terminal_body(answer))?;
+                } else {
+                    writeln!(stdout, "{answer}")?;
+                }
+            }
+            stdout.flush()?;
+        }
+        result.map_err(|error| {
+            if io::stderr().is_terminal() {
+                CliError::Participant(terminal_text::sanitize_terminal_body(&error.to_string()))
+            } else {
+                error
+            }
+        })
+    }
+}
+
+impl Drop for ExecRun {
+    fn drop(&mut self) {
+        for id in self.signal_handlers.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
+/// Single stdout object, with only the IDs established before the result.
+#[derive(Serialize)]
+struct ExecResult<'a> {
+    /// Whether the owned turn produced a successful terminal response and
+    /// settled.
+    ok: bool,
+    /// Allocated session identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<&'a SessionId>,
+    /// Admitted agent identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_id: Option<&'a AgentId>,
+    /// Exact final semantic answer on success.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<&'a str>,
+    /// Stable category and diagnostic on failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ExecResultError>,
+}
+
+/// Machine-readable failure with a human-readable detail.
+#[derive(Serialize)]
+struct ExecResultError {
+    /// Category for callers to branch on.
+    kind: &'static str,
+    /// Diagnostic for logs or display.
+    message: String,
+}
+
+fn error_kind(error: &CliError) -> &'static str {
+    match error {
+        CliError::Exec(error) => match error {
+            ExecError::Input(_) => "invalid_input",
+            ExecError::Timeout => "timeout",
+            ExecError::Interrupted => "interrupted",
+            ExecError::Disconnected(_) => "disconnected",
+            ExecError::MissingResult => "missing_result",
+            ExecError::Canceled(_) => "canceled",
+            ExecError::Shutdown(_) => "shutdown_failed",
+        },
+        CliError::PromptStdin(error) => match error {
+            PromptStdinError::AdmissionTimeout { .. } => "admission_timeout",
+            PromptStdinError::Rejected { .. } => "admission_rejected",
+            PromptStdinError::PromptFailed { .. } => "prompt_failed",
+            PromptStdinError::ExecutionFailed { .. } => "provider_failed",
+        },
+        CliError::Io(_) => "io",
+        _ => "startup_failed",
+    }
+}
+
+fn parse_timeout(arg: &str) -> Result<Duration, &'static str> {
+    let (amount, multiplier) = if let Some(amount) = arg.strip_suffix("ms") {
+        (amount, 1)
+    } else if let Some(amount) = arg.strip_suffix('s') {
+        (amount, 1_000)
+    } else if let Some(amount) = arg.strip_suffix('m') {
+        (amount, 60_000)
+    } else if let Some(amount) = arg.strip_suffix('h') {
+        (amount, 3_600_000)
+    } else {
+        (arg, 1_000)
+    };
+    amount
+        .parse::<u64>()
+        .ok()
+        .and_then(|value| value.checked_mul(multiplier))
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .filter(|duration| Instant::now().checked_add(*duration).is_some())
+        .ok_or("expected a positive duration in ms, s, m, or h (bare numbers are seconds)")
+}

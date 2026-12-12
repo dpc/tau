@@ -51,11 +51,11 @@ const WORKING_PROSE: &str = "Starting the status policy exercise.";
 const MAX_DELTAS: usize = 8;
 const MAX_AGENT_START_PAIRS: usize = 2;
 
-/// Closed public-PTY scenarios allowed to bind their sole lane from the
+/// Closed public CLI scenarios allowed to bind their sole lane from the
 /// harness-minted interactive prompt correlation.
 ///
 /// See `SPEC-tau-e2e-deterministic-provider`.
-const PUBLIC_PTY_DYNAMIC_LANE_SCENARIOS: &[&str] = &[
+const PUBLIC_CLI_DYNAMIC_LANE_SCENARIOS: &[&str] = &[
     "spawned-tau-cold-resume",
     "edit-prompt-completion",
     "implicit-fresh-create",
@@ -65,6 +65,7 @@ const PUBLIC_PTY_DYNAMIC_LANE_SCENARIOS: &[&str] = &[
     "prompt-stdin-pty-terminal-controls",
     "prompt-stdin-success",
     "prompt-stdin-provider-failure",
+    "exec",
 ];
 
 /// Runs the deterministic provider over standard input/output.
@@ -1615,7 +1616,7 @@ impl FakeState {
                 .iter()
                 .position(|lane| lane.ctx_id == ctx_id)
                 .or_else(|| {
-                    (PUBLIC_PTY_DYNAMIC_LANE_SCENARIOS.contains(&scenario.name.as_str())
+                    (PUBLIC_CLI_DYNAMIC_LANE_SCENARIOS.contains(&scenario.name.as_str())
                         && scenario.lanes.len() == 1
                         && ctx_id.starts_with("ui-prompt-"))
                     .then_some(0)

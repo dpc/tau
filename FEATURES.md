@@ -315,6 +315,7 @@ extensions own those guides and records in their standalone projects.
   status.
 - [SECURITY.md](SECURITY.md) — trust boundaries and vulnerability reporting.
 - [`docs/`](docs/) — focused guides and protocol references.
+- [`tau exec`](docs/cli-exec.md) — run a one-shot agent turn from a script.
 - [`crates/*/README.md`](crates/) — component-specific setup and usage where
   available.
 - [`ARCH-tau`](specs/ARCH-tau.md) and scoped

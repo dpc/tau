@@ -933,6 +933,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_toon_format",
+ "signal-hook",
  "socket2",
  "tempfile",
  "time",

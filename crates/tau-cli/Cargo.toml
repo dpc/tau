@@ -25,10 +25,11 @@ fs2.workspace = true
 jiff.workspace = true
 libc.workspace = true
 rand.workspace = true
-rustix-v1 = { workspace = true, features = ["event", "fs"] }
+rustix-v1 = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_toon_format.workspace = true
+signal-hook.workspace = true
 socket2.workspace = true
 tau-actions.workspace = true
 tau-blob.workspace = true

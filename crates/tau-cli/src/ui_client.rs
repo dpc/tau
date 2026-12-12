@@ -17,7 +17,7 @@ use tau_proto::{
     PeerInputReader, PeerOutputWriter, Subscribe,
 };
 
-use crate::daemon::DaemonHandle;
+use crate::daemon::{DaemonHandle, InitialUiStdio};
 use crate::peer_exit::PeerExit;
 
 pub(crate) type UiInputReader = PeerInputReader<Box<dyn Read + Send>>;
@@ -323,18 +323,34 @@ pub(crate) fn connect_daemon_ui_client_with_timeout(
     admission_timeout: Duration,
 ) -> io::Result<(UiInputReader, UiOutputWriter)> {
     if let Some(initial_ui) = daemon.take_initial_ui_stdio() {
-        connect_ui_streams_with_shutdown_and_version(
-            initial_ui.stdout,
-            initial_ui.stdin,
+        connect_initial_ui(
+            initial_ui,
             client_name,
             expected_session_id,
-            initial_ui.shutdown_stream,
             admission_timeout,
         )
-        .map(|(reader, writer, _)| (reader, writer))
     } else {
         connect_ui_client(&daemon.socket_path(), client_name, expected_session_id)
     }
+}
+
+/// Admits an initial UI whose child process is owned independently of its
+/// streams.
+pub(crate) fn connect_initial_ui(
+    initial_ui: InitialUiStdio,
+    client_name: impl AsRef<str>,
+    expected_session_id: Option<&tau_proto::SessionId>,
+    admission_timeout: Duration,
+) -> io::Result<(UiInputReader, UiOutputWriter)> {
+    connect_ui_streams_with_shutdown_and_version(
+        initial_ui.stdout,
+        initial_ui.stdin,
+        client_name,
+        expected_session_id,
+        initial_ui.shutdown_stream,
+        admission_timeout,
+    )
+    .map(|(reader, writer, _)| (reader, writer))
 }
 
 pub(crate) fn hello_message(
@@ -562,6 +578,15 @@ pub(crate) fn wait_for_subscription(
     reader: &mut UiInputReader,
     expected_session_id: Option<&tau_proto::SessionId>,
 ) -> io::Result<()> {
+    wait_for_subscription_observing(reader, expected_session_id, |_| {})
+}
+
+/// Wait for the same handoff while retaining selected startup snapshots.
+pub(crate) fn wait_for_subscription_observing(
+    reader: &mut UiInputReader,
+    expected_session_id: Option<&tau_proto::SessionId>,
+    mut observe: impl FnMut(&tau_proto::HarnessOutputMessage),
+) -> io::Result<()> {
     let mut handoff = subscription_handoff::SubscriptionHandoff::new(expected_session_id.cloned());
     loop {
         let Some(message) = reader.read_message().map_err(io::Error::other)? else {
@@ -569,6 +594,7 @@ pub(crate) fn wait_for_subscription(
                 "daemon disconnected before subscription handoff",
             ));
         };
+        observe(&message);
         handoff.observe(&message);
         if let Some(error) = handoff.failure() {
             return Err(io::Error::other(error.to_owned()));

@@ -1736,7 +1736,7 @@ fn v2_dynamic_public_pty_lane_binding_is_explicitly_allowlisted() {
         "<user source=\"ui\">\nturn\n</user>",
         Some("ui-prompt-generated"),
     );
-    for name in PUBLIC_PTY_DYNAMIC_LANE_SCENARIOS {
+    for name in PUBLIC_CLI_DYNAMIC_LANE_SCENARIOS {
         let mut state = FakeState::default();
         state.scenario = Some(ScenarioConfig::V2(ScenarioV2::new(
             *name,

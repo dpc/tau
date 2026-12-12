@@ -5,11 +5,13 @@ use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use rustix_v1::process::{Pid, Signal, kill_process_group};
 use tau_cli_picker::{PickerError, PickerItem, pick};
 use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV};
 use tau_config::settings::HarnessConfigSource;
@@ -122,6 +124,42 @@ impl DaemonHandle {
                 }
             }
         }
+    }
+
+    /// Reaps the private one-shot daemon, forcing exit if UI shutdown stalls.
+    pub(crate) fn reap_one_shot(mut self, requested_shutdown: bool) -> io::Result<()> {
+        let Self::Owned { child, .. } = &mut self else {
+            return Err(io::Error::other("one-shot daemon was not owned"));
+        };
+        let mut child = child.take().expect("owned one-shot child");
+        let grace = if requested_shutdown {
+            Duration::from_secs(2)
+        } else {
+            Duration::ZERO
+        };
+        let deadline = Instant::now() + grace;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if requested_shutdown && status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    return Err(io::Error::other(format!("harness exited with {status}")));
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(OWNED_DAEMON_EXIT_CHECK_INTERVAL);
+                }
+                _ => break,
+            }
+        }
+        // The exec child leads its own process group. Signal it before
+        // reaping the leader, while its PID still identifies our group.
+        let group = Pid::from_child(&child);
+        if kill_process_group(group, Signal::KILL).is_err() {
+            child.kill()?;
+        }
+        child.wait()?;
+        Err(io::Error::other(
+            "harness did not confirm graceful shutdown",
+        ))
     }
 }
 
@@ -358,12 +396,20 @@ pub(crate) struct DaemonOutput {
     deferred_harness_log: Option<PathBuf>,
     /// Whether this spawn belongs to the conversational terminal UI.
     introduction_notice_eligible: bool,
+    /// Keep terminal signals on the parent, which owns one-shot teardown.
+    private_process_group: bool,
 }
 
 impl DaemonOutput {
     /// Marks this output policy as belonging to a conversational chat launch.
     pub(crate) fn with_introduction_notice(mut self) -> Self {
         self.introduction_notice_eligible = true;
+        self
+    }
+
+    /// Keep the private non-interactive child outside the CLI's signal group.
+    pub(crate) fn for_one_shot(mut self) -> Self {
+        self.private_process_group = true;
         self
     }
 }
@@ -427,6 +473,7 @@ fn daemon_output_for_session_in(
             stderr: Stdio::null(),
             deferred_harness_log: None,
             introduction_notice_eligible: false,
+            private_process_group: false,
         });
     }
     // Route the daemon's stderr (where its tracing subscriber writes) into the
@@ -440,6 +487,7 @@ fn daemon_output_for_session_in(
             stderr: Stdio::piped(),
             deferred_harness_log: Some(harness_log),
             introduction_notice_eligible: false,
+            private_process_group: false,
         });
     }
     if let Some(parent) = harness_log.parent() {
@@ -454,6 +502,7 @@ fn daemon_output_for_session_in(
         stderr,
         deferred_harness_log: None,
         introduction_notice_eligible: false,
+        private_process_group: false,
     })
 }
 
@@ -522,6 +571,7 @@ fn start_daemon(
         stderr,
         deferred_harness_log,
         introduction_notice_eligible,
+        private_process_group,
     } = output;
     tracing::debug!(target: "tau_cli::startup", tau_binary = %tau_binary.display(), session_id, "spawning harness daemon");
 
@@ -542,6 +592,9 @@ fn start_daemon(
     });
     configure_introduction_notice(&mut command, introduction_notice_eligible);
     configure_agent_store_mode(&mut command, memory_only_agent_store);
+    if private_process_group {
+        command.process_group(0);
+    }
     let spawn_result = command.spawn();
 
     let mut child = spawn_result?;

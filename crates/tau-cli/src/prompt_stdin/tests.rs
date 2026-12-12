@@ -328,6 +328,88 @@ fn prompt_stdin_ignores_unrelated_agent_after_admission() {
     assert_eq!(output.final_response.as_deref(), Some("owned answer"));
 }
 
+/// Exec follows automatic context recovery to the eventual owned response, and
+/// waits for the exact outer turn to settle even after that response arrives.
+#[test]
+fn exec_waits_for_matching_outer_turn_after_provider_terminal() {
+    let agent_id = tau_proto::AgentId::parse("main").expect("agent id");
+    let session_id = tau_proto::SessionId::parse("session-1").expect("session id");
+    let prompt_id = "ap-main-1".parse().expect("prompt id");
+    let outer_turn_id = tau_proto::AgentOuterTurnId::for_prompt(&prompt_id);
+    let mut output = OneShotOutput {
+        agent_id: Some(agent_id.clone()),
+        ctx_id: Some("prompt-1".to_owned()),
+        settlement: Some(Settlement::new(session_id.clone())),
+        ..OneShotOutput::default()
+    };
+    let mut deliver =
+        |event| handle_prompt_stdin_message(HarnessOutputMessage::deliver(event), &mut output);
+    let started = tau_proto::AgentPromptStarted {
+        compaction_recall_blob: None,
+        agent_prompt_id: prompt_id,
+        agent_id: agent_id.clone(),
+        session_id: session_id.clone(),
+        model: "fake/test".parse().expect("model id"),
+        model_params: None,
+        outer_turn_id: Some(outer_turn_id.clone()),
+        operation: tau_proto::PromptOperation::Inference,
+        originator: PromptOriginator::User,
+        ctx_id: Some("prompt-1".to_owned()),
+    };
+    let finished = tau_proto::AgentOuterTurnFinished {
+        agent_id,
+        session_id,
+        outer_turn_id,
+        disposition: tau_proto::AgentOuterTurnDisposition::Settled,
+        automatic_compaction_decision: None,
+    };
+    assert!(!deliver(Event::AgentPromptStarted(started.clone())).expect("owned start"));
+    assert!(
+        !deliver(Event::ProviderResponseFinished(assistant_finished(
+            "ap-main-2",
+            "foreign answer",
+            ProviderStopReason::EndTurn,
+        )))
+        .expect("wrong prompt is ignored")
+    );
+    assert!(matches!(
+        deliver(Event::AgentOuterTurnFinished(finished.clone())),
+        Err(CliError::Exec(ExecError::MissingResult))
+    ));
+    let mut overflow = assistant_finished("ap-main-1", "", ProviderStopReason::Error);
+    overflow.failure_kind = Some(tau_proto::ProviderFailureKind::ContextWindowExceeded);
+    overflow.recovery_disposition =
+        tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned;
+    assert!(!deliver(Event::ProviderResponseFinished(overflow)).expect("planned recovery"));
+    assert!(
+        !deliver(Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+            agent_prompt_id: "ap-main-3".parse().expect("successor prompt id"),
+            ctx_id: None,
+            ..started
+        }))
+        .expect("owned recovery successor")
+    );
+    assert!(
+        !deliver(Event::ProviderResponseFinished(assistant_finished(
+            "ap-main-3",
+            "owned answer",
+            ProviderStopReason::EndTurn,
+        )))
+        .expect("terminal answer still requires settlement")
+    );
+    assert!(
+        !deliver(Event::AgentOuterTurnFinished(
+            tau_proto::AgentOuterTurnFinished {
+                session_id: tau_proto::SessionId::parse("foreign").expect("session id"),
+                ..finished.clone()
+            }
+        ))
+        .expect("wrong session is ignored")
+    );
+    assert!(deliver(Event::AgentOuterTurnFinished(finished)).expect("owned settlement"));
+    assert_eq!(output.final_response.as_deref(), Some("owned answer"));
+}
+
 /// A pre-materialization failure must match all three create, agent, and prompt
 /// identities before it can terminate the one-shot invocation.
 #[test]
