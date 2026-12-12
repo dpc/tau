@@ -2876,7 +2876,10 @@ impl Harness {
             .peer_messaging
             .external_message_peer_versions
             .get(client)
-            .is_some_and(|v| v.supports_connected_messages())
+            .is_some_and(|v| {
+                v.supports_connected_messages()
+                    && (pin.intended_worker.is_none() || v.supports_worker_fallback())
+            })
             && self
                 .peer_messaging
                 .pending_external_message_auth

@@ -59,7 +59,7 @@ fn next_on_key<'a>(key: &Event, event: &'a Event) -> Option<Option<&'a RouteAssi
             Some(b.assignment.as_ref())
         }
         (Event::SessionPeerLaneChanged(a), Event::SessionPeerLaneChanged(b))
-            if a.lane().peer == b.lane().peer && a.lane().source.agent == b.lane().source.agent =>
+            if a.lane().same_key(b.lane()) =>
         {
             Some(match b.as_ref() {
                 SessionPeerLaneChanged::Assign(l) => Some(&l.assignment),
@@ -67,7 +67,9 @@ fn next_on_key<'a>(key: &Event, event: &'a Event) -> Option<Option<&'a RouteAssi
             })
         }
         (Event::SessionPeerLaneChanged(a), Event::SessionPeerConsentChanged(b))
-            if b.decision == PeerDecision::Revoke && a.lane().peer == b.offer.peer.session =>
+            if b.decision == PeerDecision::Revoke
+                && !a.lane().denied()
+                && a.lane().peer == b.offer.peer.session =>
         {
             Some(None)
         }

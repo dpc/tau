@@ -1,6 +1,5 @@
 //! One protected local receipt per request or decision. Completion consumes
 //! only the foreground tool; no continuation can dispatch the attempted send.
-use std::time::Duration;
 
 use super::*;
 use crate::harness::subagents_tool;
@@ -13,7 +12,6 @@ pub(crate) struct RequestCompletion {
     /// Return the request-specific send refusal after publication.
     pub refused: Option<String>,
     /// Actual main/worker creations and runtime loads at publication start.
-    pub request: RouteRequest,
     pub parties: [(RouteMember, u64); 2],
 }
 
@@ -26,10 +24,8 @@ impl Harness {
         caller: &AgentId,
         call: (ToolCallId, ToolName, tau_proto::ToolType),
     ) -> Result<(), String> {
-        let (sender, recipient, receipt, refused) = if rejected {
+        let (receipt, refused) = if rejected {
             (
-                &request.owner,
-                &request.worker,
                 RouteRequestReceipt::Decided {
                     request: request.id,
                     owner: request.owner.clone(),
@@ -40,24 +36,13 @@ impl Harness {
             )
         } else {
             (
-                &request.worker,
-                &request.owner,
                 RouteRequestReceipt::Requested {
                     request: request.clone(),
                 },
-                Some(
-                    if matches!(
-                        request.destination,
-                        RouteRequestDestination::Peer { prior: Some(_), .. }
-                    ) {
-                        "Message not delivered. Your local route is already granted. You’ll be informed when the reciprocal route is granted or rejected, and you can retry then.".into()
-                    } else {
-                        format!(
-                            "Message not delivered. @{} was notified to approve or reject the route request. You’ll be informed when it’s granted or rejected, and you can retry then.",
-                            request.owner.agent
-                        )
-                    },
-                ),
+                Some(format!(
+                    "Message not delivered. @{} was notified to approve or reject the route request. You’ll be informed when it’s granted or rejected, and you can retry then.",
+                    request.owner.agent
+                )),
             )
         };
         let main = self
@@ -68,15 +53,103 @@ impl Harness {
             .peer_member(&request.worker.agent)
             .filter(|p| p.0 == request.worker)
             .ok_or("original worker unavailable")?;
+        let busy = self
+            .peer_messaging
+            .pending_external_receive_acks
+            .values()
+            .any(|p| match p.expected_receive.route_request.as_deref() {
+                Some(RouteRequestReceipt::Requested { request: r }) => {
+                    r.owner == request.owner
+                        && r.worker == request.worker
+                        && r.destination == request.destination
+                }
+                Some(RouteRequestReceipt::Decided { request: id, .. }) => *id == request.id,
+                _ => false,
+            });
+        if busy {
+            return Err("route request receipt is busy; retry later".into());
+        }
+        self.publish_route_report(
+            RequestCompletion {
+                caller: caller.clone(),
+                call,
+                refused,
+                parties: [main, worker],
+            },
+            body,
+            Some(receipt),
+        )
+    }
+
+    /// A refused exact send is a local message, not a saved request or a remote
+    /// probe.
+    pub(in crate::harness) fn report_unsent_peer_message(
+        &mut self,
+        request: &tau_proto::ExternalAgentMessageRequest,
+        target: &AgentId,
+        call: (ToolCallId, ToolName, tau_proto::ToolType),
+    ) -> Result<(), String> {
+        let caller = &request.sender_id;
+        let peer = &request.recipient_session_id;
+        let owner = self.main_agent_id().ok_or("main unavailable")?;
+        if owner == caller
+            || peer == &self.session_runtime.current_session_id
+            || self.live_consent_owner(owner).is_none()
+            || !self.exposes_peer_message(owner)
+            || !self.exposes_peer_message(caller)
+        {
+            return Err("no current peer grant for this sender and destination".into());
+        }
+        let main = self.peer_member(owner).ok_or("main unavailable")?;
+        let worker = self.peer_member(caller).ok_or("worker unavailable")?;
+        for lane in self
+            .peer_lanes()
+            .iter()
+            .filter(|l| l.peer == *peer && l.actor() == target)
+        {
+            if lane.denies_worker(caller) {
+                return Err("Your main denied this route. Message not sent.".into());
+            }
+            if !lane.denied() && lane.assignment.target.agent == *caller {
+                return Err(
+                    "Existing peer rule is inactive or conflicts with this send. Message not sent."
+                        .into(),
+                );
+            }
+        }
+        let body = format!(
+            "My message to &{peer}/@{target} was not authorized and was not sent. Use route forward or deny with source &{peer}/@{target}, target {caller} and a purpose. Original message:\n\n{}",
+            request.message.body()
+        );
+        let refused = format!(
+            "Not authorized; message not sent. @{owner} received your attempt and must forward or deny the route. You’ll get a route-change note. Send again only if granted."
+        );
+        self.publish_route_report(
+            RequestCompletion {
+                caller: caller.clone(),
+                call,
+                refused: Some(refused),
+                parties: [main, worker],
+            },
+            body,
+            None,
+        )
+    }
+
+    fn publish_route_report(
+        &mut self,
+        completion: RequestCompletion,
+        body: String,
+        receipt: Option<RouteRequestReceipt>,
+    ) -> Result<(), String> {
+        let [main, worker] = &completion.parties;
+        let (sender, recipient) = if completion.refused.is_some() {
+            (&worker.0, &main.0)
+        } else {
+            (&main.0, &worker.0)
+        };
         let received = tau_proto::AgentMessageReceived {
-            // The local main already made its decision; this copy documents the
-            // worker's attempt. Only the reciprocal main needs to act.
-            delivery_delay: (!rejected
-                && matches!(
-                    request.destination,
-                    RouteRequestDestination::Peer { prior: Some(_), .. }
-                ))
-            .then_some(Duration::MAX),
+            delivery_delay: None,
             message_id: subagents_tool::next_agent_message_id(&sender.agent),
             sender_id: sender.agent.clone(),
             sender_session_id: None,
@@ -91,24 +164,11 @@ impl Harness {
             recipient_notice: None,
             peer_review: None,
             intended_recipient: None,
-            route_request: Some(Box::new(receipt)),
+            route_request: receipt.map(Box::new),
             message: body.into(),
         };
         let pending = &self.peer_messaging.pending_external_receive_acks;
-        if pending.len() >= subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS
-            || pending
-                .values()
-                .any(|p| match p.expected_receive.route_request.as_deref() {
-                    Some(RouteRequestReceipt::Requested { request: r }) => {
-                        r.owner == request.owner
-                            && r.worker == request.worker
-                            && r.destination == request.destination
-                    }
-                    Some(RouteRequestReceipt::PeerDecision { request: id, .. })
-                    | Some(RouteRequestReceipt::Decided { request: id, .. }) => *id == request.id,
-                    None => false,
-                })
-        {
+        if pending.len() >= subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS {
             return Err("route request receipt is busy; retry later".into());
         }
         let rate_admitted_at = self.admit_peer_input(
@@ -125,15 +185,7 @@ impl Harness {
                 canceled: false,
                 started: false,
                 rate_admitted_at,
-                completion: PendingPeerReceiveCompletion::RouteRequest(Box::new(
-                    RequestCompletion {
-                        caller: caller.clone(),
-                        call,
-                        refused,
-                        request: request.clone(),
-                        parties: [main, worker],
-                    },
-                )),
+                completion: PendingPeerReceiveCompletion::RouteRequest(Box::new(completion)),
             },
         );
         self.publish_agent_receive_at(received, Instant::now());
@@ -144,21 +196,6 @@ impl Harness {
         n: RequestCompletion,
         error: Option<&str>,
     ) {
-        if error.is_none()
-            && matches!(
-                n.request.destination,
-                RouteRequestDestination::Peer {
-                    parent: Some(_),
-                    ..
-                } | RouteRequestDestination::Peer { prior: Some(_), .. }
-            )
-            && let Err(reason) = self.reconcile_peer_route(&n.request)
-        {
-            self.emit_info_important(&format!(
-                "Peer decision notification pending ({reason}). Retry route notify(request={}).",
-                n.request.id
-            ));
-        }
         if self.live_message_call_owner(&n.call.0) != Some(&n.caller) {
             return;
         }
@@ -174,20 +211,7 @@ impl Harness {
                 call,
                 name,
                 ty,
-                CborValue::Text(
-                    if matches!(
-                        n.request.destination,
-                        RouteRequestDestination::Peer {
-                            parent: Some(_),
-                            ..
-                        }
-                    ) {
-                        "rejected locally; remote notification pending"
-                    } else {
-                        "rejected; requester notified"
-                    }
-                    .into(),
-                ),
+                CborValue::Text("rejected; requester notified".into()),
                 None,
             );
         }

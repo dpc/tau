@@ -26,11 +26,11 @@ pub(super) fn tool_spec() -> ToolSpec {
     let parameters = serde_json::json!({
         "type": "object",
         "properties": {
-            "operation": {"type":"string", "enum":["list", "assign", "clear", "notify", "reject"]},
-            "purpose": {"type":"string", "description":"Required for assign only. Tell the worker why the main is forwarding this source (up to 4096 bytes)."},
+            "operation": {"type":"string", "enum":["list", "assign", "forward", "deny", "clear", "notify", "reject"]},
+            "purpose": {"type":"string", "description":"Required for assign, forward or deny. Explain this rule (up to 4096 bytes)."},
             "source": {"type":"string"},
             "target": {"type":"string"},
-            "request": {"type":"string","description":"Assign or reject a request delivered to your main. Use notify(request) to retry a peer decision notification without resending the message."},
+            "request": {"type":"string","description":"Assign or reject a native bridge request delivered to your main."},
             "generation": {"type":"string"}
         },
         "required": ["operation"],
@@ -40,7 +40,7 @@ pub(super) fn tool_spec() -> ToolSpec {
         exec_signature: None,
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List routes, assign the main's whole capability on one bridge resource or exact peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; each main chooses only its own local recipient.".into()),
+        description: Some("List routes, assign the main's whole capability on one bridge resource or exact peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; forward (alias assign) to a worker for two-way access. Peer deny with target blocks that worker sending to the source; without target blocks inbound messages. Clear conflicting rules first.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

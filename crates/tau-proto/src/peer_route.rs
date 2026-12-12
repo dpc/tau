@@ -1,5 +1,5 @@
-//! Metadata-only worker-route coordination between exact-session harnesses. No
-//! message, attachment, purpose, bearer capability or tool call crosses here.
+//! Wire types for the retired bilateral approval exchange. Older peers may
+//! still ask, but a query can no longer change policy or create a request.
 use serde::{Deserialize, Serialize};
 
 use crate::ObservationId;

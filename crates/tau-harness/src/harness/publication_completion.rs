@@ -2283,9 +2283,13 @@ impl Harness {
             return matches!(event, Event::AgentMessageReceived(m) if m.route_request.is_none());
         };
         let completion_live = match &pending.completion {
-            PendingPeerReceiveCompletion::PeerRouteControl(c) => c.live(self),
             PendingPeerReceiveCompletion::RouteRequest(n) => {
                 self.live_message_call_owner(&n.call.0) == Some(&n.caller)
+                    && (pending.expected_receive.route_request.is_some()
+                        || (self.live_consent_owner(&n.parties[0].0.agent).is_some()
+                            && n.parties
+                                .iter()
+                                .all(|p| self.exposes_peer_message(&p.0.agent))))
                     && n.parties
                         .iter()
                         .all(|p| self.peer_member(&p.0.agent).as_ref() == Some(p))
@@ -2319,7 +2323,16 @@ impl Harness {
                             &p.origin.local.owner.session,
                             &pending.expected_receive.sender_id,
                             &self.session_runtime.current_session_id,
-                            &pending.recipient,
+                            // The concrete landing is validated separately
+                            // below. Recheck the address authenticated before
+                            // selection.
+                            pending
+                                .expected_receive
+                                .intended_recipient
+                                .clone()
+                                .map(tau_proto::ExternalAgentMessageRecipient::Exact)
+                                .as_ref()
+                                .unwrap_or(&pending.recipient),
                         ),
                     })
             }
@@ -2470,9 +2483,6 @@ impl Harness {
             return;
         }
         match pending.completion {
-            PendingPeerReceiveCompletion::PeerRouteControl(c) => {
-                self.finish_control_receipt(*c, false)
-            }
             PendingPeerReceiveCompletion::RouteRequest(n) => {
                 self.finish_request_receipt(*n, Some(error))
             }
@@ -2579,9 +2589,6 @@ impl Harness {
             return;
         };
         match pending.completion {
-            PendingPeerReceiveCompletion::PeerRouteControl(c) => {
-                self.finish_control_receipt(*c, true)
-            }
             PendingPeerReceiveCompletion::RouteRequest(n) => self.finish_request_receipt(*n, None),
             PendingPeerReceiveCompletion::RouteNotice(n) => {
                 self.finish_route_notice(*n, None);

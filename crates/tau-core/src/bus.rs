@@ -114,6 +114,11 @@ impl ConnectionEntry {
                     .protocol_version
                     .is_some_and(|v| v.supports_connected_messages());
             }
+            tau_proto::Event::SessionPeerLaneChanged(l) if l.lane().denied() => {
+                return self
+                    .protocol_version
+                    .is_some_and(|v| v.supports_worker_fallback());
+            }
             tau_proto::Event::SessionPeerLaneChanged(l)
                 if l.lane().authority.connection().is_none() =>
             {

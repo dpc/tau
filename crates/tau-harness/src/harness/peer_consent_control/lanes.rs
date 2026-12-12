@@ -16,16 +16,11 @@ impl Harness {
         call: &AgentToolCall,
         name: &ToolName,
         purpose: Option<&RoutePurpose>,
-        request: Option<&tau_proto::channel_route::RouteRequest>,
     ) -> Option<Result<Option<CborValue>, &'static str>> {
         let args = &call.arguments;
         let operation = tau_proto::cbor_text_field(args, "operation")?;
-        let source = request
-            .map(|r| r.destination.display_source())
-            .or_else(|| tau_proto::cbor_text_field(args, "source"));
-        let target = request
-            .map(|r| r.worker.agent.to_string())
-            .or_else(|| tau_proto::cbor_text_field(args, "target"));
+        let source = tau_proto::cbor_text_field(args, "source");
+        let target = tau_proto::cbor_text_field(args, "target");
         let generation = tau_proto::cbor_text_field(args, "generation");
         let old = generation
             .as_ref()
@@ -53,7 +48,9 @@ impl Harness {
                 call: (call.id.clone(), name.clone(), call.tool_type),
             };
             match (operation.as_str(), source, target, generation, old) {
-                ("assign", Some(s), Some(t), None, None) => {
+                ("assign" | "forward" | "deny", Some(s), target, None, None) => {
+                    let deny = operation == "deny";
+
                     let (peer, actor) = s
                         .strip_prefix('&')
                         .and_then(|s| s.split_once("/@"))
@@ -61,22 +58,33 @@ impl Harness {
                     let peer =
                         tau_proto::SessionId::parse(peer).map_err(|_| "invalid peer session")?;
                     let actor = AgentId::parse(actor).map_err(|_| "invalid peer sender")?;
-                    let target = AgentId::parse(t.trim_start_matches('@'))
-                        .map_err(|_| "invalid local worker")?;
-                    if &target == caller {
-                        return Err("assignment requires a distinct worker");
-                    }
+                    let target = match target {
+                        Some(t) => {
+                            let id =
+                                AgentId::parse_reference(&t).map_err(|_| "invalid local worker")?;
+                            if &id == caller {
+                                return Err("target must be a distinct worker");
+                            }
+                            id
+                        }
+                        None if deny => caller.clone(),
+                        None => return Err("forward requires a worker target"),
+                    };
                     let (target, load) = self.peer_member(&target).ok_or("worker unavailable")?;
-                    self.query_peer_control(
-                        controller(peer),
-                        Operation::Assign(
-                            actor,
-                            target,
-                            load,
-                            purpose.expect("validated assign").clone(),
-                            request.cloned().map(Box::new),
-                        ),
-                    )?;
+                    let purpose = purpose.expect("validated peer rule").clone();
+                    let p = controller(peer);
+                    if deny {
+                        let authority = PeerLaneAuthority::Denied {
+                            denied_source: actor,
+                        };
+                        let lane = self.new_peer_lane(&p, authority, target, purpose)?;
+                        self.publish_peer_lane(p, SessionPeerLaneChanged::Assign(lane), Some(load));
+                    } else {
+                        self.query_peer_control(
+                            p,
+                            Operation::Assign(actor, target, load, purpose),
+                        )?;
+                    }
                 }
                 ("clear", None, None, Some(_), Some(lane)) => {
                     self.publish_peer_lane(
@@ -103,50 +111,62 @@ impl Harness {
         target: RouteMember,
         load: u64,
         purpose: RoutePurpose,
-        request: Option<Box<tau_proto::channel_route::RouteRequest>>,
     ) -> Result<LookupOutcome, &'static str> {
         let source = member
             .filter(|m| m.agent == source)
             .ok_or("exact remote sender unavailable")?;
-        if let Some(r) = &request
-            && (!self.peer_request_admissible(r)
-                || self.request_decided(r)
-                || !matches!(&r.destination,tau_proto::channel_route::RouteRequestDestination::Peer{peer,target:actor,..} if peer.main==remote_main && peer.session==p.peer && *actor==source)
-                || r.worker != target)
-        {
-            return Err("peer request participants or grant changed");
-        }
         let authority = match local.zip(remote).filter(|(l, r)| l.matches_remote(r)) {
-            _ if source != remote_main => PeerLaneAuthority::Independent { remote_main },
+            _ if source != remote_main => PeerLaneAuthority::Independent {
+                remote_main,
+                source,
+            },
             Some((l, r)) => PeerLaneAuthority::Connected {
+                source,
                 local_grant: l.local.generation,
                 remote_grant: r.local.generation,
             },
-            None if local.is_none() && remote.is_none() => {
-                PeerLaneAuthority::Independent { remote_main }
-            }
+            None if local.is_none() && remote.is_none() => PeerLaneAuthority::Independent {
+                remote_main,
+                source,
+            },
             None => return Err("unmatched peer connection decision"),
         };
         if self.peer_member(&target.agent) != Some((target.clone(), load)) {
             return Err("worker changed");
         }
+        let lane = self.new_peer_lane(p, authority, target, purpose)?;
+        Ok(LookupOutcome::Lane(
+            SessionPeerLaneChanged::Assign(lane),
+            load,
+        ))
+    }
+
+    fn new_peer_lane(
+        &self,
+        p: &Controller,
+        authority: PeerLaneAuthority,
+        target: RouteMember,
+        purpose: RoutePurpose,
+    ) -> Result<PeerLane, &'static str> {
+        if self.session_runtime.current_session_id == p.peer {
+            return Err("peer route requires a different session");
+        }
         let lane = PeerLane {
             session: self.session_runtime.current_session_id.clone(),
             peer: p.peer.clone(),
             authority,
-            source,
             assignment: RouteAssignment {
-                request: request.map(|r| r.id),
+                request: None,
                 purpose: Some(purpose),
                 issuer: p.owner.member.clone(),
                 target,
                 generation: tau_proto::ObservationId::random(),
             },
         };
-        Ok(LookupOutcome::Lane(
-            SessionPeerLaneChanged::Assign(lane),
-            load,
-        ))
+        if self.peer_lanes().iter().any(|l| lane.conflicts_with(l)) {
+            return Err("clear the conflicting forward or targeted denial first");
+        }
+        Ok(lane)
     }
 
     pub(super) fn publish_peer_lane(
@@ -159,7 +179,7 @@ impl Harness {
         p.displaced.extend(
             self.peer_lanes()
                 .iter()
-                .find(|l| l.peer == lane.peer && l.source.agent == lane.source.agent)
+                .find(|l| l.same_key(lane))
                 .map(Forwarding::peer),
         );
         self.peer_messaging.consent_control = Some(Pending::Lane(p, change.clone(), load));
@@ -178,12 +198,7 @@ impl Harness {
             && match change {
                 SessionPeerLaneChanged::Clear(l) => self.peer_lanes().contains(l),
                 SessionPeerLaneChanged::Assign(l) => {
-                    l.assignment.request.is_none_or(|id| {
-                        self.asked_route(&l.assignment.issuer.agent, id)
-                            .is_some_and(|r| {
-                                !self.request_decided(&r) && self.peer_request_admissible(&r)
-                            })
-                    }) && l.authority.connection().is_none_or(|(id, _)| {
+                    l.authority.connection().is_none_or(|(id, _)| {
                         self.current_peer_consent(&p.peer)
                             .is_some_and(|c| c.local.generation == id)
                     }) && self

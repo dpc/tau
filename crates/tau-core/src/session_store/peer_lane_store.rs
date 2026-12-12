@@ -10,21 +10,13 @@ impl SessionMembership {
         &self.peer_lanes
     }
 
-    /// Whether a peer assignment ever committed against this request.
-    pub fn assigned_peer_request(&self, id: tau_proto::ObservationId) -> bool {
-        self.assigned_peer_requests.contains(&id)
-    }
-
     /// Revalidate the local offer and actor on append and cold replay.
     pub(super) fn validate_peer_lane(
         &self,
         change: &SessionPeerLaneChanged,
     ) -> Result<(), SessionStoreError> {
         let lane = change.lane();
-        let old = self
-            .peer_lanes
-            .iter()
-            .find(|l| l.peer == lane.peer && l.source.agent == lane.source.agent);
+        let old = self.peer_lanes.iter().find(|l| l.same_key(lane));
         let grant = self
             .peer_consents
             .iter()
@@ -32,24 +24,34 @@ impl SessionMembership {
         let valid = match change {
             SessionPeerLaneChanged::Assign(_) => {
                 let valid_authority = match &lane.authority {
+                    PeerLaneAuthority::Denied { .. } => true,
                     PeerLaneAuthority::Connected {
                         local_grant,
                         remote_grant,
+                        ..
                     } => grant.is_some_and(|c| {
                         c.local.generation == *local_grant
                             && c.local.owner.main == lane.assignment.issuer
                             && c.accepted.is_none_or(|id| id == *remote_grant)
                     }),
-                    PeerLaneAuthority::Independent { remote_main } => {
-                        remote_main.agent != lane.source.agent
-                            || (remote_main == &lane.source
+                    PeerLaneAuthority::Independent {
+                        remote_main,
+                        source,
+                    } => {
+                        remote_main.agent != source.agent
+                            || (remote_main == source
                                 && grant.is_none()
                                 && lane.assignment.request.is_none())
                     }
                 };
                 valid_authority
                     && self.main_agent_id.as_ref() == Some(&lane.assignment.issuer.agent)
-                    && lane.assignment.target.agent != lane.assignment.issuer.agent
+                    && (lane.assignment.target.agent != lane.assignment.issuer.agent
+                        || (lane.denied() && lane.assignment.target == lane.assignment.issuer))
+                    && !self
+                        .peer_lanes
+                        .iter()
+                        .any(|other| lane.conflicts_with(other))
                     && (old.is_some() || self.peer_lanes.len() < 256)
             }
             SessionPeerLaneChanged::Clear(_) => old == Some(lane),
@@ -65,10 +67,8 @@ impl SessionMembership {
     /// Fold one validated change without issuing an external operation.
     pub(super) fn apply_peer_lane(&mut self, change: &SessionPeerLaneChanged) {
         let lane = change.lane();
-        self.peer_lanes
-            .retain(|l| l.peer != lane.peer || l.source.agent != lane.source.agent);
+        self.peer_lanes.retain(|l| !l.same_key(lane));
         if matches!(change, SessionPeerLaneChanged::Assign(_)) {
-            self.assigned_peer_requests.extend(lane.assignment.request);
             self.peer_lanes.push(lane.clone());
         }
     }

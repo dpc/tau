@@ -10,6 +10,8 @@ pub(in crate::harness) struct Forwarding {
     pub assignment: RouteAssignment,
     /// Active native selector for a provider-owned handoff, when applicable.
     worker: Option<String>,
+    /// A negative peer rule grants no authority.
+    pub(super) denied: bool,
 }
 
 impl Forwarding {
@@ -18,11 +20,15 @@ impl Forwarding {
             source: source.to_string(),
             assignment: assignment.clone(),
             worker: None,
+            denied: false,
         }
     }
 
     pub(in crate::harness) fn peer(l: &tau_proto::peer_lane::PeerLane) -> Self {
-        Self::new(format!("&{}/@{}", l.peer, l.source.agent), &l.assignment)
+        Self {
+            denied: l.denied(),
+            ..Self::new(format!("&{}/@{}", l.peer, l.actor()), &l.assignment)
+        }
     }
 
     pub(super) fn native(b: &HandoffBinding, purpose: &RoutePurpose) -> Self {
@@ -36,6 +42,7 @@ impl Forwarding {
                 purpose: Some(purpose.clone()),
             },
             worker: Some(b.selector()),
+            denied: false,
         }
     }
 
@@ -50,6 +57,12 @@ impl Forwarding {
     pub(in crate::harness) fn row(&self) -> serde_json::Value {
         let a = &self.assignment;
         let mut row = serde_json::json!({"source":self.source,"target":a.target.agent,"generation":a.generation,"purpose":a.purpose});
+        if self.denied {
+            row["operation"] = "deny".into();
+            if a.issuer == a.target {
+                row["target"] = serde_json::Value::Null;
+            }
+        }
         if let Some(w) = &self.worker {
             row["worker"] = w.clone().into();
         }

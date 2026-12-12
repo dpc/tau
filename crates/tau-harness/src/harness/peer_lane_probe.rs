@@ -32,8 +32,7 @@ impl Harness {
                 snapshot.selection = self.select_peer_lane(&query.grant, actor);
                 if snapshot.selection.is_none()
                     && self.peer_lanes().iter().any(|lane| {
-                        lane.peer == query.grant.local.owner.session
-                            && lane.source.agent == actor.agent
+                        lane.peer == query.grant.local.owner.session && lane.actor() == &actor.agent
                     })
                     && self
                         .peer_messaging

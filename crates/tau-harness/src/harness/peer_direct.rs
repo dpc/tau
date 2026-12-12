@@ -28,7 +28,10 @@ impl Submission {
         recipient: &ExternalAgentMessageRecipient,
     ) -> bool {
         let supported = match self {
-            Self::Connected(_) => version.supports_connected_messages(),
+            Self::Connected(pin) => {
+                version.supports_connected_messages()
+                    && (pin.intended_worker.is_none() || version.supports_worker_fallback())
+            }
             Self::Direct(pin) => pin.supported_by(version),
         };
         supported
@@ -51,6 +54,16 @@ impl Submission {
             }
             _ => None,
         }
+    }
+
+    /// The only exact failure with a committed main receipt.
+    pub(super) fn worker_fallback(&self) -> Option<&tau_proto::AgentId> {
+        match self {
+            Self::Connected(pin) => &pin.intended_worker,
+            Self::Direct(pin) => &pin.intended_worker,
+        }
+        .as_ref()
+        .map(|m| &m.agent)
     }
 
     pub(super) fn selected(&self) -> &PeerLaneSelection {
@@ -121,11 +134,11 @@ impl Harness {
         if let Some(lane) = self
             .peer_lanes()
             .iter()
-            .find(|l| l.peer == origin.session && l.source.agent == actor.agent)
+            .find(|l| !l.outbound_denial() && l.peer == origin.session && l.actor() == &actor.agent)
         {
             if actor != &origin.main
-                || lane.source != *actor
-                || !matches!(&lane.authority, tau_proto::peer_lane::PeerLaneAuthority::Independent { remote_main } if remote_main == actor)
+                || lane.source() != Some(actor)
+                || !matches!(&lane.authority, tau_proto::peer_lane::PeerLaneAuthority::Independent { remote_main, .. } if remote_main == actor)
             {
                 return None;
             }
@@ -152,8 +165,15 @@ impl Harness {
     ) -> bool {
         let participants = if let Some(worker) = &pin.worker {
             (request.recipient
-                == ExternalAgentMessageRecipient::Exact(pin.selected.target.agent.clone())
+                == ExternalAgentMessageRecipient::Exact(
+                    pin.intended_worker
+                        .as_ref()
+                        .unwrap_or(&pin.selected.target)
+                        .agent
+                        .clone(),
+                )
                 || (request.recipient == ExternalAgentMessageRecipient::BareEntrypoint
+                    && pin.intended_worker.is_none()
                     && pin.selected.target == pin.destination.main))
                 && request.sender_id == worker.target.agent
                 && worker.target.agent != pin.origin.main.agent
@@ -174,6 +194,14 @@ impl Harness {
                 .main_agent_id()
                 .and_then(|id| self.live_consent_owner(id))
                 .is_some_and(|o| o.member == pin.destination.main)
+        {
+            return false;
+        }
+        if let Some(worker) = &pin.intended_worker
+            && (pin.worker.is_none()
+                || pin.selected.target != pin.destination.main
+                || pin.selected.assignment.is_some()
+                || !self.current_intended_worker(worker))
         {
             return false;
         }

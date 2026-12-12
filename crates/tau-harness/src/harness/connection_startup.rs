@@ -674,9 +674,6 @@ impl Harness {
             HarnessCommand::PeerConsentObserved(request, result) => {
                 self.peer_consent_observed(request, *result)
             }
-            HarnessCommand::PeerRouteObserved(id, observed) => {
-                self.peer_route_observed(id, observed);
-            }
             HarnessCommand::PeerSendSelected(id, observed) => {
                 self.peer_send_selected(id, *observed)
             }
@@ -716,11 +713,14 @@ impl Harness {
                 if self.complete_reviewed_outbound(&command, current_attempt) {
                     return Ok(());
                 }
-                if current_attempt {
-                    self.peer_messaging
-                        .pending_external_message_auth
-                        .remove(&command.auth_message_id);
-                }
+                let fallback = current_attempt
+                    .then(|| {
+                        self.peer_messaging
+                            .pending_external_message_auth
+                            .remove(&command.auth_message_id)
+                    })
+                    .flatten()
+                    .and_then(|p| p.pin?.selection.worker_fallback().cloned());
                 let mut display = crate::message_tool_display(&command.details);
                 match command.result {
                     Ok(accepted) => {
@@ -742,6 +742,24 @@ impl Harness {
                                     message: command.message,
                                 }),
                             );
+                        }
+                        if let Some(worker) = fallback {
+                            let message = format!(
+                                "@{worker} did not receive this. &{}/@{recipient_id} received it (msg_id {}) and can reply or forward it. Do not resend automatically.",
+                                command.recipient_session_id, command.auth_message_id
+                            );
+                            display.status = tau_proto::ToolUseStatus::Error;
+                            display.status_text = message.clone();
+                            self.finish_harness_owned_tool_with_display_error(
+                                &command.conversation_id,
+                                command.call_id,
+                                command.tool_name,
+                                command.tool_type,
+                                message,
+                                Some(command.details),
+                                Some(display),
+                            );
+                            return Ok(());
                         }
                         let mut receipt = vec![
                             ("msg_id", command.auth_message_id.to_string()),

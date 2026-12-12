@@ -1,5 +1,14 @@
 # Extension SDK releases
 
+In 29.36 Rust literals, move `PeerLane.source` into the `Connected` or
+`Independent` authority. The wire fields stay flat. Denials need only the
+remote actor name, so main can deny even when the peer is offline.
+
+Protocol 29.36 retires the 29.24 peer approval exchange. Use `None` for
+`intended_worker` in ordinary `DirectPeerPin` and `PeerMessagePin` literals.
+Handle `PeerLaneAuthority::Denied` in exhaustive Rust matches. Both hosts
+need 29.36 for [worker delivery to fall back to main](channel-routing.md#connecting-two-known-peers).
+
 Protocol 29.29 (proto/client 0.66.0, skills 0.23.0) addresses native sends
 and controls by exact sender resource. Check the live Configure revision
 with `supports_sender_resources()`. Include the admitted `source_locator`

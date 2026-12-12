@@ -187,8 +187,11 @@ actual recipient. Tau neither delivers the message to bob nor queues it for
 later delivery to bob. A live assignment to bob delivers directly
 to bob; a stale assignment or one that selects another worker fails without
 falling back to main. A bare session address leaves recipient selection open.
-Sender capabilities and delegation still apply, including the existing route
-request flow for workers without the required peer lane. The `&`
+With 29.36 or later on both hosts, an authorized exact worker send can fall
+back to the peer main. Once main acknowledges receipt, the tool reports the
+committed delivery to main and the failed delivery to the worker. Do not retry
+automatically. If you lack a local grant, Tau sends the attempted text only
+to your own main. Make a fresh send after a route-change note grants access. The `&`
 and `@` markers are independently optional in the exact form.
 
 If the session id is the daemon's immutable session, the address is treated as a

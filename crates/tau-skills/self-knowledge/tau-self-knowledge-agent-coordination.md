@@ -53,16 +53,20 @@ survive shutdown/unload; rewatch after reload.
   fails, use `route notify` with the generation from the error to retry only the
   missing messages. Removal retries use a distinct ID.
 
-- On protocol 29.24, a worker can address an exact peer worker. If the route is
-  missing, the tool names the main that received your request and attempted
-  text. The other session sees only the requested worker pair. Once both mains
-  grant the route, make a fresh `message` call. For an eligible advertised
-  native `message` locator, request the route from your local main and make a
-  fresh call after that main approves.
-- As main, use `route {"operation":"assign","request":"<id>","purpose":"…"}`
-  or `route {"operation":"reject","request":"<id>"}`. If you lose peer
-  confirmation, use `route {"operation":"notify","request":"<id>"}` to check
-  again without resending the original message.
+- If you lack a local grant for an exact peer send, Tau sends the attempted
+  text only to your main. Tau wakes you with an ordinary note each time main
+  adds, removes, or changes a route directed to you. After a grant, send again.
+  As main, use `forward` (same as `assign` for peers) or `deny` with the same
+  source, target, and purpose. A targeted denial stands until cleared.
+- With 29.36 or later on both hosts, if an authorized worker-to-worker send
+  falls back to the peer main, the tool confirms the committed delivery to main
+  and reports failed worker delivery. Do not resend automatically. As receiving
+  main, you can reply as yourself, take no action, or forward future messages
+  to your worker. To block future messages, `deny` the source with a purpose
+  and no target.
+- For an eligible native `message` locator, send again after your main approves.
+  As main, use `route {"operation":"assign","request":"<id>","purpose":"…"}`
+  or `route {"operation":"reject","request":"<id>"}` for these native requests.
 
 - A plain agent ID addresses an agent in the current session.
 

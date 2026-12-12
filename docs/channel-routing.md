@@ -72,28 +72,34 @@ connect, A's main can send to `&B`. B uses the authenticated sending session
 and agent to look up a receive assignment. Without one, B selects its canonical
 main.
 
-Two workers can communicate without connecting their sessions. Both peers must
-support protocol 29.22. On A's main:
+If Alice tries to message `&B/@bob` without a local grant, Tau sends the
+attempted text only to A's main as an ordinary note marked not authorized and
+not sent. Alice's call fails. A's main can grant the route by calling `route`:
 
 ```json
-{"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}
+{"operation":"forward","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}
 ```
 
-This `route` call delegates A's capability on the B/bob lane to its local worker
-Alice. On B's main, assign `&A/@alice` to `bob`. The mains can assign the routes
-in either order. Once both routes are live, Alice can send to `&B/@bob` and Bob
-can send to `&A/@alice` without `session_connect`. Each
-sending worker and its main need the `message` tool.
+`forward` and `assign` mean the same thing for peer routes. Use `deny` with
+the same arguments to stop Alice from contacting Bob instead. Denial stands
+until cleared, without sending repeated attempts to main. Use `route list` to
+find the generation for `clear` before switching between these two rules.
+Tau wakes Alice with a normal note each time main adds, removes, or changes a
+route directed to her. The note reports the route change without referring to a
+send attempt. After a grant, Alice makes a fresh `message` call.
 
-The routes authorize only this exact pair. A worker send requires live sender
-delegation. On the receiving side, a matching assignment delivers to the named
-worker; a stale or mismatching assignment fails without falling back to main.
-If an authorized exact send has no receive assignment, it lands once on the
-receiving session's loaded canonical main. The header records the named worker
-in authenticated `intended_recipient` metadata, and the receipt names main as
-the actual recipient. A later assignment does not replay that message to the
-worker. Use `route list` to see assignments and find the exact generation to
-clear one.
+With 29.36 on both peers, if B has no rule for `&A/@alice`, B commits one copy
+to its main, identifying Alice as the sender and Bob as the intended recipient.
+After B's main acknowledges receipt, Alice's tool reports both the committed
+delivery to main and the failed delivery to Bob. **Do not resend automatically.**
+B's main can reply under its own identity or take no action. To reject future
+messages, use `deny` with source `&A/@alice`, a purpose and no target. To send
+future messages to Bob, forward that source to `bob`. No rule replays this copy.
+Stale or conflicting assignments fail without fallback.
+
+With both routes live, Alice and Bob can message each other directly on 29.22
+or later, without `session_connect`. Each sending worker and its main need the
+`message` tool.
 
 Upgrade both peers before connecting. Raw ordinary sends, including alternate address spellings, cannot bypass consent. Connection control, route selection, and replay do not send a body or start an agent. Local messages, watches, and final-response CLI addresses retain their own authority.
 

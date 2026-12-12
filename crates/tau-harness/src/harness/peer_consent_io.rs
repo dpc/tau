@@ -85,13 +85,6 @@ fn exchange(
     .map_err(|_| "peer unavailable")?;
     let revision = await_exact_session_acceptance(&mut peer, target, deadline, canceled)
         .map_err(|_| "peer admission failed")?;
-    if matches!(
-        probe.worker,
-        Some(tau_proto::peer_lane::PeerLaneOperation::RequestMember { .. })
-    ) && !revision.is_some_and(|v| v.supports_route_requests())
-    {
-        return Err("peer does not support worker route requests");
-    }
     if is_send && probe.lane.is_some() && !revision.is_some_and(|v| v.supports_worker_routes()) {
         probe.worker = None;
     }

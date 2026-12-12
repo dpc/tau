@@ -79,9 +79,11 @@ impl Harness {
         let args = &call.arguments;
         let op = tau_proto::cbor_text_field(args, "operation").ok_or("operation required")?;
         let purpose = match (op.as_str(), tau_proto::cbor_field(args, "purpose")) {
-            ("assign", Some(CborValue::Text(text))) => Some(RoutePurpose::try_from(text.clone())?),
-            ("assign", _) => return Err("route assignment requires a purpose"),
-            (_, Some(_)) => return Err("only route assignment takes a purpose"),
+            ("assign" | "forward" | "deny", Some(CborValue::Text(text))) => {
+                Some(RoutePurpose::try_from(text.clone())?)
+            }
+            ("assign" | "forward" | "deny", _) => return Err("route rule requires a purpose"),
+            (_, Some(_)) => return Err("only route assignment or denial takes a purpose"),
             (_, None) => None,
         };
         self.extensions
@@ -103,53 +105,25 @@ impl Harness {
             if source.is_some()
                 || target.is_some()
                 || generation.is_some()
-                || !matches!(op.as_str(), "assign" | "reject" | "notify")
+                || !matches!(op.as_str(), "assign" | "reject")
             {
                 return Err("use assign(request,purpose) or reject(request)");
             }
             let id = value
                 .deserialized()
                 .map_err(|_| "invalid route request id")?;
-            if op == "notify" {
-                let r = self
-                    .asked_route(caller, id)
-                    .filter(|r| r.owner == owner.member)
-                    .ok_or("unknown original request")?;
-                if matches!(
-                    r.destination,
-                    RouteRequestDestination::Peer { parent: None, .. }
-                ) && self.request_decided(&r)
-                {
-                    return Ok(Some(CborValue::Text("requester already notified".into())));
-                }
-                self.reconcile_peer_route(&r)?;
-                return Ok(Some(CborValue::Text("checking peer decision".into())));
-            }
             let r = self.request_for_control(&owner.member, true, id)?;
+            if !matches!(r.destination, RouteRequestDestination::Native { .. }) {
+                return Err("peer routes use source and target, not a request");
+            }
             if op == "reject" {
-                if self.peer_request_was_assigned(r.id)
-                    || self.origin_key(&r).is_some()
-                    || self.forwardings().any(|f| f.assignment.request == Some(id))
-                {
+                if self.forwardings().any(|f| f.assignment.request == Some(id)) {
                     return Err("route was already granted; retry its assignment notice");
                 }
-                let body = if matches!(
-                    r.destination,
-                    RouteRequestDestination::Peer {
-                        parent: Some(_),
-                        ..
-                    }
-                ) {
-                    format!(
-                        "I rejected reciprocal route request {}. The remote worker's message was not delivered.",
-                        r.id
-                    )
-                } else {
-                    format!(
-                        "I rejected your route request {}. The message was not delivered. You can retry with a new request.",
-                        r.id
-                    )
-                };
+                let body = format!(
+                    "I rejected your route request {}. The message was not delivered. You can retry with a new request.",
+                    r.id
+                );
                 self.publish_request_receipt(
                     &r,
                     true,
@@ -197,9 +171,7 @@ impl Harness {
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
             return Ok(Some(self.list_channel_routes()));
         }
-        if let Some(result) =
-            self.peer_route_control(caller, call, &visible, purpose.as_ref(), request.as_ref())
-        {
+        if let Some(result) = self.peer_route_control(caller, call, &visible, purpose.as_ref()) {
             return result;
         }
         if request.is_none()

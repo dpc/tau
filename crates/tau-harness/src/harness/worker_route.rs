@@ -1,5 +1,5 @@
-//! Independent local assignments to a worker. Only worker-to-worker sends
-//! require a reciprocal assignment.
+//! Independent local worker authority. Receiver policy chooses a worker or
+//! main.
 use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::PeerEndpoint;
 use tau_proto::peer_lane::{DirectPeerPin, PeerLane, PeerLaneAuthority, PeerLaneSelection};
@@ -16,6 +16,8 @@ pub(super) struct WorkerAuthor {
     destination: PeerEndpoint,
     /// Only this remote actor creation can answer the selection.
     target: RouteMember,
+    /// Direct main delivery requires no local connection decision.
+    unconnected: bool,
     /// Pinned local worker assignment and load.
     pub worker: PeerLaneSelection,
 }
@@ -31,10 +33,16 @@ impl WorkerAuthor {
         peer: Option<PeerEndpoint>,
         selected: PeerLaneSelection,
     ) -> Option<DirectPeerPin> {
+        let fallback = self.unconnected
+            && !self.to_main()
+            && selected.assignment.is_none()
+            && selected.target == self.destination.main;
         (peer.as_ref() == Some(&self.destination)
-            && selected.target == self.target
-            && selected.assignment.is_none() == self.to_main())
+            && (fallback
+                || (selected.target == self.target
+                    && selected.assignment.is_none() == self.to_main())))
         .then(|| DirectPeerPin {
+            intended_worker: fallback.then(|| self.target.clone()),
             origin: self.origin.clone(),
             destination: self.destination.clone(),
             worker: Some(self.worker.clone()),
@@ -50,6 +58,9 @@ impl Harness {
         &self,
         lane: &PeerLane,
     ) -> Option<(PeerEndpoint, PeerLaneSelection)> {
+        if lane.denied() {
+            return None;
+        }
         let owner = self.live_consent_owner(self.main_agent_id()?)?;
         let a = &lane.assignment;
         let (target, incarnation) = self.peer_member(&a.target.agent)?;
@@ -84,14 +95,19 @@ impl Harness {
     ) -> Option<WorkerAuthor> {
         let lane = self.peer_lanes().iter().find(|l| {
             &l.peer == peer && &l.assignment.target.agent == actor && match recipient {
-                Recipient::Exact(target) => &l.source.agent == target,
-                Recipient::BareEntrypoint => matches!(&l.authority, PeerLaneAuthority::Independent { remote_main } if remote_main == &l.source),
+                Recipient::Exact(target) => !l.denied() && l.actor() == target,
+                Recipient::BareEntrypoint => matches!(&l.authority,
+                    PeerLaneAuthority::Independent { remote_main, source } if remote_main == source),
             }
         })?;
-        let PeerLaneAuthority::Independent { remote_main } = &lane.authority else {
+        let PeerLaneAuthority::Independent {
+            remote_main,
+            source,
+        } = &lane.authority
+        else {
             return None;
         };
-        if remote_main == &lane.source && !self.unconnected_peer(peer) {
+        if remote_main == source && !self.unconnected_peer(peer) {
             return None;
         }
         let (origin, worker) = self.worker_lane_endpoint(lane)?;
@@ -101,7 +117,8 @@ impl Harness {
                 session: peer.clone(),
                 main: remote_main.clone(),
             },
-            target: lane.source.clone(),
+            target: source.clone(),
+            unconnected: self.unconnected_peer(peer),
             worker,
         })
     }
@@ -114,7 +131,12 @@ impl Harness {
         if actor.agent == peer.main.agent {
             return None;
         }
-        let lane = self.peer_lanes().iter().find(|l| l.peer == peer.session && l.source == *actor && matches!(&l.authority,PeerLaneAuthority::Independent{remote_main} if *remote_main == peer.main))?;
+        let lane = self.peer_lanes().iter().find(|l| {
+            l.peer == peer.session
+                && matches!(&l.authority,
+                PeerLaneAuthority::Independent { remote_main, source }
+                    if *remote_main == peer.main && source == actor)
+        })?;
         self.worker_lane_endpoint(lane)
             .map(|(_, selection)| selection)
     }

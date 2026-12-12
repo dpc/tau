@@ -6,7 +6,6 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tau_e2e_tests::DurableSessionSnapshot;
-use tau_proto::channel_route::RouteRequestReceipt;
 use tau_proto::{
     AgentMessageReceived, AgentStarted, ExternalAgentMessageFailure, ExternalAgentMessageRecipient,
     ExternalAgentMessageRequest, HarnessOutputMessage, PeerMessageReview, PeerMessageReviewAllow,
@@ -390,28 +389,6 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     Ok(())
 }
 
-fn direct_route_decision(
-    actions: &mut Vec<ScenarioActionV2>,
-    latest_user: &str,
-    call: &str,
-    arguments: Value,
-) {
-    let call_id = ToolCallId::new(call);
-    actions.extend([
-        ScenarioActionV2::PeerTool {
-            user_text: latest_user.into(),
-            call_id: call_id.clone(),
-            tool: "route".into(),
-            arguments,
-            generation_from_offer: None,
-        },
-        ScenarioActionV2::PeerToolResult {
-            call_id,
-            rejected: false,
-        },
-    ]);
-}
-
 fn direct_message_turn(
     actions: &mut Vec<ScenarioActionV2>,
     latest_user: &str,
@@ -468,8 +445,7 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     wait_for_turn(&mut worker_observer, WORKER_A.parse()?, None, "I assigned")?;
     drop(worker_observer);
     drive(&mut first_a, WORKER_A, "missing-reciprocal")?;
-    drive_pending_route_request(&mut first_b)?;
-    wait_for_turn(&mut first_a.ui, WORKER_A.parse()?, None, "reciprocal route")?;
+    drive(&mut first_b, MAIN_B, "assign-local-worker")?;
     drive(&mut first_a, WORKER_A, "first-worker-send")?;
     drive(&mut first_a, MAIN_A, "offer")?;
     drive(&mut first_a, MAIN_A, "retry-offer")?;
@@ -487,7 +463,12 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     defer_message_wakes(&a)?;
     let a_before = snapshot(&a, SESSION_A)?;
     let b_before = snapshot(&b, SESSION_B)?;
-    assert!(receives(&b_before, "one worker route only").is_empty());
+    assert_fallback(
+        &a_before,
+        &b_before,
+        "missing-reciprocal",
+        "one worker route only",
+    )?;
     assert!(receives(&b_before, ONE_SIDED).is_empty());
     assert_eq!(sent_count(&a_before, FIRST_WORKER), 1);
     assert!(receives(&a_before, FIRST_WORKER).is_empty());
@@ -549,6 +530,7 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
         let consent = &membership.peer_consents()[0];
         let mut historical = membership.peer_lanes()[0].clone();
         historical.authority = PeerLaneAuthority::Connected {
+            source: historical.source().expect("grant").clone(),
             local_grant: consent.local.generation,
             remote_grant: consent.accepted.ok_or("missing acceptance")?,
         };
@@ -756,46 +738,6 @@ fn drive(live: &mut Live, agent: &str, label: &str) -> Result<(), Error> {
         },
     )))?;
     wait_for_turn(ui, id, Some(ctx), label)
-}
-
-fn drive_pending_route_request(live: &mut Live) -> Result<(), Error> {
-    drive_pending_receipt(&mut live.ui, &live.session, MAIN_B, |r| {
-        matches!(r, RouteRequestReceipt::Requested { .. })
-    })
-}
-
-fn drive_pending_receipt(
-    ui: &mut SocketPeer,
-    session: &SessionId,
-    recipient: &str,
-    matches_receipt: impl Fn(&RouteRequestReceipt) -> bool,
-) -> Result<(), Error> {
-    let id: AgentId = recipient.parse()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let body = loop {
-        if let Event::AgentMessageReceived(message) = recv_observed_before(ui, deadline)?.event
-            && message.recipient_id == id
-            && message
-                .route_request
-                .as_deref()
-                .is_some_and(&matches_receipt)
-        {
-            break message.message;
-        }
-    };
-    ui.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
-        tau_proto::UiPromptSubmitted {
-            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
-            literal: false,
-            session_id: session.clone(),
-            text: String::new(),
-            agent_id: id.clone(),
-            message_class: tau_proto::PromptMessageClass::User,
-            originator: tau_proto::PromptOriginator::User,
-            ctx_id: None,
-        },
-    )))?;
-    wait_for_turn(ui, id, None, body.body())
 }
 
 fn wait_for_turn(
@@ -1021,12 +963,6 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
             send_args(target.clone(), body),
             rejected,
         );
-        if label == "missing-reciprocal" {
-            worker.push(ScenarioActionV2::Text {
-                user_text: label.into(),
-                response: "I can now retry.".into(),
-            });
-        }
     }
     Ok(ScenarioV2::new(
         "peer-cutover-a",
@@ -1047,11 +983,12 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
     let a = format!("&{SESSION_A}");
     let mut main = Vec::new();
     release(&mut main, "release-local", Some(review_ref(MAIN_B)?), false);
-    direct_route_decision(
+    peer(
         &mut main,
-        "release-local",
         "assign-local-worker",
+        "route",
         json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A, WORKER_A),"target":WORKER_B}),
+        false,
     );
     for label in ["accept", "retry-accept"] {
         peer(
@@ -1315,154 +1252,177 @@ fn tool_result<'s>(
     }
 }
 
-/// Missing routes produce two independently authenticated decisions, not a
-/// pending send.
+fn worker_error<'a>(a: &'a DurableSessionSnapshot, call: &str) -> Result<&'a str, Error> {
+    a.agent_events[&WORKER_A.parse::<AgentId>()?]
+        .iter()
+        .find_map(|e| match &e.event {
+            Event::ProviderToolError(err) if err.call_id == ToolCallId::new(call) => {
+                let body = err
+                    .details
+                    .as_ref()
+                    .and_then(|d| tau_proto::cbor_field(d, "body"))
+                    .and_then(CborValue::as_text);
+                Some(body.unwrap_or(&err.message))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("Missing worker error {call}").into())
+}
+
+fn assert_fallback(
+    a: &DurableSessionSnapshot,
+    b: &DurableSessionSnapshot,
+    call: &str,
+    body: &str,
+) -> Result<(), Error> {
+    let received = receives(b, body);
+    assert_eq!(received.len(), 1);
+    let r = received[0];
+    assert_eq!(r.recipient_id.as_str(), MAIN_B);
+    assert_eq!(r.sender_id.as_str(), WORKER_A);
+    assert_eq!(
+        r.sender_session_id.as_ref().map(SessionId::as_str),
+        Some(SESSION_A)
+    );
+    assert_eq!(
+        r.intended_recipient.as_ref().map(AgentId::as_str),
+        Some(WORKER_B)
+    );
+    assert!(r.route_request.is_none() && r.peer_review.is_none());
+    assert_eq!(sent_count(a, body), 1);
+    assert!(a.agent_events.values().flatten().any(|e| {
+        let Event::AgentMessageSent(s) = &e.event else {
+            return false;
+        };
+        s.message_id == r.message_id
+            && matches!(&s.recipient,
+            tau_proto::AgentMessageRecipient::ExternalAgent { agent_id, session_id }
+                if agent_id.as_str() == MAIN_B && session_id.as_str() == SESSION_B)
+    }));
+    let result = worker_error(a, call)?;
+    assert!(
+        result.contains("Do not resend automatically")
+            && result.contains(MAIN_B)
+            && result.contains(WORKER_B),
+        "{result}"
+    );
+    Ok(())
+}
+
 #[test]
 fn deterministic_missing_worker_route_stays_local_until_a_fresh_send() -> Result<(), Error> {
-    request_journey(Journey::Grant)
+    worker_journey(false)
 }
 
 #[test]
-fn deterministic_local_main_rejects_first_contact() -> Result<(), Error> {
-    request_journey(Journey::RejectLocal)
+fn deterministic_connected_worker_falls_back_to_main_without_a_second_grant() -> Result<(), Error> {
+    worker_journey(true)
 }
 
-#[test]
-fn deterministic_remote_main_rejects_first_contact() -> Result<(), Error> {
-    request_journey(Journey::RejectRemote)
-}
-
-#[test]
-fn deterministic_existing_remote_assignment_needs_only_local_grant() -> Result<(), Error> {
-    request_journey(Journey::RemoteAlreadyGranted)
-}
-
-#[test]
-fn deterministic_lost_final_worker_receipt_recovers_once_after_restart() -> Result<(), Error> {
-    request_journey(Journey::LoseFinalReceipt)
-}
-#[test]
-fn deterministic_connected_worker_requests_missing_reciprocal_assignment() -> Result<(), Error> {
-    request_journey(Journey::ConnectedWithLocalGrant)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Journey {
-    Grant,
-    RejectLocal,
-    RejectRemote,
-    RemoteAlreadyGranted,
-    ConnectedWithLocalGrant,
-    LoseFinalReceipt,
-}
-
-fn request_journey(case: Journey) -> Result<(), Error> {
-    let reject_a = case == Journey::RejectLocal;
-    let reject_b = case == Journey::RejectRemote;
-    let lose_final = case == Journey::LoseFinalReceipt;
-    let pregrant_b = case == Journey::RemoteAlreadyGranted || lose_final;
-    // An immediate remote decision may share a turn with the local grant.
-    // In those cases collect both explicitly instead of racing the scheduler.
-    let collect_both = case == Journey::RemoteAlreadyGranted || reject_b;
-    let connected = case == Journey::ConnectedWithLocalGrant;
-    const ORIGINAL: &str = "local body only\n<tau-blob:123456789abcdef012345678>";
-    const FRESH: &str = "fresh worker send after both decisions";
-    let setup = |label: &str| ScenarioActionV2::Text {
-        user_text: label.into(),
-        response: "ready".into(),
-    };
-    let decision = |reject: bool| {
-        if reject {
-            json!({"operation":"reject","request":"$route-request"})
-        } else {
-            json!({"operation":"assign","request":"$route-request","purpose":"handle the issue privately"})
-        }
-    };
-    let mut ma = vec![setup("prepare A")];
-    let mut mb = vec![setup("prepare B")];
-    if connected {
-        peer(
-            &mut ma,
-            "assign before request",
-            "route",
-            json!({"operation":"assign","source":address(SESSION_B,WORKER_B),"target":WORKER_A,"purpose":"handle the issue privately"}),
-            false,
-        );
-        peer(
-            &mut ma,
-            "offer before request",
-            "session_connect",
-            json!({"operation":"offer","peer": format!("&{SESSION_B}")}),
-            false,
-        );
-        peer(
-            &mut mb,
-            "accept before request",
-            "session_connect",
-            json!({"operation":"accept","peer": format!("&{SESSION_A}")}),
-            false,
-        );
-    } else {
-        direct_route_decision(&mut ma, "prepare A", "local-decision", decision(reject_a));
-    }
-    if lose_final {
-        for label in ["recover final receipt", "check completed request"] {
-            peer(
-                &mut ma,
-                label,
-                "route",
-                json!({"operation":"notify","request":"$route-request"}),
-                false,
-            );
-        }
-    }
-    if pregrant_b {
-        peer(
-            &mut mb,
-            "pregrant",
-            "route",
-            json!({"operation":"assign","source":address(SESSION_A,WORKER_A),"target":WORKER_B,"purpose":"accept issue reports"}),
-            false,
-        );
-    } else if !reject_a {
-        direct_route_decision(
-            &mut mb,
-            if connected {
-                "accept before request"
-            } else {
-                "prepare B"
-            },
-            "remote-decision",
-            decision(reject_b),
-        );
-    }
+fn worker_journey(connected: bool) -> Result<(), Error> {
+    let mut ma = vec![];
+    let mut mb = vec![];
     let mut wa = vec![];
+    const OTHER_A: &str = "fixture-other-a";
+    let bob = address(SESSION_B, WORKER_B);
+    let amy = address(SESSION_A, WORKER_A);
     if connected {
-        wa.push(setup("prepare worker"));
-        wa.push(route_wake("route-added"));
+        peer(
+            &mut ma,
+            "offer",
+            "session_connect",
+            json!({"operation":"offer","peer":format!("&{SESSION_B}")}),
+            false,
+        );
+        peer(
+            &mut mb,
+            "accept",
+            "session_connect",
+            json!({"operation":"accept","peer":format!("&{SESSION_A}")}),
+            false,
+        );
     }
+    // Neither an ingress-only denial nor a different delegate constitutes
+    // the initiating worker's own outbound decision.
+    let unrelated = if connected {
+        json!({"operation":"deny","source":bob,"purpose":"ignore inbound reports"})
+    } else {
+        json!({"operation":"forward","source":bob,"target":OTHER_A,"purpose":"other delegate"})
+    };
+    peer(&mut ma, "other rule", "route", unrelated, false);
     peer(
         &mut wa,
-        "request worker route",
+        "first contact",
         "message",
-        json!({"recipient_id":address(SESSION_B, WORKER_B),"message":"local body only",
-               "attachments":[{"blob":"123456789abcdef012345678"}],"attachment_mode":"reference"}),
+        json!({"recipient_id":bob,"message":"local body only","attachments":[{"blob":"123456789abcdef012345678"}],"attachment_mode":"reference"}),
         true,
     );
-    if !connected && !reject_a && !collect_both {
-        wa.push(route_wake("route-added"));
-    }
-    wa.push(setup("request worker route"));
-    if !reject_a && !reject_b {
-        peer(
-            &mut wa,
-            "fresh explicit retry",
-            "message",
-            send_args(address(SESSION_B, WORKER_B), FRESH),
-            false,
-        );
-    }
-    let lane = |id: &str, actions: Vec<ScenarioActionV2>| ScenarioLaneV2 {
+    peer(
+        &mut ma,
+        "deny pair",
+        "route",
+        json!({"operation":"deny","source":bob,"target":WORKER_A,"purpose":"keep this local"}),
+        false,
+    );
+    wa.push(route_wake("read denial"));
+    peer(
+        &mut wa,
+        "blocked",
+        "message",
+        send_args(bob.clone(), "blocked body"),
+        true,
+    );
+    append_peer(
+        &mut ma,
+        "clear pair",
+        "route",
+        json!({"operation":"clear"}),
+        false,
+        Some(ToolCallId::new("deny pair")),
+    );
+    peer(
+        &mut ma,
+        "grant pair",
+        "route",
+        json!({"operation":"forward","source":bob,"target":WORKER_A,"purpose":"handle the issue privately"}),
+        false,
+    );
+    peer(
+        &mut wa,
+        "fresh retry",
+        "message",
+        send_args(bob.clone(), "first authorized copy"),
+        true,
+    );
+    peer(
+        &mut mb,
+        "deny inbound",
+        "route",
+        json!({"operation":"deny","source":amy,"purpose":"stop reports"}),
+        false,
+    );
+    peer(
+        &mut wa,
+        "inbound blocked",
+        "message",
+        send_args(bob.clone(), "blocked at destination"),
+        true,
+    );
+    peer(
+        &mut mb,
+        "delegate",
+        "route",
+        json!({"operation":"forward","source":amy,"target":WORKER_B,"purpose":"receive reports"}),
+        false,
+    );
+    peer(
+        &mut wa,
+        "direct",
+        "message",
+        send_args(bob, "new report"),
+        false,
+    );
+    let lane = |id: &str, actions| ScenarioLaneV2 {
         ctx_id: id.into(),
         actions,
     };
@@ -1475,204 +1435,90 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     )?;
     let b = fixture(
         SESSION_B,
-        ScenarioV2::new(
-            "reciprocal-worker",
-            if reject_b {
-                vec![
-                    lane("main", mb),
-                    lane(
-                        "worker",
-                        vec![setup("prepare receiver"), setup("prepare receiver")],
-                    ),
-                ]
-            } else {
-                vec![lane("main", mb)]
-            },
-        ),
+        ScenarioV2::new("reciprocal-worker", vec![lane("main", mb)]),
     )?;
     seed(
         &a,
         SESSION_A,
         MAIN_A,
-        &[WORKER_A],
+        &[WORKER_A, OTHER_A],
         legacy_outbound(OTHER_B, OUTBOUND)?,
     )?;
     seed(&b, SESSION_B, MAIN_B, &[WORKER_B], legacy_inbound()?)?;
-    let marker = a.root().join("artifacts/dropped-decision.json");
-    if collect_both {
-        defer_message_wakes(&a)?;
-    }
-    if !reject_b {
-        defer_message_wakes(&b)?;
-    }
-    if lose_final {
-        let path = a.config_dir().join("harness.yaml");
-        let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        config["extensions"]["peer-decision-drop"] = json!({
-            "command":[env!("CARGO_BIN_EXE_tau-e2e-peer-decision-drop")],"role":"tool","require":true,
-            "config":{"marker":marker}
-        });
-        std::fs::write(path, serde_json::to_vec_pretty(&config)?)?;
-    }
+    defer_message_wakes(&a)?;
+    defer_message_wakes(&b)?;
     let mut left = launch(&a, a.runtime_dir(), SESSION_A)?;
     let mut right = launch(&b, a.runtime_dir(), SESSION_B)?;
-    let mut older = if case == Journey::Grant {
-        Some(connect_versioned_session_ui(
-            &socket_path(a.runtime_dir(), SESSION_A),
-            &[
-                EventName::AGENT_MESSAGE_RECEIVED,
-                EventName::AGENT_MESSAGE_SENT,
-            ],
-            Some(SESSION_A.parse()?),
-            tau_proto::ProtocolVersion::new(29, 23),
-        )?)
-    } else {
-        None
-    };
-    drive(&mut left, MAIN_A, "prepare A")?;
-    drive(&mut right, MAIN_B, "prepare B")?;
     if connected {
-        drive(&mut left, WORKER_A, "prepare worker")?;
-        let mut worker_observer = observe_worker(a.runtime_dir(), &left.session)?;
-        drive(&mut left, MAIN_A, "assign before request")?;
-        wait_for_turn(&mut worker_observer, WORKER_A.parse()?, None, "I assigned")?;
-        drive(&mut left, MAIN_A, "offer before request")?;
-        drive(&mut right, MAIN_B, "accept before request")?;
+        drive(&mut left, MAIN_A, "offer")?;
+        drive(&mut right, MAIN_B, "accept")?;
     }
-    if reject_b {
-        drive(&mut right, WORKER_B, "prepare receiver")?;
-    }
-    if pregrant_b {
-        drive(&mut right, MAIN_B, "pregrant")?;
-    }
-    let observe = || {
-        connect_session_ui(
-            &socket_path(a.runtime_dir(), SESSION_A),
-            &[EventName::AGENT_MESSAGE_RECEIVED],
-            Some(SESSION_A.parse()?),
-        )
-    };
-    // Keep a separate cursor so the main's terminal cannot consume an early
-    // worker receipt from a pre-existing reciprocal assignment.
-    let mut collected = if collect_both { Some(observe()?) } else { None };
-    let mut audit = if lose_final { Some(observe()?) } else { None };
-    drive(&mut left, WORKER_A, "request worker route")?;
-    if collect_both {
-        drive(&mut left, MAIN_A, "prepare A")?;
-    }
-    if !connected && !reject_a && !collect_both {
-        wait_for_turn(
-            &mut left.ui,
-            WORKER_A.parse()?,
-            None,
-            "only the local grant",
-        )?;
-    }
-    if !reject_a && !pregrant_b && !reject_b {
-        drive_pending_route_request(&mut right)?;
-    }
-    if let Some(mut notices) = audit.take() {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Event::HarnessNotice(n) = recv_observed_before(&mut notices, deadline)?.event
-                && n.message.contains("Worker decision notice pending")
-            {
-                let dropped: Value = serde_json::from_slice(&std::fs::read(&marker)?)?;
-                assert!(
-                    n.message
-                        .contains(dropped["request"].as_str().ok_or("no dropped request")?)
-                );
-                assert_eq!(dropped["recipient"], WORKER_A);
-                break;
-            }
-        }
-        drop(notices);
+    drive(&mut left, MAIN_A, "other rule")?;
+    // Missing grants and targeted denials require no peer preflight.
+    right.stop()?;
+    drive(&mut left, WORKER_A, "first contact")?;
+    drive(&mut left, MAIN_A, "deny pair")?;
+    drive(&mut left, WORKER_A, "read denial")?;
+    if connected {
         left.stop()?;
         left = launch(&a, a.runtime_dir(), SESSION_A)?;
-        let mut observer = observe()?;
-        loop {
-            let event =
-                recv_observed_before(&mut observer, Instant::now() + Duration::from_secs(5))?;
-            if matches!(event.event, Event::SessionReplayComplete(_)) && !event.replay {
-                break;
-            }
-        }
-        drive(&mut left, MAIN_A, "recover final receipt")?;
-        audit = Some(observer);
     }
-    let outcome = if reject_a {
-        "I rejected your route request"
-    } else if reject_b {
-        "rejected the reciprocal route"
-    } else {
-        "granted the reciprocal route"
-    };
-    if let Some(mut ui) = collected.take() {
-        drive_pending_receipt(&mut ui, &left.session, WORKER_A, |r| {
-            matches!(r, RouteRequestReceipt::PeerDecision { .. })
-        })?;
-    } else {
-        wait_for_turn(
-            audit.as_mut().unwrap_or(&mut left.ui),
-            WORKER_A.parse()?,
-            None,
-            outcome,
-        )?;
-    }
-    if lose_final {
-        drive(&mut left, MAIN_A, "check completed request")?;
-    }
-    if !reject_a && !reject_b {
-        drive(&mut left, WORKER_A, "fresh explicit retry")?;
-    }
-    if let Some(mut older) = older.take() {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut saw_purpose = false;
-        loop {
-            match recv_observed_before(&mut older, deadline)?.event {
-                Event::AgentMessageReceived(m) => {
-                    assert!(!matches!(
-                        m.route_request.as_deref(),
-                        Some(
-                            RouteRequestReceipt::Requested { .. }
-                                | RouteRequestReceipt::PeerDecision { .. }
-                        )
-                    ));
-                    saw_purpose |= m.message.body().contains("handle the issue privately");
-                }
-                Event::AgentMessageSent(sent) if sent.message.body() == FRESH => {
-                    break;
-                }
-                _ => {}
-            }
-        }
-        assert!(
-            saw_purpose,
-            "29.23 still decodes ordinary assignment notices"
-        );
-    }
+    drive(&mut left, WORKER_A, "blocked")?;
+    drive(&mut left, MAIN_A, "clear pair")?;
+    let mut right = launch(&b, a.runtime_dir(), SESSION_B)?;
+    drive(&mut left, MAIN_A, "grant pair")?;
+    drive(&mut left, WORKER_A, "fresh retry")?;
+    drive(&mut right, MAIN_B, "deny inbound")?;
+    drive(&mut left, WORKER_A, "inbound blocked")?;
+    drive(&mut right, MAIN_B, "delegate")?;
+    drive(&mut left, WORKER_A, "direct")?;
     left.stop()?;
     right.stop()?;
-    let sa = snapshot(&a, SESSION_A)?;
-    let sb = snapshot(&b, SESSION_B)?;
-    if lose_final {
-        assert_eq!(
-            tool_result(&sa, MAIN_A, "check completed request")?,
-            &CborValue::Text("requester already notified".into())
-        );
-        assert_eq!(sa.agent_events[&WORKER_A.parse::<AgentId>()?].iter().filter(|e| matches!(&e.event, Event::AgentMessageReceived(r) if matches!(r.route_request.as_deref(),Some(tau_proto::channel_route::RouteRequestReceipt::PeerDecision { .. })))).count(), 1);
-    }
-    assert!(sa.agent_events[&WORKER_A.parse::<AgentId>()?].iter().any(
-        |e| matches!(&e.event,Event::AgentMessageReceived(m) if m.message.body().contains(outcome))
-    ));
-    assert_eq!(sent_count(&sa, ORIGINAL), 0);
-    assert!(sa.agent_events.get(MAIN_A).into_iter().flatten().any(|e|matches!(&e.event,Event::AgentMessageReceived(m) if m.sender_id.as_str()==WORKER_A && m.message.body().contains(ORIGINAL))));
-    assert!(!sb.agent_events.values().flatten().any(|e|matches!(&e.event,Event::AgentMessageReceived(m) if m.message.body().contains("local body only") || m.message.body().contains("123456789abcdef012345678"))));
-    let count = usize::from(!reject_a && !reject_b);
-    assert_eq!(sent_count(&sa, FRESH), count);
-    assert_eq!(receives(&sb, FRESH).len(), count);
     a.assert_consumed()?;
     b.assert_consumed()?;
+    let sa = snapshot(&a, SESSION_A)?;
+    let sb = snapshot(&b, SESSION_B)?;
+    assert!(worker_error(&sa, "blocked")?.contains("denied"));
+    assert!(worker_error(&sa, "first contact")?.contains("route-change note"));
+    let local = sa
+        .agent_events
+        .values()
+        .flatten()
+        .filter_map(|e| match &e.event {
+            Event::AgentMessageReceived(m)
+                if m.sender_id.as_str() == WORKER_A && m.peer_review.is_none() =>
+            {
+                Some(m)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(local.len(), 1);
+    assert!(
+        local[0].route_request.is_none()
+            && local[0]
+                .message
+                .body()
+                .contains("local body only\n<tau-blob:123456789abcdef012345678>")
+    );
+    for text in ["I denied", "removed your sending denial", "I assigned"] {
+        assert!(sa.agent_events.values().flatten().any(|e| {
+            matches!(&e.event, Event::AgentMessageReceived(m)
+                if m.recipient_id.as_str() == WORKER_A && m.message.body().contains(text)
+                    && m.delivery_delay.is_none() && m.route_request.is_none())
+        }));
+    }
+    assert!(!sb.agent_events.values().flatten().any(|e| {
+        matches!(&e.event, Event::AgentMessageReceived(m)
+            if m.route_request.is_some() || m.message.body().contains("local body only")
+                || m.message.body().contains("123456789abcdef012345678"))
+    }));
+    for text in ["blocked body", "blocked at destination"] {
+        assert_eq!(sent_count(&sa, text), 0);
+        assert!(receives(&sb, text).is_empty());
+    }
+    assert_fallback(&sa, &sb, "fresh retry", "first authorized copy")?;
+    assert_receipts(&sb, "new report", WORKER_A, WORKER_B, None)?;
     Ok(())
 }
 

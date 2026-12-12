@@ -40,11 +40,18 @@ pub struct DirectPeerPin {
     pub worker: Option<PeerLaneSelection>,
     /// Independently observed receiver load and process binding.
     pub selected: PeerLaneSelection,
+    /// Original delegate's exact peer creation when only main receives the
+    /// message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intended_worker: Option<RouteMember>,
 }
 
 impl DirectPeerPin {
     /// A delegation crosses between a main and a worker in either direction.
     pub fn supported_by(&self, version: crate::ProtocolVersion) -> bool {
+        if self.intended_worker.is_some() {
+            return version.supports_worker_fallback();
+        }
         match (self.worker.is_some(), self.selected.assignment.is_some()) {
             (false, false) => version.supports_direct_peer_messages(),
             (true, true) => version.supports_worker_routes(),
@@ -65,26 +72,90 @@ pub struct PeerLane {
     /// A connected source or an independent local delegation.
     #[serde(flatten)]
     pub authority: PeerLaneAuthority,
-    /// Exact remote actor bound by peer authentication.
-    pub source: RouteMember,
     /// Local owner, delegate and generation.
     pub assignment: RouteAssignment,
+}
+
+impl PeerLane {
+    /// Name of the remote actor, whether granted or denied.
+    pub fn actor(&self) -> &AgentId {
+        match &self.authority {
+            PeerLaneAuthority::Denied { denied_source } => denied_source,
+            PeerLaneAuthority::Connected { source, .. }
+            | PeerLaneAuthority::Independent { source, .. } => &source.agent,
+        }
+    }
+
+    /// Only positive grants bind the observed creation identity of the peer.
+    pub fn source(&self) -> Option<&RouteMember> {
+        match &self.authority {
+            PeerLaneAuthority::Denied { .. } => None,
+            PeerLaneAuthority::Connected { source, .. }
+            | PeerLaneAuthority::Independent { source, .. } => Some(source),
+        }
+    }
+
+    /// A standing outbound denial must be cleared before granting the same
+    /// pair.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        self.peer == other.peer
+            && self.actor() == other.actor()
+            && ((!self.denied() && other.denies_worker(&self.assignment.target.agent))
+                || (!other.denied() && self.denies_worker(&other.assignment.target.agent)))
+    }
+
+    /// An outbound denial is scoped to one local worker, separate from ingress.
+    pub fn outbound_denial(&self) -> bool {
+        self.denied() && self.assignment.target != self.assignment.issuer
+    }
+
+    /// A denied route confers no messaging authority.
+    pub fn denied(&self) -> bool {
+        matches!(self.authority, PeerLaneAuthority::Denied { .. })
+    }
+
+    /// Match even after worker replacement: a stale denial never authorizes a
+    /// send.
+    pub fn denies_worker(&self, worker: &AgentId) -> bool {
+        self.outbound_denial() && self.assignment.target.agent == *worker
+    }
+
+    /// Match the rule slot, independently of its current generation.
+    pub fn same_key(&self, other: &Self) -> bool {
+        self.peer == other.peer
+            && self.actor() == other.actor()
+            && match (self.outbound_denial(), other.outbound_denial()) {
+                (true, true) => self.assignment.target.agent == other.assignment.target.agent,
+                (false, false) => true,
+                _ => false,
+            }
+    }
 }
 
 /// Source of authority for this one receiving assignment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum PeerLaneAuthority {
+    /// A negative rule. Targeting the issuer denies inbound traffic; a worker
+    /// target denies only that worker's outbound contact with this actor.
+    Denied {
+        /// Negative policy uses only the name, even if the peer is offline.
+        denied_source: AgentId,
+    },
     /// A lane on a pre-existing bilateral session connection.
     Connected {
+        /// Exact authenticated remote actor.
+        source: RouteMember,
         /// Grant of the local canonical main.
         local_grant: ObservationId,
         /// Reciprocating grant of the remote main.
         remote_grant: ObservationId,
     },
     /// Independent delegation. When the source is the remote main, the
-    /// delegate may reply to that main. Worker pairs require reciprocal routes.
+    /// delegate may reply to that main. Unassigned worker traffic reaches main.
     Independent {
+        /// Exact authenticated remote actor.
+        source: RouteMember,
         /// Remote canonical main observed when the route was assigned.
         remote_main: RouteMember,
     },
@@ -98,6 +169,7 @@ impl PeerLaneAuthority {
             Self::Connected {
                 local_grant,
                 remote_grant,
+                ..
             } => Some((*local_grant, *remote_grant)),
             _ => None,
         }
@@ -185,6 +257,10 @@ pub struct PeerMessagePin {
     pub delegation: Option<ObservationId>,
     /// Independent receiver-local selection and its live endpoint.
     pub selected: PeerLaneSelection,
+    /// Original delegate's exact peer creation when only main receives the
+    /// message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intended_worker: Option<RouteMember>,
 }
 
 /// Durable identity retained alongside a newly held outbound review. A later

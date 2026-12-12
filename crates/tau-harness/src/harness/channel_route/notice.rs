@@ -87,8 +87,20 @@ impl Harness {
     }
 
     pub(super) fn publish_route_notes(&mut self, notes: Vec<Note>, call: Call, result: CborValue) {
+        // An inbound deny has no worker to notify.
+        let owner = notes[0].route.assignment.issuer.agent.clone();
+        let notes = notes
+            .into_iter()
+            .filter(|n| n.route.assignment.target.agent != owner)
+            .collect::<Vec<_>>();
+        if notes.is_empty() {
+            self.finish_harness_owned_tool_with_cbor_result(
+                &owner, call.0, call.1, call.2, result, None,
+            );
+            return;
+        }
         let batch = Arc::new(Batch {
-            owner: notes[0].route.assignment.issuer.agent.clone(),
+            owner,
             call,
             result,
             outcomes: Mutex::default(),
@@ -135,6 +147,12 @@ impl Harness {
         }
         let source = n.note.route.notice_source();
         let action = match n.note.action {
+            Action::Removed if n.note.route.denied => {
+                format!("I removed your sending denial for {source}; this is not a grant")
+            }
+            _ if n.note.route.denied => {
+                format!("I denied you permission to send to {source}. Do not retry")
+            }
             Action::Added => format!("I assigned {source} to you"),
             Action::Changed => format!("I changed your assignment for {source}"),
             Action::Removed => format!("I removed your assignment for {source}"),
@@ -149,11 +167,7 @@ impl Harness {
         let decision = n.request.and_then(|request| {
             let r = self.asked_route(&a.issuer.agent, request)?;
             match &r.destination {
-                RouteRequestDestination::Peer { parent: None, .. } => {
-                    body.push_str(". This is only the local grant. I’m checking the reciprocal route; wait for the decision before retrying.");
-                    return None;
-                }
-                RouteRequestDestination::Peer { parent: Some(_), .. } => body.push_str(". The reciprocal route is granted; the requester will be notified."),
+                RouteRequestDestination::Peer { .. } => return None,
                 RouteRequestDestination::Native { .. } => body.push_str(". Your route request was granted. The original message was not delivered; you can retry now."),
             }
             Some(Box::new(RouteRequestReceipt::Decided {
@@ -211,18 +225,6 @@ impl Harness {
         n: NoticeCompletion,
         error: Option<&str>,
     ) {
-        if error.is_none()
-            && let Some(r) = n
-                .request
-                .and_then(|id| self.asked_route(&n.batch.owner, id))
-            && matches!(r.destination, RouteRequestDestination::Peer { .. })
-            && let Err(reason) = self.reconcile_peer_route(&r)
-        {
-            self.emit_info_important(&format!(
-                "Peer decision notification pending ({reason}). Retry route notify(request={}).",
-                r.id
-            ));
-        }
         let id = n.note.id();
         let worker = &n.note.route.assignment.target.agent;
         let outcome = match error {

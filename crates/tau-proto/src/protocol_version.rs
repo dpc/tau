@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether an exact worker send can fall back to the receiving main.
+    pub const fn supports_worker_fallback(self) -> bool {
+        self.major == 29 && self.minor >= 36
+    }
+
     /// Whether either main can delegate an existing direct conversation.
     pub const fn supports_peer_main_delegation(self) -> bool {
         self.major == 29 && self.minor >= 35

@@ -299,8 +299,6 @@ pub struct SessionMembership {
     peer_consents: Vec<tau_proto::peer_consent::PeerConsent>,
     /// Exact remote source assignments, independent or connection-bound.
     peer_lanes: Vec<tau_proto::peer_lane::PeerLane>,
-    /// Spent request ids; clearing an assignment must not reopen its request.
-    assigned_peer_requests: HashSet<tau_proto::ObservationId>,
     next_event_seq: PersistedSessionEventSeq,
 }
 
@@ -328,7 +326,6 @@ impl SessionMembership {
             channel_routes: Vec::new(),
             peer_consents: Vec::new(),
             peer_lanes: Vec::new(),
-            assigned_peer_requests: HashSet::new(),
             next_event_seq: PersistedSessionEventSeq::new(0),
         };
         for record in events {
@@ -502,7 +499,7 @@ impl SessionMembership {
                     PeerDecision::Revoke => {
                         self.peer_consents.retain(|c| c.local != change.offer);
                         self.peer_lanes
-                            .retain(|l| l.peer != change.offer.peer.session);
+                            .retain(|l| l.denied() || l.peer != change.offer.peer.session);
                     }
                 }
             }
@@ -819,7 +816,6 @@ impl SessionStore {
                 channel_routes: Vec::new(),
                 peer_consents: Vec::new(),
                 peer_lanes: Vec::new(),
-                assigned_peer_requests: HashSet::new(),
                 next_event_seq: PersistedSessionEventSeq::new(prepared.events.len() as u64),
             }
         } else {
@@ -1981,7 +1977,7 @@ fn managed_session_append_charge(
             let l = c.lane();
             l.session.as_str().len()
                 + l.peer.as_str().len()
-                + l.source.agent.as_str().len()
+                + l.actor().as_str().len()
                 + l.assignment.issuer.agent.as_str().len()
                 + l.assignment.target.agent.as_str().len()
                 + l.assignment
@@ -1989,7 +1985,7 @@ fn managed_session_append_charge(
                     .as_ref()
                     .map_or(0, |p| p.as_str().len())
                 + match &l.authority {
-                    PeerLaneAuthority::Independent { remote_main } => {
+                    PeerLaneAuthority::Independent { remote_main, .. } => {
                         remote_main.agent.as_str().len()
                     }
                     _ => 0,

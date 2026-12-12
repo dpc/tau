@@ -552,8 +552,11 @@ matching grants on eligible, loaded canonical mains. If neither session has a
 connection decision, operator policy can allow direct contact between mains.
 Either main can delegate that conversation with the exact peer main to a local
 worker, who can reply under their own identity. Direct worker pairs require
-reciprocal assignments. The receiving session chooses its local recipient based
-on the authenticated sender. The sending session checks that choice against
+reciprocal assignments for delivery to the worker. With a sender grant and no
+matching receive rule, the receiver can commit one copy to its main and record
+the intended worker separately. If the sender lacks a grant, the attempted
+message stays in the sender's session. The receiving session chooses its local
+recipient based on the authenticated sender. The sending session checks that choice against
 the sender's live tool capability and any delegation. A callback binds the
 original content to the live sender and
 selected recipient. The receiver revalidates the selection at commit. Peer

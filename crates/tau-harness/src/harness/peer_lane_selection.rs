@@ -87,21 +87,25 @@ impl Harness {
             return None;
         }
         let lane = self.peer_lanes().iter().find(|rule| {
-            rule.peer == remote.local.owner.session && rule.source.agent == actor.agent
+            !rule.outbound_denial()
+                && rule.peer == remote.local.owner.session
+                && rule.actor() == &actor.agent
         });
         let (target, assignment) = match lane {
             None => (&local.local.owner.main, None),
             Some(lane)
-                if lane.source == *actor
+                if lane.source() == Some(actor)
                     && match &lane.authority {
+                        PeerLaneAuthority::Denied { .. } => false,
                         PeerLaneAuthority::Connected {
                             local_grant,
                             remote_grant,
+                            ..
                         } => {
                             (*local_grant, *remote_grant)
                                 == (local.local.generation, remote.local.generation)
                         }
-                        PeerLaneAuthority::Independent { remote_main } => {
+                        PeerLaneAuthority::Independent { remote_main, .. } => {
                             *remote_main == remote.local.owner.main
                                 && self.exposes_peer_message(&local.local.owner.main.agent)
                         }
@@ -162,19 +166,20 @@ impl Harness {
                     && l.assignment.target == actor
                     && l.assignment.issuer == grant.local.owner.main
                     && match &l.authority {
+                        PeerLaneAuthority::Denied { .. } => false,
                         PeerLaneAuthority::Connected { local_grant, .. } => {
                             *local_grant == grant.local.generation
                         }
-                        PeerLaneAuthority::Independent { remote_main } => {
+                        PeerLaneAuthority::Independent { remote_main, .. } => {
                             *remote_main == grant.local.peer.main
-                                && (l.source == *remote_main
+                                && (l.source() == Some(remote_main)
                                     || matches!(constraint, Recipient::Exact(_)))
                         }
                     }
-                    && !matches!(constraint, Recipient::Exact(id) if id != &l.source.agent)
+                    && !matches!(constraint, Recipient::Exact(id) if id != l.actor())
             }) {
                 scopes.push((
-                    lane.source.clone(),
+                    lane.source()?.clone(),
                     lane.authority.connection().map(|(_, remote)| remote),
                     lane.assignment.generation,
                 ));
@@ -192,6 +197,15 @@ impl Harness {
         })
     }
 
+    /// A stale local grant must not disclose an attempted message to a new
+    /// identity.
+    pub(super) fn current_intended_worker(&self, worker: &RouteMember) -> bool {
+        self.main_agent_id() != Some(&worker.agent)
+            && self
+                .peer_member(&worker.agent)
+                .is_some_and(|(m, _)| m == *worker)
+    }
+
     /// Check immutable callback evidence against current receiver-local state.
     pub(super) fn accepts_peer_pin(
         &self,
@@ -201,7 +215,15 @@ impl Harness {
         to: &SessionId,
         constraint: &Recipient,
     ) -> bool {
-        pin.origin.local.owner.session == *from
+        let intended_is_live = pin.intended_worker.as_ref().is_none_or(|worker| {
+            pin.delegation.is_some()
+                && pin.selected.assignment.is_none()
+                && pin.selected.target == pin.destination.local.owner.main
+                && matches!(constraint, Recipient::Exact(id) if id == &worker.agent)
+                && self.current_intended_worker(worker)
+        });
+        intended_is_live
+            && pin.origin.local.owner.session == *from
             && pin.destination.local.owner.session == *to
             && pin.actor.agent == *sender
             && self.current_peer_consent(from) == Some(&pin.destination)
@@ -212,8 +234,8 @@ impl Harness {
                 }
                 Recipient::BareEntrypoint => !self.peer_lanes().iter().any(|lane| {
                     lane.peer == *from
-                        && lane.source == pin.actor
-                        && matches!(&lane.authority, PeerLaneAuthority::Independent { remote_main } if lane.source != *remote_main)
+                        && lane.source() == Some(&pin.actor)
+                        && matches!(&lane.authority, PeerLaneAuthority::Independent { remote_main,source } if source != remote_main)
                 }),
             }
     }
@@ -244,13 +266,20 @@ impl PeerSender {
         {
             return None;
         }
-        let delegation = if self.actor == self.grant.local.owner.main {
-            None
+        let (delegation, intended_worker) = if self.actor == self.grant.local.owner.main {
+            (None, None)
         } else {
-            let (_, _, generation) = self.scopes.iter().find(|(source, grant, _)| {
-                source == &selected.target && grant.is_none_or(|id| id == remote.local.generation)
+            let (source, _, generation) = self.scopes.iter().find(|(source, grant, _)| {
+                (source == &selected.target
+                    || (selected.assignment.is_none()
+                        && selected.target == remote.local.owner.main
+                        && matches!(constraint,Recipient::Exact(id) if id == &source.agent)))
+                    && grant.is_none_or(|id| id == remote.local.generation)
             })?;
-            Some(*generation)
+            (
+                Some(*generation),
+                (source != &selected.target).then(|| source.clone()),
+            )
         };
         Some(PeerMessagePin {
             owner_incarnation: self.owner_incarnation,
@@ -259,6 +288,7 @@ impl PeerSender {
             actor: self.actor.clone(),
             incarnation: self.incarnation,
             delegation,
+            intended_worker,
             selected,
         })
     }

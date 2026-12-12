@@ -55,7 +55,7 @@ pub(super) fn validate(
                     arguments.get("generation").is_none()
                         && lane.actions[..index].iter().any(|earlier| {
                             matches!(earlier, ScenarioActionV2::PeerTool { call_id: prior, tool: prior_tool, arguments, .. }
-                                if prior == offer && tool == prior_tool && arguments["operation"] == grant)
+                                if prior == offer && tool == prior_tool && (arguments["operation"] == grant || (tool == "route" && arguments["operation"] == "deny")))
                         })
                 })
         }
@@ -85,20 +85,6 @@ pub(super) fn emit(
     mut arguments: serde_json::Value,
     generation_from_offer: Option<&ToolCallId>,
 ) -> ClientResult<()> {
-    if tool == "route" && arguments["request"] == "$route-request" {
-        let request = provider_texts(prompt, &[ContextRole::ToolData, ContextRole::User])
-            .iter()
-            .rev()
-            .find_map(|text| {
-                let (_, tail) = text.split_once("route reject(request=")?;
-                serde_json::from_value::<tau_proto::ObservationId>(tail.split_once(')')?.0.into())
-                    .ok()
-            })
-            .ok_or_else(|| {
-                ClientError::handler("missing route request in the main's transcript")
-            })?;
-        arguments["request"] = request.to_string().into();
-    }
     if tool == "route"
         && matches!(arguments["operation"].as_str(), Some("assign" | "reject"))
         && let Some(locator) = arguments["request"]

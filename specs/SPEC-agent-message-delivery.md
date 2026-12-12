@@ -38,7 +38,10 @@ the receiver has no assignment for the authenticated sender, the receiver
 commits one receive to canonical main. If an exact address names someone other
 than the actual recipient, authenticated `intended_recipient` records the named
 agent. This includes a message addressed to main that reaches its delegate. The
-metadata grants no authority and schedules no worker delivery.
+metadata grants no authority and schedules no worker delivery. When a receiver
+reroutes an exact worker-to-worker send to main, the sender waits for main's
+ACK, records the committed delivery to main, and reports failed delivery to the
+worker. The sending worker should not retry automatically.
 Selection and authorization follow
 [SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).
 

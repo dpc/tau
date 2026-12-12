@@ -13,9 +13,11 @@ decision to offer, accept, or revoke consent for one exact peer and offer
 generation. The event carries no message and does not confirm current
 remote consent.
 
-`session.peer_lane_changed` records the assignment or removal of a local route
+`session.peer_lane_changed` records a forward, denial, or removal of a local rule
 for one authenticated sending session and agent. Replay restores the route
-policy without delivering a message or restoring a live peer grant.
+policy without delivering a message or restoring a live peer grant. A denial
+naming the issuer as target blocks inbound messages; a worker target blocks
+only that worker's outbound contact with the source.
 
 `session.channel_route_changed` records changes the canonical main makes to
 routing policy for stable native resources. The session projection is

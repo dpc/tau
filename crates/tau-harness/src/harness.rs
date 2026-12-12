@@ -1748,7 +1748,6 @@ pub(crate) use peer_direct::Submission;
 mod peer_lane_probe;
 mod peer_lane_selection;
 mod peer_send;
-mod route_exchange;
 pub(crate) use peer_send::ObservedPeer;
 mod peer_messaging;
 mod peer_reports;
@@ -2977,7 +2976,6 @@ impl Harness {
             handle.store(true, Ordering::Release);
         }
         self.peer_messaging.selecting.clear();
-        self.peer_messaging.route_exchanges.clear();
         self.peer_messaging.pending_external_message_auth.clear();
         if let Some(peer_consent_control::Pending::Lookup(_, _, _, cancel)) =
             &self.peer_messaging.consent_control
@@ -3754,7 +3752,27 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerRouteQuery(query) => {
-                self.handle_peer_route_query(client_id, *query);
+                use tau_proto::peer_route::{PeerRouteResponse, RouteDisposition};
+                // Retired bilateral queries cannot initiate a routing decision.
+                if self
+                    .peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
+                    && self
+                        .peer_messaging
+                        .external_message_peer_versions
+                        .get(client_id)
+                        .is_some_and(|v| v.supports_route_requests())
+                {
+                    let _ = self.runtime_io.bus.send_to(
+                        client_id,
+                        None,
+                        HarnessOutputMessage::PeerRouteResponse(Box::new(PeerRouteResponse {
+                            nonce: query.nonce,
+                            outcome: RouteDisposition::Unavailable,
+                        })),
+                    );
+                }
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerConsentProbe(probe) => {

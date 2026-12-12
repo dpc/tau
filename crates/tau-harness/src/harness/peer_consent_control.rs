@@ -5,13 +5,12 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use tau_proto::channel_route::{RouteMember, RouteRequestDestination};
+use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::*;
 use tau_proto::peer_lane::{PeerLaneOperation, PeerLaneQuery, SessionPeerLaneChanged};
 
 mod lanes;
 use super::channel_route::Forwarding;
-use super::route_exchange::io::exchange;
 use super::subagents_tool::PeerIoPermit;
 use super::*;
 use crate::event::{HarnessCommand, HarnessEvent};
@@ -63,7 +62,6 @@ pub(super) enum Operation {
         RouteMember,
         u64,
         tau_proto::channel_route::RoutePurpose,
-        Option<Box<tau_proto::channel_route::RouteRequest>>,
     ),
 }
 
@@ -233,13 +231,6 @@ impl Harness {
             }
             _ => (None, None),
         };
-        let parent = match &operation {
-            Operation::Assign(_, _, _, _, Some(r)) => match &r.destination {
-                RouteRequestDestination::Peer { parent, .. } => parent.clone(),
-                _ => None,
-            },
-            _ => None,
-        };
         let request = tau_proto::ObservationId::random();
         let permit = PeerIoPermit::outbound().ok_or("peer I/O busy")?;
         let tx = self.runtime_io.tx.clone();
@@ -249,41 +240,17 @@ impl Harness {
             Some(Pending::Lookup(pending, operation, request, cancel.clone()));
         std::thread::spawn(move || {
             let _permit = permit;
-            let check = if let Some(parent) = parent {
-                use tau_proto::peer_route::{
-                    PeerRouteQuery, RouteDisposition, RouteExchange, RoutePhase,
-                };
-                let origin = parent.origin.clone();
-                let grant = parent.grant;
-                let proof = PeerRouteQuery {
-                    nonce: tau_proto::ObservationId::random(),
-                    key: *parent,
-                    phase: RoutePhase::Request,
-                    operation: RouteExchange::Read,
-                };
-                exchange(proof, local.clone(), origin, &policy, &cancel).and_then(|d| {
-                    if d == RouteDisposition::Granted(grant) {
-                        Ok(())
-                    } else {
-                        Err("original peer request is unavailable")
-                    }
-                })
-            } else {
-                Ok(())
-            };
-            let result = check.and_then(|()| {
-                super::peer_consent_io::query(
-                    &peer,
-                    PeerConsentProbe {
-                        worker,
-                        request,
-                        counterparty: local,
-                        lane,
-                    },
-                    &policy,
-                    &cancel,
-                )
-            });
+            let result = super::peer_consent_io::query(
+                &peer,
+                PeerConsentProbe {
+                    worker,
+                    request,
+                    counterparty: local,
+                    lane,
+                },
+                &policy,
+                &cancel,
+            );
             let _ = tx.send(HarnessEvent::Command(HarnessCommand::PeerConsentObserved(
                 request,
                 Box::new(result),
@@ -347,7 +314,7 @@ impl Harness {
         let remote_consent = snapshot
             .consent
             .filter(|c| c.local.owner == remote && c.local.peer == owner);
-        if let Operation::Assign(source, target, load, purpose, request) = operation {
+        if let Operation::Assign(source, target, load, purpose) = operation {
             return self.plan_peer_lane(
                 p,
                 previous,
@@ -358,7 +325,6 @@ impl Harness {
                 target,
                 load,
                 purpose,
-                request,
             );
         }
         if operation == Operation::Inspect {
@@ -411,7 +377,7 @@ impl Harness {
             p.displaced = self
                 .peer_lanes()
                 .iter()
-                .filter(|l| l.peer == p.peer)
+                .filter(|l| !l.denied() && l.peer == p.peer)
                 .map(Forwarding::peer)
                 .collect();
         }

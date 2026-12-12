@@ -41,26 +41,26 @@ main need live message access. Tau rechecks sender authority at callback and
 the receiver's selection at commit. A local revoke removes assignments for that
 peer.
 
-On protocol 29.22, each main can assign an exact remote worker lane to one
-local worker without a session connection. Each local assignment binds the
-creation identities of the remote main and worker. Delivery requires live
-reciprocal assignments for the same two mains and two workers. The harness
-checks both assignment generations and that both workers are loaded during
-selection, callback, and receiver commit. If the assignments do not match,
-delivery fails rather than redirecting to another worker or a main. Clearing
-or replacing a local assignment invalidates its old pins.
+When a worker tries to message an exact peer actor without a local grant, Tau
+commits the unsent text as an ordinary local message to the worker's main and
+returns a send error. Tau does not contact the peer or retain a send. If the
+local commit fails, the error does not claim local delivery. A standing
+targeted denial blocks repeat attempts without notifying main again.
 
-On protocol 29.24, an eligible worker can request a missing exact route. Tau
-commits the undelivered text to the worker’s own main and returns an error.
-The request creates no send fact, attachment grant, or retained delivery.
-The worker must make a fresh call after approval.
+When main adds, removes, or changes a route directed to a worker, Tau wakes
+that worker with an ordinary local note. Each note describes the route change,
+independent of any send attempt. There is no request ID or bilateral approval
+exchange. After a grant, the worker must make a fresh send.
 
-Only a confirmed local assignment can trigger a metadata-only request to the
-remote main. Each harness confirms the other side’s current request or decision
-through a separate exact-session callback. A current reciprocal assignment
-satisfies its side of the exchange without another approval. The requesting
-worker gets the bilateral result or rejection. If the exchange is lost, a
-main can retry it with `route notify(request)`, even after a restart.
+Each assignment binds the creation identities of both mains and both workers.
+It grants the local worker permission to send to that exact peer worker.
+A bare session address does not use this grant.
+Reciprocal live assignments deliver directly on protocol 29.22 or later. On
+29.36 or later on both hosts, if the receiver has no matching rule, the receiver
+can commit the message to its main instead. The tool reports failed worker
+delivery after main acknowledges receipt. Both the sender's grant and the intended
+worker creation remain pinned. An inbound denial blocks delivery. Targeted
+outbound denials do not select or redirect incoming messages.
 
 Connected cross-session input requires two matching
 affirmative decisions bound to both canonical main creation identities and
@@ -74,8 +74,7 @@ header records the named worker in authenticated `intended_recipient` metadata,
 separate from the actual recipient. A canonical main may
 delegate its entire messaging capability for one exact remote actor lane to one
 loaded local worker. A matching assignment delivers directly to the worker;
-a stale or mismatching assignment fails without main fallback. Sender authority
-and the worker route request path are unchanged.
+a stale or mismatching assignment fails without main fallback.
 Content-free selection and authentication use existing agents only. See
 [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
 
@@ -111,8 +110,13 @@ diagnostic clients and do not count as completed UIs.
 The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation removes connected and delegated worker authority. While either session retains an unmatched connection decision, delivery fails closed. Once both sessions revoke, their mains can resume direct messaging if both operator policies allow it. Replay restores local policy without contacting the other side.
 
 A successful ACK identifies the actual committed recipient. Delivery to main
-with `intended_recipient` is ordinary delivery. The harness creates no new review
-holds. Retained review resolution and historical ACK dispositions
+with `intended_recipient` commits an ordinary receive. For an exact
+worker-to-worker send, this ACK produces a failed tool result that names main
+as the actual recipient, identifies the worker who did not receive the message,
+and warns against resending. Other sends that reach main with
+`intended_recipient` do not fail on that account. The sender projection records
+the actual delivery. The harness creates no new review holds.
+Retained review resolution and historical ACK dispositions
 follow [SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
 
 After validation and endpoint selection, the target enqueues the exact

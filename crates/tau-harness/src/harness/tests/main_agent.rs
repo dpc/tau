@@ -82,10 +82,10 @@ fn seed_test_peer(
                     session: local.session.clone(),
                     peer: session.clone(),
                     authority: PeerLaneAuthority::Connected {
+                        source: target.clone(),
                         local_grant,
                         remote_grant,
                     },
-                    source: target.clone(),
                     assignment: RouteAssignment {
                         request: None,
                         purpose: None,
@@ -188,7 +188,7 @@ fn peer_lane_notice_retry_only_delivers_the_recorded_explanation() {
         &worker,
         &main,
         lane.assignment.generation,
-        &format!("&{peer}/@{}", lane.source.agent),
+        &format!("&{peer}/@{}", lane.actor()),
     );
     h.shutdown().expect("shutdown");
 }
@@ -360,8 +360,8 @@ fn direct_main_selection_cannot_survive_route_changes() {
     let mut lane = PeerLane {
         session: session.clone(),
         peer: origin.session.clone(),
-        source: origin.main.clone(),
         authority: PeerLaneAuthority::Independent {
+            source: origin.main.clone(),
             remote_main: origin.main.clone(),
         },
         assignment: RouteAssignment {
@@ -374,6 +374,7 @@ fn direct_main_selection_cannot_survive_route_changes() {
     };
     change(&mut h, SessionPeerLaneChanged::Assign(lane.clone()));
     let pin = tau_proto::peer_lane::DirectPeerPin {
+        intended_worker: None,
         selected: h.direct_landing(&origin, &origin.main).expect("selection"),
         worker: None,
         origin,
@@ -387,8 +388,34 @@ fn direct_main_selection_cannot_survive_route_changes() {
         change(&mut h, SessionPeerLaneChanged::Assign(lane.clone()));
         assert!(!h.direct_still_live(&pin));
     }
-    change(&mut h, SessionPeerLaneChanged::Clear(lane));
+    change(&mut h, SessionPeerLaneChanged::Clear(lane.clone()));
     assert!(!h.direct_still_live(&pin));
+
+    // A worker's fallback to the same main is a separate selection. An
+    // intervening assignment for that worker must fence publication as well.
+    let remote_worker = RouteMember {
+        agent: "remote-worker".parse().expect("agent"),
+        creation: tau_proto::ObservationId::random(),
+    };
+    lane.authority = PeerLaneAuthority::Independent {
+        source: remote_worker.clone(),
+        remote_main: pin.origin.main.clone(),
+    };
+    lane.assignment.generation = tau_proto::ObservationId::random();
+    let mut fallback = pin;
+    fallback.selected = h
+        .direct_landing(&fallback.origin, &remote_worker)
+        .expect("unassigned");
+    fallback.intended_worker = Some(lane.assignment.target.clone());
+    fallback.worker = Some(PeerLaneSelection {
+        target: remote_worker,
+        assignment: Some(tau_proto::ObservationId::random()),
+        ..fallback.selected.clone()
+    });
+    assert!(h.direct_still_live(&fallback));
+    assert!(!fallback.supported_by(tau_proto::ProtocolVersion::new(29, 35)));
+    change(&mut h, SessionPeerLaneChanged::Assign(lane));
+    assert!(!h.direct_still_live(&fallback));
 }
 
 #[test]
@@ -470,6 +497,79 @@ fn connected_send_refuses_peer_revision_29_17_without_fallback() {
 #[test]
 fn direct_send_refuses_peer_revision_29_19_without_fallback() {
     check_send_refuses_older_peer(false, 19, "requires explicit session_connect");
+}
+
+/// A 29.35 main can accept a main's exact send, not a worker's exact fallback.
+#[test]
+fn worker_fallback_requires_29_36_before_transmitting() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    h.ensure_main_agent().expect("main");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let session = "previous-worker-peer".parse().expect("session");
+    let (consent, mut selection, _) = seed_test_peer(&mut h, &session, Some(&worker), true);
+    let remote = consent.local.owner.clone();
+    let recipient = tau_proto::ExternalAgentMessageRecipient::Exact(selection.target.agent.clone());
+    selection.target = remote.main.clone();
+    selection.assignment = None;
+    let stem = td.path().join("previous-worker-peer");
+    let listener = UnixListener::bind(crate::runtime_dir::socket_path(&stem)).expect("socket");
+    let _registration = crate::runtime_dir::register_test_permitted_session_harness(
+        session.as_str(),
+        stem,
+        td.path().to_owned(),
+    );
+    let server = std::thread::spawn(move || {
+        let (mut reader, mut writer) = admit_test_peer(
+            &listener,
+            &remote.session,
+            tau_proto::ProtocolVersion::new(29, 35),
+        );
+        let Some(tau_proto::HarnessInputMessage::PeerConsentProbe(probe)) =
+            reader.read_message().expect("probe")
+        else {
+            panic!("expected selection")
+        };
+        writer
+            .write_message(&tau_proto::HarnessOutputMessage::PeerConsentSnapshot(
+                Box::new(PeerConsentSnapshot {
+                    request: probe.request,
+                    endpoint: Some(remote),
+                    consent: Some(consent),
+                    member: None,
+                    selection: Some(selection),
+                    worker_selection: None,
+                }),
+            ))
+            .expect("selection");
+        writer.flush().expect("flush");
+        assert!(reader.read_message().expect("clean close").is_none());
+    });
+    let cid = h.agent_runtime.agent_registry.agent_routes[&worker].clone();
+    let call_id = ToolCallId::new("worker-fallback");
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call_id.clone(), cid.clone());
+    crate::InternalToolHost::new(&mut h)
+        .publish_external_agent_message(
+            &cid,
+            session,
+            recipient,
+            "must stay local".into(),
+            call_id.clone(),
+            ToolName::new("message"),
+            tau_proto::ToolType::Function,
+            tau_proto::CborValue::Null,
+            None,
+        )
+        .expect("send");
+    finish_test_peer_selection(&mut h);
+    server.join().expect("previous peer");
+    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(error) if error.call_id==call_id && error.message.contains("recipient selection"))));
+    h.shutdown().expect("shutdown");
 }
 
 /// A connected 29.34 peer may still select a worker for a bare address.

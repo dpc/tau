@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.36 allows an authorized exact worker send to fall back to the peer
+main when the receiver has no matching rule. Both hosts check the revision
+before using this fallback. Direct and
+connected pins carry the intended worker creation on this path. Subscribers
+below 29.36 skip peer lane events with denied authority. The 29.24 peer
+approval exchange is retired: a query cannot create a local request or grant.
+
 Protocol 29.35 lets a main delegate direct contact with a peer main to one local
 worker. Both hosts need this revision to deliver a main's message directly to
 the worker, let the worker reply directly to the peer main, or route an explicit
