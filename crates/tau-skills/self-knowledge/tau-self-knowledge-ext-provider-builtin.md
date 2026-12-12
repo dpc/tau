@@ -463,6 +463,13 @@ CONNECT 407s may appear as redacted proxy-route transport failures.
 
 ## Forwarded inference
 
+When the shell attaches a `chatgpt` v1 service, it generates a `forwarded_chatgpt`
+profile that uses standard Codex Responses over the supplied Unix socket. The
+client keeps native pooling, compaction, prewarm, and retries without account
+setup, quota probes, or hosted tools. Use a publisher that serves `chatgpt` v1;
+the Chat Completions route below serves a different protocol. Both clients
+support scoped base URLs.
+
 Enable named services with `extensions.provider-builtin.config.forward`. See
 `docs/providers.md` for the YAML example and HTTP contract. For each export,
 select exact `profile/model` IDs from one Chat Completions route. Forwarded

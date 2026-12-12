@@ -225,7 +225,13 @@ fn forwarded_providers_follow_exact_watches_and_revoke_old_clients() {
     assert!(!profile.exists());
     let descriptor = json!({"version":1,"protocol":"chat_completions","max_output_tokens":512,"models":[{"id":"public","context_window":16384,"max_output_tokens":200,"supported_tool_types":[],"supports_parallel_tool_calls":false,"compat":{}}]});
     let mut last = None;
-    for id in [13, 14] {
+    for (id, descriptor) in [
+        (13, descriptor),
+        (
+            14,
+            json!({"version":1,"protocol":"chatgpt","models":["gpt-5.6-sol"]}),
+        ),
+    ] {
         send(
             &mut writer,
             dev,
@@ -248,7 +254,12 @@ fn forwarded_providers_follow_exact_watches_and_revoke_old_clients() {
         let public = read(&profile);
         assert_eq!(public["credential"], json!({"kind":"none"}));
         assert_eq!(public["models"], descriptor["models"]);
-        assert_eq!(public["max_output_tokens"], 512);
+        if id == 13 {
+            assert_eq!(public["max_output_tokens"], 512);
+        } else {
+            assert_eq!(public["kind"], "forwarded_chatgpt");
+            assert!(public.get("max_output_tokens").is_none());
+        }
         assert_eq!(public["base_url"], "http://localhost/v1");
         assert_eq!(
             public["unix_socket"],

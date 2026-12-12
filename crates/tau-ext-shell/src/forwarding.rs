@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tau_client::socket::{Change, Registration, Sockets, Watch};
 use tau_client::{ClientError, ClientResult};
 use tau_proto::ExtensionName;
-use tau_provider::forwarding::{ChatDescriptor, service_name};
+use tau_provider::forwarding::{ChatDescriptor, ChatGptDescriptor, service_name};
 
 use self::endpoint::Endpoint;
 use self::owned_path::OwnedPath;
@@ -229,6 +229,16 @@ impl Directory {
                 &json!({
                     "kind":"chat_completions", "base_url":public["base_url"], "unix_socket":path,
                     "credential":{"kind":"none"}, "max_output_tokens":chat.max_output_tokens, "models":chat.models,
+                }),
+            )?)
+        } else if protocol == "chatgpt" && version == 1 {
+            let chat: ChatGptDescriptor = serde_json::from_slice(&registration.descriptor)?;
+            public["base_url"] = json!("http://localhost/v1");
+            Some(OwnedPath::publish(
+                &self.profile(export),
+                &json!({
+                    "kind":"forwarded_chatgpt", "base_url":public["base_url"], "unix_socket":path,
+                    "credential":{"kind":"none"}, "models":chat.models,
                 }),
             )?)
         } else {

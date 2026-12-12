@@ -1163,6 +1163,7 @@ fn test_responses_config() -> ResponsesConfig {
         supports_verbosity: true,
         supports_encrypted_reasoning: true,
         supports_compaction: true,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
     }
 }
@@ -3766,4 +3767,28 @@ fn ws_turn_surfaces_nameless_default_quota_in_both_modes() {
             "{model_id}"
         );
     }
+}
+
+/// A missing Unix endpoint must never fall back to the HTTP authority.
+#[cfg(unix)]
+#[test]
+fn forwarded_chatgpt_connection_failure_stays_on_unix() {
+    let root = tempfile::tempdir_in("/tmp").expect("root");
+    let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("canary");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let mut config = test_responses_config();
+    config.base_url = format!("http://{}/v1", listener.local_addr().expect("address"));
+    config.forwarded_socket = Some(root.path().join("missing"));
+    let error = outbound_error(WsConn::connect_with_timeout(
+        &config,
+        "thread",
+        &crate::test_network_policy(),
+        &mut NeverAbort,
+        Duration::from_secs(2),
+    ));
+    assert_eq!(error.route(), tau_provider::OutboundRouteKind::UnixSocket);
+    assert_eq!(
+        listener.accept().expect_err("no TCP").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

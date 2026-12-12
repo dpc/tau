@@ -2446,7 +2446,22 @@ credentials, account configuration, or harness runtime sockets. The grant
 applies to the entire receiving environment. Run untrusted software in a
 separate environment.
 
-### Client contract
+### Receiving a ChatGPT WebSocket service
+
+For a `chatgpt` v1 descriptor, the shell writes a keyless `forwarded_chatgpt`
+profile for the standard ChatGPT models the descriptor lists. The client connects
+only over the Unix socket and upgrades `http://localhost/v1/codex/responses` to a
+WebSocket. To use a scope, make a private copy of the generated configuration
+directory for the benchmark client. In that copy, set the profile's `base_url`
+to `http://localhost/scopes/<id>/v1`.
+
+The client keeps native request and event handling, pooled connections, response
+chains, and the usual Codex retry and compaction policies. The receiving Tau runs
+tools. Each retry or prewarm can consume the grant again. The client uses no
+local account, quota probes, hosted tools, or HTTP fallback. Use a publisher
+that serves `chatgpt` v1; the Chat Completions export above cannot serve it.
+
+### Chat Completions client contract
 
 The shell continues sending the response after the client half-closes its
 write side. On Linux and Android, the shell detects a subsequent full

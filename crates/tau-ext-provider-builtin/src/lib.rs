@@ -17,6 +17,7 @@ mod chatgpt_profile;
 pub use chatgpt_profile::ChatGptProfile;
 mod chatgpt_plan;
 mod credential_record;
+mod forwarded_chatgpt;
 mod forwarding;
 mod grok;
 mod grok_runtime;
@@ -183,6 +184,8 @@ pub enum BuiltinProviderProfile {
     Grok(GrokProfile),
     /// ChatGPT/Codex OAuth provider using the Responses backend.
     Chatgpt(ChatGptProfile),
+    /// Keyless standard Responses over a pinned local socket.
+    ForwardedChatgpt(forwarded_chatgpt::ForwardedChatGpt),
     /// OpenAI-compatible Chat Completions provider.
     ChatCompletions(ChatCompletionsProvider),
     /// OpenRouter provider using a wrapped Chat Completions backend.
@@ -202,6 +205,7 @@ impl BuiltinProviderProfile {
             Self::ChatCompletions(provider) => provider.validate(),
             Self::OpenRouter(profile) => profile.validate(),
             Self::Responses(provider) => provider.validate_reasoning_effort(),
+            Self::ForwardedChatgpt(profile) => profile.validate(),
             Self::Chatgpt(_) => Ok(()),
         }
     }
@@ -221,7 +225,7 @@ impl BuiltinProviderProfile {
                 .iter()
                 .try_for_each(ChatCompletionsModel::validate_local_summary_compaction),
             Self::Responses(provider) => provider.validate_local_summary_compaction(),
-            Self::Chatgpt(_) => Ok(()),
+            Self::ForwardedChatgpt(_) | Self::Chatgpt(_) => Ok(()),
         }
     }
 }
@@ -280,7 +284,8 @@ impl BuiltinProviderProfiles {
                 BuiltinProviderProfile::Chatgpt(profile) => {
                     Some((provider.clone(), profile.responses_mode()))
                 }
-                BuiltinProviderProfile::ChatCompletions(_)
+                BuiltinProviderProfile::ForwardedChatgpt(_)
+                | BuiltinProviderProfile::ChatCompletions(_)
                 | BuiltinProviderProfile::ChatgptPlan(_)
                 | BuiltinProviderProfile::Grok(_)
                 | BuiltinProviderProfile::OpenRouter(_)
@@ -743,7 +748,7 @@ fn backend_profile_identity(backend: &PromptBackend) -> Option<BackendProfileIde
             }
         }
         PromptBackend::Unavailable { .. } => return None,
-        PromptBackend::Responses(config) => {
+        PromptBackend::ForwardedChatgpt(config) | PromptBackend::Responses(config) => {
             responses_profile_identity(config).hash(&mut hasher);
         }
         PromptBackend::ChatCompletions { provider, .. } => {
@@ -1353,6 +1358,9 @@ fn login_profile(
                 None,
             )
         }
+        BuiltinProviderProfile::ForwardedChatgpt(_) => {
+            return Err("forwarded providers are keyless".into());
+        }
         BuiltinProviderProfile::Chatgpt(_) => {
             let auth = run_openai_codex_login(network)?;
             (
@@ -1638,6 +1646,10 @@ fn cmd_list_from_store(
                     parsed.models.len()
                 )?;
             }
+            BuiltinProviderProfile::ForwardedChatgpt(_) => writeln!(
+                output,
+                "{extension_instance}\t{name}\tforwarded_chatgpt\tkeyless\t{source}"
+            )?,
             BuiltinProviderProfile::Chatgpt(parsed) => {
                 let ProviderCredential::Stored(reference) = &credential else {
                     return Err("ChatGPT profile has no stored credential".into());
@@ -2086,6 +2098,9 @@ fn provider_setup_payload(
         .as_object_mut()
         .ok_or("provider settings must serialize as an object")?;
     let api_key_source = match (profile, credential_input) {
+        (BuiltinProviderProfile::ForwardedChatgpt(_), _) => {
+            return Err("forwarded profiles require no setup".into());
+        }
         (BuiltinProviderProfile::ChatgptPlan(_), ProviderSetupInput::ProfileOAuth) => None,
         (BuiltinProviderProfile::ChatgptPlan(_), ProviderSetupInput::ApiKey(_)) => {
             return Err("ChatGPT plan setup requires a new sign-in grant".into());
@@ -2112,6 +2127,9 @@ fn provider_setup_payload(
         ) => return Err("API-key provider setup requires an API-key authority".into()),
     };
     let (slot, secret) = match profile {
+        BuiltinProviderProfile::ForwardedChatgpt(_) => {
+            return Err("forwarded profiles require no setup".into());
+        }
         BuiltinProviderProfile::ChatgptPlan(profile) => (
             ProviderCredentialSlot::ChatGptPlan,
             Some(
@@ -2343,6 +2361,8 @@ fn parse_settings_profile(
         .remove("credential")
         .expect("validated reference must be present");
     match &credential {
+        ProviderCredential::Keyless
+            if object.get("kind").and_then(|v| v.as_str()) == Some("forwarded_chatgpt") => {}
         ProviderCredential::Stored(reference)
             if reference.slot() == ProviderCredentialSlot::ChatGptPlan => {}
         ProviderCredential::Stored(reference)
@@ -2372,6 +2392,9 @@ fn parse_settings_profile(
         .validate()
         .map_err(|_| ProviderSettingsValidationReason::InvalidProfile)?;
     let profile_matches_kind = match (&profile, &credential) {
+        (BuiltinProviderProfile::ForwardedChatgpt(_), credential) => {
+            matches!(credential, ProviderCredential::Keyless)
+        }
         (BuiltinProviderProfile::ChatgptPlan(_), ProviderCredential::Stored(reference)) => {
             reference.slot() == ProviderCredentialSlot::ChatGptPlan
         }
@@ -2482,6 +2505,7 @@ fn hydrate_profile_credentials_with(
             CredentialObservation::Contents(blake3::hash(&contents)),
         );
         let valid = match profiles.providers.get_mut(&name) {
+            Some(BuiltinProviderProfile::ForwardedChatgpt(_)) => Err(()),
             Some(BuiltinProviderProfile::ChatgptPlan(profile)) => {
                 ChatGptPlanCredential::decode(&contents)
                     .map_err(|_| ())
@@ -3527,7 +3551,8 @@ where
         });
         self.attach_chatgpt_plan_session(&mut backend, profiles, &model.provider);
         self.reconcile_provider_profile(&model.provider, backend_profile_identity(&backend));
-        if let PromptBackend::Responses(config) = &backend {
+        if let PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config) = &backend
+        {
             let identity = config.inference_identity();
             let changed = self
                 .compact_profile_identities
@@ -3545,7 +3570,11 @@ where
                 );
                 self.emit_model_declaration(models, handle)?;
             }
-            let _ = self.ensure_quota_profile(&model.provider, config, handle)?;
+            if matches!(&backend, PromptBackend::Responses(_)) {
+                let _ = self.ensure_quota_profile(&model.provider, config, handle)?;
+            } else {
+                self.reconcile_prewarm_profile(&model.provider, config);
+            }
         } else {
             self.clear_prewarm_profile(&model.provider);
             if let Some(event) = self.quota.clear_profile(&model.provider) {
@@ -4834,7 +4863,9 @@ where
             .values()
             .any(|profile| matches!(profile, BuiltinProviderProfile::Chatgpt(_)));
         for model in compact_identity_models(&profiles) {
-            if let Some(PromptBackend::Responses(config)) = resolve_prompt_backend(
+            if let Some(
+                PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config),
+            ) = resolve_prompt_backend(
                 &model,
                 &mut profiles,
                 &mut self.oauth_refresh_rejections,
@@ -5601,6 +5632,8 @@ enum PromptBackend {
         login_required: Option<ProviderName>,
     },
     Responses(ResolvedConfig),
+    /// Native Responses without account or quota ownership.
+    ForwardedChatgpt(ResolvedConfig),
     ChatCompletions {
         /// One shared immutable route snapshot, including its model catalog.
         provider: Arc<ChatCompletionsProvider>,
@@ -6293,6 +6326,9 @@ fn resolve_prompt_backend(
             chatgpt_plan::resolve_backend(model, profile)
         }
         BuiltinProviderProfile::Grok(profile) => grok::resolve_backend(model, profile),
+        BuiltinProviderProfile::ForwardedChatgpt(profile) => {
+            profile.config(model).map(PromptBackend::ForwardedChatgpt)
+        }
         BuiltinProviderProfile::Chatgpt(profile) => {
             let mode = profile.responses_mode();
             let credential_reference = credential_reference?;
@@ -6364,6 +6400,9 @@ fn resolve_prompt_backend_without_refresh(
             chatgpt_plan::resolve_backend(model, profile)
         }
         BuiltinProviderProfile::Grok(profile) => grok::resolve_backend(model, profile),
+        BuiltinProviderProfile::ForwardedChatgpt(profile) => {
+            profile.config(model).map(PromptBackend::ForwardedChatgpt)
+        }
         BuiltinProviderProfile::Chatgpt(profile) => {
             if profile.auth.access_token.trim().is_empty()
                 || oauth_token_is_expired(profile.auth.expires_at_ms)
@@ -6452,7 +6491,8 @@ fn resolve_responses_backend(
                 config.with_application_idle_timeout_secs(profile.application_idle_timeout_secs)
             })
         }
-        BuiltinProviderProfile::ChatCompletions(_)
+        BuiltinProviderProfile::ForwardedChatgpt(_)
+        | BuiltinProviderProfile::ChatCompletions(_)
         | BuiltinProviderProfile::ChatgptPlan(_)
         | BuiltinProviderProfile::Grok(_)
         | BuiltinProviderProfile::OpenRouter(_)
@@ -6889,6 +6929,11 @@ fn resolve_prewarm_backend(
         );
         return None;
     };
+    if let Some(BuiltinProviderProfile::ForwardedChatgpt(profile)) =
+        profiles.providers.get(&model.provider)
+    {
+        return profile.config(model).map(|config| (model.clone(), config));
+    }
     let Some(config) = resolve_responses_backend(
         model,
         profiles,

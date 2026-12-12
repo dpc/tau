@@ -23,6 +23,8 @@ mod failure_accounting_tests;
 pub(crate) mod finite_attempt;
 mod finite_families_tests;
 mod finite_login_tests;
+#[cfg(unix)]
+mod forwarded_chatgpt_tests;
 mod image_resolution_tests;
 mod responses_retry_hint_tests;
 mod worker_reconciliation_tests;

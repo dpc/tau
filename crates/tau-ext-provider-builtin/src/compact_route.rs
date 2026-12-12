@@ -74,6 +74,9 @@ pub(super) fn compact_identity_models(profiles: &BuiltinProviderProfiles) -> Vec
         .providers
         .iter()
         .filter_map(|(provider, profile)| {
+            if let BuiltinProviderProfile::ForwardedChatgpt(profile) = profile {
+                return Some(profile.catalog(provider));
+            }
             let BuiltinProviderProfile::Chatgpt(profile) = profile else {
                 return None;
             };

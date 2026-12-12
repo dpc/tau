@@ -74,6 +74,8 @@ pub struct PoolKey {
     pub profile_namespace: tau_proto::ProviderName,
     /// WS endpoint realm. Cross-realm reuse is impossible.
     pub base_url: String,
+    /// Registration-specific transport; never pool across shell endpoints.
+    forwarded_socket: Option<std::path::PathBuf>,
     /// Account realm for the socket's bearer and server-side state.
     pub account_id: Option<String>,
     /// Upstream ChatGPT/Codex session/thread UUID for this socket.
@@ -106,6 +108,7 @@ impl PoolKey {
         Self {
             profile_namespace: config.profile_namespace.clone(),
             base_url: config.base_url.clone(),
+            forwarded_socket: config.forwarded_socket.clone(),
             account_id: config.account_id.clone(),
             thread_id: request.prompt_cache_key(&config.base_url, config.mode),
         }

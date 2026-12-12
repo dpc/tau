@@ -94,11 +94,13 @@ where
                 tau_proto::ProviderCacheRefreshStatus::DeadlineExceeded,
             );
         }
-        let Some(PromptBackend::Responses(config)) = resolve_prompt_backend_without_refresh(
-            &model,
-            profiles,
-            &mut self.oauth_refresh_rejections,
-        ) else {
+        let Some(PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config)) =
+            resolve_prompt_backend_without_refresh(
+                &model,
+                profiles,
+                &mut self.oauth_refresh_rejections,
+            )
+        else {
             return send_cache_refresh_terminal(
                 handle,
                 refresh_id,

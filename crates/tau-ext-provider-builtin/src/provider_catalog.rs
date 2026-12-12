@@ -132,6 +132,9 @@ fn models_for_profiles_with_admission(
             BuiltinProviderProfile::Grok(profile) => {
                 models.extend(profile.models_for_provider(provider_name));
             }
+            BuiltinProviderProfile::ForwardedChatgpt(profile) => {
+                models.extend(profile.catalog(provider_name))
+            }
             BuiltinProviderProfile::Chatgpt(profile) => {
                 models.extend(tau_provider_codex::models_for_provider_mode(
                     provider_name,

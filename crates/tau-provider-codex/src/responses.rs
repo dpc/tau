@@ -286,6 +286,8 @@ pub struct ResponsesConfig {
     pub mode: ResponsesMode,
     /// Base URL for the selected surface, without the final Responses path.
     pub base_url: String,
+    /// Exclusive keyless Unix transport for a shell-projected provider.
+    pub forwarded_socket: Option<std::path::PathBuf>,
     /// Bearer credential to send in the `Authorization` header.
     pub api_key: String,
     /// Upstream model id without the Tau provider namespace.

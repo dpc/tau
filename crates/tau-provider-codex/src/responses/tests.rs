@@ -690,6 +690,7 @@ fn build_request_includes_prompt_cache_key_when_supported() {
         supports_verbosity: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         supports_encrypted_reasoning: false,
     };
@@ -990,6 +991,7 @@ fn build_request_includes_service_tier_when_configured() {
         supports_verbosity: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
+        forwarded_socket: None,
         supports_prompt_cache_key: false,
         supports_encrypted_reasoning: false,
     };
@@ -1113,6 +1115,7 @@ fn build_request_omits_prompt_cache_key_without_seed() {
         supports_verbosity: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
+        forwarded_socket: None,
         supports_prompt_cache_key: false,
         supports_encrypted_reasoning: false,
     };
@@ -1840,6 +1843,7 @@ fn build_request_chain_turn_still_emits_prompt_cache_key() {
     let config = ResponsesConfig {
         profile_namespace: tau_proto::ProviderName::new("chatgpt"),
         mode: ResponsesMode::Standard,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         ..chain_test_config()
     };
@@ -1883,6 +1887,7 @@ fn build_request_prompt_cache_key_ignores_originator() {
     let config = ResponsesConfig {
         profile_namespace: tau_proto::ProviderName::new("chatgpt"),
         mode: ResponsesMode::Standard,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         ..chain_test_config()
     };
@@ -1935,6 +1940,7 @@ fn build_request_extension_matches_user_wire_body_for_same_context() {
     let config = ResponsesConfig {
         profile_namespace: tau_proto::ProviderName::new("chatgpt"),
         mode: ResponsesMode::Standard,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         ..chain_test_config()
     };
@@ -2096,6 +2102,7 @@ fn build_compact_request_uses_lite_schema() {
         profile_namespace: tau_proto::ProviderName::new("chatgpt"),
         mode: ResponsesMode::LiteCompatibility,
         model_id: "gpt-5.6-terra".to_owned(),
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         ..chain_test_config()
     };
@@ -2167,6 +2174,7 @@ fn build_compact_request_uses_standard_schema() {
         mode: ResponsesMode::Standard,
         model_id: "gpt-5.6-terra".to_owned(),
         supports_compaction: false,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         ..chain_test_config()
     };
@@ -2948,6 +2956,7 @@ fn full_ws_compaction_measurement_matches_exact_fresh_wire_envelope() {
         supports_reasoning_effort: false,
         supports_reasoning_summary: false,
         supports_compaction: true,
+        forwarded_socket: None,
         supports_prompt_cache_key: true,
         ..chain_test_config()
     };
@@ -3476,6 +3485,7 @@ fn chain_test_config() -> ResponsesConfig {
         supports_verbosity: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
+        forwarded_socket: None,
         supports_prompt_cache_key: false,
         supports_encrypted_reasoning: false,
     }

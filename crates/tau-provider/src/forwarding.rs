@@ -46,3 +46,15 @@ pub struct ChatModel {
     /// Built-in Chat Completions compatibility flags, without cache controls.
     pub compat: serde_json::Value,
 }
+
+/// Standard ChatGPT Responses WebSocket service, with no output-cap claim.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatGptDescriptor {
+    /// Descriptor schema version (1).
+    pub version: u32,
+    /// Client wire protocol (`chatgpt`).
+    pub protocol: String,
+    /// Exact wire names from the built-in standard Responses catalog.
+    pub models: Vec<tau_proto::ModelName>,
+}

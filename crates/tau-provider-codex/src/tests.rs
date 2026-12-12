@@ -2318,6 +2318,7 @@ pub(crate) fn test_config(base_url: String) -> responses::ResponsesConfig {
         supports_verbosity: false,
         supports_encrypted_reasoning: false,
         supports_compaction: true,
+        forwarded_socket: None,
         supports_prompt_cache_key: false,
     }
 }

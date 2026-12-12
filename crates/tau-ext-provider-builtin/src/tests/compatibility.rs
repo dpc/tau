@@ -183,6 +183,7 @@ fn compatibility_route_snapshot(
             },
             "model": provider.models[model_index],
         }),
+        Some(PromptBackend::ForwardedChatgpt(_)) => panic!("unexpected forwarded profile"),
         Some(PromptBackend::Grok { .. }) => {
             panic!("Grok is outside the generic compatibility fixture")
         }

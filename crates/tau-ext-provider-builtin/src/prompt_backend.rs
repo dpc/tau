@@ -54,7 +54,9 @@ where
         return finish_terminal_attempt(agent_prompt_id, prompt, writer, finished, false);
     }
     let consumes_images = match backend {
-        PromptBackend::Responses(config) => config.supports_image_tool_results(),
+        PromptBackend::ForwardedChatgpt(config) | PromptBackend::Responses(config) => {
+            config.supports_image_tool_results()
+        }
         PromptBackend::ChatCompletions {
             provider,
             model_index,
@@ -168,15 +170,17 @@ where
             canonical_unauthorized: false,
             terminal_backend: None,
         })),
-        PromptBackend::Responses(config) => handle_prompt(
-            agent_prompt_id,
-            config,
-            prompt,
-            writer,
-            retry_ctx,
-            context,
-            on_quota,
-        ),
+        PromptBackend::ForwardedChatgpt(config) | PromptBackend::Responses(config) => {
+            handle_prompt(
+                agent_prompt_id,
+                config,
+                prompt,
+                writer,
+                retry_ctx,
+                context,
+                on_quota,
+            )
+        }
         PromptBackend::ChatCompletions {
             provider,
             model_index,

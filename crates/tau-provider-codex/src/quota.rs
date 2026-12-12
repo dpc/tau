@@ -57,6 +57,8 @@ pub struct FullQuotaSnapshot {
 /// Sanitized error returned by account-quota acquisition.
 #[derive(Debug)]
 pub enum UsageFetchError {
+    /// The keyless forwarded route has no account API.
+    Unsupported,
     /// Request construction or transport failed.
     Transport(tau_provider::OutboundError),
     /// The local async runtime could not start.
@@ -72,6 +74,7 @@ pub enum UsageFetchError {
 impl std::fmt::Display for UsageFetchError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unsupported => formatter.write_str("profile does not expose account quota"),
             Self::Transport(error) => error.fmt(formatter),
             Self::Runtime => formatter.write_str("ChatGPT quota runtime failed"),
             Self::Status(status) => {

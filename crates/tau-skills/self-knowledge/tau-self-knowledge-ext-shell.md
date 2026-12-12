@@ -255,7 +255,7 @@ If forwarding is disabled, the shell clears inherited values. Read
 appear after startup. Reload when an export is replaced: the old paths stop
 working. Processes with socket access share the grant and limits.
 
-For Chat Completions v1, try
+To list providers for Chat Completions v1 or ChatGPT v1, run
 `tau --harness-config-dir "$TAU_FORWARDED_CONFIG_DIR" provider list`.
 See `tau-self-knowledge-ext-provider-builtin` for HTTP and usage examples, and
 `docs/providers.md` for evaluation with independent configurations and scopes.

@@ -173,6 +173,7 @@ fn keys_distinguish_profiles_with_identical_socket_realm() {
 #[test]
 fn pool_key_debug_preserves_profile_namespace_diagnostic() {
     let key = PoolKey {
+        forwarded_socket: None,
         profile_namespace: tau_proto::ProviderName::new("chatgpt"),
         base_url: "https://chatgpt.com/backend-api".to_owned(),
         account_id: Some("acc".to_owned()),
@@ -3041,6 +3042,7 @@ fn make_config(base_url: &str, account_id: Option<&str>) -> ResponsesConfig {
         supports_reasoning_summary: false,
         supports_verbosity: false,
         supports_compaction: false,
+        forwarded_socket: None,
         supports_prompt_cache_key: false,
         supports_encrypted_reasoning: false,
     }
@@ -3086,4 +3088,15 @@ fn context_window_rejection_does_not_trigger_full_request_replay() {
         "stream error: maximum context reached (type=context_length_exceeded)".to_owned(),
     );
     assert!(!is_recoverable_ws_error(&error));
+}
+
+/// Registration replacement must not inherit a pooled connection.
+#[test]
+fn forwarded_chatgpt_pool_separates_unix_endpoints() {
+    let mut config = make_config("http://localhost/v1", None);
+    config.forwarded_socket = Some("/first.sock".into());
+    let first = pool_key_for(&config, "agent", tau_proto::PromptOriginator::User);
+    config.forwarded_socket = Some("/second.sock".into());
+    let second = pool_key_for(&config, "agent", tau_proto::PromptOriginator::User);
+    assert_ne!(first, second);
 }

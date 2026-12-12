@@ -403,6 +403,7 @@ impl ResolvedConfig {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = path_std_collections_hash_map::DefaultHasher::new();
         self.inner.base_url.hash(&mut hasher);
+        self.inner.forwarded_socket.hash(&mut hasher);
         self.inner.account_id.hash(&mut hasher);
         self.inner.api_key.hash(&mut hasher);
         QuotaProfileIdentity(hasher.finish())
@@ -1705,6 +1706,9 @@ impl CodexRuntime {
         &self,
         config: &ResolvedConfig,
     ) -> Result<FullQuotaSnapshot, UsageFetchError> {
+        if config.inner.forwarded_socket.is_some() {
+            return Err(UsageFetchError::Unsupported);
+        }
         quota::fetch_usage(
             &config.inner.base_url,
             &config.inner.api_key,
@@ -1914,9 +1918,28 @@ pub fn resolved_config_for_provider_model(
             supports_verbosity: model_id.starts_with("gpt-5"),
             supports_encrypted_reasoning: true,
             supports_compaction: supports_inline_compaction(model_id),
+            forwarded_socket: None,
             supports_prompt_cache_key: true,
         },
     }
+}
+
+/// Resolve the standard keyless Responses client for a pinned Unix endpoint.
+#[must_use]
+pub fn forwarded_config(
+    model: &ModelId,
+    base_url: String,
+    socket: std::path::PathBuf,
+) -> ResolvedConfig {
+    let mut config = resolved_config_for_provider_model(
+        &model.provider,
+        &model.model,
+        ResolvedCredentials::new(String::new(), None),
+        CodexMode::Standard,
+    );
+    config.inner.base_url = base_url;
+    config.inner.forwarded_socket = Some(socket);
+    config
 }
 
 fn model_info(

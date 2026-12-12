@@ -587,17 +587,29 @@ impl WsConn {
         abort: &mut impl TurnAbort,
         timeout: Duration,
     ) -> Result<Self, LlmError> {
-        let websocket_url = build_ws_url(&config.base_url)?;
         let request = build_request(config, thread_id)?;
+        // Both the upgrade and its outer deadline must use the selected route.
+        // Unix policy validates the HTTP upgrade URL rather than a WS scheme.
+        let local = config
+            .forwarded_socket
+            .clone()
+            .map(tau_provider::OutboundNetworkPolicy::for_unix_socket);
+        let network = local.as_ref().unwrap_or(network);
+        let http_url = super::responses_url(&config.base_url);
+        let target = if local.is_some() {
+            http_url.clone()
+        } else {
+            request.uri().to_string()
+        };
         let bearer = config.api_key.clone();
         let runtime = ws_runtime::handle();
         let (ws, _response) = wait_for_connect(
             &runtime,
             abort,
             timeout,
-            connect_with_policy(request, network),
+            connect_with_policy(request, network, &http_url, &target, local.is_some()),
         )
-        .map_err(|error| map_connect_wait_error(error, network, &websocket_url))?;
+        .map_err(|error| map_connect_wait_error(error, network, &target))?;
 
         let (sink, stream) = ws.split();
         let diagnostic_epoch = next_diagnostic_epoch();
@@ -1541,21 +1553,13 @@ enum ConnectStage {
 async fn connect_with_policy(
     request: Request,
     network: &tau_provider::OutboundNetworkPolicy,
+    http_url: &str,
+    target: &str,
+    forwarded: bool,
 ) -> Result<
     (SharedStream, path_tungstenite_handshake::client::Response),
     (ConnectStage, tungstenite::Error),
 > {
-    let websocket_url = request.uri().to_string();
-    let http_url = if let Some(rest) = websocket_url.strip_prefix("wss://") {
-        format!("https://{rest}")
-    } else if let Some(rest) = websocket_url.strip_prefix("ws://") {
-        format!("http://{rest}")
-    } else {
-        return Err((
-            ConnectStage::Configure,
-            tungstenite::Error::Url(path_tungstenite_error::UrlError::UnsupportedUrlScheme),
-        ));
-    };
     let key = request
         .headers()
         .get("sec-websocket-key")
@@ -1568,10 +1572,13 @@ async fn connect_with_policy(
                 ),
             )
         })?;
-    let client = network
-        .client_for(&websocket_url)
-        .map_err(|error| connect_outbound_error(ConnectStage::Configure, error))?;
-    let mut outbound = client.get(&http_url).version(reqwest::Version::HTTP_11);
+    let client = if forwarded {
+        network.client_for_without_retries(target)
+    } else {
+        network.client_for(target)
+    }
+    .map_err(|error| connect_outbound_error(ConnectStage::Configure, error))?;
+    let mut outbound = client.get(http_url).version(reqwest::Version::HTTP_11);
     for (name, value) in request.headers() {
         outbound = outbound.header(name, value);
     }
@@ -1583,12 +1590,12 @@ async fn connect_with_policy(
         };
         connect_outbound_error(
             stage,
-            network.reqwest_error(&websocket_url, tau_provider::OutboundPhase::Request, &error),
+            network.reqwest_error(target, tau_provider::OutboundPhase::Request, &error),
         )
     })?;
     let status = response.status();
     if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
-        if let Some(error) = network.proxy_response_error(&websocket_url, status.as_u16()) {
+        if let Some(error) = network.proxy_response_error(target, status.as_u16()) {
             return Err(connect_outbound_error(ConnectStage::UpgradeResponse, error));
         }
         return Err((
@@ -1624,7 +1631,7 @@ async fn connect_with_policy(
     if !(upgrade_ok && connection_ok && accept_ok && negotiation_absent) {
         return Err(connect_outbound_error(
             ConnectStage::ValidateUpgrade,
-            network.protocol_error(&websocket_url, tau_provider::OutboundPhase::Request),
+            network.protocol_error(target, tau_provider::OutboundPhase::Request),
         ));
     }
     let response_headers = response.headers().clone();
@@ -1632,7 +1639,7 @@ async fn connect_with_policy(
         connect_outbound_error(
             ConnectStage::AcquireUpgradedStream,
             network
-                .protocol_error(&websocket_url, tau_provider::OutboundPhase::Request)
+                .protocol_error(target, tau_provider::OutboundPhase::Request)
                 .with_reqwest_source(&error),
         )
     })?;
@@ -1911,15 +1918,19 @@ fn build_request(config: &ResponsesConfig, thread_id: &str) -> Result<Request, L
         .as_str()
         .into_client_request()
         .map_err(|error| LlmError::ReloadableConfig(format!("WebSocket request: {error}")))?;
-    set_header(
-        request.headers_mut(),
-        "Authorization",
-        &format!("Bearer {}", config.api_key),
-    )?;
+    if config.forwarded_socket.is_none() {
+        set_header(
+            request.headers_mut(),
+            "Authorization",
+            &format!("Bearer {}", config.api_key),
+        )?;
+    }
     set_header(request.headers_mut(), "OpenAI-Beta", OPENAI_BETA_WS)?;
     set_header(request.headers_mut(), "session-id", thread_id)?;
     set_header(request.headers_mut(), "thread-id", thread_id)?;
-    if let Some(account_id) = config.account_id.as_deref() {
+    if config.forwarded_socket.is_none()
+        && let Some(account_id) = config.account_id.as_deref()
+    {
         set_header(request.headers_mut(), "chatgpt-account-id", account_id)?;
     }
     Ok(request)
