@@ -5,10 +5,11 @@ mod tests;
 
 use tau_core::PersistedAgentEventSeq;
 use tau_proto::{
-    AgentId, AgentPromptId, EstimatedApiCost, ModelId, ProviderTokenUsage, UnixMicros,
+    AgentId, AgentOuterTurnId, AgentPromptId, EstimatedApiCost, ModelId, ProviderTokenUsage,
+    UnixMicros,
 };
 
-use super::provider_prompt_record::ProviderPromptRecord;
+use super::provider_prompt_record::{ProviderPromptRecord, TerminalKind};
 use super::summary::Summary;
 use super::usage::Usage;
 use crate::InspectError;
@@ -21,6 +22,8 @@ struct TerminalEvidence {
     recorded_at: UnixMicros,
     /// Number of preceding journal wall-clock regressions.
     clock_regressions: u64,
+    /// Terminal-specific status or retry evidence.
+    kind: TerminalKind,
     /// Optional response-local token evidence.
     usage: Option<Usage>,
     /// Optional stored estimated cost.
@@ -31,6 +34,8 @@ struct TerminalEvidence {
 pub(super) struct ProviderPrompt {
     /// Canonical prompt materialization.
     prompt_started: PromptStart,
+    /// Turn owning the materialization, if recorded.
+    outer_turn_id: Option<AgentOuterTurnId>,
     /// Model captured by canonical materialization.
     model: ModelId,
     /// Canonical terminal accounting evidence.
@@ -55,6 +60,7 @@ impl ProviderPrompt {
         at: UnixMicros,
         clock_regressions: u64,
         model: ModelId,
+        outer_turn_id: Option<AgentOuterTurnId>,
     ) -> Self {
         Self {
             prompt_started: PromptStart {
@@ -63,6 +69,7 @@ impl ProviderPrompt {
                 clock_regressions,
             },
             model,
+            outer_turn_id,
             terminal: None,
         }
     }
@@ -75,6 +82,7 @@ impl ProviderPrompt {
         clock_regressions: u64,
         usage: Option<ProviderTokenUsage>,
         cost: Option<EstimatedApiCost>,
+        kind: TerminalKind,
     ) -> bool {
         let usage = usage.map(|usage| {
             Usage::new(
@@ -90,6 +98,7 @@ impl ProviderPrompt {
                 clock_regressions,
                 usage,
                 cost,
+                kind,
             })
             .is_none()
     }
@@ -128,6 +137,8 @@ impl ProviderPrompt {
             agent_id,
             agent_prompt_id: prompt_id,
             model: &self.model,
+            outer_turn_id: self.outer_turn_id.as_ref(),
+            terminal: self.terminal.as_ref().map(|terminal| &terminal.kind),
             journal_seq: start.journal_seq.get(),
             terminal_journal_seq: self
                 .terminal

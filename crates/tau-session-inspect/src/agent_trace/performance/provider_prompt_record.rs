@@ -1,7 +1,21 @@
 //! Serialized provider-prompt projection row.
 
 use serde::Serialize;
-use tau_proto::{AgentId, AgentPromptId, ModelId};
+use tau_proto::{AgentId, AgentOuterTurnId, AgentPromptId, FinalStatusDisposition, ModelId};
+
+/// Mutually exclusive evidence from the two canonical terminal types.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum TerminalKind {
+    /// A response with a final-status decision.
+    Response {
+        final_status_disposition: FinalStatusDisposition,
+    },
+    /// A failed attempt with a planned, possibly unstarted retry.
+    Failure {
+        retry_successor_agent_prompt_id: AgentPromptId,
+    },
+}
 
 /// Serialized provider occurrence without content payloads.
 #[derive(Serialize)]
@@ -12,6 +26,12 @@ pub(super) struct ProviderPromptRecord<'a> {
     pub(super) agent_id: &'a AgentId,
     /// Stable provider-prompt correlation ID.
     pub(super) agent_prompt_id: &'a AgentPromptId,
+    /// Owning outer turn when recorded at materialization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) outer_turn_id: Option<&'a AgentOuterTurnId>,
+    /// Terminal-specific evidence when present.
+    #[serde(flatten)]
+    pub(super) terminal: Option<&'a TerminalKind>,
     /// Provider-qualified materialized model ID.
     pub(super) model: &'a ModelId,
     /// Authoritative prompt-start journal sequence.

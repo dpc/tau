@@ -1,6 +1,10 @@
 //! Process boundary for the first-class, non-interactive one-shot command.
 
+#[cfg(test)]
+mod tests;
+
 use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -45,6 +49,9 @@ pub struct ExecArgs {
     /// Emit one JSON result instead of plain answer text.
     #[arg(long)]
     json: bool,
+    /// Write content-free performance JSONL to a new file after shutdown.
+    #[arg(long, value_name = "PATH")]
+    accounting_file: Option<PathBuf>,
     /// Deadline including stdin and harness startup, before shutdown grace.
     #[arg(long, default_value = "5m", value_parser = parse_timeout)]
     timeout: Duration,
@@ -67,6 +74,8 @@ pub enum ExecError {
     Canceled(String),
     /// The daemon did not exit cleanly after the turn.
     Shutdown(io::Error),
+    /// The requested accounting file could not be published.
+    Accounting(io::Error),
 }
 
 impl fmt::Display for ExecError {
@@ -84,6 +93,7 @@ impl fmt::Display for ExecError {
             }
             Self::Interrupted => f.write_str("exec interrupted"),
             Self::MissingResult => f.write_str("turn settled without a terminal answer"),
+            Self::Accounting(error) => write!(f, "exec accounting export failed: {error}"),
             Self::Shutdown(error) => write!(f, "exec teardown failed: {error}"),
         }
     }
@@ -122,6 +132,34 @@ impl ExecControl {
             .ok_or_else(|| {
                 CliError::Exec(ExecError::Timeout(crate::locked(&self.progress).clone()))
             })
+    }
+
+    /// Complete requested export even on failure. The turn deadline no longer
+    /// applies, but a signal during export must still prevent success.
+    fn finish_with_accounting(
+        &self,
+        result: Result<(), CliError>,
+        export: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), CliError> {
+        let accounting = export();
+        let result = if result.is_ok() && self.interrupted.load(Ordering::Relaxed) {
+            Err(CliError::Exec(ExecError::Interrupted))
+        } else {
+            result
+        };
+        match accounting {
+            Ok(()) => result,
+            Err(error) if result.is_err() => {
+                let diagnostic = ExecError::Accounting(error).to_string();
+                let _ = writeln!(
+                    io::stderr(),
+                    "{}",
+                    terminal_text::sanitize_terminal_body(&diagnostic)
+                );
+                result
+            }
+            Err(error) => Err(CliError::Exec(ExecError::Accounting(error))),
+        }
     }
 
     /// Receive without letting a blocked worker or unrelated events hide a
@@ -361,8 +399,34 @@ impl ExecRun {
         shutdown.map_err(|error| CliError::Exec(ExecError::Shutdown(error)))
     }
 
+    /// Project the reaped journals while isolated state is still alive.
+    fn export_accounting(&self) -> io::Result<()> {
+        use tau_session_inspect::{
+            AgentTraceFormat, DescendantSelection, default_agents_dir, prepare_agent_trace,
+        };
+
+        let (Some(path), Some(agent_id)) = (&self.args.accounting_file, self.agent_id.get()) else {
+            return Ok(());
+        };
+        let mut trace = prepare_agent_trace(
+            &default_agents_dir(),
+            agent_id,
+            DescendantSelection::Include,
+            AgentTraceFormat::AgentPerformanceJsonl,
+        )
+        .map_err(io::Error::other)?;
+        let mut file =
+            tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        trace.copy_to(&mut file)?;
+        file.persist_noclobber(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+
     /// Write exactly one result after the worker and daemon are done.
     pub(crate) fn finish(self, result: Result<(), CliError>) -> Result<(), CliError> {
+        let result = self
+            .control
+            .finish_with_accounting(result, || self.export_accounting());
         if self.args.json {
             let mut stdout = io::stdout().lock();
             let error = result.as_ref().err().map(|error| ExecResultError {
@@ -467,6 +531,7 @@ fn error_kind(error: &CliError) -> &'static str {
             ExecError::Disconnected(_) => "disconnected",
             ExecError::MissingResult => "missing_result",
             ExecError::Canceled(_) => "canceled",
+            ExecError::Accounting(_) => "accounting_failed",
             ExecError::Shutdown(_) => "shutdown_failed",
         },
         CliError::PromptStdin(error) => match error {

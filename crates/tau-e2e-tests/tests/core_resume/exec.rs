@@ -60,6 +60,85 @@ fn exec_json_reports_the_settled_tool_turn() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+/// Isolated state disappears, but the explicitly requested accounting survives.
+#[test]
+fn exec_exports_private_accounting() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let scenario = scenario(vec![ScenarioActionV2::TextWithUsage {
+        user_text: "<user source=\"ui\">\nprivate task\n</user>".to_owned(),
+        response: "private answer".to_owned(),
+    }]);
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let path = fixture.tau_state().join("trial.jsonl");
+    let output = fixture
+        .command(None)
+        .arg("--harness-config-dir")
+        .arg(fixture.harness_config_dir())
+        .args([
+            "exec",
+            "--nested=isolated",
+            "--ephemeral",
+            "--json",
+            "--timeout",
+            "15s",
+            "private task",
+            "--accounting-file",
+        ])
+        .arg(&path)
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["answer"], "private answer");
+    assert_eq!(path.metadata()?.permissions().mode() & 0o077, 0);
+    let trace = std::fs::read_to_string(path)?;
+    assert!(!trace.contains("private task") && !trace.contains("private answer"));
+    let rows = trace
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(rows[0]["root_agent_id"], result["agent_id"]);
+    let prompt = rows
+        .iter()
+        .find(|row| row["record_type"] == "provider_prompt")
+        .expect("prompt");
+    assert!(prompt["outer_turn_id"].is_string());
+    assert_eq!(prompt["final_status_disposition"], "accepted");
+    assert!(prompt["prompt_sent_tokens"].as_u64().expect("sent tokens") > 0);
+    assert!(prompt.get("retry_successor_agent_prompt_id").is_none());
+    fixture.complete();
+    Ok(())
+}
+
+/// Publication must not replace another trial's accounting.
+#[test]
+fn exec_accounting_refuses_existing_file() -> Result<(), Box<dyn std::error::Error>> {
+    let scenario = scenario(vec![ScenarioActionV2::Text {
+        user_text: "<user source=\"ui\">\ntrial\n</user>".to_owned(),
+        response: "done".to_owned(),
+    }]);
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let path = fixture.tau_state().join("existing");
+    std::fs::write(&path, "previous")?;
+    let output = fixture
+        .command(None)
+        .args([
+            "exec",
+            "--json",
+            "--timeout",
+            "15s",
+            "trial",
+            "--accounting-file",
+        ])
+        .arg(&path)
+        .output()?;
+    assert!(!output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["error"]["kind"], "accounting_failed", "{result}");
+    assert_eq!(std::fs::read_to_string(path)?, "previous");
+    fixture.complete();
+    Ok(())
+}
+
 /// Explicit stdin preserves its framing and JSON reports a provider failure
 /// with the identities established before the failure.
 #[test]
@@ -72,7 +151,17 @@ fn exec_json_stdin_reports_provider_failure() -> Result<(), Box<dyn std::error::
     let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
     let mut child = fixture
         .command(None)
-        .args(["exec", "-r", DUMMY_ROLE, "--json", "--timeout", "15s", "-"])
+        .args([
+            "exec",
+            "-r",
+            DUMMY_ROLE,
+            "--json",
+            "--timeout",
+            "15s",
+            "-",
+            "--accounting-file",
+        ])
+        .arg(fixture.tau_state().join("missing/file"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -89,7 +178,9 @@ fn exec_json_stdin_reports_provider_failure() -> Result<(), Box<dyn std::error::
     assert_eq!(result["error"]["kind"], "provider_failed");
     assert!(result.get("answer").is_none());
     assert!(result["agent_id"].is_string());
-    assert!(String::from_utf8(output.stderr)?.contains("synthetic exec failure"));
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("synthetic exec failure"));
+    assert!(stderr.contains("accounting export failed"));
     assert_reaped(
         &fixture,
         &result["session_id"].as_str().expect("session id").parse()?,
@@ -109,7 +200,15 @@ fn exec_timeout_reaps_its_active_harness() -> Result<(), Box<dyn std::error::Err
     let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
     let output = fixture
         .command(None)
-        .args(["exec", "--json", "--timeout", "5s", TASK])
+        .args([
+            "exec",
+            "--json",
+            "--timeout",
+            "5s",
+            TASK,
+            "--accounting-file",
+        ])
+        .arg(fixture.tau_state().join("timeout.jsonl"))
         .output()?;
     assert!(!output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
@@ -120,6 +219,8 @@ fn exec_timeout_reaps_its_active_harness() -> Result<(), Box<dyn std::error::Err
         result["agent_id"].is_string(),
         "must time out after admission: {result}"
     );
+    let trace = std::fs::read_to_string(fixture.tau_state().join("timeout.jsonl"))?;
+    assert!(trace.contains(r#""record_type":"provider_prompt""#));
     assert!(fixture.trace()?.contains("hold_ready"));
     assert_reaped(
         &fixture,
@@ -171,10 +272,20 @@ fn exec_interrupt_reaps_its_active_harness() -> Result<(), Box<dyn std::error::E
 /// Reading explicit stdin shares the same deadline even while the pipe is open.
 #[test]
 fn exec_timeout_bounds_stdin_before_startup() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("unadmitted");
     let mut child = Command::new(env!("CARGO_BIN_EXE_tau-e2e-cli"))
         .env_clear()
         .envs(tau_test_support::llvm_profile_environment())
-        .args(["exec", "--json", "--timeout", "100ms", "-"])
+        .args([
+            "exec",
+            "--json",
+            "--timeout",
+            "100ms",
+            "-",
+            "--accounting-file",
+        ])
+        .arg(&path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -185,6 +296,7 @@ fn exec_timeout_bounds_stdin_before_startup() -> Result<(), Box<dyn std::error::
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(result["error"]["kind"], "timeout");
     assert!(result.get("session_id").is_none());
+    assert!(!path.exists());
     Ok(())
 }
 

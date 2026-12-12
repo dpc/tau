@@ -97,6 +97,15 @@ fn failed_attempt_is_accounted_without_context_or_private_payload() {
         .iter()
         .find(|row| row["record_type"] == "provider_prompt")
         .expect("attempt");
+    let planned = &row["retry_successor_agent_prompt_id"];
+    assert_eq!(planned, "retry-successor");
+    assert!(row.get("final_status_disposition").is_none());
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["record_type"] == "provider_prompt")
+            .count(),
+        1
+    );
     assert_eq!(row["terminal_present"], true);
     assert_eq!(row["recorded_at_wall_elapsed_us"], 20);
     assert_eq!(row["prompt_sent_tokens"], 100);
@@ -193,4 +202,21 @@ fn failed_attempt_is_accounted_without_context_or_private_payload() {
             .any(|attr| attr["key"] == "llm.token_count.prompt"
                 && attr["value"]["intValue"] == "100")
     );
+
+    append_trace_prompt_lifecycle(&agents, agent_id.as_str(), "retry-successor", 40);
+    let retry = export_trace(
+        &agents,
+        &agent_id,
+        DescendantSelection::RootOnly,
+        AgentTraceFormat::AgentPerformanceJsonl,
+    )
+    .expect("retry");
+    let retry_rows = rows_or_empty(&retry);
+    let successor = retry_rows
+        .iter()
+        .find(|candidate| &candidate["agent_prompt_id"] == planned)
+        .expect("materialized retry");
+    assert_eq!(successor["terminal_present"], false);
+    assert!(successor.get("prompt_sent_tokens").is_none());
+    assert!(successor.get("retry_successor_agent_prompt_id").is_none());
 }

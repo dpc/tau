@@ -580,6 +580,8 @@ header: schema, schema_version, record_type, root_agent_id,
         included_agent_ids, time_unit, timing_fidelity, content_included,
         optional origin_recorded_at_unix_micros
 provider_prompt: record_type, agent_id, agent_prompt_id, model, journal_seq,
+                 optional outer_turn_id, optional final_status_disposition,
+                 optional retry_successor_agent_prompt_id,
                  optional terminal_journal_seq,
                  optional at_us, optional terminal_at_us,
                  optional recorded_at_wall_elapsed_us, terminal_present,
@@ -654,6 +656,13 @@ may itself be the saturated estimate produced by Tau's cost type.
 Ordinary-inference prompt materialization (`agent.prompt_started`) is the sole
 ordinary-provider start and inclusion evidence. Its usage authority is canonical
 `provider.response_finished` or `provider.attempt_failed` for that finite prompt.
+Group materializations by agent and, when present, by `outer_turn_id`. Look for
+`challenged` in `final_status_disposition` on the response the guard withheld,
+not on the follow-up. `accepted` means only that this guard did not withhold the
+response. A failed attempt instead records `retry_successor_agent_prompt_id`.
+Count that retry only if you find its own prompt row for the same agent. Two
+adjacent rows don't establish why the later prompt ran.
+
 Failed-attempt usage and cost are response-local. Missing values stay absent, and
 later attempts never inherit them. Standalone attempts use only
 `provider.standalone_execution_accounted`; a matching

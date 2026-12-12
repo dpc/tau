@@ -1316,6 +1316,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
     let mut journal = path_std_fs::read(&journal_path).expect("journal with terminal");
     let mut legacy: serde_json::Value =
         ciborium::from_reader(&journal[terminal_offset + 8..]).expect("terminal CBOR");
+    legacy["event"]["payload"]["final_status_disposition"] = serde_json::json!("challenged");
     let usage = &mut legacy["event"]["payload"]["usage"];
     assert!(usage.get("stats").is_none());
     usage["stats"] = serde_json::json!({"total": {"requests": 42, "sent_tokens": 99_999},
@@ -1416,6 +1417,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         .iter()
         .find(|row| row["agent_prompt_id"] == "prompt-accounted")
         .expect("accounted provider prompt");
+    assert_eq!(accounted["final_status_disposition"], "challenged");
     assert_eq!(accounted["at_us"], 9);
     assert_eq!(accounted["terminal_at_us"], 29);
     assert_eq!(
@@ -1434,6 +1436,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         "record_type",
         "agent_id",
         "agent_prompt_id",
+        "final_status_disposition",
         "model",
         "journal_seq",
         "terminal_journal_seq",

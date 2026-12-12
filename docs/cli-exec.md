@@ -75,3 +75,31 @@ This preserves only the state in that directory; Tau still removes its
 other temporary directories.
 In either mode, you can opt in to `--ephemeral` to skip session persistence.
 Tau still uses the selected agent and provider storage.
+
+## Accounting for a run
+
+```sh
+tau exec --ephemeral --json --accounting-file trial.jsonl 'Run the tests' > result.json
+```
+
+Use `--accounting-file` to export a private
+[performance trace](agent-trace.md#content-free-performance-json-lines). Choose
+an unused path in an existing directory outside disposable state. Stdout keeps
+its usual plain or JSON format.
+
+Tau writes the trace after harness teardown and before isolated cleanup, even
+if the run timed out or was interrupted. The trace covers the admitted agent and
+its creator descendants. Without an agent ID, Tau writes no file. Export time
+does not count toward `--timeout`. The trace shows the work Tau recorded; it
+does not establish that all work finished. Keep it private: identifiers,
+models, timing, and costs are sensitive even without content.
+
+Tau refuses to overwrite an existing file. If export fails after an otherwise
+successful run, the command fails (`accounting_failed` in JSON). If execution
+also failed, the execution error takes precedence and Tau reports the export
+failure on stderr.
+
+For evaluation, measure process wall time separately. Sum each
+`agent_summary` once and add standalone compaction attempts separately. Preserve
+missing values and incomplete counts. Sent tokens include cached input. Keep
+forwarded upstream usage separate from these candidate totals.

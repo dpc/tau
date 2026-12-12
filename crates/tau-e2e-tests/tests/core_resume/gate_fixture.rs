@@ -385,6 +385,11 @@ impl GateFixture {
             .join("boot-a.sock")
     }
 
+    /// Explicit configuration for isolated exec runs without XDG discovery.
+    pub(super) fn harness_config_dir(&self) -> PathBuf {
+        self.config_home.join("tau")
+    }
+
     /// Returns the private runtime root containing daemon discovery files.
     pub(super) fn runtime_home(&self) -> &Path {
         &self.runtime_home

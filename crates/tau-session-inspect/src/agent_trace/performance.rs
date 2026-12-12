@@ -15,6 +15,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use provider_prompt::ProviderPrompt;
+use provider_prompt_record::TerminalKind;
 use serde::Serialize;
 use summary::Summary;
 use tau_proto::{AgentId, AgentPromptId, Event, UnixMicros};
@@ -133,6 +134,7 @@ fn collect_agent(
                             record.recorded_at,
                             clock_regressions,
                             value.model,
+                            value.outer_turn_id,
                         ));
                         true
                     }
@@ -154,6 +156,9 @@ fn collect_agent(
                     clock_regressions,
                     value.usage,
                     value.estimated_api_cost_increment,
+                    TerminalKind::Response {
+                        final_status_disposition: value.final_status_disposition,
+                    },
                 );
                 (prompt_id, accepted, "provider.response_finished")
             }
@@ -171,6 +176,9 @@ fn collect_agent(
                     clock_regressions,
                     value.usage,
                     value.estimated_api_cost_increment,
+                    TerminalKind::Failure {
+                        retry_successor_agent_prompt_id: value.retry.successor_agent_prompt_id,
+                    },
                 );
                 (prompt_id, accepted, "provider.attempt_failed")
             }
