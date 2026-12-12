@@ -1,7 +1,8 @@
 //! Shared user discovery at load and ordinary active checkpoints.
 
 use super::*;
-use crate::event::HarnessCommand;
+use crate::event::{HarnessCommand, ShutdownCause};
+use crate::harness::idle_session::IdleSession;
 
 fn load(h: &mut Harness, role: &str) -> (AgentId, tau_proto::AgentId) {
     let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), role);
@@ -182,6 +183,45 @@ fn user_refresh_shares_one_catalog_across_new_and_active_agents()
             .contains_key("new-guide")
     );
     assert_eq!(prompt_created_count(&h), 0);
+    Ok(())
+}
+
+#[test]
+fn user_refresh_timeout_rearms_idle_shutdown_before_waiting()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let mut h = quiet_provider_harness(tmp.path())?;
+    let role = h.config.selected_role.clone();
+    h.capture_user_instructions(tmp.path());
+    h.prompt_coordination.context_discovery.user.next_scan = Some(Instant::now());
+    let (cid, _) = load(&mut h, &role);
+    assert!(!h.agent_context_ready_for(&cid));
+
+    let limit = Duration::from_secs(1);
+    h.config.accepted_harness_settings.session_idle_shutdown = Some("1s".parse()?);
+    h.runtime_io.idle_session = IdleSession::new(Some(limit));
+    h.checkpoint_idle_session(Instant::now(), false);
+    assert_eq!(h.runtime_io.idle_session.deadline(), None);
+
+    let now = Instant::now();
+    h.prompt_coordination.context_discovery.user.deadline = Some(now);
+    // Bound the wait even if the regression leaves it without an idle deadline.
+    // Inspect the clock before the outer loop can handle any queued event.
+    h.runtime_io
+        .tx
+        .send(HarnessEvent::Command(HarnessCommand::Shutdown(
+            ShutdownCause::ExternalSignal,
+        )))?;
+    h.next_runtime_event();
+
+    assert!(h.agent_context_ready_for(&cid));
+    assert!(
+        h.runtime_io
+            .idle_session
+            .deadline()
+            .is_some_and(|deadline| deadline >= now + limit),
+        "the discovery timeout must start a fresh idle window before the runtime waits",
+    );
     Ok(())
 }
 

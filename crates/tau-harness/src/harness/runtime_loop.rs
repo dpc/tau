@@ -667,6 +667,9 @@ impl Harness {
                 Err(mpsc::TryRecvError::Disconnected) => RuntimeEventWait::Disconnected,
             };
         }
+        // A due runtime deadline can finish the last busy work before we wait.
+        // Rearm idle shutdown here so the receive wakes without another event.
+        self.checkpoint_idle_session(Instant::now(), false);
         if let Some(deadline) = [
             self.next_runtime_deadline(),
             self.runtime_io.idle_session.deadline(),
