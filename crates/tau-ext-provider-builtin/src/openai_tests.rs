@@ -16,7 +16,7 @@ use tau_proto::{
 
 use super::*;
 
-mod cache_refresh_admission_tests;
+pub(crate) mod cache_refresh_admission_tests;
 mod compaction_transport_retry_tests;
 mod failure_accounting_tests;
 #[path = "openai_tests/finite_attempt_tests.rs"]
@@ -165,7 +165,7 @@ impl Read for BlockingInput {
     }
 }
 
-fn chatgpt_auth() -> OpenAiAuth {
+pub(crate) fn chatgpt_auth() -> OpenAiAuth {
     OpenAiAuth {
         access_token: "access".to_owned(),
         refresh_token: "refresh".to_owned(),

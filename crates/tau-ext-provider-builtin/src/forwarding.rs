@@ -1,5 +1,5 @@
 //! Opt-in, same-protocol exports. These are not harness prompt attempts.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::thread::Builder;
 use std::time::Duration;
@@ -16,6 +16,9 @@ use crate::{
     BuiltinProviderProfile, BuiltinProviderProfiles, ChatCompletionsCompat, ChatCompletionsModel,
     CredentialObservation, ProviderCredential,
 };
+// Native publication stays disabled until the WebSocket server is installed.
+#[cfg_attr(not(all(test, unix)), allow(dead_code))]
+pub(super) mod chatgpt;
 mod http;
 mod meter;
 mod rates;
@@ -48,7 +51,7 @@ struct Model {
     /// Effective output limit.
     max: u32,
 }
-struct Plan {
+struct Plan<R = Route> {
     /// Broker name.
     name: String,
     /// Public metadata only.
@@ -56,7 +59,7 @@ struct Plan {
     /// Source of credentials.
     provider: ProviderName,
     /// Frozen route without secrets.
-    route: Route,
+    route: R,
 }
 struct Route {
     /// Fixed destination.
@@ -74,7 +77,7 @@ struct Route {
 }
 fn plan(name: &str, export: Export, profiles: &BuiltinProviderProfiles) -> Option<Plan> {
     let name = service_name(name)?;
-    if export.protocol != "chat_completions" || !export.limits.valid() {
+    if export.protocol != "chat_completions" || !export.limits.valid(false) {
         return None;
     }
     let provider = export
@@ -102,7 +105,7 @@ fn plan(name: &str, export: Export, profiles: &BuiltinProviderProfiles) -> Optio
         return None;
     }
     let mut models = BTreeMap::new();
-    let mut cap = export.limits.max_output_tokens;
+    let mut cap = export.limits.max_output_tokens?;
     if profile.max_output_tokens > 0 {
         cap = cap.min(profile.max_output_tokens);
     }
@@ -265,11 +268,19 @@ struct Service {
     /// Withdraw on changed or lost credentials.
     stop: watch::Sender<bool>,
 }
+enum Binding {
+    Fixed(Option<CredentialObservation>),
+    #[cfg_attr(
+        not(all(test, unix)),
+        expect(dead_code, reason = "native relay follows separately")
+    )]
+    OAuth(chatgpt::Pin),
+}
 struct Lease {
     /// Operator profile name.
     provider: ProviderName,
     /// Pinned Secret generation, if any.
-    binding: Option<CredentialObservation>,
+    binding: Binding,
     /// Listener and all active work share this cancellation signal.
     stop: watch::Sender<bool>,
 }
@@ -282,6 +293,11 @@ impl Drop for Lease {
 pub(super) struct Exports {
     /// One lifetime per configured listener.
     leases: Vec<Lease>,
+    /// Async Secret reads older than a synchronous observation of their
+    /// provider.
+    superseded: BTreeMap<ProviderName, BTreeSet<String>>,
+    /// The manual loop installs its waker immediately after Configure.
+    pub(super) runtime: chatgpt::Runtime,
     /// Only live forwarded credential reads.
     replies: Replies,
 }
@@ -338,7 +354,7 @@ impl Exports {
             let (stop, rx) = watch::channel(false);
             exports.leases.push(Lease {
                 provider: plan.provider,
-                binding,
+                binding: Binding::Fixed(binding),
                 stop: stop.clone(),
             });
             let service = Arc::new(Service {
@@ -359,12 +375,95 @@ impl Exports {
         }
         Ok(exports)
     }
-    pub(super) fn reconcile(
+    /// Synchronous Secret RPC can skip over earlier replies in the manual
+    /// runtime. Those replies still belong to their prompts, but cannot update
+    /// the publisher. Replace each set with only the currently pending reads.
+    pub(super) fn observe_sync(
         &mut self,
+        selected: Option<&ProviderName>,
+        profiles: &BuiltinProviderProfiles,
+        observations: &BTreeMap<ProviderName, CredentialObservation>,
+        pending: &crate::PromptCredentialAdmissionState,
+    ) {
+        self.reconcile(selected, profiles, observations);
+        for lease in &self.leases {
+            let provider = &lease.provider;
+            if selected.is_some_and(|name| name != provider) {
+                continue;
+            }
+            let reads = pending
+                .admissions
+                .iter()
+                .filter(|a| &a.kind.model().provider == provider)
+                .filter_map(|a| a.request_id.clone());
+            let reloads = pending.oauth_rpcs.iter().filter_map(|(id, rpc)| match rpc {
+                crate::PromptOAuthRpc::Reload { key, .. }
+                | crate::PromptOAuthRpc::CompareAndSwap { key, .. }
+                    if &key.provider == provider =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            });
+            self.superseded
+                .insert(provider.clone(), reads.chain(reloads).collect());
+        }
+    }
+
+    /// Reconcile in Secret observation order, independently of prompt FIFO.
+    pub(super) fn observe_async(
+        &mut self,
+        provider: &ProviderName,
+        id: &str,
+        profiles: &BuiltinProviderProfiles,
         observations: &BTreeMap<ProviderName, CredentialObservation>,
     ) {
-        self.leases
-            .retain(|l| observations.get(&l.provider) == l.binding.as_ref());
+        if !self.superseded(provider, id) {
+            self.reconcile(Some(provider), profiles, observations);
+        }
+    }
+
+    fn superseded(&self, provider: &ProviderName, id: &str) -> bool {
+        self.superseded
+            .get(provider)
+            .is_some_and(|ids| ids.contains(id))
+    }
+
+    /// A failed read is authoritative unless a synchronous read overtook it.
+    pub(super) fn read_failed(&mut self, provider: &ProviderName, id: &str) {
+        if !self.superseded(provider, id) {
+            self.leases.retain(|lease| &lease.provider != provider);
+        }
+    }
+
+    /// A transport or CAS failure belongs only to its original generation.
+    pub(super) fn refresh_failed(&mut self, key: &crate::PromptOAuthRefreshKey, id: Option<&str>) {
+        if id.is_some_and(|id| self.superseded(&key.provider, id)) {
+            return;
+        }
+        self.leases.retain(|lease| {
+            lease.provider != key.provider
+                || !matches!(&lease.binding, Binding::OAuth(pin) if pin.matches(&key.generation))
+        });
+    }
+
+    fn reconcile(
+        &mut self,
+        selected: Option<&ProviderName>,
+        profiles: &BuiltinProviderProfiles,
+        observations: &BTreeMap<ProviderName, CredentialObservation>,
+    ) {
+        self.leases.retain(|lease| {
+            let provider = &lease.provider;
+            if selected.is_some_and(|name| name != provider) {
+                return true;
+            }
+            let observed = observations.get(provider);
+            match &lease.binding {
+                Binding::Fixed(binding) => observed == binding.as_ref(),
+                Binding::OAuth(pin) => pin.observe(profiles.providers.get(provider), observed),
+            }
+        });
     }
     pub(super) fn reply(&self, id: &str) -> Option<oneshot::Sender<ExtensionDataResultPayload>> {
         self.replies.lock().expect("secret replies").remove(id)

@@ -69,7 +69,7 @@ fn runtime(input: BlockingInput, output: SharedWriter) -> TestRuntime {
 }
 
 /// Runs focused transitions with a live transport and returns flushed frames.
-fn with_runtime(test: impl FnOnce(&mut TestRuntime)) -> Vec<HarnessInputMessage> {
+pub(crate) fn with_runtime(test: impl FnOnce(&mut TestRuntime)) -> Vec<HarnessInputMessage> {
     let input = BlockingInput::default();
     input.push(encode_frames(&[]));
     let output = SharedWriter::default();
@@ -98,7 +98,7 @@ fn assert_prompt_prepared(frames: &[HarnessInputMessage]) {
 }
 
 /// Enters maintenance through the registered production event callback.
-fn request(runtime: &mut TestRuntime) -> (String, Instant) {
+pub(crate) fn request(runtime: &mut TestRuntime) -> (String, Instant) {
     let mut refresh = cache_refresh("pcr-admission");
     refresh.stop_after_millis = NonZeroU32::new(30_000).expect("duration");
     runtime
@@ -117,7 +117,7 @@ fn request(runtime: &mut TestRuntime) -> (String, Instant) {
 }
 
 /// Builds a synthetic valid storage reply, optionally requiring OAuth refresh.
-fn reply(request_id: String, due: bool) -> tau_proto::ExtensionDataResult {
+pub(crate) fn reply(request_id: String, due: bool) -> tau_proto::ExtensionDataResult {
     let mut auth = chatgpt_auth();
     auth.expires_at_ms = now_ms().saturating_add(if due { 60_000 } else { 3_600_000 });
     tau_proto::ExtensionDataResult {
@@ -134,7 +134,7 @@ fn reply(request_id: String, due: bool) -> tau_proto::ExtensionDataResult {
 }
 
 /// Returns a fake successful transport rotation for the fixture account.
-fn rotated() -> tau_provider_codex::oauth::OAuthTokenRefresh {
+pub(crate) fn rotated() -> tau_provider_codex::oauth::OAuthTokenRefresh {
     let auth = chatgpt_auth();
     tau_provider_codex::oauth::OAuthTokenRefresh {
         access_token: Some(auth.access_token),

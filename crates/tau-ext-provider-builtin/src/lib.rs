@@ -3288,6 +3288,12 @@ where
         profiles.apply_startup_responses_modes(&self.configuration.startup_responses_modes);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
+            self.configuration.exports.observe_sync(
+                None,
+                &profiles,
+                &observations,
+                &self.credential_admission,
+            );
             self.publish_models_if_changed(&profiles, observations, handle)?;
             if !self.credential_admission.initial_quota_started {
                 self.credential_admission.startup_quota_profiles = Some(profiles.clone());
@@ -3307,6 +3313,12 @@ where
         profiles.apply_startup_responses_modes(&self.configuration.startup_responses_modes);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
+            self.configuration.exports.observe_sync(
+                Some(provider),
+                &profiles,
+                &observations,
+                &self.credential_admission,
+            );
             self.publish_selected_models_if_changed(provider, &profiles, observations, handle)?;
         }
         Ok(profiles)
@@ -3358,7 +3370,6 @@ where
         observations: BTreeMap<ProviderName, CredentialObservation>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        self.configuration.exports.reconcile(&observations);
         if let Some(previous) = &self.declared.credential_observations {
             let superseded_negative_identities = reconcile_compact_state_after_credential_changes(
                 previous,
@@ -3412,6 +3423,11 @@ where
             self.worker_tx.clone(),
             waker.clone(),
         ));
+        let _ = self
+            .configuration
+            .exports
+            .runtime
+            .set((self.worker_tx.clone(), waker.clone()));
         self.worker_waker = Some(waker);
     }
 
@@ -3860,7 +3876,8 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         match &admission.kind {
-            PendingPromptAdmissionKind::Preparation(_) => {}
+            PendingPromptAdmissionKind::Preparation(_) | PendingPromptAdmissionKind::Forward(_) => {
+            }
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh, deadline, ..
             } => {
@@ -3883,7 +3900,10 @@ where
         &mut self,
         kind: PendingPromptAdmissionKind,
     ) -> ClientResult<()> {
-        let mut receipt_observation = self.diagnostics.receipt.current_input.take();
+        let mut receipt_observation = match &kind {
+            PendingPromptAdmissionKind::Forward(_) => None,
+            _ => self.diagnostics.receipt.current_input.take(),
+        };
         if let Some(observation) = receipt_observation.as_mut() {
             observation.handler_dispatched();
         }
@@ -3978,7 +3998,11 @@ where
             .oauth_rpcs
             .remove(&result.request_id)
         {
-            return self.handle_prompt_oauth_rpc_result(continuation, result.result);
+            return self.handle_prompt_oauth_rpc_result(
+                &result.request_id,
+                continuation,
+                result.result,
+            );
         }
         let Some(admission) = self
             .credential_admission
@@ -4005,6 +4029,20 @@ where
                     Err(tau_client::ExtensionDataRpcError::Harness { kind, message })
                 }
             });
+        self.configuration.exports.observe_async(
+            &admission.kind.model().provider,
+            &result.request_id,
+            &admission.profiles,
+            &observations,
+        );
+        // Reject a replacement account before it can trigger OAuth work.
+        if let PendingPromptAdmissionKind::Forward(request) = &admission.kind
+            && !request.accepts(&observations)
+        {
+            admission.request_id = None;
+            admission.observations = Some(observations);
+            return Ok(());
+        }
         admission.observations = Some(observations);
         self.stage_grok_refresh(&result.request_id);
         self.stage_prompt_oauth_refresh(&result.request_id);
@@ -4024,6 +4062,7 @@ where
     /// Advances one prompt OAuth CAS/reload continuation.
     fn handle_prompt_oauth_rpc_result(
         &mut self,
+        request_id: &str,
         continuation: PromptOAuthRpc,
         result: tau_proto::ExtensionDataResultPayload,
     ) -> ClientResult<()> {
@@ -4064,7 +4103,7 @@ where
                         PromptOAuthRpc::Reload { key, owner },
                     )
                 } else {
-                    self.fail_prompt_oauth_refresh(&key, owner, None);
+                    self.fail_prompt_oauth_refresh(&key, owner, None, Some(request_id));
                     Ok(())
                 }
             }
@@ -4094,13 +4133,23 @@ where
                 if let Some(authoritative) = authoritative {
                     self.complete_prompt_oauth_refresh(&key, owner, authoritative);
                 } else {
-                    self.fail_prompt_oauth_refresh(&key, owner, None);
+                    self.configuration
+                        .exports
+                        .read_failed(&key.provider, request_id);
+                    self.fail_prompt_oauth_refresh(&key, owner, None, Some(request_id));
                 }
                 for (index, provider) in matching {
                     if let Some(observation) = observation.clone()
                         && let Some(admission) = self.credential_admission.admissions.get_mut(index)
                     {
-                        admission.observations = Some(BTreeMap::from([(provider, observation)]));
+                        let observations = BTreeMap::from([(provider.clone(), observation)]);
+                        self.configuration.exports.observe_async(
+                            &provider,
+                            request_id,
+                            &admission.profiles,
+                            &observations,
+                        );
+                        admission.observations = Some(observations);
                     }
                 }
                 Ok(())
@@ -4167,14 +4216,20 @@ where
             generation: generation.to_hex().to_string(),
             lite_compatibility: mode.is_lite_compatibility(),
         };
+        // Only harness-owned work may consume an unauthorized retry grant.
+        let may_force = !matches!(
+            self.credential_admission.admissions[index].kind,
+            PendingPromptAdmissionKind::Forward(_)
+        );
         if let Some(refresh) = self.credential_admission.oauth_refreshes.get(&key) {
             let transport_finished = refresh.transport_finished;
             let secret_in_flight = refresh.secret_in_flight;
             let forced = refresh.forced
-                || identity.is_some_and(|identity| {
-                    self.oauth_refresh_rejections
-                        .take_unauthorized(&provider, identity)
-                });
+                || may_force
+                    && identity.is_some_and(|identity| {
+                        self.oauth_refresh_rejections
+                            .take_unauthorized(&provider, identity)
+                    });
             self.credential_admission.admissions[index].oauth_refresh = Some(key);
             self.credential_admission.admissions[index].oauth_forced = forced;
             if let Some(observation) = self.credential_admission.admissions[index]
@@ -4205,10 +4260,11 @@ where
             }
             return;
         }
-        let forced = identity.is_some_and(|identity| {
-            self.oauth_refresh_rejections
-                .take_unauthorized(&provider, identity)
-        });
+        let forced = may_force
+            && identity.is_some_and(|identity| {
+                self.oauth_refresh_rejections
+                    .take_unauthorized(&provider, identity)
+            });
         if self
             .oauth_refresh_rejections
             .rejection(&provider, &current, mode)
@@ -4343,10 +4399,10 @@ where
                         PromptOAuthRpc::CompareAndSwap { key, owner },
                     )?;
                 }
-                Err(_) => self.fail_prompt_oauth_refresh(&key, owner, None),
+                Err(_) => self.fail_prompt_oauth_refresh(&key, owner, None, None),
             },
             Err(error) => {
-                self.fail_prompt_oauth_refresh(&key, owner, Some(&error));
+                self.fail_prompt_oauth_refresh(&key, owner, Some(&error), None);
             }
         }
         Ok(())
@@ -4358,6 +4414,7 @@ where
         key: &PromptOAuthRefreshKey,
         owner: PromptOAuthRefreshOwner,
         oauth_error: Option<&tau_provider_codex::oauth::OAuthError>,
+        request_id: Option<&str>,
     ) {
         if !self.prompt_oauth_owner_matches(key, owner) {
             return;
@@ -4365,6 +4422,14 @@ where
         let Some(refresh) = self.credential_admission.oauth_refreshes.remove(key) else {
             return;
         };
+        // Never authorize publication from fallback credentials after a
+        // failed CAS, invalid rotation or unavailable authoritative reload.
+        if oauth_error.is_none()
+            || oauth_token_is_expired(refresh.current.expires_at_ms)
+            || refresh.forced
+        {
+            self.configuration.exports.refresh_failed(key, request_id);
+        }
         for admission in &mut self.credential_admission.admissions {
             if admission.oauth_refresh.as_ref() != Some(key) {
                 continue;
@@ -4525,6 +4590,7 @@ where
                     let maintenance = matches!(
                         admission.kind,
                         PendingPromptAdmissionKind::CacheRefresh { .. }
+                            | PendingPromptAdmissionKind::Forward(_)
                     );
                     let eligible = maintenance || !saw_prompt;
                     saw_prompt |= !maintenance;
@@ -4565,13 +4631,20 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let provider = admission.kind.model().provider.clone();
-        self.publish_selected_models_if_changed(
-            &provider,
-            &admission.profiles,
-            admission.observations.clone().unwrap_or_default(),
-            handle,
-        )?;
+        let observations = admission.observations.unwrap_or_default();
+        if !matches!(admission.kind, PendingPromptAdmissionKind::Forward(_)) {
+            self.publish_selected_models_if_changed(
+                &provider,
+                &admission.profiles,
+                observations.clone(),
+                handle,
+            )?;
+        }
         match admission.kind {
+            PendingPromptAdmissionKind::Forward(request) => {
+                request.finish(&admission.profiles, &observations);
+                Ok(())
+            }
             PendingPromptAdmissionKind::Preparation(request) => self.finish_provider_preparation(
                 request,
                 &mut admission.profiles,
@@ -4678,6 +4751,13 @@ where
                 observation.message(matches!(message, WorkerMessage::Output { .. }));
             }
             match received {
+                Ok(WorkerMessage::Forward(request)) => {
+                    if !self.input_closed {
+                        self.start_provider_credential_read(PendingPromptAdmissionKind::Forward(
+                            request,
+                        ))?;
+                    }
+                }
                 Ok(WorkerMessage::ImageResolveRpc(rpc)) => {
                     self.images.resolution.request(rpc, handle)
                 }
@@ -4715,12 +4795,29 @@ where
                     self.handle_prompt_oauth_refresh_finished(key, owner, result)?;
                 }
                 Ok(WorkerMessage::PromptCredentialRpcTimedOut { request_id }) => {
+                    if let Some(admission) = self
+                        .credential_admission
+                        .admissions
+                        .iter()
+                        .find(|a| a.request_id.as_deref() == Some(&request_id))
+                    {
+                        self.configuration
+                            .exports
+                            .read_failed(&admission.kind.model().provider, &request_id);
+                    }
+                    if let Some(PromptOAuthRpc::Reload { key, .. }) =
+                        self.credential_admission.oauth_rpcs.get(&request_id)
+                    {
+                        self.configuration
+                            .exports
+                            .read_failed(&key.provider, &request_id);
+                    }
                     if let Some((key, owner)) = apply_prompt_credential_timeout(
                         &request_id,
                         &mut self.credential_admission.oauth_rpcs,
                         &mut self.credential_admission.admissions,
                     ) {
-                        self.fail_prompt_oauth_refresh(&key, owner, None);
+                        self.fail_prompt_oauth_refresh(&key, owner, None, Some(&request_id));
                     }
                 }
                 Ok(WorkerMessage::Output {
@@ -5372,6 +5469,8 @@ struct PendingPromptAdmission {
 
 /// Prompt ownership returned after an asynchronous credential read.
 enum PendingPromptAdmissionKind {
+    /// A native publisher waiting for authenticated handshake material.
+    Forward(forwarding::chatgpt::Request),
     /// Content-free preparation under harness-owned logical retry scheduling.
     Preparation(tau_proto::ProviderAttemptPreparation),
     /// Optional maintenance shares credential mechanics, never prompt FIFO.
@@ -5389,7 +5488,7 @@ impl PendingPromptAdmissionKind {
     /// Returns the prompt identity protected by this admission.
     fn agent_prompt_id(&self) -> Option<&tau_proto::AgentPromptId> {
         match self {
-            Self::CacheRefresh { .. } => None,
+            Self::CacheRefresh { .. } | Self::Forward(_) => None,
             Self::Preparation(request) => Some(&request.agent_prompt_id),
         }
     }
@@ -5397,6 +5496,7 @@ impl PendingPromptAdmissionKind {
     /// Returns the selected route without manufacturing prompt authority.
     fn model(&self) -> &ModelId {
         match self {
+            Self::Forward(request) => &request.model,
             Self::CacheRefresh { model, .. } => model,
             Self::Preparation(request) => &request.model,
         }
@@ -5688,6 +5788,12 @@ impl PromptExecution {
 }
 
 enum WorkerMessage {
+    /// Native publisher requests a fresh credential decision.
+    #[cfg_attr(
+        not(all(test, unix)),
+        expect(dead_code, reason = "native relay follows separately")
+    )]
+    Forward(forwarding::chatgpt::Request),
     /// Prompt or prewarm worker requesting one bounded Blob operation.
     ImageResolveRpc(image_resolution::Rpc),
     /// Public ChatGPT worker requesting an exact Secret operation.

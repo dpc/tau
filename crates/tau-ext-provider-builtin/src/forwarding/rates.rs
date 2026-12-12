@@ -15,7 +15,8 @@ pub(super) struct Limits {
     /// Client JSON bytes.
     pub max_request_bytes: usize,
     /// Ceiling across models.
-    pub max_output_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     /// Simultaneously applicable windows.
     rates: Vec<Rate>,
 }
@@ -43,17 +44,21 @@ fn duration(s: &str) -> Option<Duration> {
         .then(|| Duration::from_secs(secs))
 }
 impl Limits {
-    pub(super) fn valid(&self) -> bool {
+    pub(super) fn valid(&self, native: bool) -> bool {
+        let bytes = if native { 16_000_000 } else { 4 * 1024 * 1024 };
+        let tokens = match (native, self.max_output_tokens) {
+            (true, None) => 0,
+            (false, Some(n)) if 0 < n => u64::from(n),
+            _ => return false,
+        };
         self.scope == "provider_generation"
             && (1..=16).contains(&self.concurrent_requests)
-            && (1..=4 * 1024 * 1024).contains(&self.max_request_bytes)
-            && self.max_output_tokens > 0
+            && (1..=bytes).contains(&self.max_request_bytes)
             && (1..=8).contains(&self.rates.len())
             && self.rates.iter().all(|r| {
                 duration(&r.window).is_some()
                     && (1..=100_000).contains(&r.requests)
-                    && r.output_tokens
-                        .is_none_or(|t| t >= u64::from(self.max_output_tokens))
+                    && r.output_tokens.is_none_or(|t| !native && tokens <= t)
             })
     }
 }
@@ -148,7 +153,7 @@ impl Budget {
     pub(super) fn report(&mut self, now: Instant, active: u32, generation: &str) -> Value {
         let windows:Vec<_>=self.windows.iter_mut().zip(&self.limits.rates).map(|(ledger,r)|{
             ledger.expire(now);
-            json!({"window":r.window,"remaining_requests":r.requests-ledger.requests.len(),"remaining_output_tokens":r.output_tokens.map(|limit|limit.saturating_sub(ledger.spent+self.reserved)),"retry_after_seconds":ledger.wait(now,r,self.reserved,u64::from(self.limits.max_output_tokens))})
+            json!({"window":r.window,"remaining_requests":r.requests-ledger.requests.len(),"remaining_output_tokens":r.output_tokens.map(|limit|limit.saturating_sub(ledger.spent+self.reserved)),"retry_after_seconds":ledger.wait(now,r,self.reserved,u64::from(self.limits.max_output_tokens.unwrap_or_default()))})
         }).collect();
         json!({"generation":generation,"limits":self.limits,"in_flight":active,"available_concurrency":self.limits.concurrent_requests-active,"reserved_output_tokens":self.reserved,"windows":windows})
     }

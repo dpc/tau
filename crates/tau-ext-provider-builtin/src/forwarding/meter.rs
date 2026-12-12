@@ -251,6 +251,8 @@ pub(super) struct Ticket {
     pub outcome: Outcome,
     /// Latest cumulative usage, never summed across chunks.
     pub usage: Option<Usage>,
+    /// Independently observed native counters; unknown fields remain absent.
+    native: Counters,
     /// First semantic output time.
     pub first: Option<Instant>,
 }
@@ -353,10 +355,14 @@ impl Ticket {
         scope: Option<&str>,
         model: &str,
         max: u64,
-    ) -> Result<Self, u64> {
+    ) -> Result<Self, (u16, Option<u64>)> {
         let mut state = meter.lock().expect("meter");
         let started = Instant::now();
-        state.reserve(scope, model, max, started)?;
+        // A scope can disappear between the upgrade and any later create.
+        state.check(scope, started).map_err(|code| (code, None))?;
+        state
+            .reserve(scope, model, max, started)
+            .map_err(|delay| (429, Some(delay)))?;
         drop(state);
         Ok(Self {
             meter,
@@ -366,8 +372,42 @@ impl Ticket {
             max,
             outcome: Outcome::Canceled,
             usage: None,
+            native: Counters::new(),
             first: None,
         })
+    }
+    /// Record each known total independently on prewarm or incomplete turns.
+    /// Repeated cumulative observations replace rather than sum earlier counts.
+    #[cfg_attr(
+        not(all(test, unix)),
+        expect(dead_code, reason = "native relay follows separately")
+    )]
+    pub(super) fn responses(&mut self, usage: &Value) {
+        let input = usage["input_tokens"].as_u64();
+        let output = usage["output_tokens"].as_u64();
+        let subset =
+            |n: &Value, total: Option<u64>| n.as_u64().filter(|n| total.is_none_or(|t| *n <= t));
+        for (key, samples, count) in [
+            ("input_tokens", "input_samples", input),
+            ("output_tokens", "output_samples", output),
+            (
+                "cached_input_tokens",
+                "cached_samples",
+                subset(&usage["input_tokens_details"]["cached_tokens"], input),
+            ),
+            (
+                "reasoning_tokens",
+                "reasoning_samples",
+                subset(&usage["output_tokens_details"]["reasoning_tokens"], output),
+            ),
+        ] {
+            if let Some(n) = count {
+                self.native.extend([(key, n), (samples, 1)]);
+            }
+        }
+        if self.native.contains_key("input_tokens") && self.native.contains_key("output_tokens") {
+            self.native.insert("usage_samples", 1);
+        }
     }
     pub(super) fn dispatch(&self) {
         self.meter.lock().expect("meter").record(
@@ -391,6 +431,7 @@ impl Ticket {
         if let Some(first) = self.first {
             counts.extend([("first_token_ms", ms(first)), ("first_token_samples", 1)]);
         }
+        counts.append(&mut self.native);
         let mut charge = self.max;
         if let Some(usage) = &self.usage {
             usage.add(&mut counts);

@@ -7,6 +7,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tau_proto::socket::{Delivery, Failure, Frame, Notice, Op, Request};
 use tau_proto::{HarnessInputMessage as Input, HarnessOutputMessage as Output};
+use tokio::runtime::Builder as RuntimeBuilder;
 
 use super::meter::{Outcome, Ticket, Usage};
 use super::*;
@@ -429,4 +430,290 @@ fn malformed_known_sse_fields_do_not_smuggle_diagnostics_or_synthesize_done() {
     }
     worker.join().expect("fake upstream");
     assert_eq!(peer.api("GET", "usage")["totals"]["failed"], 2);
+}
+
+fn native_export(models: Value) -> Export {
+    serde_json::from_value(json!({"protocol":"chatgpt", "models":models, "limits":{
+        "scope":"provider_generation", "concurrent_requests":1, "max_request_bytes":16000000,
+        "rates":[{"window":"1m","requests":2}]
+    }}))
+    .expect("export")
+}
+
+#[test]
+fn nested_publisher_preserves_scoped_upstream_and_meters_each_create() {
+    let settings = json!({"kind":"forwarded_chatgpt","credential":{"kind":"none"},
+        "unix_socket":"/parent/socket", "base_url":"http://localhost/scopes/parent-1/v1",
+        "models":["gpt-5.6-sol"]});
+    let mut profiles = crate::validate_configure_settings(&BTreeMap::from([(
+        "outer.json".into(),
+        settings.to_string().into_bytes(),
+    )]))
+    .expect("profiles");
+    let observations =
+        crate::hydrate_profile_credentials_with(&mut profiles, |_| panic!("keyless"));
+    let plan = |export| {
+        chatgpt::plan(
+            "inner",
+            export,
+            &profiles,
+            Some(&observations),
+            Default::default(),
+        )
+    };
+    for models in [
+        json!([]),
+        json!(["outer/gpt-5.3-codex"]),
+        json!(["outer/gpt-5.6-sol", "other/gpt-5.6-sol"]),
+        json!(["outer/gpt-5.6-sol", "outer/gpt-5.6-sol"]),
+    ] {
+        assert!(plan(native_export(models)).is_none());
+    }
+    let export = || native_export(json!(["outer/gpt-5.6-sol"]));
+    let mut invalid = export();
+    invalid.limits.max_output_tokens = Some(100);
+    assert!(plan(invalid).is_none());
+    let mut invalid = export();
+    invalid.limits = serde_json::from_value(json!({"scope":"provider_generation", "concurrent_requests":1,"max_request_bytes":42,"rates":[{"window":"1h","requests":5,"output_tokens":1000}]})).expect("limits");
+    assert!(plan(invalid).is_none());
+    let (plan, Binding::Fixed(None)) = plan(export()).expect("keyless route") else {
+        panic!("account binding")
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&plan.descriptor).expect("descriptor"),
+        json!({"version":1,"protocol":"chatgpt","models":["gpt-5.6-sol"]})
+    );
+    let route = plan.route;
+    let name = "gpt-5.6-sol";
+    let resolved = RuntimeBuilder::new_current_thread()
+        .build()
+        .expect("runtime")
+        .block_on(route.resolve(name))
+        .expect("local");
+    assert_eq!(
+        resolved.config.base_url(),
+        "http://localhost/scopes/parent-1/v1"
+    );
+    assert!(resolved.generation.is_none());
+    let control = |method, path: &str| {
+        route
+            .meter
+            .lock()
+            .expect("meter")
+            .control(method, path, Instant::now())
+            .expect("management")
+    };
+    let scope = control("POST", "scopes");
+    let id = scope["id"].as_str().expect("local scope");
+    let admit = |bytes| route.admit(Some(id), name, bytes);
+    assert!(matches!(admit(16_000_001), Err((413, None))));
+    let mut first = admit(16_000_000).expect("first");
+    first.dispatch();
+    assert!(matches!(admit(1), Err((429, Some(1)))));
+    first.responses(
+        &json!({"input_tokens":30,"input_tokens_details":{"cached_tokens":8},"output_tokens":12,"output_tokens_details":{"reasoning_tokens":4}}),
+    );
+    first.outcome = Outcome::Completed;
+    drop(first);
+    let mut second = admit(2).expect("another create");
+    second.dispatch();
+    second.responses(&json!({"input_tokens":10,"input_tokens_details":{"cached_tokens":3},"output_tokens_details":"invalid"}));
+    drop(second);
+    assert!(matches!(admit(3), Err((429, Some(_)))));
+    let usage = control("GET", &format!("scopes/{id}/usage"));
+    let totals = &usage["totals"];
+    assert_eq!(usage["in_flight"], 0);
+    for (key, count) in [
+        ("admitted", 2),
+        ("rejected", 3),
+        ("upstream_attempts", 2),
+        ("canceled", 1),
+        ("usage_samples", 1),
+        ("input_samples", 2),
+        ("output_samples", 1),
+        ("input_tokens", 40),
+        ("output_tokens", 12),
+        ("cached_input_tokens", 11),
+        ("reasoning_tokens", 4),
+    ] {
+        assert_eq!(totals[key], count, "{key}");
+    }
+    control("DELETE", &format!("scopes/{id}"));
+    assert!(matches!(admit(1), Err((404, None))));
+}
+
+#[test]
+fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
+    use std::task::{Context, Poll, Waker};
+
+    use crate::openai_tests::{cache_refresh_admission_tests as fixture, chatgpt_auth};
+    fixture::with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let profiles = crate::profiles_with_chatgpt_auth(chatgpt_auth());
+        let provider = ProviderName::new("chatgpt");
+        let observations = BTreeMap::from([(
+            provider.clone(),
+            CredentialObservation::Contents(blake3::hash(b"initial")),
+        )]);
+        let (plan, binding) = chatgpt::plan(
+            "bench",
+            native_export(json!(["chatgpt/gpt-5.6-sol"])),
+            &profiles,
+            Some(&observations),
+            runtime.state().configuration.exports.runtime.clone(),
+        )
+        .expect("root");
+        let (stop, stopped) = watch::channel(false);
+        runtime
+            .state_mut()
+            .configuration
+            .exports
+            .leases
+            .push(Lease {
+                provider: provider.clone(),
+                binding,
+                stop,
+            });
+        let mut cx = Context::from_waker(Waker::noop());
+        let (id, _) = fixture::request(runtime);
+        let held = fixture::reply(id, true);
+        let payload = held.result.clone();
+        runtime
+            .state_mut()
+            .handle_extension_data_result(held)
+            .expect("refresh read");
+        let mut resolve = Box::pin(plan.route.resolve("gpt-5.6-sol"));
+        assert!(resolve.as_mut().poll(&mut cx).is_pending());
+        runtime
+            .state_mut()
+            .drain_worker_messages(&handle)
+            .expect("read");
+        let id = runtime
+            .state()
+            .credential_admission
+            .admissions
+            .back()
+            .expect("publisher")
+            .request_id
+            .clone()
+            .expect("read");
+        runtime
+            .state_mut()
+            .handle_extension_data_result(tau_proto::ExtensionDataResult {
+                request_id: id,
+                result: payload,
+            })
+            .expect("publisher read");
+        let state = &runtime.state().credential_admission;
+        assert_eq!(state.oauth_refreshes.len(), 1);
+        let (key, flight) = state.oauth_refreshes.iter().next().expect("flight");
+        assert_eq!(
+            state
+                .admissions
+                .iter()
+                .filter(|a| a.oauth_refresh.as_ref() == Some(key))
+                .count(),
+            2
+        );
+        let (key, owner) = (key.clone(), flight.owner);
+        runtime
+            .state_mut()
+            .cancel_pending_cache_refresh(&"pcr-admission".parse().expect("id"), &handle)
+            .expect("cancel maintenance");
+        runtime
+            .state_mut()
+            .handle_prompt_oauth_refresh_finished(key, owner, Ok(fixture::rotated()))
+            .expect("refresh");
+        let cas = runtime
+            .state()
+            .credential_admission
+            .oauth_rpcs
+            .keys()
+            .next()
+            .expect("CAS")
+            .clone();
+        runtime
+            .state_mut()
+            .handle_extension_data_result(tau_proto::ExtensionDataResult {
+                request_id: cas,
+                result: ExtensionDataResultPayload::Ok {
+                    value: tau_proto::ExtensionDataValue::CompareAndSwapFile,
+                },
+            })
+            .expect("CAS");
+        assert!(resolve.as_mut().poll(&mut cx).is_pending());
+        let reload = runtime
+            .state()
+            .credential_admission
+            .oauth_rpcs
+            .keys()
+            .next()
+            .expect("reload")
+            .clone();
+        runtime
+            .state_mut()
+            .handle_extension_data_result(fixture::reply(reload, false))
+            .expect("reload");
+        runtime
+            .state_mut()
+            .drain_prompt_admissions(&handle)
+            .expect("admit");
+        let Poll::Ready(Some(resolved)) = resolve.as_mut().poll(&mut cx) else {
+            panic!("credential decision")
+        };
+        assert_eq!(resolved.config.model_id(), "gpt-5.6-sol");
+        let generation = resolved.generation.expect("authenticated");
+        assert!(!generation.has_changed().expect("open"));
+        // An async read can sit in the SDK while a synchronous quota read
+        // observes newer credentials. Neither the delayed reply nor draining
+        // its admission may re-install the earlier generation.
+        for (replace_account, timeout) in [(false, false), (false, true), (true, false)] {
+            let mut delayed = Box::pin(plan.route.resolve("gpt-5.6-sol"));
+            assert!(delayed.as_mut().poll(&mut cx).is_pending());
+            runtime
+                .state_mut()
+                .drain_worker_messages(&handle)
+                .expect("read");
+            let state = runtime.state_mut();
+            let id = state
+                .credential_admission
+                .admissions
+                .back()
+                .expect("publisher")
+                .request_id
+                .clone()
+                .expect("read");
+            let mut auth = chatgpt_auth();
+            if replace_account {
+                auth.account_id = Some("other".into());
+            }
+            state.configuration.exports.observe_sync(
+                Some(&provider),
+                &crate::profiles_with_chatgpt_auth(auth),
+                &observations,
+                &state.credential_admission,
+            );
+            assert_eq!(*stopped.borrow(), replace_account);
+            if timeout {
+                state
+                    .worker_tx
+                    .send(crate::WorkerMessage::PromptCredentialRpcTimedOut { request_id: id })
+                    .expect("timeout");
+                state.drain_worker_messages(&handle).expect("timeout");
+            } else {
+                state
+                    .handle_extension_data_result(fixture::reply(id, true))
+                    .expect("deferred");
+            }
+            state.drain_prompt_admissions(&handle).expect("drain");
+            assert!(matches!(delayed.as_mut().poll(&mut cx), Poll::Ready(None)));
+            assert!(state.credential_admission.oauth_refreshes.is_empty());
+            if !replace_account {
+                assert!(generation.has_changed().expect("retire old pair"));
+                assert_eq!(*generation.borrow(), blake3::hash(b"initial"));
+            } else {
+                assert!(generation.has_changed().is_err());
+            }
+        }
+    });
 }

@@ -282,8 +282,7 @@ async fn inference(
             .reject(scope, model.map(|m| m.settings.id.as_str()));
         return Err((400, None));
     };
-    let mut ticket = Ticket::admit(route.meter.clone(), scope, model.settings.id.as_str(), max)
-        .map_err(|delay| (429, Some(delay)))?;
+    let mut ticket = Ticket::admit(route.meter.clone(), scope, model.settings.id.as_str(), max)?;
     let key = if let Some(secret) = &service.secret {
         let Some(key) = secret.key().await else {
             ticket.outcome = Outcome::Failed;

@@ -4813,6 +4813,7 @@ fn prompt_oauth_replacement_rejects_stale_secret_continuations() {
 
     runtime
         .handle_prompt_oauth_rpc_result(
+            "stale",
             PromptOAuthRpc::CompareAndSwap {
                 key: key.clone(),
                 owner: old_owner,
@@ -4842,7 +4843,7 @@ fn prompt_oauth_replacement_rejects_stale_secret_continuations() {
         &mut runtime.credential_admission.admissions,
     )
     .expect("stale continuation correlation is consumed");
-    runtime.fail_prompt_oauth_refresh(&timed_out_key, timed_out_owner, None);
+    runtime.fail_prompt_oauth_refresh(&timed_out_key, timed_out_owner, None, None);
     assert_eq!(
         runtime.credential_admission.oauth_refreshes[&key].owner,
         replacement_owner
@@ -4912,7 +4913,7 @@ fn production_prompt_oauth_failure_closes_private_observation() {
             .expect("real OAuth start installed a flight");
         let owner = runtime.credential_admission.oauth_refreshes[&key].owner;
         std::thread::sleep(Duration::from_millis(1));
-        runtime.fail_prompt_oauth_refresh(&key, owner, None);
+        runtime.fail_prompt_oauth_refresh(&key, owner, None, None);
         let observation = runtime
             .credential_admission
             .admissions
