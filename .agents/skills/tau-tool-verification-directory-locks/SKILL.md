@@ -29,6 +29,14 @@ disabled or unavailable and mutation tools do not wait on directory locks.
 
 When locking is enabled, verify all of these behaviors:
 
+* If the tool description advertises response ordering, issue these direct calls
+  to one shell instance in one response: update, independent work, unlock, work,
+  update, work, unlock. Use another agent to block the first update. Check that
+  work waits for acquisition, sibling calls overlap, and unlock waits for
+  background work to finish. Repeat with an ordinary work failure and check that
+  cleanup runs. Then try a duplicate update and check that the following calls
+  are skipped and the old lock stays held. Recover the lock in a new response.
+  Exclude nested `exec` and detached processes from the check.
 * A blocked explicit `dir_lock(update)` emits exactly one immediate nonterminal
   source with `status: waiting`, `blocker_snapshot: true`, `blocker_agent`,
   `blocker_kind`, and `blocker_directory`. The directory names the observed

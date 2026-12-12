@@ -92,6 +92,7 @@ fn named_imports_restore_metadata_and_clean_private_parents() {
         manager
             .control
             .send(Command::ImportWritten {
+                dispatch: None,
                 call_id: "named".into(),
                 size: 4,
                 result: Ok(first),
@@ -878,6 +879,7 @@ fn queued_import_completion_unlinks_unreported_temp_on_shutdown_drop() {
         manager
             .control
             .send(Command::ImportWritten {
+                dispatch: None,
                 call_id: "finished-import".into(),
                 size: 0,
                 result: Ok(RetainedTemp {
@@ -909,6 +911,7 @@ fn full_blob_completion_queue_rejects_without_blocking_or_leaking() {
             manager
                 .control
                 .send(Command::ImportWritten {
+                    dispatch: None,
                     call_id: format!("queued-{index}").into(),
                     size: 0,
                     result: Err("fixture".to_owned()),
@@ -919,6 +922,7 @@ fn full_blob_completion_queue_rejects_without_blocking_or_leaking() {
     let temp = tempfile::NamedTempFile::new().expect("temp");
     let (_, path) = temp.keep().expect("retain temp");
     let rejected = manager.control.send(Command::ImportWritten {
+        dispatch: None,
         call_id: "rejected".into(),
         size: 0,
         result: Ok(RetainedTemp {
@@ -1236,4 +1240,115 @@ fn cleanup_admission_failure_preserves_original_terminal() {
     );
     assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
     let _ = runtime.finish();
+}
+
+/// A cancellation terminal can precede local import settlement. Even then an
+/// unlock must wait through the writer and cleanup of any undelivered file.
+#[test]
+fn response_barriers_join_cancelled_import_write_and_cleanup() {
+    use tau_proto::{BlobValue, ToolName};
+
+    use crate::cwd_state::CwdState;
+    use crate::response_order::{Orders, Start};
+    for cancel_before_write in [true, false] {
+        let mut manager = BlobTransferManager::unavailable();
+        let scheduler = WorkScheduler::new(Default::default());
+        let registry = ToolLifecycleRegistry::default();
+        let (mut invoke, _, output, rx) = active_invocation("ordered-import", IMPORT_TOOL_NAME);
+        invoke.invocation_policy.response_phase = Some(Box::new(tau_proto::ToolResponsePhase {
+            declaration: tau_proto::ObservationId::random(),
+            preceding_barriers: 0,
+        }));
+        let cwd = CwdState::new();
+        let mut orders = Orders::default();
+        let start = |invoke: ToolStarted| Start {
+            cwd: cwd.snapshot(&invoke.agent_id),
+            local: invoke.tool_name.clone(),
+            invoke,
+        };
+        let (_, scoped) = orders
+            .admit(start(invoke.clone()), &output)
+            .expect("immediate import");
+        let mut unlock = invoke.clone();
+        unlock.call_id = "unlock".into();
+        unlock.tool_name = ToolName::new("dir_lock");
+        assert!(orders.admit(start(unlock), &output).is_none());
+        let id = invoke.call_id.clone();
+        let lifecycle = registry.admit(
+            id.clone(),
+            invoke.tool_name.clone(),
+            invoke.agent_id.clone(),
+            scoped,
+        );
+        assert!(lifecycle.start_effect());
+        let key =
+            tau_proto::BlobKey::from_digest(blake3::hash(b"x").to_hex().as_str()).expect("key");
+        let mut download = BlobDownload::new(key.clone());
+        download
+            .accept(BlobValue::Opened {
+                read: "known-read".parse().expect("read"),
+                descriptor: tau_proto::BlobDescriptor::new(key, 1).expect("descriptor"),
+            })
+            .expect("open");
+        download
+            .accept(BlobValue::Chunk {
+                offset: 0,
+                bytes: b"x".to_vec(),
+                eof: true,
+            })
+            .expect("chunk");
+        let request_id: BlobRequestId = "close".parse().expect("request");
+        manager.requests.insert(request_id.clone(), id.clone());
+        manager.transfers.insert(
+            id.clone(),
+            Transfer::Import {
+                reservation: None,
+                invoke,
+                lifecycle,
+                download,
+            },
+        );
+        let (hit, paused) = mpsc::sync_channel(1);
+        let (resume, go) = mpsc::channel();
+        registry.pause_after_dequeue(hit, go);
+        manager.handle_result(
+            BlobResult {
+                request_id,
+                result: Ok(BlobValue::Done),
+            },
+            &scheduler,
+            &output,
+        );
+        paused
+            .recv_timeout(Duration::from_secs(2))
+            .expect("paused import");
+        if cancel_before_write {
+            manager.cancel(&id, &output);
+            assert!(orders.drain(&cwd, &output).is_empty());
+        }
+        resume.send(()).expect("resume");
+        drop(scheduler); // Join the worker, leaving its completion queued.
+        let path = if cancel_before_write {
+            None
+        } else {
+            manager.cancel(&id, &output);
+            let queue = manager.control.queue.lock().expect("queue");
+            let Some(Command::ImportWritten {
+                result: Ok(temp), ..
+            }) = queue.front()
+            else {
+                panic!("import completion")
+            };
+            assert!(temp.path().exists());
+            Some(temp.path().to_owned())
+        };
+        assert!(
+            matches!(rx.try_recv(),Ok(tau_proto::HarnessInputMessage::Emit(emit)) if matches!(*emit.event, Event::ToolCancelledReported(_)))
+        );
+        assert!(orders.drain(&cwd, &output).is_empty());
+        manager.drain(&WorkScheduler::new(Default::default()), &output);
+        assert!(path.is_none_or(|p| !p.exists()));
+        let ready = orders.drain(&cwd, &output);
+        assert_eq!(ready[0].0.invoke.call_id.as_str(), "unlock");
+    }
 }

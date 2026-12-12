@@ -133,7 +133,7 @@ fn schedule_tool_started_reports_queue_full_error() {
     let local_tool_name = invoke.tool_name.clone();
 
     let Err(error) = schedule_tool_started(
-        (invoke, &local_tool_name),
+        (invoke, &local_tool_name, None),
         &scheduler,
         &output,
         ExtConfig::default(),
@@ -274,7 +274,7 @@ fn cancellation_after_dequeue_prevents_mutation_once() {
     let local_tool_name = invoke.tool_name.clone();
 
     schedule_tool_started(
-        (invoke, &local_tool_name),
+        (invoke, &local_tool_name, None),
         &scheduler,
         &output,
         ExtConfig::default(),
@@ -328,7 +328,7 @@ fn schedule_tool_started_cancel_before_start_prevents_mutation() {
 
     let lifecycles = ToolLifecycleRegistry::default();
     schedule_tool_started(
-        (invoke, &local_tool_name),
+        (invoke, &local_tool_name, None),
         &scheduler,
         &output,
         ExtConfig::default(),

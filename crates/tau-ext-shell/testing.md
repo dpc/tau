@@ -149,6 +149,11 @@ model/user denial privacy. VCR coverage requires authorization before replay.
 
 ## Processes, locking, and scheduling
 
+The `response_barriers` tests pause real workers at manual and automatic lock
+handoffs. They cover parallel sibling calls and consecutive regions, plus
+rejected and canceled barriers, ordinary errors, replacement grants, and
+recovery in a later response.
+
 Wait-diagnostic tests cover manual and automatic lock holders, parent/child
 overlap, earlier queued blockers, and cancellation in both lock backends.
 Full-dispatch tests check the bounded automatic-holder message with

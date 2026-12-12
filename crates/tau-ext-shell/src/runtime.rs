@@ -71,6 +71,10 @@ pub(super) struct ShellRuntime {
     /// Highest scan admitted for each current initialization, including
     /// failures.
     latest_scan: HashMap<tau_proto::AgentId, u64>,
+    /// Ordered direct calls, parked outside scheduler worker lanes.
+    orders: crate::response_order::Orders,
+    /// Whether Configure confirmed support for response phase metadata.
+    pub(super) ordered_starts: bool,
     scheduler: Option<WorkScheduler>,
     tx: Output,
     /// Shared pre-effect and active cancellation state for model tool calls.
@@ -181,6 +185,8 @@ impl ShellRuntime {
             staged_catalogs: HashMap::new(),
             latest_scan: HashMap::new(),
             catalog_support: false,
+            orders: Default::default(),
+            ordered_starts: false,
             scheduler: Some(WorkScheduler::new(Default::default())),
             tx,
             cancellation: ToolCancellationState::default(),
@@ -207,6 +213,8 @@ impl ShellRuntime {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.orders.revoke_barriers();
+        self.orders = Default::default();
         #[cfg(unix)]
         self.forwarding.take();
         #[cfg(unix)]
@@ -301,12 +309,13 @@ impl ShellRuntime {
         }
         self.config = cfg;
         if dir_lock_disabling {
+            self.orders.revoke_barriers();
             let _ = self.lock_manager.disable();
         }
-        if dir_lock_changed {
+        if dir_lock_changed || self.ordered_starts {
             self.tx
                 .register_local_tool(tau_proto::ToolRegistrationDeclared {
-                    tool: dir_lock_tool_spec(self.config.dir_lock.enable),
+                    tool: dir_lock_tool_spec(self.config.dir_lock.enable, self.ordered_starts),
                     tool_group: Some(tau_proto::ToolGroup {
                         name: tau_proto::ToolGroupName::new("shell"),
                         prompt_fragment: None,
@@ -435,7 +444,35 @@ impl ShellRuntime {
         if is_replay || !is_shell_tool(local_tool_name.as_str()) {
             return Ok(());
         }
-        let mut tx = self.tx.clone();
+        let start = crate::response_order::Start {
+            cwd: self.cwd_state.snapshot(&invoke.agent_id),
+            invoke,
+            local: local_tool_name.clone(),
+        };
+        if let Some((start, tx)) = self.orders.admit(start, &self.tx) {
+            self.schedule_start(start, tx)?;
+        }
+        Ok(())
+    }
+
+    /// Release newly runnable phases after worker and metadata completions.
+    pub(super) fn drain_ordered_starts(&mut self) -> tau_client::ClientResult<()> {
+        for (start, tx) in self.orders.drain(&self.cwd_state, &self.tx) {
+            self.schedule_start(start, tx)?;
+        }
+        Ok(())
+    }
+
+    fn schedule_start(
+        &mut self,
+        start: crate::response_order::Start,
+        mut tx: Output,
+    ) -> tau_client::ClientResult<()> {
+        let crate::response_order::Start {
+            invoke,
+            local: local_tool_name,
+            cwd,
+        } = start;
         if local_tool_name.as_str() == crate::dir_lock::DIR_LOCK_TOOL_NAME
             && let Some(session) = &self.bound_session_id
         {
@@ -446,7 +483,7 @@ impl ShellRuntime {
             ));
         }
         if let Err(error) = schedule_tool_started(
-            (invoke, local_tool_name),
+            (invoke, &local_tool_name, Some(cwd)),
             self.scheduler()?,
             &tx,
             self.config.clone(),
@@ -471,6 +508,7 @@ impl ShellRuntime {
     }
 
     fn handle_session_agent_unloaded(&mut self, unloaded: tau_proto::SessionAgentUnloaded) {
+        self.orders.unload(&unloaded.agent_id);
         self.cancel_user_commands_for_agent(&unloaded.agent_id);
         self.lock_manager.release_agent(&unloaded.agent_id);
         self.lock_receipts.unload(&unloaded.agent_id);
@@ -1082,6 +1120,7 @@ impl ShellRuntime {
 
     fn handle_start_agent_result(&mut self, result: tau_proto::StartAgentResult) {
         if let Some(agent_id) = self.start_agent_owners.remove(&result.query_id) {
+            self.orders.unload(&agent_id);
             self.lock_manager.release_agent(&agent_id);
             if let Some(scheduler) = &self.scheduler {
                 scheduler.cancel_agent(&agent_id);
@@ -1091,6 +1130,9 @@ impl ShellRuntime {
     }
 
     fn handle_tool_cancel_request(&mut self, request: tau_proto::ToolCancelRequest) {
+        if self.orders.cancel(&request.target_call_id, &self.tx) {
+            return;
+        }
         if self
             .cwd_state
             .request_pending_workdir_cancel(&request.target_call_id)

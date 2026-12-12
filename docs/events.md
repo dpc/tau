@@ -709,6 +709,10 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   provider calls correlated with a materialized prompt can carry that frozen
   policy. Cooperative peer `tool.request` traffic has no prompt snapshot and
   receives the default empty policy.
+  For direct calls to an extension advertising a response barrier, the harness
+  adds `invocation_policy.response_phase` at dispatch. This field identifies the
+  provider declaration and counts preceding barrier declarations on the same
+  connection, including rejected ones. Replay never resumes parked work.
 - **`tool.rejected`** *(harness)* — The harness rejected a tool request
   before any tool provider was asked to run it. UIs can display this as a tool
   call rejection.

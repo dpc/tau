@@ -1345,6 +1345,15 @@ pub(super) fn preserve_tool_start_authority(original: &Event, replacement: &mut 
             return;
         }
         replacement.invocation_policy.live_handoff = None;
+        if original.invocation_policy.response_phase.is_some() {
+            replacement.call_id.clone_from(&original.call_id);
+            replacement.agent_id.clone_from(&original.agent_id);
+            replacement.tool_name.clone_from(&original.tool_name);
+        }
+        replacement
+            .invocation_policy
+            .response_phase
+            .clone_from(&original.invocation_policy.response_phase);
         if replacement.call_id == original.call_id && replacement.agent_id == original.agent_id {
             replacement
                 .parent_call_id

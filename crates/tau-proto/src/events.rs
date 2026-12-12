@@ -1430,9 +1430,24 @@ pub struct ToolStarted {
     pub invocation_policy: ToolInvocationPolicy,
 }
 
+/// Position in one extension's direct calls within a committed provider
+/// response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ToolResponsePhase {
+    /// Opaque response identity shared by sibling calls, never by
+    /// continuations.
+    pub declaration: crate::ObservationId,
+    /// Number of preceding declared barriers, including those rejected
+    /// upstream.
+    pub preceding_barriers: u32,
+}
+
 /// Hidden harness policy frozen with one accepted ordinary tool invocation.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolInvocationPolicy {
+    /// Direct invocation ordering for extensions declaring response barriers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_phase: Option<Box<ToolResponsePhase>>,
     /// Exact live authority for a restricted native conversation tool. Replay
     /// grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]

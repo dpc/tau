@@ -8702,3 +8702,80 @@ fn resumed_independent_background_completions_with_shared_display_id_keep_their_
         h.shutdown().expect("shutdown");
     }
 }
+
+/// Wait dispatch stays last; pre-dispatch rejection still advances the exact
+/// frozen extension's phase, even when a second extension offers barriers.
+#[test]
+fn response_barriers_count_rejected_declarations_per_connection() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let _peers = ["first", "second"].map(|instance| {
+        let peer = connect_ready_configured_extension(
+            &mut h,
+            instance,
+            instance,
+            tau_proto::ClientKind::Tool,
+        );
+        let connection = crate::test_connection_id(instance);
+        let mut barrier = shared_test_tool_spec(&format!("{instance}_lock"));
+        barrier.tags.push(tau_proto::ToolTag::new(
+            tau_proto::RESPONSE_BARRIER_TOOL_TAG,
+        ));
+        h.tool_routing.registry.register(&connection, barrier);
+        h.tool_routing.registry.register(
+            &connection,
+            shared_test_tool_spec(&format!("{instance}_work")),
+        );
+        peer
+    });
+    ensure_test_user_agent(&mut h);
+    h.submit_user_prompt(test_session_id("s1"), "batch".to_owned())
+        .expect("prompt");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let mut response = provider_tool_response(&prompt, "join", "wait", CborValue::Map(vec![]));
+    for (id, name) in [
+        ("a", "first_work"),
+        ("a", "first_lock"),
+        ("b", "second_work"),
+        ("c", "first_work"),
+        ("d", "first_lock"),
+        ("e", "first_work"),
+    ] {
+        response
+            .output_items
+            .extend(provider_tool_response(&prompt, id, name, CborValue::Map(vec![])).output_items);
+    }
+    h.handle_provider_response_finished(response)
+        .expect("dispatch batch");
+    let starts = event_log_events(&h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ToolStarted(start) => Some((
+                start.call_id.to_string(),
+                start.invocation_policy.response_phase,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let declaration = starts[0].1.as_ref().expect("phase").declaration;
+    assert_eq!(
+        starts
+            .iter()
+            .map(|(id, phase)| (
+                id.as_str(),
+                phase.as_ref().map(|p| {
+                    assert_eq!(declaration, p.declaration);
+                    p.preceding_barriers
+                })
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("a", Some(0)),
+            ("b", Some(0)),
+            ("c", Some(1)),
+            ("d", Some(1)),
+            ("e", Some(2)),
+            ("join", None)
+        ]
+    );
+}

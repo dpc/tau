@@ -291,6 +291,7 @@ impl Harness {
                     background_support: _,
                     source,
                     turn_categories: _,
+                    response_phase,
                 },
                 foreground_action,
             )) = self
@@ -313,9 +314,12 @@ impl Harness {
             // If dispatch fails synchronously, roll back the in-flight
             // entry so a retry or clean-up is not wedged on a phantom
             // slot.
-            if let Err(error) =
-                self.execute_agent_tool_call_from(&conversation_id, invocation, source.as_ref())
-            {
+            if let Err(error) = self.execute_agent_tool_call_from(
+                &conversation_id,
+                invocation,
+                source.as_ref(),
+                response_phase,
+            ) {
                 self.tool_routing
                     .tool_runtime
                     .tool_turn
@@ -2227,7 +2231,7 @@ impl Harness {
         cid: &AgentId,
         call: &AgentToolCall,
     ) -> Result<(), HarnessError> {
-        self.execute_agent_tool_call_from(cid, call.clone(), None)
+        self.execute_agent_tool_call_from(cid, call.clone(), None, None)
     }
 
     pub(super) fn execute_agent_tool_call_from(
@@ -2235,6 +2239,7 @@ impl Harness {
         cid: &AgentId,
         call: AgentToolCall,
         source: Option<&tau_proto::ConnectionId>,
+        response_phase: Option<tau_proto::ToolResponsePhase>,
     ) -> Result<(), HarnessError> {
         #[cfg(test)]
         crate::tool_turn::record_pending_tool_execution(&call);
@@ -2498,6 +2503,7 @@ impl Harness {
                     route.invoke.invocation_policy = policy.clone();
                     route.invoke.invocation_policy.live_handoff = handoff;
                 }
+                route.invoke.invocation_policy.response_phase = response_phase.map(Box::new);
                 route.invoke.invocation_policy.prepared_image_storage =
                     self.prepared_image_storage_for_tool(cid, &route.target, allows_provider_image);
                 if let Some(pending) = self

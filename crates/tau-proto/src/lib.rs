@@ -197,7 +197,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 33);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 34);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";
@@ -1119,6 +1119,9 @@ pub const WEB_REQUESTED_TARGET_DOMAIN_ENFORCEMENT_TAG: &str = "web:domains:reque
 pub const MAX_HYPERLINK_TARGET_BYTES: usize = 4_096;
 /// Reserved tool tag for calls whose primary purpose is waiting.
 pub const TURN_WAIT_TOOL_TAG: &str = "tau:turn:wait";
+
+/// Direct calls to this extension cross a new execution phase after this tool.
+pub const RESPONSE_BARRIER_TOOL_TAG: &str = "tau:response:barrier";
 
 impl ToolTag {
     /// Maximum allowed length for a tool tag, in bytes.

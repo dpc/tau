@@ -1562,13 +1562,23 @@ fn dir_lock_config_re_registers_tool_enabled_when_config_true() {
 /// Ready, leaving the effective dir_lock registration enabled and tagged.
 #[test]
 fn initial_dir_lock_override_is_final_before_ready() {
+    for version in [
+        None,
+        Some(tau_proto::ProtocolVersion::new(29, 33)),
+        Some(tau_proto::PROTOCOL_VERSION),
+    ] {
+        check_initial_lock_override(version);
+    }
+}
+
+fn check_initial_lock_override(version: Option<tau_proto::ProtocolVersion>) {
     let mut input = Vec::new();
     let mut input_writer = tau_proto::HarnessOutputWriter::new(&mut input);
     input_writer
         .write_message(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
             blob_limits: Default::default(),
-            harness_protocol_version: None,
+            harness_protocol_version: version,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
                 .expect("test extension name must satisfy the identifier grammar"),
@@ -1615,6 +1625,22 @@ fn initial_dir_lock_override_is_final_before_ready() {
         .collect::<Vec<_>>();
     let (override_index, final_tool) = registrations.last().expect("dir_lock registration");
     assert!(final_tool.enabled_by_default);
+    let supported = version == Some(tau_proto::PROTOCOL_VERSION);
+    assert_eq!(
+        final_tool
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == tau_proto::RESPONSE_BARRIER_TOOL_TAG),
+        supported
+    );
+    assert_eq!(
+        final_tool
+            .description
+            .as_deref()
+            .expect("lock guidance")
+            .contains("Each dir_lock waits"),
+        supported
+    );
     assert!(
         final_tool
             .tags
@@ -1758,7 +1784,7 @@ fn cancellation_after_lock_acquisition_prevents_mutation_once() {
     config.dir_lock.enable = true;
 
     schedule_tool_started(
-        (invoke, &local_tool_name),
+        (invoke, &local_tool_name, None),
         &scheduler,
         &output,
         config,
@@ -2916,7 +2942,7 @@ fn large_prefixed_edit_lock_wait_moves_one_payload_and_bounds_progress() {
         };
         ownership_probe::start(&call_id);
         schedule_tool_started(
-            (invoke, &tau_proto::ToolName::new(REPLACE_TOOL_NAME)),
+            (invoke, &tau_proto::ToolName::new(REPLACE_TOOL_NAME), None),
             &scheduler,
             &output,
             config,
@@ -3345,6 +3371,83 @@ fn locked_replace_rejects_malformed_request_without_path_disclosure() {
             Event::ToolResult(result) if result.call_id.as_str() == "replace-malformed" => {
                 panic!("malformed replace unexpectedly succeeded: {result:?}");
             }
+            _ => {}
+        }
+    }
+    writer
+        .write_frame(&disconnect_frame(None))
+        .expect("disconnect");
+    writer.flush().expect("flush");
+}
+
+/// A workdir setter is a protocol transaction, not a worker. A mid-response
+/// barrier joins its echo and the real loop wakes to release successors.
+#[test]
+fn response_barriers_join_workdir_echo_and_keep_admission_cwd() {
+    let temp = TempDir::new().expect("tempdir");
+    let (mut reader, mut writer, _done) = spawn_configured(
+        None,
+        Some(tau_proto::PROTOCOL_VERSION),
+        tau_proto::json_to_cbor(&serde_json::json!({"dir_lock":{"enable":true}})),
+    );
+    drain_startup(&mut reader);
+    let declaration = tau_proto::ObservationId::random();
+    for (id, name, args, preceding_barriers) in [
+        (
+            "set",
+            WORKDIR_TOOL_NAME,
+            serde_json::json!({"path":temp.path()}),
+            0,
+        ),
+        (
+            "update",
+            DIR_LOCK_TOOL_NAME,
+            serde_json::json!({"directory":".","command":"update"}),
+            0,
+        ),
+        (
+            "read",
+            READ_TOOL_NAME,
+            serde_json::json!({"path":"Cargo.toml"}),
+            1,
+        ),
+        (
+            "unlock",
+            DIR_LOCK_TOOL_NAME,
+            serde_json::json!({"directory":".","command":"unlock"}),
+            1,
+        ),
+    ] {
+        let Event::ToolStarted(mut start) =
+            tool_started(id, name, tau_proto::json_to_cbor(&args), "owner")
+        else {
+            unreachable!()
+        };
+        start.invocation_policy.response_phase = Some(Box::new(tau_proto::ToolResponsePhase {
+            declaration,
+            preceding_barriers,
+        }));
+        writer
+            .write_event(&Event::ToolStarted(start))
+            .expect("start");
+    }
+    writer.flush().expect("flush batch");
+    let mut expected = ["set", "update", "read", "unlock"].into_iter();
+    loop {
+        match reader.read_event().expect("read").expect("event") {
+            Event::AgentMetadataSetRequest(metadata) => {
+                writer
+                    .write_event(&Event::AgentMetadataSet(metadata))
+                    .expect("metadata echo");
+                writer.flush().expect("flush echo");
+            }
+            Event::ToolResult(result) => {
+                assert_eq!(Some(result.call_id.as_str()), expected.next());
+                if result.call_id.as_str() == "unlock" {
+                    break;
+                }
+            }
+            Event::ToolError(error) => panic!("unexpected error: {error:?}"),
             _ => {}
         }
     }

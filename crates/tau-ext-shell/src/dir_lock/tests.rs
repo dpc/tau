@@ -111,6 +111,7 @@ fn manual_admission_snapshot_survives_holder_release() {
                         assert!(manager.cancel_waiting_call(&"waiter".into()));
                     },
                     LockWaitPolicy::default(),
+                    None,
                 );
                 assert!(matches!(result, Err(ManualLockAcquireError::Cancelled)));
             }
@@ -392,6 +393,7 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
                 assert!(manager.cancel_waiting_call(&invoke.call_id));
             },
             LockWaitPolicy::default(),
+            None,
         );
         // Always unblock the helper before asserting its diagnostic.
         resume_tx.send(()).expect("resume");
@@ -1787,6 +1789,7 @@ fn filesystem_backend_unlock_owner_agent_id_releases_cross_instance_lock() {
             &agent_id("agent-a"),
             Path::new("/repo"),
             UnlockOwnerScope::AnyInstanceWithAgentId,
+            None,
         )
         .expect("cross-instance owner_agent_id unlock");
     manager_b

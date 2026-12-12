@@ -4252,8 +4252,10 @@ impl Harness {
         normalized_tool_calls
             .calls
             .sort_by_key(|entry| entry.call.name.as_str() == super::subagents_tool::WAIT_TOOL_NAME);
+        let mut phases = HashMap::new();
         for entry in normalized_tool_calls.calls {
             let call = entry.call;
+            let response_phase = self.direct_response_phase(&call, &mut phases);
             if let Some(message) = normalized_tool_calls.invalid_errors.remove(&call.id) {
                 self.reject_agent_tool_call_before_dispatch_from(
                     cid,
@@ -4269,10 +4271,47 @@ impl Harness {
                     entry.background_support,
                     source.cloned(),
                     entry.turn_categories,
+                    response_phase,
                 );
             }
         }
         self.drain_pending_tool_invocations()
+    }
+
+    /// Count declarations rather than starts: an omitted barrier must leave a
+    /// gap.
+    fn direct_response_phase(
+        &self,
+        call: &AgentToolCall,
+        phases: &mut HashMap<tau_proto::ConnectionId, u32>,
+    ) -> Option<tau_proto::ToolResponsePhase> {
+        let runtime = &self.prompt_coordination.prompt_runtime;
+        let prompt = runtime.tool_call_prompt(&call.id)?;
+        let spec = self.resolve_enabled_tool_spec_for_prompt(&call.name, prompt)?;
+        let connections = runtime.backing_tool_connections.get(prompt)?;
+        let connection = connections.get(&spec.name)?;
+        let barrier = |tool: &tau_proto::ToolSpec| {
+            tool.tags
+                .iter()
+                .any(|tag| tag.as_str() == tau_proto::RESPONSE_BARRIER_TOOL_TAG)
+        };
+        if !runtime
+            .tool_specs
+            .get(prompt)?
+            .iter()
+            .any(|tool| barrier(tool) && connections.get(&tool.name) == Some(connection))
+        {
+            return None;
+        }
+        let count = phases.entry(connection.clone()).or_default();
+        let phase = tau_proto::ToolResponsePhase {
+            declaration: call.call_ref?.declaration,
+            preceding_barriers: *count,
+        };
+        if barrier(spec) {
+            *count += 1;
+        }
+        Some(phase)
     }
 
     pub(super) fn register_finished_response_pending_tools(

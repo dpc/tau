@@ -288,6 +288,12 @@ impl ToolLifecycleRegistry {
 }
 
 impl ToolLifecycle {
+    /// Extend response settlement through asynchronous cleanup after
+    /// cancellation.
+    pub(crate) fn response_dispatch(&self) -> Option<Arc<crate::response_order::Dispatch>> {
+        self.entry.tx.dispatch.clone()
+    }
+
     /// Report cancellation if this call is still before effect start.
     ///
     /// A prior explicit cancellation or shutdown has already made the state

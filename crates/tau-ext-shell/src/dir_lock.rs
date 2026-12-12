@@ -50,6 +50,7 @@ use crate::Output;
 use crate::argument::{argument_text, optional_argument_text};
 use crate::config::{DirLockBackendConfig, DirLockConfig};
 use crate::display::{ToolFailure, ok_display};
+use crate::response_order::{Change, Dispatch, Grants};
 use crate::tool_lifecycle::ToolLifecycle;
 #[cfg(test)]
 use crate::tool_started_identity::ownership_probe;
@@ -272,6 +273,8 @@ struct LockState {
 
 #[derive(Clone, Debug)]
 struct ManualLock {
+    /// Exact identity retained across a response's execution phases.
+    grant: tau_proto::ObservationId,
     owner: AgentId,
     dir: PathBuf,
     acquired_at: Instant,
@@ -739,7 +742,8 @@ impl DirLockManager {
     where
         F: FnOnce(),
     {
-        self.acquire_manual_snapshot(call_id, owner, dir, |_| on_wait(), policy)
+        self.acquire_manual_snapshot(call_id, owner, dir, |_| on_wait(), policy, None)
+            .map(|_| ())
     }
 
     /// Admit a manual request and capture its first blocker atomically.
@@ -750,14 +754,20 @@ impl DirLockManager {
         dir: PathBuf,
         on_wait: F,
         policy: LockWaitPolicy,
-    ) -> Result<(), ManualLockAcquireError>
+        dispatch: Option<&Dispatch>,
+    ) -> Result<tau_proto::ObservationId, ManualLockAcquireError>
     where
         F: FnOnce(Option<WaitBlocker>),
     {
         let admission_guard = self.backend_admission_gate();
+        // Disable/unload can win even after dequeue and before registration.
+        if dispatch.is_some_and(Dispatch::revoked) {
+            return Err(ManualLockAcquireError::Cancelled);
+        }
         if let Some(backend) = self.fs_backend() {
             return backend.acquire_manual(
                 FsManualAcquireRequest {
+                    ordered: dispatch.is_some(),
                     manager: self,
                     call_id,
                     agent_id: owner,
@@ -768,6 +778,7 @@ impl DirLockManager {
                 admission_guard,
             );
         }
+        let grant = tau_proto::ObservationId::random();
         let dirs = vec![dir];
         let mut on_wait = Some(on_wait);
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
@@ -775,11 +786,11 @@ impl DirLockManager {
             return Err(ManualLockAcquireError::AlreadyHeld { dir: held_dir });
         }
         if state.can_grant_now(&owner, &dirs, WaitKind::Manual) {
-            state.add_manual(owner, dirs, Instant::now());
+            state.add_manual(grant, owner, dirs, Instant::now());
             state.record_wake();
             self.inner.changed.notify_all();
             drop(admission_guard);
-            return Ok(());
+            return Ok(grant);
         }
 
         let waiter = state.push_waiter(call_id, owner, dirs, WaitKind::Manual);
@@ -814,10 +825,10 @@ impl DirLockManager {
                     .waiters
                     .remove(pos)
                     .expect("position says waiter exists");
-                state.add_manual(queued.owner, queued.dirs, Instant::now());
+                state.add_manual(grant, queued.owner, queued.dirs, Instant::now());
                 state.record_wake();
                 self.inner.changed.notify_all();
-                return Ok(());
+                return Ok(grant);
             }
             if !state.has_earlier_overlapping_waiter(pos) {
                 let queued = state.waiters.get(pos).expect("position says waiter exists");
@@ -855,9 +866,25 @@ impl DirLockManager {
         }
     }
 
+    /// Validate all unreleased response grants against the current backend.
+    pub(crate) fn check_grants(&self, agent: &AgentId, grants: &Grants) -> Result<(), String> {
+        let _admission = self.backend_admission_gate();
+        if let Some(backend) = self.fs_backend() {
+            return backend.check_grants(agent, grants);
+        }
+        let state = self.inner.state.lock().expect("dir lock state poisoned");
+        verify_grants(grants, |path, grant| {
+            state
+                .manual
+                .iter()
+                .any(|lock| &lock.owner == agent && lock.dir == path && lock.grant == grant)
+        })
+    }
+
+    #[cfg(test)]
     /// Release one exact manual lock held by `owner` for `dir`.
     pub(crate) fn unlock_manual(&self, owner: &AgentId, dir: &Path) -> Result<(), String> {
-        self.unlock_manual_with_scope(owner, dir, UnlockOwnerScope::CurrentInstance)
+        self.unlock_manual_with_scope(owner, dir, UnlockOwnerScope::CurrentInstance, None)
     }
 
     fn unlock_manual_with_scope(
@@ -865,20 +892,21 @@ impl DirLockManager {
         owner: &AgentId,
         dir: &Path,
         scope: UnlockOwnerScope,
+        expected: Option<tau_proto::ObservationId>,
     ) -> Result<(), String> {
+        // Releases must progress during backend reconfiguration. Check the
+        // expected grant under the backend's own lock, not the admission gate.
         if let Some(backend) = self.fs_backend() {
-            let result = backend.unlock_manual(owner, dir, scope);
+            let result = backend.unlock_manual(owner, dir, scope, expected);
             if result.is_ok() {
                 self.notify_lock_waiters();
             }
             return result;
         }
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
-        let Some(pos) = state
-            .manual
-            .iter()
-            .position(|lock| &lock.owner == owner && lock.dir == dir)
-        else {
+        let Some(pos) = state.manual.iter().position(|lock| {
+            &lock.owner == owner && lock.dir == dir && expected.is_none_or(|id| lock.grant == id)
+        }) else {
             return Err(format!(
                 "agent `{owner}` does not hold a directory lock for {}",
                 dir.display()
@@ -960,6 +988,7 @@ impl DirLockManager {
 
     /// Release all manual locks owned by an unloaded agent.
     pub(crate) fn release_agent(&self, owner: &AgentId) -> usize {
+        let _admission = self.backend_admission_gate();
         if let Some(backend) = self.fs_backend() {
             let (removed, cancelled) = backend.release_agent(owner);
             if 0 < removed + cancelled {
@@ -988,6 +1017,7 @@ impl DirLockManager {
     /// `acquire_auto`/`acquire_manual`; clearing waiters wakes those jobs so
     /// scheduler shutdown can join worker threads deterministically.
     pub(crate) fn shutdown(&self) -> (usize, usize) {
+        let _admission = self.backend_admission_gate();
         if let Some(backend) = self.fs_backend() {
             let result = backend.shutdown();
             self.notify_lock_waiters();
@@ -1008,6 +1038,7 @@ impl DirLockManager {
     /// Disable directory locking by releasing manual locks and cancelling
     /// queued waiters.
     pub(crate) fn disable(&self) -> (usize, usize) {
+        let _admission = self.backend_admission_gate();
         if let Some(backend) = self.fs_backend() {
             let result = backend.shutdown();
             self.notify_lock_waiters();
@@ -1281,7 +1312,13 @@ impl LockState {
         }
     }
 
-    fn add_manual(&mut self, owner: AgentId, dirs: Vec<PathBuf>, now: Instant) {
+    fn add_manual(
+        &mut self,
+        grant: tau_proto::ObservationId,
+        owner: AgentId,
+        dirs: Vec<PathBuf>,
+        now: Instant,
+    ) {
         for dir in dirs {
             // ast-grep-ignore: debug-assert-expression-must-not-mutate
             debug_assert!(
@@ -1290,6 +1327,7 @@ impl LockState {
                     .all(|lock| lock.owner != owner || !paths_overlap(&lock.dir, &dir))
             );
             self.manual.push(ManualLock {
+                grant,
                 owner: owner.clone(),
                 dir,
                 acquired_at: now,
@@ -1441,6 +1479,21 @@ impl DirLockToolRequest {
     }
 }
 
+fn verify_grants(
+    grants: &Grants,
+    valid: impl Fn(&Path, tau_proto::ObservationId) -> bool,
+) -> Result<(), String> {
+    for (path, id) in grants {
+        if !valid(path, *id) {
+            return Err(format!(
+                "Directory lock lost or replaced: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn dispatch_dir_lock_update(
     invoke: ToolStarted,
     manager: &DirLockManager,
@@ -1497,15 +1550,21 @@ fn dispatch_dir_lock_update(
                 }
             },
             LockWaitPolicy::default(),
+            tx.dispatch.as_deref(),
         )
     });
 
     match acquire_result {
-        Ok(()) => {
+        Ok(grant) => {
             if let Some(writer) = &tx.grant_writer {
                 writer.acquired(tx, &request.dir);
             }
-            send_dir_lock_update_result(&invoke, tx, &request);
+            send_dir_lock_result(
+                &invoke,
+                tx,
+                &request,
+                Change::Acquired(request.dir.clone(), grant),
+            );
         }
         Err(ManualLockAcquireError::Cancelled) => send_event(tx, cancelled_event(invoke)),
         Err(ManualLockAcquireError::AlreadyHeld { dir: held_dir }) => {
@@ -1542,20 +1601,19 @@ fn dispatch_dir_lock_unlock(
         .as_ref()
         .filter(|_| owner.agent_id == invoke.agent_id);
     let key = writer.and_then(|writer| writer.key(&request.dir));
-    let unlock_result = match owner.scope {
-        UnlockOwnerScope::CurrentInstance => manager.unlock_manual(&owner.agent_id, &request.dir),
-        UnlockOwnerScope::AnyInstanceWithAgentId => manager.unlock_manual_with_scope(
-            &owner.agent_id,
-            &request.dir,
-            UnlockOwnerScope::AnyInstanceWithAgentId,
-        ),
-    };
+    let expected = tx
+        .dispatch
+        .as_ref()
+        .and_then(|dispatch| dispatch.grants.get(&request.dir))
+        .copied();
+    let unlock_result =
+        manager.unlock_manual_with_scope(&owner.agent_id, &request.dir, owner.scope, expected);
     match unlock_result {
         Ok(()) => {
             if let (Some(writer), Some(key)) = (writer, key) {
                 writer.released(tx, &request.dir, key);
             }
-            send_dir_lock_unlock_result(&invoke, tx, &request);
+            send_dir_lock_result(&invoke, tx, &request, Change::Released(request.dir.clone()));
         }
         Err(message) => send_event(
             tx,
@@ -1613,23 +1671,22 @@ fn dir_lock_unlock_owner(invoke: &ToolStarted, dir: &Path) -> Result<UnlockOwner
     }
 }
 
-fn send_dir_lock_update_result(invoke: &ToolStarted, tx: &Output, request: &DirLockToolRequest) {
-    send_dir_lock_result(invoke, tx, request);
-}
-
-fn send_dir_lock_unlock_result(invoke: &ToolStarted, tx: &Output, request: &DirLockToolRequest) {
-    send_dir_lock_result(invoke, tx, request);
-}
-
-fn send_dir_lock_result(invoke: &ToolStarted, tx: &Output, request: &DirLockToolRequest) {
-    send_event(
-        tx,
-        tool_result(
-            invoke,
-            dir_lock_result_value(&request.input_directory, &request.dir),
-            dir_lock_display(request.command.as_str(), &request.dir),
-        ),
+fn send_dir_lock_result(
+    invoke: &ToolStarted,
+    tx: &Output,
+    request: &DirLockToolRequest,
+    change: Change,
+) {
+    let result = tool_result(
+        invoke,
+        dir_lock_result_value(&request.input_directory, &request.dir),
+        dir_lock_display(request.command.as_str(), &request.dir),
     );
+    if tx.report_tool_terminal(result).is_ok()
+        && let Some(dispatch) = &tx.dispatch
+    {
+        dispatch.succeeded(change);
+    }
 }
 
 fn send_duplicate_dir_lock_error(

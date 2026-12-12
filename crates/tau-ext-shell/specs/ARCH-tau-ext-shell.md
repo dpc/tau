@@ -235,6 +235,14 @@ See [SPEC-extension-owned-shell-interaction](../../../specs/SPEC-extension-owned
 
 ## Scheduler and shutdown ordering
 
+The manual loop puts calls in later phases, including workdir setters, in a
+separate bounded queue before admitting them to workers. The loop handles
+cancellation in that queue and preserves the admission cwd. Workers wake the
+loop after the last scoped output handle drops. A workdir setter also waits for
+its metadata transaction to finish. The loop keeps only the latest response
+cursor per agent and any older scopes that are still draining.
+See [SPEC-tau-ext-shell-directory-locking](SPEC-tau-ext-shell-directory-locking.md).
+
 Tool invocations run through a fixed native-thread `WorkScheduler` with bounded
 priority queues. The scheduler owns worker threads and sender clones used to
 publish protocol messages. Dropping the scheduler is therefore a deterministic

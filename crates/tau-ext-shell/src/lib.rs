@@ -47,6 +47,7 @@ mod isolation;
 mod path_completion;
 #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
 mod pty_stdio;
+mod response_order;
 mod runtime;
 mod scheduler;
 mod shell_output_spool;
@@ -96,6 +97,8 @@ use crate::ui_shell_shutdown_generation::{
 /// adapter for direct state-machine coverage.
 #[derive(Clone)]
 pub(crate) struct Output {
+    /// Lifetime of one ordered direct invocation through all worker handoffs.
+    dispatch: Option<Arc<response_order::Dispatch>>,
     /// Manual-lock advisory bookkeeping for the invocation owner.
     grant_writer: Option<lock_receipts::GrantWriter>,
     /// Endpoint protocol adapter present only for one user command's workers.
@@ -132,6 +135,7 @@ enum OutputInner {
 impl Output {
     fn client(handle: tau_client::ClientHandle) -> Self {
         Self {
+            dispatch: None,
             grant_writer: None,
             user_shell: None,
             inner: OutputInner::Client(handle),
@@ -143,6 +147,7 @@ impl Output {
     #[cfg(test)]
     fn channel(tx: mpsc::Sender<HarnessInputMessage>) -> Self {
         Self {
+            dispatch: None,
             grant_writer: None,
             user_shell: None,
             inner: OutputInner::Channel(tx),
@@ -153,6 +158,7 @@ impl Output {
 
     fn scoped_tool(&self, local: tau_proto::ToolName, wire: tau_proto::ToolName) -> Self {
         Self {
+            dispatch: self.dispatch.clone(),
             grant_writer: self.grant_writer.clone(),
             user_shell: None,
             inner: self.inner.clone(),
@@ -818,7 +824,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         background_support: None,
         examples: Vec::new(),
     };
-    let dir_lock_tool = dir_lock_tool_spec(dir_lock_enabled);
+    let dir_lock_tool = dir_lock_tool_spec(dir_lock_enabled, false);
     let grep_tool = ToolSpec {
         exec_signature: Some("(*, pattern: str, path: str = ..., glob: str = ..., ignoreCase: bool = False, regex: bool = False, context: int = 0, limit: int = 100) -> str".into()),
         cancellable: true,
@@ -1216,6 +1222,7 @@ fn run_shell_manual_loop(
         runtime.state_mut().expire_lock_advisories()?;
         runtime.state_mut().drain_blob_commands()?;
         runtime.state().take_mandatory_output_failure()?;
+        runtime.state_mut().drain_ordered_starts()?;
         match runtime.try_recv()? {
             tau_client::ManualRuntimePoll::Message(message) => {
                 if let tau_proto::HarnessOutputMessage::SkillCatalogAccepted(id) = message {
@@ -1392,6 +1399,10 @@ impl tau_client::TauExtension for ShellExtension {
                 cx.state.configure_blob_limits(cx.configure.blob_limits);
                 cx.state.catalog_support =
                     tau_proto::skill_catalog::supported_by(cx.configure.harness_protocol_version);
+                cx.state.ordered_starts = cx
+                    .configure
+                    .harness_protocol_version
+                    .is_some_and(|v| v.major == 29 && v.minor >= 34);
                 cx.state.apply_config(
                     cx.configure.instance_name.clone(),
                     cx.configure.tool_prefix.clone(),
@@ -1441,8 +1452,8 @@ fn shell_exec_signature(cwd_argument: &str) -> String {
     )
 }
 
-fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
-    let tags = if enabled_by_default {
+fn dir_lock_tool_spec(enabled_by_default: bool, ordered: bool) -> ToolSpec {
+    let mut tags = if enabled_by_default {
         tool_tags(&[
             "shell:lock",
             tau_proto::TURN_WAIT_TOOL_TAG,
@@ -1454,17 +1465,18 @@ fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
             tau_proto::TOOL_OUTPUT_STREAM_TAG,
         ])
     };
+    let mut description = "Lock or unlock a directory and its contents for updates. Waits for the lock when necessary and may send one update naming a blocking agent.".to_owned();
+    if ordered {
+        tags.push(ToolTag::new(tau_proto::RESPONSE_BARRIER_TOOL_TAG));
+        description.push_str(" In one response, list direct tools of this shell instance in order: update, independent work, unlock. Each dir_lock waits for all earlier such calls to finish (even in background); later calls run only after it succeeds. Work between barriers can overlap. Work errors still allow unlock. A failed or canceled barrier skips the remaining calls here; recover held locks in a new response. Excludes exec, other instances, earlier responses and detached processes. Wait runs last.");
+    }
     ToolSpec {
         exec_signature: Some("(*, command: 'update' | 'unlock', directory: str, owner_agent_id: str = ...) -> {canonical_directory?: str}; update: {call_id: str, tool_name: str, message: str}".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(DIR_LOCK_TOOL_NAME),
         model_visible_name: None,
-        description: Some(
-            "Lock or unlock a directory and its contents for updates. Waits for the lock when \
-             necessary and may send one update naming a blocking agent."
-                .to_owned(),
-        ),
+        description: Some(description),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -1688,7 +1700,11 @@ fn set_cbor_text_field(arguments: &mut CborValue, field: &str, value: String) {
     reason = "admission receives independently owned scheduler, policy, lifecycle, cwd, and Blob routes"
 )]
 fn schedule_tool_started(
-    (invoke, local_tool_name): (tau_proto::ToolStarted, &tau_proto::ToolName),
+    (invoke, local_tool_name, snapshot): (
+        tau_proto::ToolStarted,
+        &tau_proto::ToolName,
+        Option<Result<WorkdirSnapshot, String>>,
+    ),
     scheduler: &WorkScheduler,
     tx: &Output,
     config: ExtConfig,
@@ -1709,12 +1725,14 @@ fn schedule_tool_started(
         identity.local_tool_name.clone(),
         identity.wire_tool_name.clone(),
     );
-    let workdir_snapshot = cwd_state.snapshot(&identity.agent_id).map_err(|message| {
-        Box::new((
-            identity.clone(),
-            path_crate_display::ToolFailure::new(message),
-        ))
-    })?;
+    let workdir_snapshot = snapshot
+        .unwrap_or_else(|| cwd_state.snapshot(&identity.agent_id))
+        .map_err(|message| {
+            Box::new((
+                identity.clone(),
+                path_crate_display::ToolFailure::new(message),
+            ))
+        })?;
     if matches!(workdir_snapshot, WorkdirSnapshot::Invalid)
         && identity.local_tool_name != WORKDIR_TOOL_NAME
     {
@@ -1756,6 +1774,13 @@ fn schedule_tool_started(
     if invoke.tool_name == WORKDIR_TOOL_NAME
         && cbor_optional_text(&invoke.arguments, "path").is_some()
     {
+        tx.check_grants(&lock_manager, &identity.agent_id)
+            .map_err(|message| {
+                Box::new((
+                    identity.clone(),
+                    path_crate_display::ToolFailure::new(message),
+                ))
+            })?;
         let base = match &workdir_snapshot {
             WorkdirSnapshot::Valid(path) => Some(path.as_path()),
             WorkdirSnapshot::Invalid => None,
@@ -1831,7 +1856,15 @@ fn schedule_tool_started(
         .enqueue(priority, meta, move || {
             #[cfg(test)]
             lifecycle.test_pause_after_dequeue();
-            if invoke.tool_name == DIR_LOCK_TOOL_NAME {
+            if let Err(message) = tx_for_job.check_grants(&lock_manager, &invoke.agent_id) {
+                if lifecycle.claim_terminal_before_effect() {
+                    let _ = send_tool_failure(
+                        invoke,
+                        path_crate_display::ToolFailure::new(message),
+                        &tx_for_job,
+                    );
+                }
+            } else if invoke.tool_name == DIR_LOCK_TOOL_NAME {
                 if lifecycle.start_effect() {
                     crate::dir_lock::dispatch_dir_lock_tool(
                         invoke,
@@ -2137,7 +2170,15 @@ fn dispatch_locked_tool_invoke(
     } {
         Ok(guard) => guard,
         Err(path_crate_dir_lock::LockAcquireError::NotCovered) => {
-            if lifecycle.start_effect() {
+            if let Err(message) = tx.check_grants(lock_manager, &invoke.agent_id) {
+                if lifecycle.claim_terminal_before_effect() {
+                    let _ = send_tool_failure(
+                        invoke,
+                        path_crate_display::ToolFailure::new(message),
+                        &tx,
+                    );
+                }
+            } else if lifecycle.start_effect() {
                 dispatch_tool_invoke(
                     invoke,
                     ToolDispatchContext {
@@ -2201,7 +2242,11 @@ fn dispatch_locked_tool_invoke(
         reported_lock_wait_duration_seconds(lock_wait_started.elapsed());
     #[cfg(test)]
     lifecycle.test_pause_after_lock();
-    if lifecycle.start_effect() {
+    if let Err(message) = tx.check_grants(lock_manager, &invoke.agent_id) {
+        if lifecycle.claim_terminal_before_effect() {
+            let _ = send_tool_failure(invoke, path_crate_display::ToolFailure::new(message), &tx);
+        }
+    } else if lifecycle.start_effect() {
         dispatch_tool_invoke(
             invoke,
             ToolDispatchContext {

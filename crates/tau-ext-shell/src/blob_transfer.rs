@@ -99,6 +99,9 @@ enum Command {
         size: u64,
         /// Completed local path or filesystem failure.
         result: Result<RetainedTemp, String>,
+        /// Cancellation can retire the transfer before the worker stops. Drop
+        /// this after the result so barriers also join unreported-file cleanup.
+        dispatch: Option<Arc<crate::response_order::Dispatch>>,
     },
 }
 
@@ -299,6 +302,7 @@ impl BlobTransferManager {
                     call_id,
                     size,
                     result,
+                    dispatch: _dispatch,
                 } => {
                     let Some(Transfer::ImportWriting {
                         invoke,
@@ -443,7 +447,10 @@ impl BlobTransferManager {
                             agent_id: Some(invoke.agent_id.clone()),
                             queued_bytes: 0,
                         };
+                        let worker = lifecycle.clone();
                         let enqueue = scheduler.enqueue(WorkPriority::Cheap, meta, move || {
+                            #[cfg(test)]
+                            worker.test_pause_after_dequeue();
                             let result =
                                 write_import(&bytes, &cancel, limits, &identity).map(|mut temp| {
                                     temp.reservation = buffer_reservation;
@@ -454,6 +461,7 @@ impl BlobTransferManager {
                                 call_id,
                                 size,
                                 result,
+                                dispatch: worker.response_dispatch(),
                             });
                         });
                         if let Err(error) = enqueue {

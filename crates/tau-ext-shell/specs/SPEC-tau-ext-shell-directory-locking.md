@@ -47,6 +47,30 @@ may proceed. A waiter blocked directly by a manual lock periodically checks
 liveness and reports it abandoned after 120 seconds without owner activity or
 an active automatic tool.
 
+## Direct calls in one provider response
+
+When `dir_lock` advertises response ordering, each direct update or unlock acts
+as a barrier within one provider response for the same agent and shell instance.
+Calls between barriers can overlap. A barrier waits for earlier direct calls to
+settle, including calls the harness moved to the background. Later calls wait
+for the barrier to succeed. Progress and cancellation requests do not count as
+settlement.
+
+If a barrier fails, is rejected, is missing, or is canceled, the shell skips
+the remaining calls in the scope, including unlocks. Earlier work still drains.
+Errors and cancellations in ordinary calls allow cleanup. Recover any lock
+that remains held in another response. Before applying effects, the shell
+checks that grants acquired in this response and not yet released are still
+current. Unlock must never release a replacement grant. Force release cannot
+roll back effects already underway.
+
+The harness preserves declaration order for calls other than `wait` and tracks
+declared barriers before rejection, as described in
+[SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
+The shell admits live starts incrementally. Other responses, agents, instances,
+UI commands, peer calls, nested `exec` tools and detached processes are outside
+the barrier scope. The harness still dispatches `wait` last.
+
 ## Automatic locking
 
 When locking is enabled, mutating ext-shell tools acquire automatic locks before

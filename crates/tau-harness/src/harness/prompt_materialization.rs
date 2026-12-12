@@ -3661,14 +3661,25 @@ impl Harness {
             .filter(|provider| provider.tool.provider_scope.is_some())
             .map(|provider| self.tool_model_visible_name(&provider.tool).clone())
             .collect::<HashSet<_>>();
+        // A replacement instance cannot inherit an earlier instance's barriers.
+        let registry = &self.tool_routing.registry;
+        let ordered = specs
+            .iter()
+            .filter(|spec| {
+                spec.tags
+                    .iter()
+                    .any(|tag| tag.as_str() == tau_proto::RESPONSE_BARRIER_TOOL_TAG)
+            })
+            .filter_map(|spec| registry.resolve_provider(spec.name.as_str()))
+            .map(|provider| &provider.connection_id)
+            .collect::<HashSet<_>>();
         specs
             .iter()
-            .filter(|spec| scoped_aliases.contains(self.tool_model_visible_name(spec)))
             .filter_map(|spec| {
-                self.tool_routing
-                    .registry
-                    .resolve_provider(spec.name.as_str())
-                    .map(|provider| (spec.name.clone(), provider.connection_id.clone()))
+                let provider = registry.resolve_provider(spec.name.as_str())?;
+                (ordered.contains(&provider.connection_id)
+                    || scoped_aliases.contains(self.tool_model_visible_name(spec)))
+                .then(|| (spec.name.clone(), provider.connection_id.clone()))
             })
             .collect()
     }

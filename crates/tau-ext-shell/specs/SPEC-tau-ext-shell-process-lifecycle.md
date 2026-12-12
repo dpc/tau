@@ -6,6 +6,10 @@ The contract spans shared spawning, model and user shell coordinators, platform
 wait implementations, cancellation, and bounded output capture, so no listed
 implementation area coherently owns it whole.
 
+For the barriers in [SPEC-tau-ext-shell-directory-locking](SPEC-tau-ext-shell-directory-locking.md),
+settlement waits for the foreground process and its output coordinator.
+Detached descendants do not extend the barrier.
+
 On Unix, shell execution transfers the foreground `Child` to one dedicated
 waiter, which reaps it and reports process exit. The result coordinator retains
 the process-group identity, handles cancellation and user-shell deadlines, initiates group

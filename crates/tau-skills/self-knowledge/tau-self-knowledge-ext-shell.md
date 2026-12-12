@@ -166,6 +166,15 @@ locks. Shell calls become read-write only while the agent holds a manual lock
 covering the effective cwd; otherwise they are read-only and do not wait on update
 locks. With locking disabled, shell calls run read-write.
 
+When the tool description advertises response ordering, issue direct calls to
+the same shell instance in one response: update, parallel work, unlock. Each
+`dir_lock` waits for earlier calls to finish, including background calls.
+Later calls wait for `dir_lock` to succeed. Ordinary work failures still allow
+cleanup. If a barrier fails or is canceled, the shell skips the remaining
+calls, including unlocks. Recover any lock that remains held in a new response.
+Other responses, nested `exec` calls, other agents, and detached processes are
+outside this ordering scope. The harness dispatches `wait` last.
+
 `dir_lock.enforce_ro_bind` defaults true: while locking is enabled, read-only
 shell calls require a read-only bind mount of cwd and fail if isolation cannot
 be installed. Disabling it makes read-only mode advisory. Backend `"memory"`

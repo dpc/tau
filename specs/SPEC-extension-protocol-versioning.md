@@ -8,6 +8,17 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.34 adds `response_phase` as an optional `tool.started` invocation
+policy field.
+If a prompt includes a tool tagged `tau:response:barrier`, the harness pins the
+selected connection for that tool and its siblings. Direct starts on that
+connection carry the provider declaration ID and the count of preceding barrier
+declarations on the connection, including rejected ones. Only the executing
+extension orders effects. New shells advertise the tag and ordering guidance
+only after Configure confirms support. Older peers retain independent execution.
+See
+[SPEC-tau-ext-shell-directory-locking](../crates/tau-ext-shell/specs/SPEC-tau-ext-shell-directory-locking.md).
+
 Protocol 29.33 limits Blob upload IDs to live uploads. Older clients can still
 upload. If they retry a consumed ID, the new harness returns the existing
 `Unavailable` error. New clients can use older harnesses without relying on

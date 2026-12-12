@@ -117,6 +117,9 @@ struct FsOwner {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct FsManualLock {
+    /// Only ordered acquisitions need an exact response grant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grant: Option<tau_proto::ObservationId>,
     /// Instance/agent pair that owns this manual lock.
     owner: FsOwner,
     /// Canonical directory reserved by this manual lock.
@@ -162,6 +165,8 @@ pub(super) struct FsAutoAcquireRequest<'a> {
 }
 
 pub(super) struct FsManualAcquireRequest<'a> {
+    /// Bind ordered releases to exactly this grant.
+    pub(super) ordered: bool,
     pub(super) manager: &'a DirLockManager,
     pub(super) call_id: ToolCallId,
     pub(super) agent_id: AgentId,
@@ -391,11 +396,12 @@ impl FsLockBackend {
         on_wait: F,
         policy: LockWaitPolicy,
         admission_guard: MutexGuard<'_, ()>,
-    ) -> Result<(), ManualLockAcquireError>
+    ) -> Result<tau_proto::ObservationId, ManualLockAcquireError>
     where
         F: FnOnce(Option<super::WaitBlocker>),
     {
         let owner = self.owner(request.agent_id);
+        let grant = tau_proto::ObservationId::random();
         let dirs = vec![request.dir];
         let mut waiter_id = None;
         let mut on_wait = Some(on_wait);
@@ -423,7 +429,12 @@ impl FsLockBackend {
                     return Ok(FsManualOutcome::AlreadyHeld(held_dir));
                 }
                 if waiter_id.is_none() && registry.can_grant_now(&owner, &dirs, WaitKind::Manual) {
-                    registry.add_manual(owner.clone(), dirs.clone(), now_ms());
+                    registry.add_manual(
+                        request.ordered.then_some(grant),
+                        owner.clone(),
+                        dirs.clone(),
+                        now_ms(),
+                    );
                     return Ok(FsManualOutcome::Granted);
                 }
                 let id = *waiter_id.get_or_insert_with(|| {
@@ -462,7 +473,12 @@ impl FsLockBackend {
                         .waiters
                         .remove(pos)
                         .expect("position says waiter exists");
-                    registry.add_manual(queued.owner, queued.dirs, now_ms());
+                    registry.add_manual(
+                        request.ordered.then_some(grant),
+                        queued.owner,
+                        queued.dirs,
+                        now_ms(),
+                    );
                     wake_waiters = true;
                     return Ok(FsManualOutcome::Granted);
                 }
@@ -501,7 +517,7 @@ impl FsLockBackend {
                 request.manager.notify_lock_waiters();
             }
             match outcome {
-                FsManualOutcome::Granted => return Ok(()),
+                FsManualOutcome::Granted => return Ok(grant),
                 FsManualOutcome::Cancelled => return Err(ManualLockAcquireError::Cancelled),
                 FsManualOutcome::AlreadyHeld(dir) => {
                     return Err(ManualLockAcquireError::AlreadyHeld { dir });
@@ -532,11 +548,28 @@ impl FsLockBackend {
         }
     }
 
+    /// Check grant identity under the same registry lock as force release.
+    pub(super) fn check_grants(
+        &self,
+        agent: &AgentId,
+        grants: &crate::response_order::Grants,
+    ) -> Result<(), String> {
+        let owner = self.owner(agent.clone());
+        with_registry_lock(&self.state_dir, |registry| {
+            super::verify_grants(grants, |path, grant| {
+                registry.manual.iter().any(|lock| {
+                    lock.owner == owner && lock.dir == path && lock.grant == Some(grant)
+                })
+            })
+        })
+    }
+
     pub(super) fn unlock_manual(
         &self,
         agent_id: &AgentId,
         dir: &Path,
         scope: UnlockOwnerScope,
+        expected: Option<tau_proto::ObservationId>,
     ) -> Result<(), String> {
         let owner = FsOwner {
             instance_id: self.instance_id.clone(),
@@ -546,6 +579,7 @@ impl FsLockBackend {
             self.reap_dead_instances(registry)?;
             let pos = registry.manual.iter().position(|lock| {
                 lock.dir == dir
+                    && expected.is_none_or(|id| lock.grant == Some(id))
                     && match scope {
                         UnlockOwnerScope::AnyInstanceWithAgentId => {
                             &lock.owner.agent_id == agent_id
@@ -938,9 +972,16 @@ impl FsRegistry {
         })
     }
 
-    fn add_manual(&mut self, owner: FsOwner, dirs: Vec<PathBuf>, now_ms: u64) {
+    fn add_manual(
+        &mut self,
+        grant: Option<tau_proto::ObservationId>,
+        owner: FsOwner,
+        dirs: Vec<PathBuf>,
+        now_ms: u64,
+    ) {
         for dir in dirs {
             self.manual.push(FsManualLock {
+                grant,
                 owner: owner.clone(),
                 dir,
                 acquired_at_ms: now_ms,

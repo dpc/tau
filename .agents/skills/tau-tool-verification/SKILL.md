@@ -363,6 +363,7 @@ output rules; the focused skills contain the detailed tool-specific plans.
   interruption probes, including consumption races, prompt suppression,
   delegate interruption, isolation, and event-log checks.
 * `tau-tool-verification-directory-locks` — `dir_lock` conflict behavior,
+  barrier ordering within one response,
   automatic lock scopes, lock wait metadata, cancellation, force unlock, and
   lifecycle cleanup. Check that only the owner of an outstanding manual grant
   receives the advisory before the first automatic cold continuation. Check that

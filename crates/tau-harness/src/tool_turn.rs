@@ -77,6 +77,8 @@ impl ToolTurnCategories {
 /// A tool call emitted by an agent response but not yet completed.
 #[derive(Debug)]
 pub(crate) struct PendingToolInvocation {
+    /// Order captured before malformed declarations are removed from dispatch.
+    pub(crate) response_phase: Option<tau_proto::ToolResponsePhase>,
     /// Agent that owns the tool call.
     pub(crate) conversation_id: AgentId,
     /// Tool call payload to route when selected.
@@ -117,6 +119,7 @@ impl Clone for PendingToolInvocation {
             work.pending_clones += 1;
         });
         Self {
+            response_phase: self.response_phase,
             conversation_id: self.conversation_id.clone(),
             invocation: self.invocation.clone(),
             background_support: self.background_support,
@@ -242,6 +245,7 @@ impl ToolTurnMachine {
             background_support,
             None,
             ToolTurnCategories::default(),
+            None,
         );
     }
 
@@ -253,6 +257,7 @@ impl ToolTurnMachine {
         background_support: BackgroundSupport,
         source: Option<ConnectionId>,
         turn_categories: ToolTurnCategories,
+        response_phase: Option<tau_proto::ToolResponsePhase>,
     ) {
         #[cfg(test)]
         record_pending_tool_ownership(&invocation.id, |work| {
@@ -260,6 +265,7 @@ impl ToolTurnMachine {
         });
         self.pending_tool_invocations
             .push_back(PendingToolInvocation {
+                response_phase,
                 conversation_id,
                 invocation,
                 background_support,
