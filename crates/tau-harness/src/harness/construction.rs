@@ -11,6 +11,22 @@ use std::sync::Arc;
 use super::provider_usage_writer::ProviderUsageWriter;
 use super::*;
 
+/// Select the namespace once, before admitting any clients. Never treat a
+/// missing projected socket as a request to create a local namespace.
+fn blob_socket(enabled: bool) -> Result<Option<PathBuf>, HarnessError> {
+    if !enabled {
+        return Ok(None);
+    }
+    let name = tau_client::blob_socket::ENV;
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(Some)
+        .ok_or_else(|| {
+            HarnessError::Participant(format!("use_forwarded_blobs requires an absolute {name}"))
+        })
+}
+
 /// Immutable construction inputs shared across configured harness startup
 /// stages.
 struct HarnessConstructionInputs {
@@ -260,6 +276,9 @@ impl Harness {
         let state_dir = state_dir.into();
         let harness_settings = crate::settings::load_harness_settings_without_environment(&dirs)
             .map_err(|error| HarnessError::Participant(error.to_string()))?;
+        let blob_socket = blob_socket(
+            harness_settings.startup.use_forwarded_blobs && !storage_mode.is_memory_only(),
+        )?;
         let project_root = if storage_mode.is_memory_only() {
             if state_dir.is_dir() {
                 state_dir.canonicalize()?
@@ -457,6 +476,7 @@ impl Harness {
                 harness_tx: tx.clone(),
                 memory_only: storage_mode.is_memory_only(),
                 blob_retention: harness_settings.blob_retention(),
+                local_blobs: blob_socket.is_none(),
                 state_dir: state_dir.clone(),
                 sessions_dir: sessions_dir.clone(),
                 session_persistence: storage_mode.session_persistence(),
@@ -477,6 +497,7 @@ impl Harness {
                 ui_alerts: None,
                 codemode: Default::default(),
                 blobs: None,
+                blob_socket,
                 sockets: Default::default(),
                 tx,
                 rx,
@@ -1029,6 +1050,7 @@ impl Harness {
                 harness_tx: harness.runtime_io.tx.clone(),
                 memory_only: storage_mode.is_memory_only(),
                 blob_retention: harness.config.accepted_harness_settings.blob_retention(),
+                local_blobs: harness.runtime_io.blob_socket.is_none(),
                 state_dir: retention_state_dir,
                 sessions_dir: sessions_dir.clone(),
                 session_persistence: storage_mode.session_persistence(),
@@ -1168,6 +1190,10 @@ impl Harness {
     }
 
     fn assemble_startup_harness(mut parts: StartupHarnessParts) -> Result<Self, HarnessError> {
+        let blob_socket = blob_socket(
+            parts.harness_settings.startup.use_forwarded_blobs
+                && !parts.launch.storage_mode.is_memory_only(),
+        )?;
         Self::bind_agent_load_policy(
             parts.persistence_owner.as_deref(),
             &parts.project_root,
@@ -1214,6 +1240,7 @@ impl Harness {
                 ui_alerts: None,
                 codemode: Default::default(),
                 blobs: None,
+                blob_socket,
                 sockets: Default::default(),
                 tx,
                 rx,

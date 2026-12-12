@@ -84,6 +84,20 @@ fn ui_blob_admission_rejects_memory_stale_and_oversize_requests() {
 
     let mut h = quiet_provider_harness(temp.path()).expect("persistent harness");
     let (connection, mut reader) = admitted_ui(&mut h, false);
+    h.runtime_io.blob_socket = Some(temp.path().join("stale"));
+    assert_eq!(
+        ui_rpc(
+            &mut h,
+            &connection,
+            &mut reader,
+            BlobOp::List {
+                prefix: String::new(),
+                limit: 1
+            },
+            false
+        ),
+        Err(BlobError::Permission)
+    );
     assert_eq!(
         ui_rpc(
             &mut h,

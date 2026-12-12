@@ -29,15 +29,24 @@ impl Endpoint {
         attachment: Attachment,
         connections: Arc<AtomicUsize>,
     ) -> io::Result<Self> {
+        Self::listen(path, "provider-listener", move |listener, stopped| {
+            accept(listener, Arc::new(attachment), stopped, connections);
+        })
+    }
+
+    /// Owns the bound path and interrupts admission on withdrawal.
+    pub(super) fn listen(
+        path: &Path,
+        name: &str,
+        run: impl FnOnce(UnixListener, &UnixStream) + Send + 'static,
+    ) -> io::Result<Self> {
         let (stop, stopped) = UnixStream::pair()?;
         let listener = UnixListener::bind(path)?;
         let path = OwnedPath::new(path)?;
         let worker = listener.set_nonblocking(true).and_then(|()| {
             thread::Builder::new()
-                .name("provider-listener".into())
-                .spawn(move || {
-                    accept(listener, Arc::new(attachment), &stopped, connections);
-                })
+                .name(name.into())
+                .spawn(move || run(listener, &stopped))
         })?;
         Ok(Self {
             _path: path,
@@ -61,7 +70,39 @@ fn accept(
     stopped: &UnixStream,
     connections: Arc<AtomicUsize>,
 ) {
-    let mut live: Vec<Weak<Connection>> = vec![];
+    let live = admit(listener, stopped, |local| {
+        // The client has 64 slots. Leave two per configured export for
+        // control, including watches whose publisher has yet to appear.
+        connections
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 48).then_some(n + 1)
+            })
+            .ok()?;
+        let connection = Arc::new(Connection {
+            connections: connections.clone(),
+            local,
+            remote: OnceLock::new(),
+        });
+        let live = Arc::downgrade(&connection);
+        let route = attachment.clone();
+        let _ = thread::Builder::new()
+            .name("provider-down".into())
+            .spawn(move || connection.run(&route));
+        Some(live)
+    });
+    attachment.close();
+    for connection in live {
+        connection.abort();
+    }
+}
+
+/// Returns the remaining workers to interrupt after admission closes.
+pub(super) fn admit<T>(
+    listener: UnixListener,
+    stopped: &UnixStream,
+    mut spawn: impl FnMut(UnixStream) -> Option<Weak<T>>,
+) -> impl Iterator<Item = Arc<T>> {
+    let mut live: Vec<Weak<T>> = vec![];
     let mut fds = [
         PollFd::new(stopped, PollFlags::IN),
         PollFd::new(&listener, PollFlags::IN),
@@ -80,31 +121,9 @@ fn accept(
         if live.len() >= 20 || local.set_nonblocking(false).is_err() {
             continue;
         }
-        // The client has 64 slots. Leave two per configured export for
-        // control, including watches whose publisher has yet to appear.
-        if connections
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < 48).then_some(n + 1)
-            })
-            .is_err()
-        {
-            continue;
-        }
-        let connection = Arc::new(Connection {
-            connections: connections.clone(),
-            local,
-            remote: OnceLock::new(),
-        });
-        live.push(Arc::downgrade(&connection));
-        let route = attachment.clone();
-        let _ = thread::Builder::new()
-            .name("provider-down".into())
-            .spawn(move || connection.run(&route));
+        live.extend(spawn(local));
     }
-    attachment.close();
-    for connection in live.into_iter().filter_map(|w| w.upgrade()) {
-        connection.abort();
-    }
+    live.into_iter().filter_map(|w| w.upgrade())
 }
 
 /// A blocked write on either side must be interruptible on withdrawal.

@@ -1,4 +1,6 @@
 //! An ordinary Tau client inside a configured shell needs no publisher files.
+#[path = "provider_forwarding/blobs.rs"]
+mod blobs;
 mod support;
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};

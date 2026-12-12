@@ -51,7 +51,10 @@ fn config(exports: &[&str]) -> CborValue {
             "shell",
             cbor_map(vec![(
                 "extra_env",
-                cbor_text_map(vec![("TAU_FORWARDED_CONFIG_DIR", "stale")]),
+                cbor_text_map(vec![
+                    ("TAU_FORWARDED_CONFIG_DIR", "stale"),
+                    (tau_client::blob_socket::ENV, "stale"),
+                ]),
             )]),
         ),
     ])
@@ -87,7 +90,7 @@ fn shell_root(reader: &mut TestExtensionReader, writer: &mut TestExtensionWriter
             SHELL_TOOL_NAME,
             cbor_text_map(vec![(
                 "command",
-                r#"printf '%s' "${TAU_FORWARDED_CONFIG_DIR-unset}""#,
+                r#"printf '%s' "${TAU_FORWARDED_BLOB_SOCKET-}${TAU_FORWARDED_CONFIG_DIR-unset}""#,
             )]),
             "agent-1",
         ))
@@ -105,17 +108,81 @@ fn shell_root(reader: &mut TestExtensionReader, writer: &mut TestExtensionWriter
 }
 
 fn user_root(reader: &mut TestExtensionReader, writer: &mut TestExtensionWriter) -> PathBuf {
+    user_env(
+        reader,
+        writer,
+        r#"printf '%s' "${TAU_FORWARDED_BLOB_SOCKET-}${TAU_FORWARDED_CONFIG_DIR-unset}""#,
+    )
+}
+
+fn user_env(
+    reader: &mut TestExtensionReader,
+    writer: &mut TestExtensionWriter,
+    command: &str,
+) -> PathBuf {
     let target = discover_shell_endpoint(reader, writer);
-    let Event::UiShellCommand(command) = ui_shell_command(
-        "check-env",
-        r#"printf '%s' "${TAU_FORWARDED_CONFIG_DIR-unset}""#,
-    ) else {
+    let Event::UiShellCommand(command) = ui_shell_command("check-env", command) else {
         unreachable!()
     };
     write_shell_execution(writer, target, command);
     wait_for_user_shell_finished(reader, "check-env")
         .output
         .into()
+}
+
+/// Deliver an admitted upload after the downstream caller disappears. Its
+/// handle must be released through the original shell session.
+#[test]
+fn forwarded_blob_disconnect_before_grant_releases_upload() {
+    use tau_client::blob_socket::Stream;
+    use tau_proto::{BlobOp, BlobRequest, BlobResult, BlobValue};
+    fn next(reader: &mut TestExtensionReader) -> BlobRequest {
+        loop {
+            if let HarnessInputMessage::BlobRequest(request) =
+                reader.read_message().expect("read").expect("request")
+            {
+                return request;
+            }
+        }
+    }
+    let (mut reader, mut writer, _done) = spawn_configured(
+        None,
+        Some(tau_proto::PROTOCOL_VERSION),
+        cbor_map(vec![("forward_blobs", CborValue::Bool(true))]),
+    );
+    drain_startup(&mut reader);
+    let path = user_env(
+        &mut reader,
+        &mut writer,
+        r#"printf '%s' "$TAU_FORWARDED_BLOB_SOCKET""#,
+    );
+    let _deadline = reader.arm_deadline(Instant::now() + Duration::from_secs(10));
+    let socket = UnixStream::connect(path).expect("user projection");
+    let client = socket.try_clone().expect("clone");
+    let waiting = thread::spawn(move || {
+        Stream::new(&client).call(&BlobOp::Begin {
+            size: tau_proto::BlobSize::new(0).expect("size"),
+            identity: tau_proto::BlobIdentity::metadata(None, None).expect("identity"),
+        })
+    });
+    let admitted = next(&mut reader);
+    assert!(matches!(admitted.op, BlobOp::Begin { .. }));
+    assert_eq!(admitted.expected_session_id.as_str(), "session-1");
+    socket.shutdown(Shutdown::Both).expect("cancel");
+    assert!(waiting.join().expect("join").is_err());
+    let upload: tau_proto::BlobUploadId = "orphan".parse().expect("handle");
+    writer
+        .write_frame(&HarnessOutputMessage::BlobResult(Box::new(BlobResult {
+            request_id: admitted.request_id,
+            result: Ok(BlobValue::Upload {
+                upload: upload.clone(),
+            }),
+        })))
+        .expect("reply");
+    writer.flush().expect("deliver");
+    let cleanup = next(&mut reader);
+    assert_eq!(cleanup.expected_session_id, admitted.expected_session_id);
+    assert_eq!(cleanup.op, BlobOp::Abort { upload });
 }
 
 #[test]

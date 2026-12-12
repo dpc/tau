@@ -1,5 +1,6 @@
 //! Project exact live provider registrations into the shell's filesystem.
 //! Blocking broker operations run on workers, never on the policy loop.
+pub(crate) mod blobs;
 mod endpoint;
 mod owned_path;
 
@@ -61,11 +62,7 @@ impl Projection {
     fn new() -> io::Result<Self> {
         // Keep paths short even when TMPDIR is a long build or remote launcher
         // path.
-        let temp = tempfile::Builder::new()
-            .prefix("tau-fwd-")
-            .rand_bytes(16)
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")?;
+        let temp = private_directory()?;
         fs::create_dir_all(temp.path().join(PROFILES))?;
         let index = OwnedPath::publish(&temp.path().join("endpoints.json"), &json!({}))?;
         let root = temp.keep();
@@ -82,6 +79,14 @@ impl Projection {
             directory: Arc::new(Mutex::new(Some(directory))),
         })
     }
+}
+
+fn private_directory() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("tau-fwd-")
+        .rand_bytes(16)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
 }
 
 impl Drop for Projection {

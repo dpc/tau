@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::blob_worker::BlobWorker;
 use crate::image_verification::{
     ImageVerificationCompleted, ImageVerificationOwner, ImageVerificationRequest,
     ImageVerificationTerminal,
@@ -220,23 +219,16 @@ impl Harness {
             terminal: ImageVerificationTerminal::Tool(Box::new(result)),
             live: Arc::clone(&live),
         };
-        let admitted = (|| {
-            if self.runtime_io.blobs.is_none() {
-                self.runtime_io.blobs = Some(BlobWorker::start_with_limit(
-                    &self.session_runtime.state_dir,
-                    self.runtime_io.tx.clone(),
-                    self.config
-                        .accepted_harness_settings
-                        .blob_limits
-                        .stored_bytes,
-                )?);
-            }
-            self.runtime_io
-                .blobs
-                .as_mut()
-                .expect("worker initialized")
-                .submit_image(request)
-        })();
+        let admitted = self
+            .runtime_io
+            .blob_worker(
+                &self.session_runtime.state_dir,
+                self.config
+                    .accepted_harness_settings
+                    .blob_limits
+                    .stored_bytes,
+            )
+            .and_then(|worker| worker.submit_image(request));
         match admitted {
             Ok(()) => {
                 self.tool_routing

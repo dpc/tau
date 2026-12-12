@@ -53,6 +53,7 @@ rustix = { version = "0.38", default-features = false, features = [
 serde.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
+socket2.workspace = true
 tau-actions.workspace = true
 tau-blob.workspace = true
 tau-client.workspace = true

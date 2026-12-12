@@ -104,6 +104,7 @@ impl BlobWorker {
             root,
             completion,
             tau_proto::BlobLimits::default().stored_bytes,
+            None,
             #[cfg(test)]
             None,
         )
@@ -120,6 +121,7 @@ impl BlobWorker {
             root,
             completion,
             tau_proto::BlobLimits::default().stored_bytes,
+            None,
             Some(hook),
         )
     }
@@ -129,11 +131,13 @@ impl BlobWorker {
         root: &Path,
         completion: mpsc::Sender<HarnessEvent>,
         max_bytes: tau_proto::BlobSize,
+        socket: Option<std::path::PathBuf>,
     ) -> Result<Self, BlobError> {
         Self::start_inner(
             root,
             completion,
             max_bytes,
+            socket,
             #[cfg(test)]
             None,
         )
@@ -143,10 +147,14 @@ impl BlobWorker {
         root: &Path,
         completion: mpsc::Sender<HarnessEvent>,
         max_bytes: tau_proto::BlobSize,
+        socket: Option<std::path::PathBuf>,
         #[cfg(test)] image_hook: Option<ImageHook>,
     ) -> Result<Self, BlobError> {
         let mut store = BlobStore::new(root);
         store.set_max_bytes(max_bytes);
+        if let Some(socket) = socket {
+            store.forward(socket);
+        }
         let (tx, rx) = mpsc::sync_channel::<Job>(REQUEST_LIMIT);
         thread::Builder::new()
             .name("tau-blobs".to_owned())

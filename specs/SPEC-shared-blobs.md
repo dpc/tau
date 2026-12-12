@@ -8,10 +8,10 @@ original-byte identity, authority, durability, and lifetime, so none can own the
 complete contract locally.
 
 Blobs bind immutable original bytes and optional filename/media declarations
-into one BLAKE3 identity. The selected persistent state root defines a shared
-cross-session namespace. Identical bytes and metadata share one original and
-age; different metadata produces a different identity rather than overwriting
-first- or last-writer hints. Metadata remains a declaration, not media validation.
+into one BLAKE3 identity. By default, the selected persistent state root defines
+the namespace shared across sessions. Identical bytes and metadata share one
+original and age; different metadata produces a different identity rather than
+overwriting first- or last-writer hints. Metadata remains a declaration, not media validation.
 There is no public overwrite, delete, reference-pin, or implicit remote-fetch API.
 Model-facing text names a blob with the canonical Markdown autolink
 `<tau-blob:0123456789abcdef01234567>`: exactly 24 lowercase hexadecimal
@@ -94,11 +94,19 @@ image previews remain inline and independently replayable under
 [SPEC-typed-image-tool-results](SPEC-typed-image-tool-results.md); an original
 blob never replaces preview or context replay authority.
 
-Authenticated UIs may upload, read known originals, and query a bounded recent
-page from the whole shared store on their
-existing connection. Exact-session Hello admission captures the session binding
-generation; both that authority and transfer connection ownership remain current
-for each request. Initial owned stdio and attached socket UIs use the same
+Shell projection and harness consumption require separate opt-ins. Each hop
+uses the projecting shell's session and connection, retains downstream transfer
+ownership, and enforces local size limits. It grants known-key reads and puts
+without enumeration. Forwarded harnesses use only the selected upstream
+namespace, including for internal producers and image verification. They do not
+clean local originals or control upstream retention. The root owns retention.
+Stream loss retires transfer handles; no hop retries a put automatically.
+
+On their existing connection, authenticated UIs may upload and read known
+originals. At the root, they may also query a bounded page of recent originals
+from the whole shared store. Exact-session Hello admission captures the session
+binding generation; both that authority and transfer connection ownership
+remain current for each request. Initial owned stdio and attached socket UIs use the same
 admission route; unrelated external peers, probes, and in-memory/non-admitted
 clients gain no blob authority. Mutation/deletion authority is not added.
 Large terminal pastes upload normalized editor-equivalent UTF-8 and insert

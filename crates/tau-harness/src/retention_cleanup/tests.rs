@@ -41,22 +41,35 @@ fn blob_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
     else {
         panic!("descriptor response")
     };
-    super::run_retention_cleanup(
-        super::RetentionCleanup {
-            harness_tx: mpsc::channel().0,
-            memory_only: false,
-            blob_retention: Some(Duration::from_secs(1)),
-            state_dir: temp.path().to_path_buf(),
-            sessions_dir: temp.path().join("sessions"),
-            session_persistence: tau_core::SessionPersistenceMode::Ephemeral,
-            agent_persistence: tau_core::AgentPersistenceMode::Ephemeral,
-            current_session: "current".parse().expect("session"),
-            session_retention: Some(Duration::from_secs(1)),
-            agent_retention: Some(Duration::from_secs(1)),
-            diagnostic_retention: None,
-        },
-        SystemTime::UNIX_EPOCH + Duration::from_secs(100),
+    let mut cleanup = super::RetentionCleanup {
+        harness_tx: mpsc::channel().0,
+        memory_only: false,
+        local_blobs: false,
+        blob_retention: Some(Duration::from_secs(1)),
+        state_dir: temp.path().to_path_buf(),
+        sessions_dir: temp.path().join("sessions"),
+        session_persistence: tau_core::SessionPersistenceMode::Ephemeral,
+        agent_persistence: tau_core::AgentPersistenceMode::Ephemeral,
+        current_session: "current".parse().expect("session"),
+        session_retention: Some(Duration::from_secs(1)),
+        agent_retention: Some(Duration::from_secs(1)),
+        diagnostic_retention: None,
+    };
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    super::run_retention_cleanup(cleanup.clone(), now);
+    assert_eq!(
+        store.execute(
+            "tool/session",
+            "connection",
+            tau_proto::BlobOp::Stat {
+                key: descriptor.key.clone()
+            },
+            100
+        ),
+        Ok(tau_proto::BlobValue::Descriptor(descriptor.clone()))
     );
+    cleanup.local_blobs = true;
+    super::run_retention_cleanup(cleanup, now);
     assert_eq!(
         store.execute(
             "tool/session",
@@ -92,6 +105,7 @@ fn blob_cleanup_aggregates_preserved_receipts() {
         super::RetentionCleanup {
             harness_tx: tx,
             memory_only: false,
+            local_blobs: true,
             blob_retention: None,
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
@@ -183,6 +197,7 @@ fn session_deletion_precedes_agent_reference_authority() {
         super::RetentionCleanup {
             harness_tx: mpsc::channel().0,
             memory_only: false,
+            local_blobs: true,
             blob_retention: None,
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
@@ -214,6 +229,7 @@ fn disabled_agent_policy_preserves_live_agent_tree() {
         super::RetentionCleanup {
             harness_tx: mpsc::channel().0,
             memory_only: false,
+            local_blobs: true,
             blob_retention: None,
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
@@ -236,6 +252,7 @@ fn durable_cleanup(temp: &TempDir) -> super::RetentionCleanup {
     super::RetentionCleanup {
         harness_tx: mpsc::channel().0,
         memory_only: false,
+        local_blobs: true,
         blob_retention: None,
         state_dir: temp.path().to_path_buf(),
         sessions_dir: temp.path().join("sessions"),

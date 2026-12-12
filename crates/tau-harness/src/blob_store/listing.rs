@@ -21,6 +21,9 @@ impl BlobStore {
         limit: u8,
         alive: impl Fn() -> bool,
     ) -> Result<BlobValue, BlobError> {
+        if self.forwarded.is_some() {
+            return Err(BlobError::Permission);
+        }
         if !blob_prefix_valid(prefix) || limit == 0 || BLOB_LIST_LIMIT < limit {
             return Err(BlobError::Invalid);
         }

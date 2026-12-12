@@ -52,6 +52,44 @@ for full64hex physical filenames. It is not a tool argument or public identity,
 and its Debug output is redacted. Neither representation establishes provenance
 or safety. See [SPEC-shared-blobs](../specs/SPEC-shared-blobs.md).
 
+## Share blobs with a nested Tau
+
+On Unix, enable forwarding in the outer `harness.yaml`:
+
+```yaml
+extensions:
+  core-shell:
+    config:
+      forward_blobs: true
+```
+
+Any process that can reach the socket can read blobs by known key across
+sessions and persist originals, even from ephemeral sessions. See
+[the security boundary](../SECURITY.md) before enabling forwarding.
+
+In the inner `harness.yaml`, enable use of the forwarded store:
+
+```yaml
+use_forwarded_blobs: true
+```
+
+Launch the inner Tau from a command in the outer shell. The shell sets
+`TAU_FORWARDED_BLOB_SOCKET` for agent commands and `!`/`!!`. At startup, the
+inner harness captures that path and uses the forwarded store instead of a
+local store. A running daemon keeps its startup choice.
+
+Both settings default to `false`. To share blobs across another level, enable
+both settings in the middle harness. Its shell creates a fresh socket when
+forwarding is on and clears the variable when forwarding is off. Provider
+forwarding is independent.
+
+The root store owns retention and listing. Each harness enforces its own
+byte limits, and forwarded clients must know the key. If a hop stops, access
+fails without falling back to a local store. To use old keys, restart with a
+live chain to the same root; changing stores does not move originals. If you
+lose an upload reply, export the same bytes and metadata again to get the same
+key and renew retention.
+
 ## Edit a blob locally
 
 In the interactive UI, run `:blob edit KEY` to open a private local copy in

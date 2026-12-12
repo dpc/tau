@@ -25,6 +25,8 @@ pub(crate) struct RetentionCleanup {
     /// Actual harness storage boundary; ephemeral sessions still allow
     /// blobs.
     pub(crate) memory_only: bool,
+    /// Only the selected local namespace owns cleanup of originals.
+    pub(crate) local_blobs: bool,
     /// Independent original-byte blob age policy.
     pub(crate) blob_retention: Option<Duration>,
     /// Tau state root containing the global agent store.
@@ -80,7 +82,7 @@ pub(crate) fn spawn_retention_cleanup(cleanup: RetentionCleanup) {
 }
 
 fn run_retention_cleanup(cleanup: RetentionCleanup, now: SystemTime) {
-    if !cleanup.memory_only {
+    if !cleanup.memory_only && cleanup.local_blobs {
         let store = BlobStore::new(&cleanup.state_dir);
         let seconds = now
             .duration_since(SystemTime::UNIX_EPOCH)

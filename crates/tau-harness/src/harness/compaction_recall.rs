@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::blob_worker::BlobWorker;
 use crate::compaction_recall::{RecallCompleted, RecallFailure, RecallRequest};
 
 /// Nonrenewable local preparation lifetime, including frontier and queue waits.
@@ -333,20 +332,9 @@ impl Harness {
                 return Err(RecallFailure::Unavailable);
             };
             let limits = self.config.accepted_harness_settings.blob_limits;
-            if self.runtime_io.blobs.is_none() {
-                self.runtime_io.blobs = Some(
-                    BlobWorker::start_with_limit(
-                        &self.session_runtime.state_dir,
-                        self.runtime_io.tx.clone(),
-                        limits.stored_bytes,
-                    )
-                    .map_err(|_| RecallFailure::Unavailable)?,
-                );
-            }
             self.runtime_io
-                .blobs
-                .as_mut()
-                .ok_or(RecallFailure::Unavailable)?
+                .blob_worker(&self.session_runtime.state_dir, limits.stored_bytes)
+                .map_err(|_| RecallFailure::Unavailable)?
                 .submit_recall(RecallRequest {
                     prefix,
                     agent_id: agent_id.clone(),

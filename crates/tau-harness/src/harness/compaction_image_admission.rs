@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::blob_worker::BlobWorker;
 use crate::image_verification::{
     ImageVerificationCompleted, ImageVerificationOwner, ImageVerificationRequest,
     ImageVerificationTerminal,
@@ -131,20 +130,14 @@ impl Harness {
             live: Arc::clone(&live),
         };
         request.validate_shape()?;
-        if self.runtime_io.blobs.is_none() {
-            self.runtime_io.blobs = Some(BlobWorker::start_with_limit(
+        self.runtime_io
+            .blob_worker(
                 &self.session_runtime.state_dir,
-                self.runtime_io.tx.clone(),
                 self.config
                     .accepted_harness_settings
                     .blob_limits
                     .stored_bytes,
-            )?);
-        }
-        self.runtime_io
-            .blobs
-            .as_mut()
-            .expect("worker initialized")
+            )?
             .submit_image(request)?;
         self.prompt_coordination
             .compaction_runtime

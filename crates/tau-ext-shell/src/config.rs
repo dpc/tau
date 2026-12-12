@@ -38,6 +38,8 @@ pub(crate) struct ExtConfig {
     pub(crate) working_directory: Option<PathBuf>,
     /// Exact publisher/export selectors to expose on this execution host.
     pub(crate) forwarded_providers: Vec<String>,
+    /// Grant child processes known-key access and durable puts.
+    pub(crate) forward_blobs: bool,
     pub(crate) shell: ShellConfig,
     pub(crate) dir_lock: DirLockConfig,
 }
@@ -115,6 +117,9 @@ pub(crate) struct ShellConfig {
     /// Owned by this live extension, never taken from operator or parent env.
     #[serde(skip)]
     pub(crate) forwarded_root: Option<PathBuf>,
+    /// Owned by this live extension only.
+    #[serde(skip)]
+    pub(crate) blob_socket: Option<PathBuf>,
     /// Whether Tau overrides common pager variables with `cat` after
     /// `extra_env`. This defaults to true. Setting it to false is the single
     /// explicit opt-out from the protected pager environment.
@@ -135,6 +140,7 @@ impl Default for ShellConfig {
             user_command_timeout: Duration::from_secs(60 * 60),
             extra_env: BTreeMap::new(),
             forwarded_root: None,
+            blob_socket: None,
             non_interactive_pager: true,
             allowlist: None,
         }
@@ -257,6 +263,11 @@ impl ShellConfig {
             child_cmd.env(ROOT, root);
         } else {
             child_cmd.env_remove(ROOT);
+        }
+        if let Some(socket) = &self.blob_socket {
+            child_cmd.env(tau_client::blob_socket::ENV, socket);
+        } else {
+            child_cmd.env_remove(tau_client::blob_socket::ENV);
         }
         if self.non_interactive_pager {
             child_cmd.envs(NON_INTERACTIVE_PAGER_ENV);

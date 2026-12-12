@@ -31,7 +31,7 @@ use crate::config::ExtConfig;
 use crate::cwd_state::{CwdState, WorkdirSnapshot};
 use crate::dir_lock::DirLockManager;
 #[cfg(unix)]
-use crate::forwarding::Projection;
+use crate::forwarding::{Projection, blobs};
 use crate::scheduler::WorkScheduler;
 use crate::tool_lifecycle::{CancelOutcome, ToolCancellationState};
 
@@ -53,6 +53,9 @@ pub(super) struct ShellRuntime {
     /// Live provider watches and the receiving shell’s private endpoints.
     #[cfg(unix)]
     forwarding: Option<Projection>,
+    /// Independent known-key blob projection and reply routing.
+    #[cfg(unix)]
+    blob_projection: blobs::Projection,
     /// Whether session discovery may read process HOME and working-directory
     /// inputs.
     discovery_policy: DiscoverySourcePolicy,
@@ -163,6 +166,8 @@ impl ShellRuntime {
         Self {
             #[cfg(unix)]
             forwarding: None,
+            #[cfg(unix)]
+            blob_projection: Default::default(),
             lock_receipts: Default::default(),
             interaction_target: tau_shell_interaction::Target {
                 instance: "unconfigured".parse().expect("static instance"),
@@ -204,6 +209,8 @@ impl ShellRuntime {
     pub(super) fn shutdown(&mut self) {
         #[cfg(unix)]
         self.forwarding.take();
+        #[cfg(unix)]
+        self.blob_projection.stop();
         self.blob_transfers.shutdown();
         self.shutdown_generation_counter.advance();
         // Dir-lock waiters must be woken before the scheduler is dropped,
@@ -280,10 +287,16 @@ impl ShellRuntime {
             self.forwarding = Projection::start(&self.tx, &cfg.forwarded_providers)?;
             cfg.shell.forwarded_root = self.forwarding.as_ref().map(|p| p.root.clone());
         }
+        #[cfg(unix)]
+        {
+            cfg.shell.blob_socket = self
+                .blob_projection
+                .configure(&self.tx, cfg.forward_blobs)?;
+        }
         #[cfg(not(unix))]
-        if !cfg.forwarded_providers.is_empty() {
+        if !cfg.forwarded_providers.is_empty() || cfg.forward_blobs {
             return Err(tau_client::ClientError::handler(
-                "forwarded_providers requires Unix",
+                "shell forwarding requires Unix",
             ));
         }
         self.config = cfg;
@@ -348,6 +361,8 @@ impl ShellRuntime {
                     None => self.bound_session_id = Some(started.session_id.clone()),
                 }
                 self.blob_transfers.bind_session(started.session_id.clone());
+                #[cfg(unix)]
+                self.blob_projection.bind(started.session_id.clone());
                 self.publish_session_catalog(started.session_id)?;
             }
             Event::SessionAgentLoaded(loaded) => {
@@ -1137,6 +1152,10 @@ impl ShellRuntime {
         &mut self,
         result: tau_proto::BlobResult,
     ) -> tau_client::ClientResult<()> {
+        #[cfg(unix)]
+        let Some(result) = self.blob_projection.route(result) else {
+            return Ok(());
+        };
         let scheduler = self
             .scheduler
             .as_ref()

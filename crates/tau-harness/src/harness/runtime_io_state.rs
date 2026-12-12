@@ -12,6 +12,9 @@ pub(crate) struct RuntimeIoState {
     pub(crate) codemode: crate::codemode::Runtime,
     /// Lazy bounded worker for the independent shared blob storage domain.
     pub(crate) blobs: Option<crate::blob_worker::BlobWorker>,
+    /// Immutable startup projection, independent of later shell
+    /// reconfiguration.
+    pub(crate) blob_socket: Option<PathBuf>,
     /// Sender side of the central harness event channel.
     pub(crate) tx: Sender<HarnessEvent>,
     /// Receiver side of the central harness event channel.

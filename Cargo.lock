@@ -850,7 +850,9 @@ dependencies = [
 name = "dpc-tau"
 version = "0.4.1"
 dependencies = [
+ "dpc-tau-blob",
  "dpc-tau-cli",
+ "dpc-tau-client",
  "dpc-tau-core",
  "dpc-tau-ext-provider-builtin",
  "dpc-tau-ext-shell",
@@ -1267,6 +1269,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "socket2",
  "tempfile",
  "time",
  "tracing",

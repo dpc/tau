@@ -22,6 +22,7 @@
 mod blob_client;
 mod blob_download;
 mod blob_media;
+pub mod blob_socket;
 mod blob_upload;
 mod bridge_receiver;
 mod channel_route;

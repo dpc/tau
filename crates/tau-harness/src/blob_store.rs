@@ -19,6 +19,7 @@ use tau_proto::{
 mod cleanup;
 pub(crate) use cleanup::BlobCleanupReport;
 mod filesystem;
+mod forwarded;
 #[cfg(test)]
 mod identity_tests;
 mod listing;
@@ -48,6 +49,8 @@ const TRANSFER_LIFETIME: Duration = Duration::from_secs(120);
 
 /// Worker-owned state; construction itself performs no filesystem access.
 pub(crate) struct BlobStore {
+    /// When selected, route all worker operations through the parent instead.
+    forwarded: Option<forwarded::Forwarded>,
     /// Operational original-byte ceiling; independent of protocol validation.
     max_bytes: u64,
     /// Independent shared domain beneath the selected persistent state root.
@@ -63,11 +66,17 @@ impl BlobStore {
     /// it.
     pub(crate) fn new(state_root: &Path) -> Self {
         Self {
+            forwarded: None,
             max_bytes: tau_proto::BlobLimits::default().stored_bytes.get(),
             root: state_root.join("blobs"),
             uploads: HashMap::new(),
             reads: HashMap::new(),
         }
+    }
+
+    /// Selects the parent namespace before the worker accepts requests.
+    pub(crate) fn forward(&mut self, socket: PathBuf) {
+        self.forwarded = Some(forwarded::Forwarded::new(socket));
     }
 
     /// Applies immutable harness policy before any transfer is admitted.
@@ -77,6 +86,9 @@ impl BlobStore {
 
     /// Drops abandoned connection state while preserving committed objects.
     pub(crate) fn disconnect(&mut self, connection: &str) {
+        if let Some(parent) = &mut self.forwarded {
+            parent.disconnect(connection);
+        }
         self.uploads
             .retain(|_, upload| upload.connection != connection);
         self.reads.retain(|_, read| read.connection != connection);
@@ -84,6 +96,9 @@ impl BlobStore {
 
     /// Releases expired transfers even when no peer sends another request.
     pub(crate) fn expire(&mut self, now: Instant) {
+        if let Some(parent) = &mut self.forwarded {
+            parent.expire(now);
+        }
         self.uploads.retain(|_, upload| upload.expires > now);
         self.reads.retain(|_, read| read.expires > now);
     }
@@ -97,6 +112,9 @@ impl BlobStore {
         now: u64,
     ) -> Result<BlobValue, BlobError> {
         self.expire(Instant::now());
+        if let Some(parent) = &mut self.forwarded {
+            return parent.execute(owner, connection, op, self.max_bytes);
+        }
         match op {
             BlobOp::List { prefix, limit } => self.list(&prefix, limit, || true),
             BlobOp::Available => Ok(BlobValue::Done),
@@ -156,6 +174,9 @@ impl BlobStore {
         bytes: &[u8],
         cancelled: &impl Fn() -> bool,
     ) -> Result<BlobDescriptor, BlobError> {
+        if let Some(parent) = &self.forwarded {
+            return parent.put_original(name, mime, bytes, self.max_bytes, cancelled);
+        }
         let result = (|| {
             let now = crate::blob_worker::unix_now();
             let BlobValue::Upload { upload } = self.execute(
@@ -399,7 +420,11 @@ impl BlobStore {
     pub(crate) fn verified_image_bytes(
         &self,
         descriptor: &BlobDescriptor,
+        alive: &impl Fn() -> bool,
     ) -> Result<Vec<u8>, BlobError> {
+        if let Some(parent) = &self.forwarded {
+            return parent.image(descriptor, self.max_bytes, alive);
+        }
         let _lock = self.lock(false)?;
         self.verified_image_bytes_locked(descriptor)
     }

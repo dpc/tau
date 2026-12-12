@@ -37,7 +37,9 @@ Before spawning either a model or user shell command, the shared boundary
 normally applies the protected non-interactive pager environment. After applying
 ordinary environment overrides, the shared boundary sets
 `TAU_FORWARDED_CONFIG_DIR` only for the live shell's own provider projection and
-clears it otherwise.
+clears it otherwise. Independently, the shared boundary sets
+`TAU_FORWARDED_BLOB_SOCKET` only for the live shell's own
+[blob projection](../../../specs/SPEC-shared-blobs.md) and clears it otherwise.
 After the bounded drain, a terminal flag prevents non-Unix pipe readers from
 mutating final captures or publishing user-shell progress; a reader already
 blocked in the OS may remain dormant until the descendant-held pipe wakes or

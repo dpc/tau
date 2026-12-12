@@ -6,6 +6,7 @@ session_retention: null
 # Disable automatic shutdown until a positive idle duration is configured.
 session_idle_shutdown: null
 blob_retention: null
+use_forwarded_blobs: false
 blob_limits:
   stored_bytes: 33554432
   expanded_bytes: 33554432

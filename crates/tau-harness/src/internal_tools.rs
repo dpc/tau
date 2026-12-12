@@ -1147,7 +1147,6 @@ impl<'a> InternalToolHost<'a> {
         owner: AgentOwnedInternalToolCall,
         args: crate::trace_export::Arguments,
     ) -> Result<(), tau_proto::BlobError> {
-        use crate::blob_worker::BlobWorker;
         let h = &mut self.harness;
         if h.session_runtime.storage_mode.is_memory_only() || owner.call().call_ref.is_none() {
             return Err(tau_proto::BlobError::Unavailable);
@@ -1169,17 +1168,8 @@ impl<'a> InternalToolHost<'a> {
         };
         let settings = &h.config.accepted_harness_settings;
         let limit = settings.blob_limits.stored_bytes;
-        if h.runtime_io.blobs.is_none() {
-            h.runtime_io.blobs = Some(BlobWorker::start_with_limit(
-                &h.session_runtime.state_dir,
-                h.runtime_io.tx.clone(),
-                limit,
-            )?);
-        }
         h.runtime_io
-            .blobs
-            .as_ref()
-            .ok_or(tau_proto::BlobError::Unavailable)?
+            .blob_worker(&h.session_runtime.state_dir, limit)?
             .submit_trace(crate::trace_export::Request {
                 owner,
                 args,

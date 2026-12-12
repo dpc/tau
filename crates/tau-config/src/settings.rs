@@ -1181,6 +1181,8 @@ pub struct HarnessStartup {
     pub create_main_on_serve: bool,
     /// Reserve the optional harness `exec` tool before ordinary role policy.
     pub codemode: Codemode,
+    /// Use only the parent shell's projected blob socket for this harness.
+    pub use_forwarded_blobs: bool,
 }
 
 /// Monotonic scheduling policy for a live agent.
@@ -1348,6 +1350,9 @@ struct HarnessSettingsWire {
     diagnostic_retention: Option<RetentionDuration>,
     /// Independent original-byte blob retention policy.
     blob_retention: Option<RetentionDuration>,
+    /// Explicit namespace selection, independent of the ambient environment.
+    #[serde(default)]
+    use_forwarded_blobs: bool,
     /// Bounded startup policy propagated to blob consumers.
     #[serde(default)]
     blob_limits: tau_proto::BlobLimits,
@@ -1487,6 +1492,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             startup: HarnessStartup {
                 create_main_on_serve: wire.create_main_on_serve,
                 codemode: wire.codemode,
+                use_forwarded_blobs: wire.use_forwarded_blobs,
             },
             session_retention: wire.session_retention,
             session_idle_shutdown: wire.session_idle_shutdown,

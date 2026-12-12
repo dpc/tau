@@ -2,6 +2,130 @@ use std::process::Command;
 
 use super::*;
 
+/// Exercise internal producers and image verification against the same root
+/// as external transfers. A disconnected Finalize must not be replayed.
+#[test]
+fn forwarded_blob_worker_isolates_connections_and_checks_internal_bytes() {
+    use std::os::unix::net::UnixListener;
+
+    use tau_client::blob_socket::Stream;
+    let dir = tempfile::tempdir_in("/tmp").expect("short path");
+    let path = dir.path().join("socket");
+    let listener = UnixListener::bind(&path).expect("bind");
+    let mut root = BlobStore::new(dir.path());
+    let server = std::thread::spawn(move || {
+        let mut committed = false;
+        while let Ok((socket, _)) = listener.accept() {
+            let stream = Stream::new(&socket);
+            while let Ok(op) = stream.request() {
+                let finalize = matches!(op, BlobOp::Finalize { .. });
+                let result = root.execute("shell", "connection", op, 1);
+                if finalize {
+                    assert!(result.is_ok());
+                    if committed {
+                        return root;
+                    }
+                    committed = true;
+                }
+                if stream.reply(&result).is_err() {
+                    break;
+                }
+            }
+            root.disconnect("connection");
+        }
+        panic!("listener failed")
+    });
+    let inner = dir.path().join("inner");
+    let mut store = BlobStore::new(&inner);
+    store.forward(path);
+    let bytes = b"private original";
+    let descriptor = store
+        .put_original(
+            "trace",
+            "trace.jsonl",
+            "application/x-ndjson",
+            bytes,
+            &|| false,
+        )
+        .expect("internal publication");
+    assert_eq!(
+        store
+            .verified_image_bytes(&descriptor, &|| true)
+            .expect("verify"),
+        bytes
+    );
+    let mut forged = descriptor.clone();
+    forged.identity = tau_proto::BlobIdentity::LegacyPayload;
+    assert_eq!(
+        store.verified_image_bytes(&forged, &|| true),
+        Err(BlobError::Integrity)
+    );
+    let open = BlobOp::Open {
+        key: descriptor.key.clone(),
+        report_missing: true,
+    };
+    let BlobValue::Opened { read, .. } =
+        store.execute("a", "first", open.clone(), 1).expect("read")
+    else {
+        panic!("expected reader")
+    };
+    let close = BlobOp::Close { read };
+    assert_eq!(
+        store.execute("a", "second", close.clone(), 1),
+        Err(BlobError::Permission)
+    );
+    store.disconnect("first");
+    assert_eq!(
+        store.execute("a", "first", close, 1),
+        Err(BlobError::Unavailable)
+    );
+    store.set_max_bytes(tau_proto::BlobSize::new(2).expect("limit"));
+    assert_eq!(
+        store.execute("a", "first", open, 1),
+        Err(BlobError::Invalid)
+    );
+    assert_eq!(
+        store.execute(
+            "a",
+            "first",
+            BlobOp::Begin {
+                size: descriptor.size,
+                identity: descriptor.identity.clone()
+            },
+            1
+        ),
+        Err(BlobError::Invalid)
+    );
+    let BlobValue::Upload { upload } = store
+        .execute(
+            "a",
+            "first",
+            BlobOp::Begin {
+                size: tau_proto::BlobSize::new(0).expect("size"),
+                identity: descriptor.identity.clone(),
+            },
+            1,
+        )
+        .expect("begin")
+    else {
+        panic!("upload")
+    };
+    let finalize = BlobOp::Finalize { upload };
+    assert_eq!(
+        store.execute("a", "first", finalize.clone(), 1),
+        Err(BlobError::Unavailable)
+    );
+    assert_eq!(
+        store.execute("a", "first", finalize, 1),
+        Err(BlobError::Unavailable)
+    );
+    let root = server.join().expect("upstream");
+    let empty = BlobDescriptor::from_bytes(&[], descriptor.identity.clone()).expect("empty");
+    assert_eq!(root.descriptor(&empty.key), Ok(empty));
+    assert_eq!(root.descriptor(&descriptor.key), Ok(descriptor));
+    assert!(!inner.exists());
+}
+
 /// Losing a finalization reply leaves a readable original after restart, but
 /// no reusable upload ID. A lower operational limit still rejects Open/Begin.
 #[test]

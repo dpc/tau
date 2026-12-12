@@ -221,6 +221,15 @@ Matching subscribers can see descriptors of up to 4096 bytes. Treat every
 configured extension as trusted and protect any remote launcher link. A service
 that projects a socket into another environment owns that exposure and its policy.
 
+With [blob forwarding](docs/blobs.md#share-blobs-with-a-nested-tau), any process
+that can reach the shell's Unix socket can read blobs by known key across
+sessions and persist originals, even from ephemeral sessions. This includes
+images, recall archives and traces. Nested harnesses can grant the same access
+again. The shell host's private mode-0700 directory does not exclude other
+processes running as the same user. Use a separate execution environment for
+narrower grants. Only the root UI retains listing authority; memory-only
+harnesses cannot use the store.
+
 A [forwarded provider](docs/providers.md#forwarding-a-chat-completions-provider)
 grants inference to every process reaching the projected endpoint. The provider
 keeps the upstream credentials and enforces rolling limits per export in memory.

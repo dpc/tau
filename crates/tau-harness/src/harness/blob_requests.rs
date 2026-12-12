@@ -3,6 +3,25 @@
 use super::*;
 use crate::blob_worker::BlobWorker;
 
+impl RuntimeIoState {
+    /// All producers and readers share the same namespace and admission budget.
+    pub(crate) fn blob_worker(
+        &mut self,
+        root: &std::path::Path,
+        limit: tau_proto::BlobSize,
+    ) -> Result<&mut BlobWorker, tau_proto::BlobError> {
+        if self.blobs.is_none() {
+            self.blobs = Some(BlobWorker::start_with_limit(
+                root,
+                self.tx.clone(),
+                limit,
+                self.blob_socket.clone(),
+            )?);
+        }
+        self.blobs.as_mut().ok_or(tau_proto::BlobError::Io)
+    }
+}
+
 impl Harness {
     /// Admits store requests from the authenticated exact-session UI.
     pub(super) fn handle_ui_blob_request(
@@ -106,21 +125,20 @@ impl Harness {
         {
             return Err(BlobError::Invalid);
         }
-        if self.runtime_io.blobs.is_none() {
-            self.runtime_io.blobs = Some(BlobWorker::start_with_limit(
+        if self.runtime_io.blob_socket.is_some()
+            && matches!(request.op, tau_proto::BlobOp::List { .. })
+        {
+            return Err(BlobError::Permission);
+        }
+        self.runtime_io
+            .blob_worker(
                 &self.session_runtime.state_dir,
-                self.runtime_io.tx.clone(),
                 self.config
                     .accepted_harness_settings
                     .blob_limits
                     .stored_bytes,
-            )?);
-        }
-        self.runtime_io.blobs.as_mut().ok_or(BlobError::Io)?.submit(
-            owner,
-            connection.clone(),
-            request,
-        )
+            )?
+            .submit(owner, connection.clone(), request)
     }
 
     /// Routes only a complete bounded directed frame; no bytes enter

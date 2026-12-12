@@ -121,7 +121,7 @@ impl ImageVerificationRequest {
                     if !alive() {
                         return Err(BlobError::Unavailable);
                     }
-                    let bytes = store.verified_image_bytes(&reference.blob)?;
+                    let bytes = store.verified_image_bytes(&reference.blob, &alive)?;
                     if !alive() {
                         return Err(BlobError::Unavailable);
                     }
