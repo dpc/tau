@@ -2,7 +2,7 @@
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 use std::{fmt, thread as path_std_thread};
 
@@ -42,7 +42,7 @@ pub enum ExecError {
     /// No usable literal prompt could be read.
     Input(String),
     /// The requested deadline elapsed.
-    Timeout,
+    Timeout(Option<String>),
     /// SIGINT or SIGTERM interrupted the invocation.
     Interrupted,
     /// The peer connection ended before the owned turn finished.
@@ -61,7 +61,13 @@ impl fmt::Display for ExecError {
             Self::Input(message) | Self::Disconnected(message) | Self::Canceled(message) => {
                 f.write_str(message)
             }
-            Self::Timeout => f.write_str("exec deadline elapsed"),
+            Self::Timeout(detail) => {
+                f.write_str("exec deadline elapsed")?;
+                if let Some(detail) = detail {
+                    write!(f, ": {detail}")?;
+                }
+                Ok(())
+            }
             Self::Interrupted => f.write_str("exec interrupted"),
             Self::MissingResult => f.write_str("turn settled without a terminal answer"),
             Self::Shutdown(error) => write!(f, "exec teardown failed: {error}"),
@@ -77,9 +83,20 @@ pub(crate) struct ExecControl {
     deadline: Instant,
     /// Signal handlers set this flag without running cleanup in signal context.
     interrupted: Arc<AtomicBool>,
+    /// Last content-free observation, available even if the worker stalls.
+    pub(crate) progress: Arc<Mutex<Option<String>>>,
 }
 
 impl ExecControl {
+    /// Start the invocation deadline before any blocking work.
+    pub(crate) fn new(timeout: Duration) -> Self {
+        Self {
+            deadline: Instant::now() + timeout,
+            interrupted: Arc::new(AtomicBool::new(false)),
+            progress: Arc::default(),
+        }
+    }
+
     /// Check cancellation immediately before submitting work or accepting a
     /// result.
     pub(crate) fn remaining(&self) -> Result<Duration, CliError> {
@@ -88,7 +105,9 @@ impl ExecControl {
         }
         self.deadline
             .checked_duration_since(Instant::now())
-            .ok_or(CliError::Exec(ExecError::Timeout))
+            .ok_or_else(|| {
+                CliError::Exec(ExecError::Timeout(crate::locked(&self.progress).clone()))
+            })
     }
 
     /// Receive without letting a blocked worker or unrelated events hide a
@@ -129,10 +148,7 @@ impl ExecRun {
     /// Start the deadline before reading stdin or resolving settings.
     pub(crate) fn new(args: ExecArgs) -> Self {
         Self {
-            control: ExecControl {
-                deadline: Instant::now() + args.timeout,
-                interrupted: Arc::new(AtomicBool::new(false)),
-            },
+            control: ExecControl::new(args.timeout),
             args,
             signal_handlers: Vec::new(),
             session_id: None,
@@ -355,7 +371,7 @@ fn error_kind(error: &CliError) -> &'static str {
     match error {
         CliError::Exec(error) => match error {
             ExecError::Input(_) => "invalid_input",
-            ExecError::Timeout => "timeout",
+            ExecError::Timeout(_) => "timeout",
             ExecError::Interrupted => "interrupted",
             ExecError::Disconnected(_) => "disconnected",
             ExecError::MissingResult => "missing_result",

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Read, Write};
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time as path_std_time;
 use std::time::Duration;
 
@@ -134,7 +134,10 @@ pub(crate) fn run_exec(
         let submitted = submit_prompt(&mut writer, session_id, role, prompt)?;
         let (messages, mut output) = admit_prompt(reader, submitted, Some(control))?;
         let _ = agent_id.set(output.agent_id.clone().expect("admitted agent"));
-        output.settlement = Some(Settlement::new(session_id.clone()));
+        output.settlement = Some(Settlement::new(
+            session_id.clone(),
+            control.progress.clone(),
+        ));
         loop {
             let Some(message) = control.receive(&messages)?.map_err(io::Error::other)? else {
                 return Err(CliError::Exec(ExecError::Disconnected(
@@ -234,6 +237,7 @@ fn subscribe_to_prompt_stdin_events(writer: &mut OneShotWriter, exec: bool) -> i
         selectors.extend([
             EventSelector::Exact(EventName::HARNESS_ROLE_SELECTED),
             EventSelector::Exact(EventName::AGENT_PROMPT_STARTED),
+            EventSelector::Exact(EventName::PROVIDER_ATTEMPT_FAILED),
             EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED),
         ]);
     }
@@ -454,7 +458,23 @@ fn handle_prompt_stdin_message(
                 output.capture_update(&update);
                 Ok(false)
             }
+            Event::ProviderAttemptFailed(failed) => {
+                if let Some(state) = &mut output.settlement
+                    && output.agent_id.as_ref() == Some(&failed.agent_id)
+                    && state.prompt_id.as_ref() == Some(&failed.agent_prompt_id)
+                {
+                    state.observe_failure(failed.retry);
+                }
+                Ok(false)
+            }
             Event::ProviderResponseFinished(finished) => {
+                if let Some(state) = &mut output.settlement
+                    && output.agent_id.as_ref() == Some(&finished.agent_id)
+                    && state.prompt_id.as_ref() == Some(&finished.agent_prompt_id)
+                {
+                    state.retry = None;
+                    *crate::locked(&state.progress) = None;
+                }
                 if output.settlement.is_some() && finished.recovery_disposition.plans_compaction() {
                     // The harness owns recovery; this failed inference is not
                     // the outcome of its still-active outer turn.
@@ -571,15 +591,22 @@ struct Settlement {
     prompt_id: Option<tau_proto::AgentPromptId>,
     /// The current inference produced a successful final provider response.
     terminal_received: bool,
+    /// Retry evidence applies only to its exact successor, not later tool
+    /// turns.
+    retry: Option<tau_proto::ProviderRetryPlan>,
+    /// Sanitized timeout detail shared with the deadline owner.
+    progress: Arc<Mutex<Option<String>>>,
 }
 
 impl Settlement {
-    fn new(session_id: tau_proto::SessionId) -> Self {
+    fn new(session_id: tau_proto::SessionId, progress: Arc<Mutex<Option<String>>>) -> Self {
         Self {
             session_id,
             outer_turn_id: None,
             prompt_id: None,
             terminal_received: false,
+            retry: None,
+            progress,
         }
     }
 
@@ -594,15 +621,51 @@ impl Settlement {
             self.outer_turn_id = Some(outer_turn_id.clone());
         }
         if self.outer_turn_id.as_ref() == Some(&outer_turn_id) {
+            // Materialization does not prove receipt by an upstream server.
+            let detail = match self.retry.take() {
+                Some(plan) if plan.successor_agent_prompt_id == started.agent_prompt_id => {
+                    format!("{}; retry in progress", retry_detail(&plan))
+                }
+                _ => "inference pending; no failed attempt observed".to_owned(),
+            };
+            *crate::locked(&self.progress) = Some(detail);
             self.prompt_id = Some(started.agent_prompt_id);
             self.terminal_received = false;
         }
+    }
+
+    fn observe_failure(&mut self, plan: tau_proto::ProviderRetryPlan) {
+        let detail = format!(
+            "{}; retry pending; initial backoff: {} ms",
+            retry_detail(&plan),
+            plan.delay_millis
+        );
+        *crate::locked(&self.progress) = Some(detail);
+        self.retry = Some(plan);
     }
 
     fn owns_finish(&self, finished: &tau_proto::AgentOuterTurnFinished) -> bool {
         finished.session_id == self.session_id
             && self.outer_turn_id.as_ref() == Some(&finished.outer_turn_id)
     }
+}
+
+// Use only canonical retry facts. Free-form error text may carry private data.
+fn retry_detail(plan: &tau_proto::ProviderRetryPlan) -> String {
+    use tau_proto::ProviderRetryCategory as Category;
+    let category = match plan.category {
+        Category::Transport => "transport",
+        Category::Overload => "overload",
+        Category::Throttle => "throttle",
+        Category::UsageWindow => "usage window",
+        Category::Account => "account",
+        Category::Auth => "auth",
+        Category::Unknown => "unknown",
+    };
+    format!(
+        "failed provider attempts: {}; last failure: {category}",
+        plan.failed_attempts
+    )
 }
 
 fn handle_prompt_terminated(terminated: &AgentPromptTerminated) -> Result<bool, CliError> {

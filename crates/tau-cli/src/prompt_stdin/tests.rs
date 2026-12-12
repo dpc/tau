@@ -328,22 +328,20 @@ fn prompt_stdin_ignores_unrelated_agent_after_admission() {
     assert_eq!(output.final_response.as_deref(), Some("owned answer"));
 }
 
-/// Exec follows automatic context recovery to the eventual owned response, and
-/// waits for the exact outer turn to settle even after that response arrives.
-#[test]
-fn exec_waits_for_matching_outer_turn_after_provider_terminal() {
+fn exec_turn(control: &ExecControl) -> (OneShotOutput, tau_proto::AgentPromptStarted) {
     let agent_id = tau_proto::AgentId::parse("main").expect("agent id");
     let session_id = tau_proto::SessionId::parse("session-1").expect("session id");
     let prompt_id = "ap-main-1".parse().expect("prompt id");
     let outer_turn_id = tau_proto::AgentOuterTurnId::for_prompt(&prompt_id);
-    let mut output = OneShotOutput {
+    let output = OneShotOutput {
         agent_id: Some(agent_id.clone()),
         ctx_id: Some("prompt-1".to_owned()),
-        settlement: Some(Settlement::new(session_id.clone())),
+        settlement: Some(Settlement::new(
+            session_id.clone(),
+            control.progress.clone(),
+        )),
         ..OneShotOutput::default()
     };
-    let mut deliver =
-        |event| handle_prompt_stdin_message(HarnessOutputMessage::deliver(event), &mut output);
     let started = tau_proto::AgentPromptStarted {
         compaction_recall_blob: None,
         agent_prompt_id: prompt_id,
@@ -356,6 +354,89 @@ fn exec_waits_for_matching_outer_turn_after_provider_terminal() {
         originator: PromptOriginator::User,
         ctx_id: Some("prompt-1".to_owned()),
     };
+    (output, started)
+}
+
+/// Deadline owner and worker report the same observation without provider text.
+#[test]
+fn exec_timeout_distinguishes_pending_inference_from_failed_attempts() {
+    let owner = ExecControl::new(Duration::ZERO);
+    let worker = owner.clone();
+    let (mut output, started) = exec_turn(&worker);
+    let mut deliver = |event| {
+        assert!(
+            !handle_prompt_stdin_message(HarnessOutputMessage::deliver(event), &mut output)
+                .expect("active turn")
+        );
+    };
+    let diagnostic = || owner.remaining().expect_err("deadline elapsed").to_string();
+    assert_eq!(diagnostic(), "exec deadline elapsed");
+    deliver(Event::AgentPromptStarted(started.clone()));
+    let pending = diagnostic();
+    assert!(pending.contains("inference pending; no failed attempt observed"));
+    let successor = "ap-main-4"
+        .parse::<tau_proto::AgentPromptId>()
+        .expect("successor");
+    let failed = tau_proto::ProviderAttemptFailed {
+        agent_id: started.agent_id.clone(),
+        agent_prompt_id: started.agent_prompt_id.clone(),
+        retry: tau_proto::ProviderRetryPlan {
+            episode_id: started.agent_prompt_id.clone(),
+            successor_agent_prompt_id: successor.clone(),
+            failed_attempts: 3,
+            previous_delay_millis: 10_000,
+            current_delay_millis: 10_000,
+            category: tau_proto::ProviderRetryCategory::Overload,
+            delay_millis: 11_132,
+            not_before_unix_millis: 0,
+        },
+        error: Some(HOSTILE_TEXT.to_owned()),
+        usage: None,
+        estimated_api_cost_rates: None,
+        estimated_api_cost_increment: None,
+        backend: None,
+        provider_response_id: None,
+        ws_pool_delta: None,
+    };
+    deliver(Event::ProviderAttemptFailed(
+        tau_proto::ProviderAttemptFailed {
+            agent_prompt_id: "ap-main-2".parse().expect("foreign prompt"),
+            ..failed.clone()
+        },
+    ));
+    assert_eq!(diagnostic(), pending);
+    deliver(Event::ProviderAttemptFailed(failed));
+    assert_eq!(
+        diagnostic(),
+        "exec deadline elapsed: failed provider attempts: 3; last failure: overload; retry pending; initial backoff: 11132 ms"
+    );
+    deliver(Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+        agent_prompt_id: successor,
+        ctx_id: None,
+        ..started
+    }));
+    assert_eq!(
+        diagnostic(),
+        "exec deadline elapsed: failed provider attempts: 3; last failure: overload; retry in progress"
+    );
+    deliver(Event::ProviderResponseFinished(assistant_finished(
+        "ap-main-4",
+        "answer",
+        ProviderStopReason::EndTurn,
+    )));
+    assert_eq!(diagnostic(), "exec deadline elapsed");
+}
+
+/// Exec follows automatic context recovery to the eventual owned response, and
+/// waits for the exact outer turn to settle even after that response arrives.
+#[test]
+fn exec_waits_for_matching_outer_turn_after_provider_terminal() {
+    let (mut output, started) = exec_turn(&ExecControl::new(Duration::ZERO));
+    let agent_id = started.agent_id.clone();
+    let session_id = started.session_id.clone();
+    let outer_turn_id = started.outer_turn_id.clone().expect("outer turn");
+    let mut deliver =
+        |event| handle_prompt_stdin_message(HarnessOutputMessage::deliver(event), &mut output);
     let finished = tau_proto::AgentOuterTurnFinished {
         agent_id,
         session_id,
