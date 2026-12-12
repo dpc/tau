@@ -67,6 +67,7 @@ todo = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
+httparse = "1.10"
 httpdate = "1.0.3"
 mime_guess = "2.0.5"
 proptest = "1.7"

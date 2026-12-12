@@ -1,0 +1,372 @@
+//! Opt-in, same-protocol exports. These are not harness prompt attempts.
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::thread::Builder;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tau_client::{ClientError, ClientHandle, ClientResult};
+use tau_proto::{ExtensionDataResultPayload, ProviderName};
+use tau_provider::OutboundNetworkPolicy;
+use tau_provider::forwarding::{ChatDescriptor, ChatModel, service_name};
+use tokio::sync::{oneshot, watch};
+
+use self::meter::Meter;
+use crate::{
+    BuiltinProviderProfile, BuiltinProviderProfiles, ChatCompletionsCompat, ChatCompletionsModel,
+    CredentialObservation, ProviderCredential,
+};
+mod http;
+mod meter;
+mod rates;
+mod request;
+mod stream;
+#[cfg(all(test, unix))]
+mod tests;
+
+#[derive(Default, Deserialize)]
+struct Config {
+    /// Exact named exports. Unrelated extension options remain independent.
+    #[serde(default)]
+    forward: BTreeMap<String, Export>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    /// Same protocol at both ends.
+    protocol: String,
+    /// Operator-qualified IDs.
+    models: Vec<String>,
+    /// Shared grant policy.
+    limits: rates::Limits,
+}
+struct Model {
+    /// Selected operator capabilities and prices.
+    settings: ChatCompletionsModel,
+    /// Effective wire controls.
+    compat: ChatCompletionsCompat,
+    /// Effective output limit.
+    max: u32,
+}
+struct Plan {
+    /// Broker name.
+    name: String,
+    /// Public metadata only.
+    descriptor: Vec<u8>,
+    /// Source of credentials.
+    provider: ProviderName,
+    /// Frozen route without secrets.
+    route: Route,
+}
+struct Route {
+    /// Fixed destination.
+    url: String,
+    /// Optional exclusive local transport.
+    socket: Option<std::path::PathBuf>,
+    /// Public IDs only.
+    models: BTreeMap<String, Model>,
+    /// Request bytes before decoding.
+    bytes: usize,
+    /// Application-level stream idle bound.
+    idle: Duration,
+    /// Shared by every client of this export.
+    meter: Arc<Mutex<Meter>>,
+}
+fn plan(name: &str, export: Export, profiles: &BuiltinProviderProfiles) -> Option<Plan> {
+    let name = service_name(name)?;
+    if export.protocol != "chat_completions" || !export.limits.valid() {
+        return None;
+    }
+    let provider = export
+        .models
+        .first()?
+        .parse::<tau_proto::ModelId>()
+        .ok()?
+        .provider;
+    let BuiltinProviderProfile::ChatCompletions(profile) = profiles.providers.get(&provider)?
+    else {
+        return None;
+    };
+    let url = format!(
+        "{}/chat/completions",
+        profile.base_url.trim_end_matches('/')
+    );
+    let endpoint = url::Url::parse(&url).ok()?;
+    if !profile.extra_body.is_empty()
+        || !matches!(endpoint.scheme(), "http" | "https")
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+    {
+        return None;
+    }
+    let mut models = BTreeMap::new();
+    let mut cap = export.limits.max_output_tokens;
+    if profile.max_output_tokens > 0 {
+        cap = cap.min(profile.max_output_tokens);
+    }
+    let mut public = ChatDescriptor {
+        version: 1,
+        protocol: export.protocol,
+        max_output_tokens: cap,
+        models: vec![],
+    };
+    for id in export.models {
+        let id = id.parse::<tau_proto::ModelId>().ok()?;
+        let m = profile.models.iter().find(|m| m.id == id.model)?;
+        if id.provider != provider
+            || models.contains_key(m.id.as_str())
+            || !m.extra_body.is_empty()
+            || !m.effort_overrides.is_empty()
+            || !m.hosted_tool_capabilities.is_empty()
+        {
+            return None;
+        }
+        let mut compat = crate::chat_completions::resolved_compat(profile, m).into_owned();
+        let mut settings = m.clone();
+        if crate::chat_completions::is_toolless_openai_route(profile, m) {
+            settings.supported_tool_types.clear();
+            settings.supports_parallel_tool_calls = false;
+        }
+        if settings.supported_tool_types.is_empty() {
+            compat.tool_choice = false;
+        }
+        compat.parallel_tool_calls &= settings.supports_parallel_tool_calls;
+        if compat.openai_prompt_cache.is_some()
+            || !matches!(
+                compat.cache_usage,
+                crate::chat_completions::CacheUsageCompat::None
+                    | crate::chat_completions::CacheUsageCompat::OpenAi
+            )
+        {
+            return None;
+        }
+        let max = m.requested_output_tokens(cap);
+        public.models.push(ChatModel {
+            id: m.id.clone(),
+            context_window: m.context_window,
+            max_input_tokens: m.max_input_tokens,
+            max_output_tokens: max,
+            supported_tool_types: settings.supported_tool_types.clone(),
+            supports_parallel_tool_calls: settings.supports_parallel_tool_calls,
+            compat: serde_json::to_value(&compat).ok()?,
+        });
+        models.insert(
+            m.id.as_str().to_owned(),
+            Model {
+                settings,
+                compat,
+                max,
+            },
+        );
+    }
+    let descriptor = serde_json::to_vec(&public).ok()?;
+    if descriptor.len() > tau_proto::socket::DESCRIPTOR {
+        return None;
+    }
+    Some(Plan {
+        name,
+        descriptor,
+        provider,
+        route: Route {
+            url,
+            socket: profile.unix_socket.clone(),
+            models,
+            bytes: export.limits.max_request_bytes,
+            idle: Duration::from_secs(profile.application_idle_timeout_secs.get().into()),
+            meter: Arc::new(Mutex::new(Meter::new(export.limits))),
+        },
+    })
+}
+
+type Replies = Arc<Mutex<BTreeMap<String, oneshot::Sender<ExtensionDataResultPayload>>>>;
+/// A canceled request removes its waiter even when the Secret reply is late.
+struct Pending<'a> {
+    /// RPC registry in the manual loop.
+    replies: &'a Replies,
+    /// Unique key for this read.
+    id: String,
+}
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.replies
+            .lock()
+            .expect("secret replies")
+            .remove(&self.id);
+    }
+}
+struct Secret {
+    /// Startup credential generation, never silently rebound.
+    hash: blake3::Hash,
+    /// Configured Secret file.
+    path: tau_proto::ExtensionDataPath,
+    /// Provider-owned RPC endpoint.
+    handle: ClientHandle,
+    /// Correlations shared with the manual loop.
+    replies: Replies,
+}
+impl Secret {
+    async fn key(&self) -> Option<String> {
+        let request_id = format!("forward-{:032x}", rand::random::<u128>());
+        let (tx, rx) = oneshot::channel();
+        self.replies
+            .lock()
+            .expect("secret replies")
+            .insert(request_id.clone(), tx);
+        let _pending = Pending {
+            replies: &self.replies,
+            id: request_id.clone(),
+        };
+        let handle = self.handle.clone();
+        let request = tau_proto::ExtensionDataRequest {
+            request_id: request_id.clone(),
+            scope: tau_proto::ExtensionDataScope::Secret,
+            expected_session_id: None,
+            op: tau_proto::ExtensionDataRequestOp::ReadFile {
+                path: self.path.clone(),
+            },
+        };
+        let result = tokio::time::timeout(Duration::from_secs(10), async move {
+            tokio::task::spawn_blocking(move || {
+                handle.send(tau_proto::HarnessInputMessage::ExtensionDataRequest(
+                    request,
+                ))
+            })
+            .await
+            .ok()?
+            .ok()?;
+            rx.await.ok()
+        })
+        .await;
+        let ExtensionDataResultPayload::Ok {
+            value: tau_proto::ExtensionDataValue::ReadFile { contents },
+        } = result.ok()??
+        else {
+            return None;
+        };
+        if blake3::hash(&contents) != self.hash {
+            return None;
+        }
+        Some(
+            serde_json::from_slice::<crate::credential_record::ApiKeyCredential>(&contents)
+                .ok()?
+                .into_value(),
+        )
+    }
+}
+struct Service {
+    /// Validated export.
+    route: Route,
+    /// Shared provider outbound policy.
+    network: Arc<OutboundNetworkPolicy>,
+    /// Absent for keyless profiles.
+    secret: Option<Secret>,
+    /// Withdraw on changed or lost credentials.
+    stop: watch::Sender<bool>,
+}
+struct Lease {
+    /// Operator profile name.
+    provider: ProviderName,
+    /// Pinned Secret generation, if any.
+    binding: Option<CredentialObservation>,
+    /// Listener and all active work share this cancellation signal.
+    stop: watch::Sender<bool>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+#[derive(Default)]
+pub(super) struct Exports {
+    /// One lifetime per configured listener.
+    leases: Vec<Lease>,
+    /// Only live forwarded credential reads.
+    replies: Replies,
+}
+impl Exports {
+    pub(super) fn start(
+        configure: &tau_proto::Configure,
+        profiles: &BuiltinProviderProfiles,
+        usable: &BuiltinProviderProfiles,
+        observations: Option<&BTreeMap<ProviderName, CredentialObservation>>,
+        handle: &ClientHandle,
+        network: Arc<OutboundNetworkPolicy>,
+    ) -> ClientResult<Self> {
+        let config = configure
+            .config
+            .deserialized::<Option<Config>>()
+            .map_err(|_| ClientError::handler("invalid provider forward configuration"))?
+            .unwrap_or_default();
+        let mut exports = Self::default();
+        if config.forward.is_empty() {
+            return Ok(exports);
+        }
+        if config.forward.len() > 8 {
+            return Err(ClientError::handler("at most eight provider exports"));
+        }
+        let sockets = handle
+            .sockets()
+            .map_err(|_| ClientError::handler("provider forwarding requires named sockets"))?;
+        let mut ready = vec![];
+        for (name, export) in config.forward {
+            let invalid = || {
+                ClientError::handler(
+                    "invalid or unavailable provider forward route, model or limits",
+                )
+            };
+            let plan = plan(&name, export, profiles).ok_or_else(invalid)?;
+            usable.providers.get(&plan.provider).ok_or_else(invalid)?;
+            let binding = observations.and_then(|o| o.get(&plan.provider)).cloned();
+            let secret = match (profiles.credentials.get(&plan.provider), &binding) {
+                (Some(ProviderCredential::Keyless), None) => None,
+                (
+                    Some(ProviderCredential::Stored(reference)),
+                    Some(CredentialObservation::Contents(hash)),
+                ) => Some(Secret {
+                    hash: *hash,
+                    path: reference.path().clone(),
+                    handle: handle.clone(),
+                    replies: exports.replies.clone(),
+                }),
+                _ => return Err(invalid()),
+            };
+            ready.push((plan, binding, secret));
+        }
+        for (plan, binding, secret) in ready {
+            let (stop, rx) = watch::channel(false);
+            exports.leases.push(Lease {
+                provider: plan.provider,
+                binding,
+                stop: stop.clone(),
+            });
+            let service = Arc::new(Service {
+                route: plan.route,
+                network: network.clone(),
+                secret,
+                stop,
+            });
+            let sockets = sockets.clone();
+            Builder::new()
+                .name("provider-forward".into())
+                .spawn(move || {
+                    if http::serve(sockets, plan.name, plan.descriptor, service, rx).is_err() {
+                        tracing::warn!("provider forwarding listener unavailable");
+                    }
+                })
+                .map_err(|_| ClientError::handler("cannot start provider forwarding"))?;
+        }
+        Ok(exports)
+    }
+    pub(super) fn reconcile(
+        &mut self,
+        observations: &BTreeMap<ProviderName, CredentialObservation>,
+    ) {
+        self.leases
+            .retain(|l| observations.get(&l.provider) == l.binding.as_ref());
+    }
+    pub(super) fn reply(&self, id: &str) -> Option<oneshot::Sender<ExtensionDataResultPayload>> {
+        self.replies.lock().expect("secret replies").remove(id)
+    }
+}

@@ -460,3 +460,37 @@ Redirects are unsupported. Restart after environment changes.
 TLS uses platform trust. `TAU_PROVIDER_CA_BUNDLE` adds a bounded certificate-only
 PEM bundle at startup; it cannot disable/replace verification. Hidden HTTPS/WSS
 CONNECT 407s may appear as redacted proxy-route transport failures.
+
+## Forwarded inference
+
+Enable named services with `extensions.provider-builtin.config.forward`. See
+`docs/providers.md` for the YAML example and HTTP contract. For each export,
+select exact `profile/model` IDs from one Chat Completions route. Forwarded
+requests do not run parent tools. All processes that can reach a projected
+socket share the export's rolling limits, and client retries can spend the
+allowance again.
+
+Set `limits.scope: provider_generation` to acknowledge that a publisher or
+harness restart resets enforcement and measurement.
+
+For a receiver-provided Unix socket `$sock`, use `GET /v1/models` and
+streaming `POST /v1/chat/completions` with no API key. Use a fresh cooperative
+scope per workload. Configure the client with the returned base URL, including
+the scope prefix. Take a snapshot to start a new measurement phase; this
+changes your baseline without resetting limits. Read usage after the workload
+settles. Compare generations and check `in_flight` and `usage_samples`.
+Missing token usage is unknown. Omit `/scopes/$id` from the usage path for
+aggregate totals.
+
+```sh
+api=http://localhost/tau/v1
+scope=$(curl -fsS --unix-socket "$sock" -X POST "$api/scopes")
+id=$(printf '%s' "$scope" | jq -r .id)
+base_url=$(printf '%s' "$scope" | jq -r .base_url)
+usage="$api/scopes/$id/usage"
+snap=$(curl -fsS --unix-socket "$sock" -X POST "$usage/snapshot" | jq -r .snapshot)
+# Run a client with $sock and $base_url (http://localhost/scopes/<id>/v1).
+curl -fsS --unix-socket "$sock" "$usage?since=$snap"
+curl -fsS --unix-socket "$sock" "$api/limits"
+curl -fsS --unix-socket "$sock" -X DELETE "$api/scopes/$id"
+```

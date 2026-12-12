@@ -221,6 +221,12 @@ Matching subscribers can see descriptors of up to 4096 bytes. Treat every
 configured extension as trusted and protect any remote launcher link. A service
 that projects a socket into another environment owns that exposure and its policy.
 
+A [forwarded provider](docs/providers.md#forwarding-a-chat-completions-provider)
+grants inference to every process reaching the projected endpoint. The provider
+keeps the upstream credentials and enforces rolling limits per export in memory.
+Restarting the publisher resets those limits. Scope IDs attribute usage; they
+confer no isolation.
+
 The broker limits endpoints to 64 per connection and 512 total, and caps pending
 offers at 16 per publisher. One 8192-byte chunk per direction can await consumption.
 The broker caps private egress at 256 frames per connection and 4096 globally.

@@ -172,6 +172,24 @@ secret masking.
 For a content-free mount-namespace diagnostic, see the
 [debugging self-knowledge](../crates/tau-skills/self-knowledge/tau-self-knowledge-debugging.md#runtime-discovery-from-supervised-components).
 
+### Provider services
+
+To publish `tau-provider-<export>` from a third-party Provider, use `listen_named`
+with a public JSON descriptor that includes `version` and `protocol`. For example,
+an Anthropic-compatible extension could advertise `{"version":1,"protocol":"messages"}`
+and serve `POST /v1/messages`; a local model extension can implement the
+[Chat Completions contract](providers.md#forwarding-a-chat-completions-provider)
+using `tau_provider::forwarding::ChatDescriptor` version 1. A binary protocol
+can have its own identifier. Document the wire protocol and the client it
+requires. Receivers can expose an unknown protocol as a byte stream without
+promising a Tau profile. Publish only public metadata in the descriptor; keep
+accounts, credentials, transport paths and internal settings private. The broker
+routes byte streams without interpreting HTTP or model requests.
+
+A future provider that translates between protocols should advertise the
+contract it exposes to clients. Specify how it handles tools, reasoning, opaque
+history, streaming, cancellation and usage.
+
 ## Rostra
 
 The separately maintained `std-rostra` instance is disabled by default. Tau

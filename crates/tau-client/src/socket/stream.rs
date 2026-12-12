@@ -15,8 +15,21 @@ impl Stream {
                 return Ok(Some(((), None)));
             }
             s.finished = true;
+            if s.eof {
+                self.0.client.0.sockets.changed.notify_all();
+            }
             Ok(Some(((), Some(Op::Stream(Frame::Fin)))))
         })
+    }
+    /// Block until both directions finish or the stream is reset. This does
+    /// not consume bytes or return credit. After read EOF a worker can use
+    /// this to observe disconnects while another worker prepares a response.
+    ///
+    /// # Errors
+    /// Returns the terminal socket error if either end aborts the stream.
+    pub fn wait_closed(&self) -> io::Result<()> {
+        self.0
+            .wait(None, |s| Ok((s.eof && s.finished).then_some(((), None))))
     }
     /// Interrupt blocked workers and reset both directions.
     pub fn reset(&self) {

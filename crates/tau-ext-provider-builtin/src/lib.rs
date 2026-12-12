@@ -17,6 +17,7 @@ mod chatgpt_profile;
 pub use chatgpt_profile::ChatGptProfile;
 mod chatgpt_plan;
 mod credential_record;
+mod forwarding;
 mod grok;
 mod grok_runtime;
 pub use grok::{GrokModel, GrokProfile};
@@ -2882,22 +2883,24 @@ where
                     .images
                     .tools
                     .configure(&profiles, cx.configure, &cx.handle)?;
-                if !publish_models_after_configure {
-                    let model_count = models_for_profiles(&profiles).len();
-                    tracing::info!(
-                        target: LOG_TARGET,
-                        providers = provider_count,
-                        models = model_count,
-                        "provider configured"
-                    );
-                    return Ok(());
-                }
-                cx.state
-                    .set_startup_responses_modes(profiles.startup_responses_modes());
-                cx.state
-                    .codex_runtime
-                    .initialize_cache_diagnostics(profiles.startup_cache_diagnostics());
-                let usable_profiles = cx.state.load_all_profiles(&cx.handle)?;
+                let usable_profiles = if publish_models_after_configure {
+                    cx.state
+                        .set_startup_responses_modes(profiles.startup_responses_modes());
+                    cx.state
+                        .codex_runtime
+                        .initialize_cache_diagnostics(profiles.startup_cache_diagnostics());
+                    cx.state.load_all_profiles(&cx.handle)?
+                } else {
+                    profiles.clone()
+                };
+                cx.state.configuration.exports = forwarding::Exports::start(
+                    cx.configure,
+                    &profiles,
+                    &usable_profiles,
+                    cx.state.declared.credential_observations.as_ref(),
+                    &cx.handle,
+                    cx.state.codex_runtime.network_arc(),
+                )?;
                 let model_count = models_for_profiles(&usable_profiles).len();
                 tracing::info!(
                     target: LOG_TARGET,
@@ -3169,6 +3172,8 @@ struct ProviderDiagnosticsState {
 /// Configure-owned identity and startup-stable settings used by the runtime.
 #[derive(Default)]
 struct ProviderConfigurationState {
+    /// Live named-service leases and credential reads.
+    exports: forwarding::Exports,
     /// Writable instance root with the same ownership domain as Secret.
     state_dir: Option<std::path::PathBuf>,
     /// Configured extension instance that owns this runtime's Secret scope.
@@ -3329,6 +3334,7 @@ where
         observations: BTreeMap<ProviderName, CredentialObservation>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
+        self.configuration.exports.reconcile(&observations);
         if let Some(previous) = &self.declared.credential_observations {
             let superseded_negative_identities = reconcile_compact_state_after_credential_changes(
                 previous,
@@ -3595,6 +3601,7 @@ where
 
     fn begin_input_shutdown(&mut self) {
         self.input_closed = true;
+        self.configuration.exports = Default::default();
         self.provider_admission.clear_unexecuted();
         self.images.tools.abandon_all();
         self.images.resolution.shutdown();
@@ -3914,6 +3921,10 @@ where
         &mut self,
         result: tau_proto::ExtensionDataResult,
     ) -> ClientResult<()> {
+        if let Some(reply) = self.configuration.exports.reply(&result.request_id) {
+            let _ = reply.send(result.result);
+            return Ok(());
+        }
         if let Some(reply) = self
             .credential_admission
             .chatgpt_plan
@@ -4607,6 +4618,7 @@ where
 
     /// Cancels every session-owned job during final daemon shutdown.
     fn handle_session_shutdown(&mut self, handle: &ClientHandle) -> ClientResult<()> {
+        self.configuration.exports = Default::default();
         self.images.tools.cancel_all(handle)?;
         self.images.resolution.shutdown();
         self.handle_cancel_prompt(

@@ -108,6 +108,7 @@ where
     let runtime = ProviderRuntime {
         images: ProviderImages::default(),
         configuration: ProviderConfigurationState {
+            exports: Default::default(),
             state_dir: None,
             extension_instance: None,
             startup_responses_modes,

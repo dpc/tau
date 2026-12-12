@@ -14,7 +14,7 @@ use crate::report_sink::ProviderReportSink;
 
 /// The official GPT-6.1/6.2 Chat Completions surface is text-only for tool
 /// traffic; compatible proxies retain their separately configured contract.
-fn is_toolless_openai_route(
+pub(crate) fn is_toolless_openai_route(
     provider: &ChatCompletionsProvider,
     model: &ChatCompletionsModel,
 ) -> bool {
@@ -45,7 +45,7 @@ fn has_tool_traffic(prompt: &tau_proto::AgentPromptCreated) -> bool {
 }
 
 /// Resolve the same compatibility policy for publication and request lowering.
-fn resolved_compat<'a>(
+pub(crate) fn resolved_compat<'a>(
     provider: &'a ChatCompletionsProvider,
     model: &'a ChatCompletionsModel,
 ) -> Cow<'a, ChatCompletionsCompat> {

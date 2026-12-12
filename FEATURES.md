@@ -196,6 +196,10 @@ metadata drives model selection and filters supported reasoning effort, response
 verbosity, reasoning summaries, input modalities, and compaction. Provider- and
 role-specific behavior also includes service tiers and prompt caching.
 
+Operators can [forward selected Chat Completions models](docs/providers.md#forwarding-a-chat-completions-provider)
+as a named service with shared rolling limits and scoped usage snapshots. The
+provider keeps the credentials.
+
 For retry-safe failures, the harness schedules fresh attempts within the same
 turn, rebuilding current context instead of parking a full request. Each attempt
 has its own ID and known-or-unknown usage accounting. `:retry` claims a delayed

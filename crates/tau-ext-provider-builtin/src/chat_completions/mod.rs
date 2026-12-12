@@ -566,8 +566,10 @@ mod sampling;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use attempt::validate_resolved_narrative_output;
 pub(super) use attempt::{PromptAttemptOutcome, models_for_provider, run_prompt_attempt};
+pub(crate) use attempt::{
+    is_toolless_openai_route, resolved_compat, validate_resolved_narrative_output,
+};
 pub(super) use openrouter::fetch_openrouter_models;
 pub use openrouter::{OpenRouterDiscoveryError, OpenRouterProfile};
 pub use prompt_cache::{

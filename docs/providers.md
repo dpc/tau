@@ -2359,3 +2359,142 @@ If a streaming update is too large to send, Tau suppresses its content and
 waits for the final response. If the final response itself cannot fit, Tau
 discards it, clears the partial display, and reports an error. Known usage
 still counts; Tau does not retry the paid request or run its discarded tools.
+
+## Forwarding a Chat Completions provider
+
+To give an environment access to inference without sharing an API key, configure
+a named export on a running `provider-builtin` instance. In the example below,
+the receiver on the same harness selects the exact publisher and the
+`tau-provider-development` service. It can expose the byte stream through a
+private Unix socket for compatible programs.
+
+Forwarding is off by default. Any process that can access the socket can send
+data upstream and spend the export's allowance. Use separate environments to
+control which processes get access.
+
+```yaml
+# harness.yaml; alternatively put extensions under a named profile
+extensions:
+  provider-builtin:
+    config:
+      forward:
+        development:
+          protocol: chat_completions
+          models: [example/model-a, example/model-b]
+          limits:
+            scope: provider_generation
+            concurrent_requests: 4
+            max_request_bytes: 1048576
+            max_output_tokens: 16000
+            rates:
+              - {window: 1m, requests: 20}
+              - {window: 1h, requests: 200, output_tokens: 250000}
+              - {window: 24h, requests: 1000, output_tokens: 1000000}
+```
+
+Use exact IDs from one existing `chat_completions` profile per export.
+`example` is the private profile name; only `model-a` and `model-b` are public.
+Configure up to eight exports. Names must be valid provider names using ASCII
+letters, digits, `_` or `-`; the service name must fit 128 bytes and the public
+descriptor 4096 bytes. Use keyless or stored API-key credentials. A missing or
+changed credential binding withdraws the service; restart the publisher to bind
+again. Use a plain route without extra body fields, hosted capabilities, effort
+overrides, prompt-cache options or vendor-specific cache counters. No Codex,
+OAuth product or Responses translation is involved.
+
+### Client contract
+
+Use HTTP/1.1 with Content-Length, one request per connection. Omit auth and
+compression. The provider owns the upstream URL, Unix or network transport,
+proxy policy and credentials. It never forwards arbitrary client headers.
+
+```sh
+curl --unix-socket "$sock" http://localhost/v1/models
+curl -N --unix-socket "$sock" http://localhost/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"model-a","stream":true,"messages":[{"role":"user","content":"Hello"}]}'
+```
+
+`GET /v1/models` lists the export. `POST /v1/chat/completions` requires
+`stream: true` and one choice. Use text or typed text parts, local function
+schemas, assistant calls and tool results. Function deltas return to the client;
+only the client can run those tools. Sampling supports `temperature`, `top_p`,
+`seed`, `stop`, `frequency_penalty` and `presence_penalty`. The selected
+compatibility flags govern `parallel_tool_calls`, `tool_choice` (auto, none or
+required), reasoning replay, `reasoning_effort`, `stream_options.include_usage`
+and `max_tokens` versus `max_completion_tokens`. If the client omits the output
+bound, the proxy supplies one. It rejects values above the smallest positive
+cap among the export, provider and model. Use an upstream that enforces its
+advertised token limit. The input bound measures bytes. The proxy rejects
+unsupported options, images, remote files and hosted actions.
+
+Each admission allows at most one upstream dispatch. Client retries are new
+requests. No forwarding traffic creates parent prompts or debug captures.
+The proxy relays supported SSE deltas and usage, filters vendor metadata and
+returns generic errors. Treat an incomplete stream without `[DONE]` as failed.
+Allow for mediation and latency when benchmarking. The listener accepts up to
+20 simultaneous connections per export. Headers are limited to 16 KiB and
+64 fields; the entire request must arrive within 15 seconds. SSE events are
+limited to 1 MiB; response writes have a 30-second timeout. Forwarded work
+has a ten-minute deadline.
+
+### Enforcement and measurement
+
+All rolling windows apply together, across all models, connections, clients and
+measurement scopes of this export. Use 1–8 windows of 1 second to 31 days
+(integer `s`, `m`, `h` or `d`), each with 1–100000 requests and optionally an
+output budget at least as large as `max_output_tokens`. Choose concurrency
+1–16 and a positive body bound up to 4 MiB. Requests age from admission. The
+provider holds the requested maximum throughout inference, even across window
+boundaries. After settlement, the output charge expires separately in each rate
+window, one window duration after settlement (60 seconds in a `1m` window).
+Missing terminal usage, cancellation and ambiguous failure retain at least the
+maximum.
+If the export runs out of capacity, the proxy returns 429 with `Retry-After` in
+seconds. Check again after that interval; active work may still hold capacity.
+
+`provider_generation` means **restarting the publisher or harness resets both
+allowances and measurements**. Separate publishers and exports have independent
+budgets. Reconnecting a client, opening a scope, deleting one or taking a new
+snapshot never refills an allowance. Management calls and model listings consume
+no inference quota.
+
+Use `GET /tau/v1/usage` for the whole export. To measure a workload, use the
+scope's returned URL on the same socket. Keep the scope prefix if you copy a
+profile. Scopes attribute usage cooperatively; they do not grant access. The
+proxy returns 404 for an unknown scope. Start with an idle scope and wait for
+the workload to settle before reading usage.
+
+```sh
+api=http://localhost/tau/v1
+scope=$(curl -fsS --unix-socket "$sock" -X POST "$api/scopes")
+id=$(printf '%s' "$scope" | jq -r .id)
+base_url=$(printf '%s' "$scope" | jq -r .base_url)
+usage="$api/scopes/$id/usage"
+snap=$(curl -fsS --unix-socket "$sock" -X POST "$usage/snapshot" | jq -r .snapshot)
+# Run a client with $sock and $base_url (http://localhost/scopes/<id>/v1).
+curl -fsS --unix-socket "$sock" "$usage?since=$snap"
+curl -fsS --unix-socket "$sock" "$api/limits"
+curl -fsS --unix-socket "$sock" -X DELETE "$api/scopes/$id"
+```
+
+Reset your view by taking another snapshot. The same snapshot operations work
+at aggregate `/tau/v1/usage`. Each baseline remains readable for an hour,
+within the same generation and scope (410 on stale or mismatched IDs). The
+provider holds 256 snapshots and 128 scopes per export. Scopes expire after an
+hour idle. Busy deletion and capacity errors return 409. Management requests
+have empty bodies; timestamps are Unix seconds.
+
+Usage reports `generation`, `sampled_at`, `totals` and per-ID `models`.
+Snapshots count events at observation time, so a completion can cross a
+baseline. `in_flight` and `baseline_in_flight` are gauges at both boundaries.
+Sparse counters include requests, admitted, rejected, upstream_attempts,
+completed, canceled and failed. Framing errors precede measurement. Check
+`usage_samples` for `input_tokens` and `output_tokens`; `cached_input_tokens`
+and `reasoning_tokens` are subsets, with `cached_samples` and `reasoning_samples`.
+`estimated_micro_usd` uses configured token prices when the usage breakdown
+allows an estimate (`cost_samples`). Divide `latency_ms` and `first_token_ms`
+by `latency_samples` and `first_token_samples` respectively. Absent counters
+mean no observations; missing usage is unknown, not zero. `/limits` reports
+policy, active reservations, remaining requests and tokens per window, and
+retry timing for the configured maximum.
