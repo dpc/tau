@@ -213,6 +213,26 @@ to disk, or expire/disconnect the component solely for lag. Revisit this
 accepted trusted-component risk when changing live routing, cursor identity,
 target freezing, pruning, or lag diagnostics and lifecycle.
 
+Named sockets let any configured runtime extension opt in to a service that
+a publisher explicitly exports in this harness. To select a service, use its
+exact configured publisher name and service name. The broker supplies the
+publisher identity. A name or registration number alone grants no access.
+Matching subscribers can see descriptors of up to 4096 bytes. Treat every
+configured extension as trusted and protect any remote launcher link. A service
+that projects a socket into another environment owns that exposure and its policy.
+
+The broker limits endpoints to 64 per connection and 512 total, and caps pending
+offers at 16 per publisher. One 8192-byte chunk per direction can await consumption.
+The broker caps private egress at 256 frames per connection and 4096 globally.
+It retires a recipient whose queue is full. If the global budget fills, the
+broker revokes the recipient with the largest queue before admitting the next
+delivery. This protects other recipients and preserves capacity for teardown.
+The broker also retires the recipient if delivery fails. Socket frames never
+enter event history, debug JSONL, model context or peer routing. Closing an owner revokes
+its descendants. Already delivered bytes and side effects cannot be recalled.
+Revisit these bounds and cancellation tests when changing the writer, admission,
+connection replacement or discovery policy.
+
 Directed non-event Blob RPC is a separate bounded lane: eight worker
 requests/completions plus eight retained Blob egress frames. The latter
 remain charged through writer acknowledgement or retirement, and overflow

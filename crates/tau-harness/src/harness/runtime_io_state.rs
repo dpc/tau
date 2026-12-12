@@ -4,6 +4,8 @@ use super::*;
 
 /// Runtime I/O state with deliberate field order for shutdown and drop.
 pub(crate) struct RuntimeIoState {
+    /// Private configured-extension socket graph.
+    pub(super) sockets: sockets::Broker,
     /// Lazy, live-only operator alert fanout for a registered session.
     pub(crate) ui_alerts: Option<crate::ui_alert::UiAlertPublisher>,
     /// Ephemeral agent-scoped exec workers.

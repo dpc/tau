@@ -850,6 +850,7 @@ impl<State> ManualExtensionRuntime<State> {
     /// handles is best-effort and may be dropped by process shutdown.
     #[must_use]
     pub fn finish_detached(self) -> State {
+        self.handle.sockets.shutdown();
         self.state
     }
 
@@ -900,6 +901,7 @@ impl<State> ManualExtensionRuntime<State> {
         if !configure.purpose.is_runtime() {
             return Err(ClientError::handler("inspection requires opt-in bootstrap"));
         }
+        self.handle.sockets.configure(configure);
         match self
             .handle
             .install_tool_name_scope(crate::ToolNameScope::from_configure(configure))
@@ -1227,6 +1229,7 @@ where
                         ));
                     }
                 };
+            handle.sockets.configure(&configure);
             let scope = crate::ToolNameScope::from_configure(&configure);
             handle.install_tool_name_scope(scope.clone())?;
             if let Err(error) = builder.apply_tool_name_scope(&scope) {
@@ -1245,7 +1248,7 @@ where
         };
         let (wake_sender, wake_receiver) = tau_blocking_notify_channel::channel();
         let (input_receiver, reader_thread, local_input_observations_enabled) =
-            spawn_peer_reader_thread(input_reader, wake_sender.clone());
+            spawn_peer_reader_thread(input_reader, wake_sender.clone(), handle.sockets.clone());
         let input = Rc::new(RefCell::new(ManualInput {
             receiver: input_receiver,
             pending: VecDeque::new(),
@@ -1373,8 +1376,11 @@ where
         let initial_configure = builder.initial_configure.take();
         let state = make_state(handle.clone());
         let (wake_sender, wake_receiver) = tau_blocking_notify_channel::channel();
-        let (input, reader_thread, local_input_observations_enabled) =
-            spawn_reader_thread(reader, wake_sender.clone());
+        let (input, reader_thread, local_input_observations_enabled) = spawn_peer_reader_thread(
+            tau_proto::PeerInputReader::new(reader),
+            wake_sender.clone(),
+            handle.sockets.clone(),
+        );
         Ok(ManualExtensionRuntime {
             state,
             builder,
@@ -1404,21 +1410,12 @@ where
     }
 }
 
-fn spawn_reader_thread<R>(
-    reader: R,
-    wake_sender: tau_blocking_notify_channel::Sender,
-) -> (mpsc::Receiver<ReaderMessage>, JoinHandle<()>, bool)
-where
-    R: Read + Send + 'static,
-{
-    spawn_peer_reader_thread(tau_proto::PeerInputReader::new(reader), wake_sender)
-}
-
 /// Spawn the background reader while preserving bytes already buffered during
 /// the synchronous Configure gate.
 fn spawn_peer_reader_thread<R>(
     mut reader: tau_proto::PeerInputReader<R>,
     wake_sender: tau_blocking_notify_channel::Sender,
+    sockets: std::sync::Arc<crate::socket::Hub>,
 ) -> (mpsc::Receiver<ReaderMessage>, JoinHandle<()>, bool)
 where
     R: Read + Send + 'static,
@@ -1459,7 +1456,7 @@ where
                         Ok(None) => ReaderMessage::InputClosed,
                         Err(error) => ReaderMessage::Error(ClientError::from(error)),
                     };
-                    if forward_reader_message(&sender, &wake_sender, message) {
+                    if forward_reader_message(&sender, &wake_sender, message, &sockets) {
                         break;
                     }
                 }
@@ -1471,7 +1468,7 @@ where
                     Ok(None) => ReaderMessage::InputClosed,
                     Err(error) => ReaderMessage::Error(ClientError::from(error)),
                 };
-                if forward_reader_message(&sender, &wake_sender, message) {
+                if forward_reader_message(&sender, &wake_sender, message, &sockets) {
                     break;
                 }
             }
@@ -1486,11 +1483,33 @@ fn forward_reader_message(
     sender: &mpsc::SyncSender<ReaderMessage>,
     wake_sender: &tau_blocking_notify_channel::Sender,
     message: ReaderMessage,
+    sockets: &crate::socket::Hub,
 ) -> bool {
+    if let ReaderMessage::Message(tau_proto::HarnessOutputMessage::Socket(delivery))
+    | ReaderMessage::ObservedMessage {
+        message: tau_proto::HarnessOutputMessage::Socket(delivery),
+        ..
+    } = message
+    {
+        sockets.deliver(*delivery);
+        return false;
+    }
     let should_stop = !matches!(
         message,
         ReaderMessage::Message(_) | ReaderMessage::ObservedMessage { .. }
     );
+    if should_stop
+        || matches!(
+            &message,
+            ReaderMessage::Message(tau_proto::HarnessOutputMessage::Disconnect(_))
+                | ReaderMessage::ObservedMessage {
+                    message: tau_proto::HarnessOutputMessage::Disconnect(_),
+                    ..
+                }
+        )
+    {
+        sockets.shutdown();
+    }
     if sender.send(message).is_err() {
         return true;
     }

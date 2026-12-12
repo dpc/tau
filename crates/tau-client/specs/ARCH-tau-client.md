@@ -1,5 +1,15 @@
 # ARCH-tau-client: tau-client architecture
 
+Named socket operations run on application workers. Both runtimes divert
+private deliveries before handler dispatch. After local Ready, socket workers
+wait for harness activation. If startup or history catch-up stalls, that wait
+can last until disconnect. The ten-second timeout for each setup operation
+starts after activation. A discovery overflow fails and closes the subscription.
+To recover, start a fresh watch for a new snapshot. The writer interleaves socket
+chunks with ordinary commands using an independent bounded FIFO. Neither
+dispatch nor the writer waits for receive credit. See
+[SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
+
 `MessageAcceptanceClient` uses the existing bounded detached writer and leaves
 correlated replies in the manual receive loop. It checks Configure protocol
 support before sending and never falls back to ordinary report emission. Only the

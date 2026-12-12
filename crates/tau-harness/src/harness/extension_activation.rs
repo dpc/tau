@@ -1542,6 +1542,7 @@ impl Harness {
                         | HarnessInputMessage::GetAgentPromptCreated(_)
                         | HarnessInputMessage::ProviderDebugCapture(_)
                         | HarnessInputMessage::BlobRequest(_)
+                        | HarnessInputMessage::Socket(_)
                         | HarnessInputMessage::SkillReadReply(_)
                         | HarnessInputMessage::PrivateActionResult(_)
                         | HarnessInputMessage::ChannelRouteRequest(_)
@@ -1564,6 +1565,7 @@ impl Harness {
                         | (HarnessInputMessage::Disconnect(_), _)
                         | (HarnessInputMessage::Ready(_), ExtensionState::Handshaking)
                         | (HarnessInputMessage::BlobRequest(_), ExtensionState::Ready,)
+                        | (HarnessInputMessage::Socket(_), ExtensionState::Ready,)
                         | (
                             HarnessInputMessage::PrivateActionResult(_),
                             ExtensionState::Ready
@@ -1869,6 +1871,11 @@ impl Harness {
             }
             HarnessInputMessage::MessagePendingRequest(request) => {
                 self.handle_message_pending_request(source_id, request, admission);
+            }
+            HarnessInputMessage::Socket(request) => {
+                if self.extension_frame_admission_is_current(&admission) {
+                    self.socket_request(source_id, *request);
+                }
             }
             HarnessInputMessage::BlobRequest(request) => {
                 self.handle_blob_request(source_id, request, admission);

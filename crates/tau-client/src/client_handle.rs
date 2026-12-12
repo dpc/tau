@@ -9,6 +9,8 @@ use crate::{ClientError, ClientResult, PeerOutput};
 /// Cloneable outbound handle for sending peer-to-harness protocol frames.
 #[derive(Clone)]
 pub struct ClientHandle {
+    /// Private duplex lane shared with the writer.
+    pub(crate) sockets: Arc<crate::socket::Hub>,
     /// Channel to the serialized writer thread.
     sender: Arc<Mutex<Option<WriterSender>>>,
     /// Immutable tool-name scope shared by every clone.
@@ -91,6 +93,7 @@ impl ClientHandle {
     #[must_use]
     pub(crate) fn new(sender: WriterSender) -> Self {
         Self {
+            sockets: sender.sockets.clone(),
             sender: Arc::new(Mutex::new(Some(sender))),
             tool_name_scope: Arc::new(OnceLock::new()),
             startup_complete: Arc::new(AtomicBool::new(false)),
@@ -669,6 +672,7 @@ impl ClientHandle {
     #[cfg(test)]
     pub(crate) fn finish_startup(&self) -> ClientResult<()> {
         self.startup_complete.store(true, Ordering::Release);
+        self.sockets.activate();
         self.activate_detached()
     }
 
@@ -960,6 +964,7 @@ impl ClientHandle {
         drop(gate);
         Self::wait_for_ack(ack)?;
         self.startup_complete.store(true, Ordering::Release);
+        self.sockets.activate();
         self.activate_detached()
     }
 
@@ -1017,6 +1022,7 @@ impl ClientHandle {
 
     /// Stops the writer thread after flushing any pending state.
     pub(crate) fn shutdown(&self) -> ClientResult<()> {
+        self.sockets.shutdown();
         let (ack_sender, ack_receiver) = mpsc::channel();
         let sender = self
             .sender

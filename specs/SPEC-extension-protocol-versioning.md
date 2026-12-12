@@ -8,6 +8,30 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.32 adds private named socket requests and deliveries. Runtime
+extensions check Configure for harness support, and the harness checks Hello
+before use. Older peers can run ordinary workloads. The SDK reports named
+sockets as unsupported when used against an older harness. Inspection has no
+service discovery.
+
+After local Ready, the SDK's first socket worker sends a private `Activate`
+probe. The SDK waits for the harness to reply with `Active` before setting up
+listeners or watches. Ready never waits for socket setup. Raw clients may skip
+the probe. The harness holds socket requests, including the probe, behind the
+same global activation barrier as other operational traffic.
+
+Once active, a configured instance may export a listener or watch an exact
+(publisher instance name, service name) pair. Each watch receives a
+snapshot first, then availability and withdrawal notifications in order.
+Attaching requires a live watch and the exact registration generation.
+Neither end can send data until the publisher accepts the open. In each
+direction, the receiver returns credit only after consuming the entire chunk.
+FIN follows queued bytes in order without waiting for consumption and leaves
+the reverse direction open. Both ends can finish writing before they read.
+Disconnect, withdrawal or shutdown resets dependent operations; consumer
+detach affects only its own streams. Sockets are live-only, grant no activity
+lease and never resume.
+
 Protocol 29.31 adds optional `instruction_diffs` to the discovery receipt in
 `agent.user_message_injected`. Older readers can ignore the field and still
 decode the complete instruction items. The harness renders the chosen

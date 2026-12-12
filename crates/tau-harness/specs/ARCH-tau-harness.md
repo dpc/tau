@@ -1,5 +1,12 @@
 # ARCH-tau-harness: tau-harness architecture
 
+The harness loop serializes named socket discovery, acceptance, credit and
+teardown by connection generation. Writers alternate directed socket deliveries
+from bounded per-writer queues with ordinary live output. Directed socket
+deliveries take no shared cursor positions. The broker treats descriptors and
+bytes as opaque.
+See [SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
+
 Configured message bridges resolve ordinary receiving agents through a private
 current-session operation, separate from UI roster access and cooperative peer
 pool selection. Immutable retained creation facts supply role and age; receiving

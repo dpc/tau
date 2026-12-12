@@ -225,6 +225,9 @@ impl TestProtocolItem {
             | HarnessOutputMessage::MessagePendingResult(_) => {
                 panic!("message acceptance tests inspect directed frames")
             }
+            HarnessOutputMessage::Socket(_) => {
+                panic!("private socket delivery in generic event fixture")
+            }
             HarnessOutputMessage::BlobResult(message) => {
                 Self::Message(TestMessage::BlobResult(message))
             }
@@ -3090,6 +3093,7 @@ mod model;
 mod peer_consent;
 mod prompt_trigger_observer;
 mod protocol_items;
+mod sockets;
 use prompt_trigger_observer::PromptStartObserver;
 mod provider_execution_reports;
 mod provider_prompt_size;

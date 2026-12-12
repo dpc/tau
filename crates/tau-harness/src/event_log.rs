@@ -59,8 +59,15 @@ pub(crate) struct LogEntry {
     pub event: Event,
 }
 
+/// Global socket frame budget, including frames awaiting writer
+/// acknowledgement.
+const SOCKET_BUDGET: usize = 4096;
+
 /// Mutable state protected by one event-log mutex.
 struct EventLogInner {
+    /// Private per-generation queues; no shared positions pinned by lagging
+    /// observers.
+    sockets: HashMap<tau_core::SharedConsumerId, VecDeque<Arc<tau_core::RoutedFrame>>>,
     /// Blob-only payload charges, retained through writer acknowledgement.
     blob_egress_count: usize,
     /// Next committed-event observation sequence.
@@ -169,6 +176,8 @@ struct LivePosition {
 /// Mutable cursor metadata for one connected consumer generation.
 #[derive(Clone, Copy, Debug)]
 struct ConsumerState {
+    /// Alternate socket traffic with ordinary output when both are available.
+    socket_turn: bool,
     /// Next stream position the follower must inspect.
     cursor: EgressPosition,
     /// Whether replay is still establishing the live-tail barrier.
@@ -240,6 +249,7 @@ impl EventLog {
             ),
             inner: Mutex::new(EventLogInner {
                 blob_egress_count: 0,
+                sockets: HashMap::new(),
                 next_seq: EventLogSeq::new(0),
                 #[cfg(test)]
                 entries: BTreeMap::new(),
@@ -280,11 +290,25 @@ impl EventLog {
             ConsumerState {
                 cursor,
                 catch_up_paused: false,
+                socket_turn: true,
                 close_after: None,
             },
         );
         Self::observe_delivery_memory_locked(&mut inner);
         consumer
+    }
+
+    /// The harness loop is the sole producer. Writers can only reduce debt
+    /// between this check and the next directed admission. Revoke the most
+    /// backed-up queue, not whichever peer happened to need the next slot.
+    pub(crate) fn relieve_socket_pressure(&self) -> Option<tau_core::SharedDeliveryTarget> {
+        let mut inner = self.inner.lock().expect("event log mutex poisoned");
+        if inner.sockets.values().map(VecDeque::len).sum::<usize>() < SOCKET_BUDGET {
+            return None;
+        }
+        let (&id, _) = inner.sockets.iter().max_by_key(|(_, q)| q.len())?;
+        inner.sockets.remove(&id);
+        Some(tau_core::SharedDeliveryTarget::new(self.group, id))
     }
 
     /// Admits one canonical frame with an immutable target-generation set.
@@ -294,6 +318,23 @@ impl EventLog {
         targets: &[tau_core::SharedDeliveryTarget],
     ) -> Vec<tau_core::SharedDeliveryTarget> {
         let mut inner = self.inner.lock().expect("event log mutex poisoned");
+        if matches!(frame.frame, tau_proto::HarnessOutputMessage::Socket(_)) {
+            let [target] = targets else { return Vec::new() };
+            let id = target.consumer();
+            if target.group() != self.group
+                || !inner.consumers.contains_key(&id)
+                || inner.sockets.values().map(VecDeque::len).sum::<usize>() >= SOCKET_BUDGET
+            {
+                return Vec::new();
+            }
+            let queue = inner.sockets.entry(id).or_default();
+            if queue.len() >= 256 {
+                return Vec::new();
+            }
+            queue.push_back(Arc::new(frame));
+            self.notify_changed(inner, Notification::Followers);
+            return vec![*target];
+        }
         // Blob RPC is a separately bounded non-event lane. Ordinary
         // semantic output retains its existing admission/lag policy.
         let blob = matches!(&frame.frame, tau_proto::HarnessOutputMessage::BlobResult(_));
@@ -364,6 +405,18 @@ impl EventLog {
                     .wait(inner)
                     .expect("event log mutex poisoned while catch-up paused");
                 continue;
+            }
+            if (state.socket_turn || state.cursor == inner.next_egress_seq)
+                && let Some(frame) = inner
+                    .sockets
+                    .get(&consumer)
+                    .and_then(|q| q.front())
+                    .cloned()
+            {
+                return Some(PendingEgress {
+                    seq: state.cursor,
+                    frame,
+                });
             }
             if state.cursor == inner.next_egress_seq {
                 #[cfg(test)]
@@ -465,6 +518,22 @@ impl EventLog {
             .get(&consumer)
             .is_some_and(|state| state.cursor == pending.seq)
         {
+            let socket = matches!(pending.frame(), tau_proto::HarnessOutputMessage::Socket(_));
+            inner
+                .consumers
+                .get_mut(&consumer)
+                .expect("active consumer")
+                .socket_turn = !socket;
+            if socket {
+                if let Some(queue) = inner.sockets.get_mut(&consumer)
+                    && queue
+                        .front()
+                        .is_some_and(|front| Arc::ptr_eq(front, &pending.frame))
+                {
+                    queue.pop_front();
+                }
+                return;
+            }
             let first = inner
                 .retained
                 .front()
@@ -682,6 +751,7 @@ impl EventLog {
         inner: &mut EventLogInner,
         consumer: tau_core::SharedConsumerId,
     ) -> bool {
+        inner.sockets.remove(&consumer);
         let Some(state) = inner.consumers.remove(&consumer) else {
             return false;
         };

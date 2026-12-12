@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::detached_output::{DetachedOutput, QueuedFrame};
 use crate::output_cost::AdmissionObservation;
+use crate::socket::Hub;
 use crate::{ClientError, ClientResult, PeerOutput};
 
 /// Number of commands allowed to wait outside the active transport write.
@@ -13,13 +14,17 @@ pub(crate) const WRITER_QUEUE_ITEMS: usize = 1;
 pub(crate) fn writer_channel() -> (WriterSender, WriterReceiver) {
     let (sender, receiver) = mpsc::sync_channel(WRITER_QUEUE_ITEMS);
     let detached = Arc::new(DetachedOutput::new());
+    let sender = Arc::new(sender);
+    let sockets = Arc::new(Hub::new(&sender));
     (
         WriterSender {
+            sockets: sockets.clone(),
             commands: sender,
             tickets: Default::default(),
             detached: Arc::clone(&detached),
         },
         WriterReceiver {
+            sockets,
             commands: receiver,
             detached,
         },
@@ -29,10 +34,12 @@ pub(crate) fn writer_channel() -> (WriterSender, WriterReceiver) {
 /// Sending half of the writer transport and its shared detached FIFO.
 #[derive(Clone)]
 pub(crate) struct WriterSender {
+    /// Independent socket output lane.
+    pub(crate) sockets: Arc<crate::socket::Hub>,
     /// Completion debt shared by all handles for this writer.
     tickets: Arc<std::sync::Mutex<usize>>,
     /// One-slot command transport.
-    commands: mpsc::SyncSender<WriterCommand>,
+    commands: Arc<mpsc::SyncSender<WriterCommand>>,
     /// Shared detached-output FIFO.
     detached: Arc<DetachedOutput>,
 }
@@ -137,6 +144,8 @@ impl WriterSender {
 
 /// Receiving half of the writer transport and its shared detached FIFO.
 pub(crate) struct WriterReceiver {
+    /// Independent socket output lane.
+    pub(crate) sockets: Arc<crate::socket::Hub>,
     /// One-slot command transport.
     commands: mpsc::Receiver<WriterCommand>,
     /// Shared detached-output FIFO.
@@ -145,6 +154,7 @@ pub(crate) struct WriterReceiver {
 
 impl Drop for WriterReceiver {
     fn drop(&mut self) {
+        self.sockets.shutdown();
         self.detached.discard_after_writer_exit();
     }
 }
@@ -167,7 +177,22 @@ where
     W: Write,
 {
     let mut writer = tau_proto::PeerOutputWriter::new(writer);
-    while let Ok(command) = receiver.commands.recv() {
+    loop {
+        // One socket chunk per ordinary writer turn. An idle command lane
+        // never parks while sockets still have work.
+        let command = if let Some(request) = receiver.sockets.pop() {
+            writer.write_message(&tau_proto::HarnessInputMessage::Socket(Box::new(request)))?;
+            writer.flush()?;
+            match receiver.commands.try_recv() {
+                Ok(command) => command,
+                Err(mpsc::TryRecvError::Empty) => continue,
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        } else if let Ok(command) = receiver.commands.recv() {
+            command
+        } else {
+            break;
+        };
         let shutdown = matches!(&command, WriterCommand::Shutdown(_));
         let result = match command {
             WriterCommand::Send(mut output, ack) => {

@@ -116,6 +116,7 @@ impl DebugEventLog {
                     tau_proto::HarnessInputMessage::UiDebugEventStatsRequest(_) => return Ok(()),
                     tau_proto::HarnessInputMessage::ProviderDebugCapture(_) => return Ok(()),
                     tau_proto::HarnessInputMessage::BlobRequest(_)
+                    | tau_proto::HarnessInputMessage::Socket(_)
                     | tau_proto::HarnessInputMessage::PrivateActionResult(_)
                     | tau_proto::HarnessInputMessage::SkillReadReply(_) => return Ok(()),
                     // Recipient selection has not happened yet. The canonical
@@ -728,6 +729,7 @@ fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_j
         tau_proto::HarnessInputMessage::MessageAcceptanceRequest(_) => {
             return serde_json::json!({"message": "message_acceptance_request", "payload": "<omitted>"});
         }
+        tau_proto::HarnessInputMessage::Socket(_) => return serde_json::json!({"message":"socket"}),
         tau_proto::HarnessInputMessage::BlobRequest(_) => {
             return serde_json::json!({"message": "blob_request", "payload": "<omitted>"});
         }

@@ -27,6 +27,7 @@ pub mod peer_consent;
 pub mod peer_lane;
 pub mod peer_route;
 mod queued_context_item;
+pub mod socket;
 pub use message_acceptance::{
     MessageAcceptanceMode, MessageAcceptanceOutcome, MessageAcceptanceRequest,
     MessageAcceptanceResult,
@@ -196,7 +197,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 31);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 32);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

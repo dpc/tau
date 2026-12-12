@@ -255,6 +255,13 @@ where
     R: Read,
 {
     while let Some(message) = reader.read_message()? {
+        if let tau_proto::HarnessOutputMessage::Socket(delivery) = message {
+            handle.sockets.deliver(*delivery);
+            continue;
+        }
+        if matches!(message, tau_proto::HarnessOutputMessage::Disconnect(_)) {
+            handle.sockets.shutdown();
+        }
         match dispatch_message(message, &mut state, &mut builder, &handle)? {
             DispatchOutcome::Continue => {}
             DispatchOutcome::Disconnect(_) => return Ok((state, LoopExit::Disconnect)),
@@ -294,6 +301,7 @@ fn install_scope<State>(
     handle: &ClientHandle,
     configure: &tau_proto::Configure,
 ) -> ClientResult<()> {
+    handle.sockets.configure(configure);
     let scope = crate::ToolNameScope::from_configure(configure);
     handle.install_tool_name_scope(scope.clone())?;
     if let Err(error) = builder.apply_tool_name_scope(&scope) {
@@ -437,6 +445,7 @@ pub(crate) fn dispatch_message<State>(
         | tau_proto::HarnessOutputMessage::BridgeReceiverResult(_)
         | tau_proto::HarnessOutputMessage::MessageAcceptanceResult(_)
         | tau_proto::HarnessOutputMessage::MessagePendingResult(_)
+        | tau_proto::HarnessOutputMessage::Socket(_)
         | tau_proto::HarnessOutputMessage::BlobResult(_)
         | tau_proto::HarnessOutputMessage::SkillRead(_)
         | tau_proto::HarnessOutputMessage::SkillCatalogAccepted(_)

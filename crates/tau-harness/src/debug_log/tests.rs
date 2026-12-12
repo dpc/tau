@@ -1739,3 +1739,25 @@ fn compacted_window_image_debug_projection_matches_legacy_json() {
         serde_json::json!([])
     );
 }
+
+#[test]
+fn named_socket_traffic_skips_ingress_debug_jsonl() {
+    use tau_proto::socket::{Frame, Op, Request};
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut log = DebugEventLog::open(temp.path()).expect("debug log");
+    for op in [
+        Op::Listen {
+            name: "private".into(),
+            descriptor: b"metadata".to_vec(),
+        },
+        Op::Stream(Frame::Data(b"payload".to_vec())),
+    ] {
+        let message = HarnessInputMessage::Socket(Box::new(Request { endpoint: 1, op }));
+        log.log_harness_event(&HarnessEvent::from_connection_for_test(
+            crate::test_connection_id("owner"),
+            message,
+        ))
+        .expect("log socket ingress");
+    }
+    assert!(std::fs::read(log.path()).expect("log").is_empty());
+}

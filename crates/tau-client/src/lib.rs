@@ -26,6 +26,7 @@ mod blob_upload;
 mod bridge_receiver;
 mod channel_route;
 mod pinned_write;
+pub mod socket;
 pub use channel_route::ChannelRouteClient;
 pub use pinned_write::{PinnedWriteTicket, PinnedWriteUnknown};
 mod captured_turn;

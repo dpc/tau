@@ -1742,6 +1742,8 @@ pub enum HarnessInputMessage {
     MessageAcceptanceRequest(Box<crate::MessageAcceptanceRequest>),
     /// Inspect the authenticated publisher's current recipient scheduler state.
     MessagePendingRequest(crate::MessagePendingRequest),
+    /// Private configured-extension socket traffic.
+    Socket(Box<crate::socket::Request>),
     /// Directed shared original-byte blob transfer, never a journal event.
     BlobRequest(crate::BlobRequest),
     /// Local CLI ingress without peer callback authentication.
@@ -1827,6 +1829,8 @@ pub enum HarnessOutputMessage {
     /// Ask this configured adapter to transfer an idle slot without restarting
     /// it.
     HandoffInvoke(Box<crate::channel_route::HandoffInvoke>),
+    /// Private configured-extension socket delivery.
+    Socket(Box<crate::socket::Delivery>),
     /// Directed bounded original-byte transfer result.
     BlobResult(Box<crate::BlobResult>),
     /// Local CLI delivery acknowledgement or single final response.

@@ -1742,6 +1742,7 @@ mod passive_context;
 mod peer_consent_control;
 mod peer_consent_io;
 mod peer_direct;
+mod sockets;
 mod worker_route;
 pub(crate) use peer_direct::Submission;
 mod peer_lane_probe;
@@ -2960,6 +2961,7 @@ impl Harness {
         // Canceling an unrelated parked publication can drain queued UI
         // commands synchronously, before the session generation advances.
         self.ui_runtime.shutdown_requested = true;
+        self.runtime_io.sockets = Default::default();
         self.tool_routing.tool_runtime.images.revoke_all();
         self.retire_compaction_image_admissions(None);
         self.cancel_ui_interactions_for_shutdown();
@@ -3616,6 +3618,7 @@ impl Harness {
                 self.handle_cli_message(client_id, request, received_at);
                 Ok(ClientMessageDisposition::Continue)
             }
+            HarnessInputMessage::Socket(_) => Ok(ClientMessageDisposition::Continue),
             HarnessInputMessage::BlobRequest(request) => {
                 self.handle_ui_blob_request(client_id, request);
                 Ok(ClientMessageDisposition::Continue)

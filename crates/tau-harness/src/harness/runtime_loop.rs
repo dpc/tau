@@ -990,11 +990,13 @@ impl Harness {
             .chain(self.extensions.restart_deadlines.values())
             .copied()
             .chain(self.next_handoff_deadline())
+            .chain(self.runtime_io.sockets.deadline())
             .min()
     }
 
     pub(super) fn process_extension_deadlines_at(&mut self, deadline: Instant, now: Instant) {
         self.expire_handoffs(deadline);
+        self.expire_sockets(deadline);
         let cleanup = self
             .extensions
             .order

@@ -1208,3 +1208,39 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn named_socket_egress_reserves_ordinary_progress_and_releases_on_retirement() {
+    use tau_proto::HarnessOutputMessage;
+    use tau_proto::socket::{Delivery, Notice};
+    let log = EventLog::new();
+    let consumer = log.register_consumer();
+    let target = tau_core::SharedDeliveryTarget::new(log.group(), consumer);
+    let socket = |endpoint| {
+        tau_core::RoutedFrame::new(
+            None,
+            HarnessOutputMessage::Socket(Box::new(Delivery {
+                endpoint,
+                notice: Notice::Ready(1),
+            })),
+        )
+    };
+    for i in 0..256 {
+        assert_eq!(log.append_egress(socket(i), &[target]), vec![target]);
+    }
+    let pending = log.next_egress(consumer).expect("socket");
+    assert!(log.append_egress(socket(256), &[target]).is_empty());
+    assert_eq!(
+        log.append_egress(routed_notice("ordinary"), &[target]),
+        vec![target]
+    );
+    log.acknowledge_egress(consumer, &pending);
+    log.acknowledge_egress(consumer, &pending);
+    let control = log.next_egress(consumer).expect("ordinary");
+    assert!(!matches!(control.frame(), HarnessOutputMessage::Socket(_)));
+    log.acknowledge_egress(consumer, &control);
+    let next = log.next_egress(consumer).expect("next socket");
+    assert_eq!(next.frame(), &socket(1).frame);
+    log.retire_consumer(consumer);
+    assert!(log.inner.lock().expect("log").sockets.is_empty());
+}

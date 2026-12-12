@@ -553,6 +553,7 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
         HarnessOutputMessage::BridgeReceiverResult(_) => {
             "message.bridge_receiver_result".to_owned()
         }
+        HarnessOutputMessage::Socket(_) => "message.socket".to_owned(),
         HarnessOutputMessage::BlobResult(_) => "message.blob_result".to_owned(),
         HarnessOutputMessage::SkillRead(_) => "message.skill_read".to_owned(),
         HarnessOutputMessage::SkillCatalogAccepted(_) => {
@@ -610,6 +611,7 @@ pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str
         HarnessInputMessage::ExtensionDataRequest(_) => "extension_data_request",
         HarnessInputMessage::ChannelRouteRequest(_) => "channel_route_request",
         HarnessInputMessage::BridgeReceiverRequest(_) => "bridge_receiver_request",
+        HarnessInputMessage::Socket(_) => "socket",
         HarnessInputMessage::BlobRequest(_) => "blob_request",
         HarnessInputMessage::SkillReadReply(_) => "skill_read_reply",
         HarnessInputMessage::CliMessage(_) => "cli_message",

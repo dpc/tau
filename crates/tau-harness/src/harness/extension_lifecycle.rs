@@ -88,6 +88,8 @@ impl Harness {
         connection_id: &tau_proto::ConnectionId,
         now: Instant,
     ) {
+        self.runtime_io.sockets.disconnect(connection_id);
+        self.flush_sockets();
         self.cancel_connection_history(connection_id);
         self.ui_runtime.main_demand_clients.remove(connection_id);
         self.retire_compaction_image_admissions(Some(connection_id));
