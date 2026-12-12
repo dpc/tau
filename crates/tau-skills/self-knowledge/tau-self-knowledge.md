@@ -50,6 +50,7 @@ See `tau-self-knowledge-config` for lookup rules and repository links.
 - `tau-self-knowledge-cache` — offline cache inspection and evidence limits.
 - `tau-self-knowledge-tracing` — content-free audits, semantic traces, journal exports.
 - `tau-self-knowledge-e2e-testing` — `tau dev tmux`, scratch state, `testing.yaml`.
+- `tau-self-knowledge-exec` — nested `tau exec`, benchmarks, evals, accounting.
 
 ## Extension-owned skills
 
