@@ -882,8 +882,19 @@ fn ui_compaction_satisfaction_is_owed_across_publication_failures() {
             live[0].parent,
             tau_core::AgentEventParent::from_head(satisfaction_parent)
         );
+        let agents_dir = h.session_runtime.agent_store.agents_dir().to_path_buf();
         drop(h);
         wait_for_session_unlock(&state, "s1");
+        // Resume preflights the loaded agent's journal too. The old writer can
+        // release the session lock before it releases the agent lock.
+        let started = Instant::now();
+        while tau_core::agent_is_locked(&agents_dir, agent_id.as_str()).expect("agent lock probe") {
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "timed out waiting for agent `{agent_id}` lock to clear (reject_append={reject_append})"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let resumed =
             echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
                 .expect("resume");
