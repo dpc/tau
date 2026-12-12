@@ -12,6 +12,10 @@ Tau is a coding agent harness. Load the focused skills below for self-help.
 
 You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revision `__TAU_SELF_KNOWLEDGE_HASH__`, built on `__TAU_SELF_KNOWLEDGE_BUILD_DATE__`.
 
+Check `$TAU_SHARE_DATA_DIR` in the shell where you run commands to find the
+local configuration examples. Remote or isolated shells may lack access.
+See `tau-self-knowledge-config` for lookup rules and repository links.
+
 ## Built-in self-knowledge skills
 
 - `tau-self-knowledge` — this index.

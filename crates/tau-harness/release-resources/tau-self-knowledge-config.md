@@ -64,10 +64,28 @@ retention (disabled by default). The default 30-day diagnostic cleanup applies t
 session `events.jsonl` and provider request/response diagnostics, not those
 extension log files.
 
-Use `tau init` for starter `cli.yaml` and `harness.yaml`. See the
-[sanitized harness example](https://github.com/dpc/tau/blob/master/docs/examples/harness.yaml).
-Its fictional paths and GPT-6.1 Sol roles are examples, not defaults; adapt them
-without copying private credentials or drop-ins.
+Use `tau init` to generate starter `cli.yaml` and `harness.yaml` files. To check
+whether the local example is readable, run
+`sh -c 'test -n "$TAU_SHARE_DATA_DIR" && test -r "$TAU_SHARE_DATA_DIR/harness.yaml"'`
+in the shell where you run commands. Adapt a copy of the sanitized personal
+`harness.yaml`, which uses fictional paths and example roles, or use
+`nested.yaml` for nested `tau exec` with a forwarded model. Check each file
+before using it.
+
+If you can't access the local examples, as may happen in a remote or isolated
+shell, use the [repository's `harness.yaml`](https://github.com/dpc/tau/blob/master/docs/examples/harness.yaml)
+or browse the [other examples](https://github.com/dpc/tau/tree/master/docs/examples).
+Use the revision that matches your build when possible.
+
+Tau passes the examples directory to supervised extensions as
+`TAU_SHARE_DATA_DIR`. The runtime `TAU_SHARE_DATA_DIR` takes precedence over the
+build-time `TAU_DEFAULT_SHARE_DATA_DIR`. The first set override wins, even if
+empty. Tau passes an absolute path through even if the directory is missing.
+If the override is relative or empty, Tau omits the variable without falling
+back. Only when neither override is set does Tau use `share/tau/` next to `bin/`
+for installed binaries, or `docs/examples/` for other debug builds. To use
+another Tau installation's own examples, unset `TAU_SHARE_DATA_DIR` before
+starting it.
 
 ## Provider and model aliases
 

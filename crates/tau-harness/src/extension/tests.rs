@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -12,6 +12,51 @@ use tau_config::settings::{TauRuntimeSocketAccess, TauStateAccess};
 use super::*;
 use crate::event::{ComponentIngress as PathComponentIngress, ComponentIngressCapacity};
 use crate::extension_stderr_mirror::{ExtensionStderrIdentity, ExtensionStderrMirror};
+
+#[test]
+fn shared_examples_follow_explicit_overrides_then_the_install_prefix() {
+    let exe = Some(Path::new("/opt/tau/bin/tau"));
+    let built = Some(Path::new("/packaged"));
+    let runtime = Some(Path::new("/missing/override"));
+    assert_eq!(shared_data_dir(runtime, built, exe).as_deref(), runtime);
+    assert_eq!(shared_data_dir(None, built, exe).as_deref(), built);
+    assert_eq!(
+        shared_data_dir(Some(Path::new("relative")), built, exe),
+        None
+    );
+    assert_eq!(
+        shared_data_dir(None, Some(Path::new("relative")), exe),
+        None
+    );
+    assert_eq!(shared_data_dir(Some(Path::new("")), built, exe), None);
+    assert_eq!(
+        shared_data_dir(None, None, exe),
+        Some(PathBuf::from("/opt/tau/share/tau"))
+    );
+    let dev = shared_data_dir(None, None, Some(Path::new("/target/debug/tau")));
+    assert_eq!(dev.is_some(), cfg!(debug_assertions));
+    if let Some(dev) = dev {
+        assert!(dev.is_absolute() && dev.ends_with("docs/examples"));
+    }
+}
+
+#[test]
+fn shared_examples_follow_the_package_behind_a_launch_symlink() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let package = root.join("package");
+    let exe = package.join("bin/tau");
+    let link = root.join("bin/tau");
+    std::fs::create_dir_all(package.join("bin"))?;
+    std::fs::create_dir(root.join("bin"))?;
+    std::fs::write(&exe, [])?;
+    symlink(exe, &link)?;
+    assert_eq!(
+        shared_data_dir(None, None, Some(&link)),
+        Some(package.join("share/tau"))
+    );
+    Ok(())
+}
 
 /// A blocked destructor models work that begins after a runner returns but
 /// before its Rust thread has actually terminated.

@@ -1,0 +1,4 @@
+# Copy this file and select an available forwarded provider/model.
+# tau --harness-config-file ./nested.yaml exec --ephemeral 'Run the tests'
+agents:
+  model: dev/public

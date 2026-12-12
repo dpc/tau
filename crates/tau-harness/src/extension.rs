@@ -565,6 +565,7 @@ pub(crate) fn spawn_supervised(
     scrub_secret_environment(&mut command);
     command.env_remove(crate::EXPLICIT_AGENTS_DIRS_ONLY_ENV);
     command.env_remove(tau_config::settings::TAU_EXTENSION_TAU_STATE_ACCESS_ENV);
+    configure_shared_data(&mut command);
     let mut child = command.spawn().map_err(|source| {
         HarnessError::ExtensionSpawn(ExtensionSpawnError::new(
             &config.name,
@@ -636,6 +637,52 @@ fn scrub_secret_environment(command: &mut Command) {
     {
         command.env_remove(key);
     }
+}
+
+/// Advertise examples without requiring the child to share our filesystem.
+fn configure_shared_data(command: &mut Command) {
+    const KEY: &str = "TAU_SHARE_DATA_DIR";
+    let runtime = std::env::var_os(KEY);
+    let directory = shared_data_dir(
+        runtime.as_deref().map(Path::new),
+        option_env!("TAU_DEFAULT_SHARE_DATA_DIR").map(Path::new),
+        std::env::current_exe().ok().as_deref(),
+    );
+    if let Some(directory) = directory {
+        command.env(KEY, directory);
+    } else {
+        command.env_remove(KEY);
+    }
+}
+
+/// Never resolve relative overrides against a harness or extension workdir.
+fn shared_data_dir(
+    runtime: Option<&Path>,
+    built: Option<&Path>,
+    exe: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(path) = runtime.or(built) {
+        return path.is_absolute().then(|| path.to_owned());
+    }
+    // Some platforms report the launch symlink rather than the package binary.
+    let resolved = exe.and_then(|path| path.canonicalize().ok());
+    if let Some(bin) = resolved
+        .as_deref()
+        .or(exe)
+        .and_then(Path::parent)
+        .filter(|dir| dir.ends_with("bin"))
+    {
+        return Some(bin.parent()?.join("share/tau"));
+    }
+    #[cfg(debug_assertions)]
+    return Some(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)?
+            .join("docs/examples"),
+    );
+    #[cfg(not(debug_assertions))]
+    None
 }
 
 /// Read an extension's stderr line-by-line and append each line

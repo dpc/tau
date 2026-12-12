@@ -334,6 +334,8 @@
                   fi
                 fi
               ''}
+              mkdir -p "$out/share"
+              cp -r ${./docs/examples} "$out/share/tau"
             '';
 
             postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''

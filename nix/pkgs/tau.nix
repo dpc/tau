@@ -96,6 +96,8 @@ stdenv.mkDerivation (finalAttrs: {
     runHook preInstall
     cp -a ${unstamped}/. "$out"
     chmod -R u+w "$out"
+    mkdir -p "$out/share"
+    cp -r ${../../docs/examples} "$out/share/tau"
     ${lib.optionalString withCodemode ''
       # Tau finds the worker beside the executable path reported by the OS.
       install -m755 ${codemodeWorker}/bin/tau-codemode-worker "$out/bin/"
