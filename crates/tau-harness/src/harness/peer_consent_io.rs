@@ -112,7 +112,20 @@ fn exchange(
     if !message_target_still_permitted(&binding, policy, deadline, canceled) {
         return Err("peer unavailable");
     }
+    let independent_lookup = matches!(
+        probe.worker,
+        Some(tau_proto::peer_lane::PeerLaneOperation::Member(_))
+    );
     let snapshot = confirm_peer_identity(&mut peer, target, probe, remaining)?;
+    if independent_lookup
+        && snapshot
+            .endpoint
+            .as_ref()
+            .is_some_and(|e| snapshot.member.as_ref() == Some(&e.main))
+        && !revision.is_some_and(|v| v.supports_peer_main_delegation())
+    {
+        return Err("upgrade peer to support direct main delegation");
+    }
     Ok((
         snapshot,
         AdmittedSocket {

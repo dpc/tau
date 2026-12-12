@@ -81,8 +81,7 @@ pub enum ScenarioActionV2 {
         tool: String,
         /// Fixture-authored JSON argument object.
         arguments: serde_json::Value,
-        /// For revocation, read the generation from this exact earlier offer
-        /// result.
+        /// Revoke or clear the generation from this exact offer or assignment.
         generation_from_offer: Option<ToolCallId>,
     },
     /// Require one correlated native tool terminal.

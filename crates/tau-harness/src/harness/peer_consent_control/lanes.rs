@@ -116,12 +116,15 @@ impl Harness {
             return Err("peer request participants or grant changed");
         }
         let authority = match local.zip(remote).filter(|(l, r)| l.matches_remote(r)) {
-            _ if source != remote_main => PeerLaneAuthority::Workers { remote_main },
+            _ if source != remote_main => PeerLaneAuthority::Independent { remote_main },
             Some((l, r)) => PeerLaneAuthority::Connected {
                 local_grant: l.local.generation,
                 remote_grant: r.local.generation,
             },
-            None => return Err("assigning a remote main requires bilateral peer consent"),
+            None if local.is_none() && remote.is_none() => {
+                PeerLaneAuthority::Independent { remote_main }
+            }
+            None => return Err("unmatched peer connection decision"),
         };
         if self.peer_member(&target.agent) != Some((target.clone(), load)) {
             return Err("worker changed");

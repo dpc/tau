@@ -22,8 +22,24 @@ The receive records the named worker as `intended_recipient`; main is the
 actual recipient. Both sessions' operator policies must allow the send, and
 neither session may have a connection decision for the other. Tau pins both
 mains for each send and binds callback authentication to the original recipient
-address and message body. Tau saves no connection consent and grants no worker
-authority for these sends.
+address and message body. The send itself neither saves connection consent nor
+grants worker authority.
+
+On protocol 29.35, either main can independently assign messages from that exact
+peer main to one loaded local worker. The assignment binds the same creation
+identities and generation as a worker lane. For direct and connected sends,
+Tau follows the assignment for both bare session addresses and exact main
+addresses. An exact worker address must match the assigned recipient. Tau
+rejects stale or conflicting selections. If the explicit address names someone
+other than the actual recipient, Tau records it as `intended_recipient`.
+
+The worker can reply to the pinned main using a bare session or exact main
+address without a reciprocal grant. Tau selects the recipient using the worker's
+own identity. A rule for the worker's main does not redirect the reply, but a
+conflicting rule for the worker blocks it. Both the worker and the delegating
+main need live message access. Tau rechecks sender authority at callback and
+the receiver's selection at commit. A local revoke removes assignments for that
+peer.
 
 On protocol 29.22, each main can assign an exact remote worker lane to one
 local worker without a session connection. Each local assignment binds the

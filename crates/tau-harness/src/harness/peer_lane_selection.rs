@@ -101,7 +101,7 @@ impl Harness {
                             (*local_grant, *remote_grant)
                                 == (local.local.generation, remote.local.generation)
                         }
-                        PeerLaneAuthority::Workers { remote_main } => {
+                        PeerLaneAuthority::Independent { remote_main } => {
                             *remote_main == remote.local.owner.main
                                 && self.exposes_peer_message(&local.local.owner.main.agent)
                         }
@@ -165,9 +165,10 @@ impl Harness {
                         PeerLaneAuthority::Connected { local_grant, .. } => {
                             *local_grant == grant.local.generation
                         }
-                        PeerLaneAuthority::Workers { remote_main } => {
+                        PeerLaneAuthority::Independent { remote_main } => {
                             *remote_main == grant.local.peer.main
-                                && matches!(constraint, Recipient::Exact(_))
+                                && (l.source == *remote_main
+                                    || matches!(constraint, Recipient::Exact(_)))
                         }
                     }
                     && !matches!(constraint, Recipient::Exact(id) if id != &l.source.agent)
@@ -212,15 +213,21 @@ impl Harness {
                 Recipient::BareEntrypoint => !self.peer_lanes().iter().any(|lane| {
                     lane.peer == *from
                         && lane.source == pin.actor
-                        && matches!(lane.authority, PeerLaneAuthority::Workers { .. })
+                        && matches!(&lane.authority, PeerLaneAuthority::Independent { remote_main } if lane.source != *remote_main)
                 }),
             }
     }
 }
 
-/// Only an unassigned canonical main may accept an otherwise unmatched address.
-fn accepts_exact(selected: &PeerLaneSelection, main: &RouteMember, id: &AgentId) -> bool {
-    &selected.target.agent == id || (selected.assignment.is_none() && &selected.target == main)
+/// Main names the mailbox. Exact workers constrain an assigned landing.
+pub(super) fn accepts_exact(
+    selected: &PeerLaneSelection,
+    main: &RouteMember,
+    id: &AgentId,
+) -> bool {
+    &main.agent == id
+        || &selected.target.agent == id
+        || (selected.assignment.is_none() && &selected.target == main)
 }
 
 impl PeerSender {

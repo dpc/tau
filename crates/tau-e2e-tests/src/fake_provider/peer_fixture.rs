@@ -47,13 +47,15 @@ pub(super) fn validate(
                     Some(ScenarioActionV2::PeerToolResult { call_id: next, .. }) if next == call_id
                 )
                 && generation_from_offer.as_ref().is_none_or(|offer| {
-                    tool == "session_connect"
-                        && arguments["operation"] == "revoke"
-                        && arguments.get("generation").is_none()
+                    let grant = match (tool.as_str(), arguments["operation"].as_str()) {
+                        ("session_connect", Some("revoke")) => "offer",
+                        ("route", Some("clear")) => "assign",
+                        _ => return false,
+                    };
+                    arguments.get("generation").is_none()
                         && lane.actions[..index].iter().any(|earlier| {
-                            matches!(earlier, ScenarioActionV2::PeerTool { call_id: prior, tool, arguments, .. }
-                                if prior == offer && tool == "session_connect"
-                                    && arguments["operation"] == "offer")
+                            matches!(earlier, ScenarioActionV2::PeerTool { call_id: prior, tool: prior_tool, arguments, .. }
+                                if prior == offer && tool == prior_tool && arguments["operation"] == grant)
                         })
                 })
         }
@@ -116,6 +118,9 @@ pub(super) fn emit(
                 ContextItem::ToolResult(result)
                     if result.call_id == *offer && result.status == ToolResultStatus::Success =>
                 {
+                    if tool == "route" {
+                        return tau_proto::cbor_text_field(&result.output.raw, "generation");
+                    }
                     let consent = tau_proto::cbor_field(&result.output.raw, "local")?;
                     let offer = tau_proto::cbor_field(consent, "local")?;
                     tau_proto::cbor_text_field(offer, "generation")

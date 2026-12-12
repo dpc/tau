@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.35 lets a main delegate direct contact with a peer main to one local
+worker. Both hosts need this revision to deliver a main's message directly to
+the worker, let the worker reply directly to the peer main, or route an explicit
+main address to the delegate. The independent lane's `remote_main` may now equal
+its source. Existing worker pairs retain their reciprocal authorization and
+wire representation.
+
 Protocol 29.34 adds `response_phase` as an optional `tool.started` invocation
 policy field.
 If a prompt includes a tool tagged `tau:response:barrier`, the harness pins the

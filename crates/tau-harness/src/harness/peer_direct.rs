@@ -1,6 +1,6 @@
-//! Direct delivery between existing mains or reciprocal worker assignments. The
-//! recipient's probe observation pins an eligible landing; only a body-bound
-//! callback authorizes a receive.
+//! Direct delivery between mains, their delegates or reciprocal worker
+//! assignments. The recipient's probe observation pins an eligible landing;
+//! only a body-bound callback authorizes a receive.
 
 use tau_proto::peer_consent::PeerEndpoint;
 pub(super) use tau_proto::peer_lane::DirectPeerPin as DirectLanding;
@@ -21,6 +21,25 @@ pub(crate) enum Submission {
 }
 
 impl Submission {
+    /// Both ends check the same revision before sending or accepting a body.
+    pub(super) fn supported_by(
+        &self,
+        version: tau_proto::ProtocolVersion,
+        recipient: &ExternalAgentMessageRecipient,
+    ) -> bool {
+        let supported = match self {
+            Self::Connected(_) => version.supports_connected_messages(),
+            Self::Direct(pin) => pin.supported_by(version),
+        };
+        supported
+            && (self.intended_recipient(recipient).is_none()
+                || if self.selected().assignment.is_some() {
+                    version.supports_peer_main_delegation()
+                } else {
+                    version.supports_unassigned_main_delivery()
+                })
+    }
+
     /// Preserve the addressed agent only when this authorized landing differs.
     pub(super) fn intended_recipient<'a>(
         &self,
@@ -61,7 +80,7 @@ impl Harness {
         ))
     }
 
-    fn unconnected_peer(&self, peer: &tau_proto::SessionId) -> bool {
+    pub(super) fn unconnected_peer(&self, peer: &tau_proto::SessionId) -> bool {
         peer != &self.session_runtime.current_session_id
             && !self
                 .peer_intents()
@@ -88,30 +107,41 @@ impl Harness {
             Submission::Direct(p) => self.admits_direct(p, request),
         }
     }
-    /// Observe the loaded canonical main only when no assigned or connected
-    /// lane takes precedence. An old acceptance never becomes a direct grant.
-    pub(super) fn direct_landing(&self, origin: &PeerEndpoint) -> Option<DirectLanding> {
+    /// Select by actual author. A delegate replying to main cannot borrow
+    /// its main's receive lane or bypass an explicit rule for the delegate.
+    pub(super) fn direct_landing(
+        &self,
+        origin: &PeerEndpoint,
+        actor: &tau_proto::channel_route::RouteMember,
+    ) -> Option<PeerLaneSelection> {
         let owner = self.live_consent_owner(self.main_agent_id()?)?;
         if !self.unconnected_peer(&origin.session) {
             return None;
         }
-        Some(DirectLanding {
-            worker: None,
-            origin: origin.clone(),
-            destination: PeerEndpoint {
-                session: self.session_runtime.current_session_id.clone(),
-                main: owner.member.clone(),
-            },
-            selected: PeerLaneSelection {
-                owner_incarnation: owner.incarnation,
-                target: owner.member,
-                incarnation: owner.incarnation,
-                assignment: None,
-                binding: *self
-                    .peer_messaging
-                    .lane_binding
-                    .get_or_init(tau_proto::ObservationId::random),
-            },
+        if let Some(lane) = self
+            .peer_lanes()
+            .iter()
+            .find(|l| l.peer == origin.session && l.source.agent == actor.agent)
+        {
+            if actor != &origin.main
+                || lane.source != *actor
+                || !matches!(&lane.authority, tau_proto::peer_lane::PeerLaneAuthority::Independent { remote_main } if remote_main == actor)
+            {
+                return None;
+            }
+            return self
+                .worker_lane_endpoint(lane)
+                .map(|(_, selection)| selection);
+        }
+        Some(PeerLaneSelection {
+            owner_incarnation: owner.incarnation,
+            target: owner.member,
+            incarnation: owner.incarnation,
+            assignment: None,
+            binding: *self
+                .peer_messaging
+                .lane_binding
+                .get_or_init(tau_proto::ObservationId::random),
         })
     }
 
@@ -121,12 +151,16 @@ impl Harness {
         request: &ExternalAgentMessageRequest,
     ) -> bool {
         let participants = if let Some(worker) = &pin.worker {
-            request.recipient
+            (request.recipient
                 == ExternalAgentMessageRecipient::Exact(pin.selected.target.agent.clone())
+                || (request.recipient == ExternalAgentMessageRecipient::BareEntrypoint
+                    && pin.selected.target == pin.destination.main))
                 && request.sender_id == worker.target.agent
+                && worker.target.agent != pin.origin.main.agent
                 && worker.assignment.is_some()
         } else {
             request.sender_id == pin.origin.main.agent
+                && !matches!(&request.recipient, ExternalAgentMessageRecipient::Exact(id) if !super::peer_lane_selection::accepts_exact(&pin.selected, &pin.destination.main, id))
         };
         participants
             && request.sender_session_id == pin.origin.session
@@ -135,15 +169,21 @@ impl Harness {
     }
 
     pub(super) fn direct_still_live(&self, pin: &DirectLanding) -> bool {
-        if let Some(worker) = &pin.worker {
-            self.session_runtime.current_session_id == pin.destination.session
-                && self
-                    .main_agent_id()
-                    .and_then(|id| self.live_consent_owner(id))
-                    .is_some_and(|o| o.member == pin.destination.main)
-                && self.worker_landing(&pin.origin, &worker.target).as_ref() == Some(&pin.selected)
-        } else {
-            self.direct_landing(&pin.origin).as_ref() == Some(pin)
+        if self.session_runtime.current_session_id != pin.destination.session
+            || !self
+                .main_agent_id()
+                .and_then(|id| self.live_consent_owner(id))
+                .is_some_and(|o| o.member == pin.destination.main)
+        {
+            return false;
         }
+        let current = match &pin.worker {
+            Some(worker) if pin.selected.assignment.is_some() => {
+                self.worker_landing(&pin.origin, &worker.target)
+            }
+            Some(worker) => self.direct_landing(&pin.origin, &worker.target),
+            None => self.direct_landing(&pin.origin, &pin.origin.main),
+        };
+        current.as_ref() == Some(&pin.selected)
     }
 }

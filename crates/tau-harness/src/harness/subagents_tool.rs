@@ -2817,10 +2817,7 @@ impl Harness {
             .peer_messaging
             .external_message_peer_versions
             .get(client)
-            .is_some_and(|v| {
-                v.supports_direct_peer_messages()
-                    && (direct.pin.worker.is_none() || v.supports_worker_routes())
-            })
+            .is_some_and(|v| direct.pin.supported_by(*v))
             && self
                 .peer_messaging
                 .pending_external_message_auth
@@ -2954,17 +2951,7 @@ impl Harness {
                 .peer_messaging
                 .external_message_peer_versions
                 .get(&client_id)
-                .is_some_and(|v| {
-                    (pin.intended_recipient(&request.recipient).is_none()
-                        || v.supports_unassigned_main_delivery())
-                        && match pin {
-                            super::Submission::Direct(ref p) => {
-                                v.supports_direct_peer_messages()
-                                    && (p.worker.is_none() || v.supports_worker_routes())
-                            }
-                            super::Submission::Connected(_) => v.supports_connected_messages(),
-                        }
-                })
+                .is_some_and(|v| pin.supported_by(*v, &request.recipient))
             || !self.accepts_submission(&pin, &request)
         {
             return Some(external_agent_message_failure_result(
@@ -4309,10 +4296,7 @@ fn authenticate_external_agent_message_sender(
             }),
         ),
         super::Submission::Direct(pin) => {
-            if !revision.is_some_and(|v| {
-                v.supports_direct_peer_messages()
-                    && (pin.worker.is_none() || v.supports_worker_routes())
-            }) {
+            if !revision.is_some_and(|v| pin.supported_by(v)) {
                 return Err("peer does not support direct messages".into());
             }
             tau_proto::HarnessInputMessage::DirectPeerAuth(Box::new(

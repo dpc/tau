@@ -547,11 +547,15 @@ agent-controlled configured components; Tau does not claim procfs, ptrace, or
 hostile same-UID containment. Harness-owned cross-session messaging retains
 runtime socket discovery. A dedicated external-message connection is admitted
 only to its peer control and versioned data RPCs, not UI or Action handlers.
-Ordinary inter-session messages require protocol 29.18 on both sides and
-matching grants on eligible, loaded canonical mains. The receiving session
-chooses its local recipient based on the authenticated sender. The sending
-session checks that choice against the sender's live tool capability and any
-delegation. A callback binds the original content to the live sender and
+Connected inter-session messages require protocol 29.18 on both sides and
+matching grants on eligible, loaded canonical mains. If neither session has a
+connection decision, operator policy can allow direct contact between mains.
+Either main can delegate that conversation with the exact peer main to a local
+worker, who can reply under their own identity. Direct worker pairs require
+reciprocal assignments. The receiving session chooses its local recipient based
+on the authenticated sender. The sending session checks that choice against
+the sender's live tool capability and any delegation. A callback binds the
+original content to the live sender and
 selected recipient. The receiver revalidates the selection at commit. Peer
 messages remain untrusted input to an already eligible agent and grant no
 authority to start agents or expand tool policy.

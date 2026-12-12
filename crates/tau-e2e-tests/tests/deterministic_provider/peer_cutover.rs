@@ -37,13 +37,136 @@ const PULL_ONLY: Duration = Duration::MAX;
 
 type Error = Box<dyn std::error::Error>;
 
+/// A single local rule delegates the existing conversation in both directions.
+#[test]
+fn deterministic_direct_main_delegates_and_replaces_without_connecting() -> Result<(), Error> {
+    let mut alice = Vec::new();
+    for (label, destination, rejected) in [
+        ("bare", format!("&{SESSION_B}"), false),
+        ("explicit", address(SESSION_B, MAIN_B), false),
+        ("conflict", address(SESSION_B, OTHER_B), true),
+        ("replacement", address(SESSION_B, MAIN_B), false),
+        ("cleared", format!("&{SESSION_B}"), false),
+    ] {
+        peer(
+            &mut alice,
+            label,
+            "message",
+            send_args(destination, label),
+            rejected,
+        );
+    }
+    let mut main = Vec::new();
+    for (label, target) in [("delegate", WORKER_B), ("replace", OTHER_B)] {
+        peer(
+            &mut main,
+            label,
+            "route",
+            json!({"operation":"assign","source":address(SESSION_A, MAIN_A),"target":target,"purpose":"Investigate a build failure"}),
+            false,
+        );
+    }
+    append_peer(
+        &mut main,
+        "clear",
+        "route",
+        json!({"operation":"clear"}),
+        false,
+        Some(ToolCallId::new("replace")),
+    );
+    let mut worker = Vec::new();
+    for (label, destination, rejected) in [
+        ("before", format!("&{SESSION_A}"), true),
+        ("reply", address(SESSION_A, MAIN_A), false),
+        ("bare-reply", format!("&{SESSION_A}"), false),
+        ("after", address(SESSION_A, MAIN_A), true),
+    ] {
+        peer(
+            &mut worker,
+            label,
+            "message",
+            send_args(destination, label),
+            rejected,
+        );
+    }
+    let lane = |id: &str, actions| ScenarioLaneV2 {
+        ctx_id: id.into(),
+        actions,
+    };
+    let a = fixture(
+        SESSION_A,
+        ScenarioV2::new("main", vec![lane("main", alice)]),
+    )?;
+    let b = fixture(
+        SESSION_B,
+        ScenarioV2::new("delegate", vec![lane("main", main), lane("worker", worker)]),
+    )?;
+    defer_message_wakes(&a)?;
+    defer_message_wakes(&b)?;
+    seed(
+        &a,
+        SESSION_A,
+        MAIN_A,
+        &[],
+        legacy_outbound(OTHER_B, OUTBOUND)?,
+    )?;
+    seed(
+        &b,
+        SESSION_B,
+        MAIN_B,
+        &[WORKER_B, OTHER_B],
+        legacy_inbound()?,
+    )?;
+    let mut left = launch(&a, a.runtime_dir(), SESSION_A)?;
+    let mut right = launch(&b, a.runtime_dir(), SESSION_B)?;
+    drive(&mut right, WORKER_B, "before")?;
+    drive(&mut right, MAIN_B, "delegate")?;
+    for label in ["bare", "explicit", "conflict"] {
+        drive(&mut left, MAIN_A, label)?;
+    }
+    for label in ["reply", "bare-reply"] {
+        drive(&mut right, WORKER_B, label)?;
+    }
+    drive(&mut right, MAIN_B, "replace")?;
+    drive(&mut right, WORKER_B, "after")?;
+    drive(&mut left, MAIN_A, "replacement")?;
+    drive(&mut right, MAIN_B, "clear")?;
+    drive(&mut left, MAIN_A, "cleared")?;
+    left.stop()?;
+    right.stop()?;
+    a.assert_consumed()?;
+    b.assert_consumed()?;
+    let a = snapshot(&a, SESSION_A)?;
+    let b = snapshot(&b, SESSION_B)?;
+    for (label, target) in [
+        ("bare", WORKER_B),
+        ("explicit", WORKER_B),
+        ("replacement", OTHER_B),
+        ("cleared", MAIN_B),
+    ] {
+        assert_receipts(&b, label, MAIN_A, target, None)?;
+        let received = receives(&b, label);
+        assert_eq!(received.len(), 1);
+        assert_tool_landing(&a, label, target, &received[0].message_id)?;
+    }
+    for label in ["reply", "bare-reply"] {
+        assert_receipts(&a, label, WORKER_B, MAIN_A, None)?;
+        assert_eq!(sent_count(&b, label), 1);
+    }
+    assert!(receives(&b, "conflict").is_empty());
+    for label in ["before", "after"] {
+        assert!(receives(&a, label).is_empty());
+    }
+    Ok(())
+}
+
 /// An exact address first reaches main, both before and after bilateral
 /// consent. A matching receive route handles only fresh sends.
 #[test]
 fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() -> Result<(), Error> {
     const FIRST: &str = "first message intended for Bob";
     const CONNECTED: &str = "connected message intended for Bob";
-    const MISMATCH: &str = "exact main address cannot bypass the assigned route";
+    const MISMATCH: &str = "another worker cannot bypass the assigned route";
     const FRESH: &str = "fresh message on the assigned route to Bob";
     let bare = |session: &str| format!("&{session}");
     let mut alice = Vec::new();
@@ -79,14 +202,14 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         &mut alice,
         "mismatch",
         "message",
-        send_args(address(SESSION_B, MAIN_B), MISMATCH),
+        send_args(address(SESSION_B, OTHER_B), MISMATCH),
         true,
     );
     peer(
         &mut alice,
         "follow-route",
         "message",
-        send_args(address(SESSION_B, WORKER_B), FRESH),
+        send_args(address(SESSION_B, MAIN_B), FRESH),
         false,
     );
     let mut bob = Vec::new();
@@ -254,7 +377,10 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     assert_receipts(&b, FRESH, MAIN_A, WORKER_B, None)?;
     let routed = receives(&b, FRESH);
     assert_eq!(routed.len(), 1);
-    assert_eq!(routed[0].intended_recipient, None);
+    assert_eq!(
+        routed[0].intended_recipient.as_ref().map(AgentId::as_str),
+        Some(MAIN_B)
+    );
     assert_eq!(sent_count(&a, FRESH), 1);
     assert_tool_landing(&a, "follow-route", WORKER_B, &routed[0].message_id)?;
     Ok(())

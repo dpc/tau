@@ -985,6 +985,8 @@ transient runtime observations and never enter semantic replay. See
   If an authorized peer send names a worker and no receive assignment exists,
   canonical main receives the message. In that case, `intended_recipient`
   records the named worker separately from the actual `recipient_id`.
+  If a peer uses the exact main address and a route delivers the message to a
+  worker, `intended_recipient` records main.
   Retained review release keeps the original live receipt and advice. On cold
   release, finite advice becomes ready and MAX stays pull-only.
   Optional `peer_review`

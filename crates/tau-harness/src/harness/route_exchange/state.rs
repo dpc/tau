@@ -63,7 +63,7 @@ impl Harness {
         lane.map_or(prior.is_none(), |l| {
             *prior == Some(l.assignment.generation) && l.assignment.issuer == owner.main
                 && l.assignment.target == r.worker && l.source == *target
-                && matches!(&l.authority, PeerLaneAuthority::Workers { remote_main } if *remote_main == peer.main)
+                && matches!(&l.authority, PeerLaneAuthority::Independent { remote_main } if *remote_main == peer.main)
         })
     }
     pub(in crate::harness) fn peer_request_was_assigned(&self, id: ObservationId) -> bool {

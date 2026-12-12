@@ -7,27 +7,26 @@ reconcile native creates. Protocol 29.16 adds directed native mutations and
 for ordinary peer messages. Protocol 29.19 lets you hand off an existing idle
 conversation that the configured tool provider advertises.
 
-## Handing off an ACP conversation
+## Live conversation handoff
 
-Start a conversation with the main's `acp_prompt` tool. Once the adapter
-advertises the conversation, call `route` with `operation: "list"` to get its
-`source`. Use `assign` with that source, a loaded local `target`, and a
-`purpose` that tells the worker why you're assigning the route. On success, the
-adapter transfers the existing idle transport. A busy response leaves the
-current owner, prompt, result, and cancellation unchanged.
+A tool provider can opt into `live_handoff` to transfer an idle conversation
+to a local worker. The transfer must preserve the conversation's context and
+leave in-flight results with the original caller.
 
-The worker gets `acp_conversation` with a `worker` selector for that assignment.
-It can continue the conversation with the same remote history or close the
-conversation, even if its role has no independent `acp_prompt` grant. Use the
-usual ACP prompt and blob-reference arguments. The original tool caller receives
-the native result, stop reason, and returned blob references.
+## Messaging an ACP worker
 
-The main can reclaim an idle conversation by passing the assignment `generation`
-to `clear`. Closing the slot, unloading its owner or worker, or losing the
-transport retires the capability. Reopening the same alias creates a new
-conversation, and saved selectors do not carry over. If you lose the control
-result, the outcome is uncertain. Inspect the live slot rather than replaying
-the control.
+Use native `message` addresses to talk to external ACP workers. Use peer routing
+to assign messages from another Tau session to a local worker. Give the agent
+handling ACP work access to `message`, `acp_connect`, `acp_list`, `acp_options`,
+`acp_start_agent` and `acp_close`. Keep `acp_connect` enabled: it also authorizes
+native sends.
+
+Call `acp_list` to find worker aliases. Use `acp_connect` to find a worker's
+existing conversations, or use `acp_options` and `acp_start_agent` to choose
+settings and start a conversation. Send prompts to the returned address with
+`message`. The send receipt confirms submission, not completion. Wait for a
+message from the conversation before sending another prompt. Once all replies
+arrive, use `acp_close` to release the alias.
 
 ## Connecting two known peers
 
@@ -36,7 +35,22 @@ protocol 29.20 when both mains are loaded, both configured peer policies allow
 the send, and no connection policy exists between the sessions. B can reply
 to `&A` under the same conditions. Neither send saves connection consent.
 
-Use an explicit connection for worker lanes or with older peers:
+With protocol 29.35 on both sides, B's main can hand this conversation to a local
+worker without asking A to connect. If A's main is `alice`, B's main can call
+`route`:
+
+```json
+{"operation":"assign","source":"&A/@alice","target":"bob","purpose":"Investigate a build failure"}
+```
+
+After the assignment, Alice can reach Bob at `&B`, B's exact main address, or
+`&B/@bob`. Bob can reply to `&A/@alice` or `&A`, and Alice sees Bob as the
+sender. No other worker gains permission. To stop forwarding, use `clear` with
+the assignment generation. A pending connection offer on either side blocks
+direct contact until the mains complete the connection or remove the unmatched
+decisions.
+
+Use an explicit connection for older peers:
 
 Both sessions need an eligible loaded main. On session A's canonical main,
 call `session_connect` with
@@ -53,9 +67,10 @@ can be offline. `list` reads local decisions. To revoke, pass
 under `local` in the list entry for `&B`. A durable session restores its own
 decision, not a live socket, remote consent, or a previous send.
 
-Ordinary peer messages require protocol 29.18 on both sides. Once connected,
-A's main can send to `&B`. B uses A's authenticated sending session and agent
-to look up a receive assignment. Without one, B selects its canonical main.
+Connected peer messages require protocol 29.18 on both sides. After the mains
+connect, A's main can send to `&B`. B uses the authenticated sending session
+and agent to look up a receive assignment. Without one, B selects its canonical
+main.
 
 Two workers can communicate without connecting their sessions. Both peers must
 support protocol 29.22. On A's main:
@@ -256,10 +271,9 @@ opt into delivery retry routing or create an upstream registration.
 
 Retries, edits, deletions, and reactions must follow the original delivery.
 Adapters must establish retained-owner lookup before enabling routes on paths
-that cannot distinguish a retry from a new occurrence. Live GCCP and ACP
-resources require incarnation-specific identities. ACP handoff must keep an
-idle conversation's context and leave in-flight results with the original
-caller. Peer lanes require bilateral authorization for the exact worker pair.
+that cannot distinguish a retry from a new occurrence. Live resources require
+incarnation-specific identities. For a worker-to-worker peer lane, both sides
+must authorize the exact worker pair.
 
 ### When a worker lacks a native route
 

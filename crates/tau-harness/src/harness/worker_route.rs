@@ -1,5 +1,5 @@
-//! Independent worker-to-worker assignments. A local route can be installed
-//! first; message submission always requires two matching live decisions.
+//! Independent local assignments to a worker. Only worker-to-worker sends
+//! require a reciprocal assignment.
 use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::PeerEndpoint;
 use tau_proto::peer_lane::{DirectPeerPin, PeerLane, PeerLaneAuthority, PeerLaneSelection};
@@ -14,13 +14,18 @@ pub(super) struct WorkerAuthor {
     pub origin: PeerEndpoint,
     /// Original independently observed remote owner.
     destination: PeerEndpoint,
-    /// Only this remote worker creation can answer the selection.
+    /// Only this remote actor creation can answer the selection.
     target: RouteMember,
     /// Pinned local worker assignment and load.
     pub worker: PeerLaneSelection,
 }
 
 impl WorkerAuthor {
+    /// A delegate can address the exact main that owns this conversation.
+    pub(super) fn to_main(&self) -> bool {
+        self.target == self.destination.main
+    }
+
     pub(super) fn pin(
         &self,
         peer: Option<PeerEndpoint>,
@@ -28,7 +33,7 @@ impl WorkerAuthor {
     ) -> Option<DirectPeerPin> {
         (peer.as_ref() == Some(&self.destination)
             && selected.target == self.target
-            && selected.assignment.is_some())
+            && selected.assignment.is_none() == self.to_main())
         .then(|| DirectPeerPin {
             origin: self.origin.clone(),
             destination: self.destination.clone(),
@@ -41,7 +46,10 @@ impl WorkerAuthor {
 impl Harness {
     /// Materialize only the actual committed delegate. All identities and the
     /// process binding are compared again at callback or receiver publication.
-    fn worker_lane_endpoint(&self, lane: &PeerLane) -> Option<(PeerEndpoint, PeerLaneSelection)> {
+    pub(super) fn worker_lane_endpoint(
+        &self,
+        lane: &PeerLane,
+    ) -> Option<(PeerEndpoint, PeerLaneSelection)> {
         let owner = self.live_consent_owner(self.main_agent_id()?)?;
         let a = &lane.assignment;
         let (target, incarnation) = self.peer_member(&a.target.agent)?;
@@ -74,15 +82,18 @@ impl Harness {
         peer: &SessionId,
         recipient: &Recipient,
     ) -> Option<WorkerAuthor> {
-        let Recipient::Exact(target) = recipient else {
-            return None;
-        };
         let lane = self.peer_lanes().iter().find(|l| {
-            &l.peer == peer && &l.source.agent == target && &l.assignment.target.agent == actor
+            &l.peer == peer && &l.assignment.target.agent == actor && match recipient {
+                Recipient::Exact(target) => &l.source.agent == target,
+                Recipient::BareEntrypoint => matches!(&l.authority, PeerLaneAuthority::Independent { remote_main } if remote_main == &l.source),
+            }
         })?;
-        let PeerLaneAuthority::Workers { remote_main } = &lane.authority else {
+        let PeerLaneAuthority::Independent { remote_main } = &lane.authority else {
             return None;
         };
+        if remote_main == &lane.source && !self.unconnected_peer(peer) {
+            return None;
+        }
         let (origin, worker) = self.worker_lane_endpoint(lane)?;
         self.exposes_peer_message(actor).then(|| WorkerAuthor {
             origin,
@@ -100,7 +111,10 @@ impl Harness {
         peer: &PeerEndpoint,
         actor: &RouteMember,
     ) -> Option<PeerLaneSelection> {
-        let lane = self.peer_lanes().iter().find(|l| l.peer == peer.session && l.source == *actor && matches!(&l.authority,PeerLaneAuthority::Workers{remote_main} if *remote_main == peer.main))?;
+        if actor.agent == peer.main.agent {
+            return None;
+        }
+        let lane = self.peer_lanes().iter().find(|l| l.peer == peer.session && l.source == *actor && matches!(&l.authority,PeerLaneAuthority::Independent{remote_main} if *remote_main == peer.main))?;
         self.worker_lane_endpoint(lane)
             .map(|(_, selection)| selection)
     }

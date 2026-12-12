@@ -40,8 +40,11 @@ impl SessionMembership {
                             && c.local.owner.main == lane.assignment.issuer
                             && c.accepted.is_none_or(|id| id == *remote_grant)
                     }),
-                    PeerLaneAuthority::Workers { remote_main } => {
+                    PeerLaneAuthority::Independent { remote_main } => {
                         remote_main.agent != lane.source.agent
+                            || (remote_main == &lane.source
+                                && grant.is_none()
+                                && lane.assignment.request.is_none())
                     }
                 };
                 valid_authority

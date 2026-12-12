@@ -48,8 +48,8 @@ impl Author {
                 let target = target?;
                 let destination = snapshot.endpoint.ok_or("peer main unavailable")?;
                 if snapshot.consent.is_some()
-                    || target.target != destination.main
-                    || target.assignment.is_some()
+                    || (target.target == destination.main) != target.assignment.is_none()
+                    || matches!(recipient, Recipient::Exact(id) if !super::peer_lane_selection::accepts_exact(&target, &destination.main, id))
                 {
                     return Err("peer does not accept direct main messages");
                 }
@@ -62,6 +62,10 @@ impl Author {
                     },
                 ))
             }
+            Self::Workers(w, _) if w.to_main() => w
+                .pin(snapshot.endpoint, target?)
+                .map(super::Submission::Direct)
+                .ok_or("delegated peer main unavailable"),
             Self::Workers(w, _) if snapshot.worker_selection.is_some() => w
                 .pin(
                     snapshot.endpoint,
@@ -319,13 +323,14 @@ impl Harness {
                 return Err("peer sender authorization changed");
             }
             let pin = s.sender.selection(snapshot, &s.request.recipient)?;
-            if pin.intended_recipient(&s.request.recipient).is_some() {
-                if s.release.is_some() {
-                    return Err("retained recipient no longer selected");
-                }
-                if !socket.revision.is_some_and(|v| v.supports_unassigned_main_delivery()) {
-                    return Err("peer does not support delivering an addressed message to its unassigned main");
-                }
+            if !socket
+                .revision
+                .is_some_and(|v| pin.supported_by(v, &s.request.recipient))
+            {
+                return Err("peer does not support this recipient selection");
+            }
+            if s.release.is_some() && pin.intended_recipient(&s.request.recipient).is_some() {
+                return Err("retained recipient no longer selected");
             }
             if let Some(held) = s.held.as_deref()
                 && !matches!(&pin,super::Submission::Connected(p) if p.held_target()==*held)

@@ -3777,15 +3777,18 @@ impl Harness {
                 {
                     let mut snapshot = self.peer_consent_snapshot(&probe);
                     if probe.lane.is_none()
-                        && probe.worker.is_none()
                         && self
                             .peer_messaging
                             .external_message_peer_versions
                             .get(client_id)
                             .is_some_and(|v| v.supports_direct_peer_messages())
                     {
-                        snapshot.selection =
-                            self.direct_landing(&probe.counterparty).map(|d| d.selected);
+                        let origin = &probe.counterparty;
+                        snapshot.selection = match &probe.worker {
+                            None => self.direct_landing(origin, &origin.main),
+                            Some(tau_proto::peer_lane::PeerLaneOperation::Select(actor)) if actor.agent != origin.main.agent => self.direct_landing(origin, actor),
+                            _ => None,
+                        };
                     }
                     let _ = self.runtime_io.bus.send_to(
                         client_id,

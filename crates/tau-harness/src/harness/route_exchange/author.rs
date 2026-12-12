@@ -38,9 +38,12 @@ impl Harness {
             .iter()
             .find(|l| l.peer == *session && l.source.agent == *target);
         let prior = if let Some(l) = existing {
-            let PeerLaneAuthority::Workers { remote_main } = &l.authority else {
+            let PeerLaneAuthority::Independent { remote_main } = &l.authority else {
                 return None;
             };
+            if remote_main == &l.source {
+                return None;
+            }
             let remote = PeerEndpoint {
                 session: session.clone(),
                 main: remote_main.clone(),

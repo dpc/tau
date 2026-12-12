@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether either main can delegate an existing direct conversation.
+    pub const fn supports_peer_main_delegation(self) -> bool {
+        self.major == 29 && self.minor >= 35
+    }
+
     /// Whether an exact peer address can land on an unassigned receiving main.
     pub const fn supports_unassigned_main_delivery(self) -> bool {
         self.major == 29 && self.minor >= 30

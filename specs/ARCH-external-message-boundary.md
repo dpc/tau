@@ -86,11 +86,12 @@ exposes its real Tau state tree recursively read-only unless
 same-UID, procfs, and ptrace containment remain outside this boundary.
 Harness-owned discovery and messaging retain direct runtime socket access.
 Dedicated external-message connections admit only narrow peer control and data
-frames. Connected submission and callback are distinct from generic `emit` and
-the retired raw ordinary RPC. With matching consent from both eligible, loaded
-mains, the receiving session selects a local recipient based on the
-authenticated sender. The original sender's live callback confirms identity
-and authority and binds them to the full original message and selected recipient.
+frames. Direct and connected sends use submission and callback frames separate
+from generic `emit` and the retired raw ordinary RPC. For permitted traffic
+between sessions with eligible loaded mains, the receiver selects a local
+recipient based on the authenticated sender. The original sender's live callback
+confirms the sender's identity and authority and binds both to the full original
+message and selected recipient.
 
 Runtime routing derives one lifetime claim and socket from the
 exact immutable session id. PIDs, process generations, and a global catalog are
@@ -98,14 +99,15 @@ not authority. An absent or safely unlocked claim is not running; a contended
 claim must admit the exact expected session or resolution fails incomplete.
 Only the claim owner may reclaim or retire the deterministic socket. Bounded
 listing scans claims, but targeted routing never scans unrelated daemons.
-A connected, authorized send to an exact worker address lands once at canonical
-main when no receive assignment exists. An assigned worker must match the exact
-address; a stale or mismatching assignment fails closed. A bare address leaves
-the selection open, subject to
-the sender's local tool capability and any delegation. Both sides guard the connection, actual sender,
-and selected recipient. Runtime lookup, connection, and I/O have bounded
-deadlines and admission. Disconnect or shutdown cancels active work. At receive
-commit, the receiver revalidates its live consent and selection. Peer lookups
+The receiver follows local assignments for bare session and exact main
+addresses. If an assignment exists, an exact worker address must match the
+assigned worker. Stale or conflicting assignments cause delivery to fail.
+[SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md)
+defines direct and connected authority, including delegation and fallback.
+Both sides guard the connection, actual sender, and selected recipient.
+Runtime lookup, connection, and I/O have bounded deadlines and admission.
+Disconnect or shutdown cancels active work. The receiver revalidates its
+authority and recipient selection at receive commit. Peer lookups
 and ordinary sends operate on existing agents.
 
 An agent receiving an authenticated peer message keeps peer provenance and treats the message as

@@ -263,7 +263,7 @@ pub enum AgentEntry {
         /// Original peer review or immutable approval metadata.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_review: Option<tau_proto::PeerMessageReview>,
-        /// Original addressee when the peer selected its unassigned main.
+        /// Original addressee when peer routing selected another recipient.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         intended_recipient: Option<AgentId>,
         /// Exact locally accepted route request or decision, independent of

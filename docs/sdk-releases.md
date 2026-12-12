@@ -68,7 +68,7 @@ Exhaustive `HarnessInputMessage` matches must handle `DirectPeerMessage` and
 `DirectPeerAuth`. Existing connected peers can still use protocol 29.18.
 
 Client and proto 0.63.0 support protocol 29.19 in source. Configured tools can
-opt in to [live conversation handoff](channel-routing.md#handing-off-an-acp-conversation).
+opt in to [live conversation handoff](channel-routing.md#live-conversation-handoff).
 Set `live_handoff: None` in existing `ToolInvocationPolicy` struct literals.
 This change is source-only: it neither publishes the SDK packages nor releases
 the application.

@@ -33,11 +33,12 @@ projection.
 Message and release receipts follow
 [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md).
 Direct acceptance identifies the actual recipient and `msg_id`; it does not
-assert inference or reply completion. If an authorized send names a worker and
-the receiver has no assignment for the authenticated sender, the
-receiver commits one receive to canonical main. The header records the named
-worker in authenticated `intended_recipient` metadata. This metadata grants no
-authority and schedules no worker delivery.
+confirm inference or reply completion. If an authorized send names a worker and
+the receiver has no assignment for the authenticated sender, the receiver
+commits one receive to canonical main. If an exact address names someone other
+than the actual recipient, authenticated `intended_recipient` records the named
+agent. This includes a message addressed to main that reaches its delegate. The
+metadata grants no authority and schedules no worker delivery.
 Selection and authorization follow
 [SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).
 

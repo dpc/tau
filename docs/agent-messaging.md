@@ -169,7 +169,13 @@ allow the send and neither session to have a connection decision
 for the other. The send needs no offer or acceptance and saves no connection
 consent. Explicitly connected sessions keep using their existing peer policy.
 
-For worker lanes or peers that support 29.18 but not 29.20, use
+Starting with 29.35, either main can hand this direct conversation to a local
+worker without asking the peer to approve the assignment. Messages from that
+peer to the bare session address or the exact main address go to the assigned
+worker. The worker can reply to that peer main under their own identity without
+reciprocal approval. The grant does not extend to other peer workers.
+
+For peers that support 29.18 but not 29.20, use
 `session_connect`: one eligible loaded main offers and the other accepts.
 See [Connecting two known peers](channel-routing.md#connecting-two-known-peers)
 for examples. On this connected path, the receiving session uses the

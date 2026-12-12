@@ -34,12 +34,23 @@ pub struct DirectPeerPin {
     pub origin: crate::peer_consent::PeerEndpoint,
     /// Main owning the receiver policy.
     pub destination: crate::peer_consent::PeerEndpoint,
-    /// Exact worker and local assignment at origin for an independent pair.
+    /// Exact worker and local assignment at origin for a direct send.
     /// Absent for stateless main contact.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker: Option<PeerLaneSelection>,
     /// Independently observed receiver load and process binding.
     pub selected: PeerLaneSelection,
+}
+
+impl DirectPeerPin {
+    /// A delegation crosses between a main and a worker in either direction.
+    pub fn supported_by(&self, version: crate::ProtocolVersion) -> bool {
+        match (self.worker.is_some(), self.selected.assignment.is_some()) {
+            (false, false) => version.supports_direct_peer_messages(),
+            (true, true) => version.supports_worker_routes(),
+            _ => version.supports_peer_main_delegation(),
+        }
+    }
 }
 
 /// One assignment on the authenticated source `&session/@actor`. The sender
@@ -51,7 +62,7 @@ pub struct PeerLane {
     pub session: SessionId,
     /// Session whose authenticated sender selects this lane.
     pub peer: SessionId,
-    /// A connected source or one independently authorized worker pair.
+    /// A connected source or an independent local delegation.
     #[serde(flatten)]
     pub authority: PeerLaneAuthority,
     /// Exact remote actor bound by peer authentication.
@@ -71,9 +82,9 @@ pub enum PeerLaneAuthority {
         /// Reciprocating grant of the remote main.
         remote_grant: ObservationId,
     },
-    /// Independent local route for one exact remote worker. Both mains and
-    /// both workers must still match the reciprocal route at send time.
-    Workers {
+    /// Independent delegation. When the source is the remote main, the
+    /// delegate may reply to that main. Worker pairs require reciprocal routes.
+    Independent {
         /// Remote canonical main observed when the route was assigned.
         remote_main: RouteMember,
     },

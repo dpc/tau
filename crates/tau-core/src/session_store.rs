@@ -299,7 +299,7 @@ pub struct SessionMembership {
     channel_routes: Vec<tau_proto::channel_route::SessionChannelRouteChanged>,
     /// Outstanding local offers and acceptances, independent of agent branches.
     peer_consents: Vec<tau_proto::peer_consent::PeerConsent>,
-    /// Exact remote source assignments made under a bilateral connection.
+    /// Exact remote source assignments, independent or connection-bound.
     peer_lanes: Vec<tau_proto::peer_lane::PeerLane>,
     /// Spent request ids; clearing an assignment must not reopen its request.
     assigned_peer_requests: HashSet<tau_proto::ObservationId>,
@@ -1989,7 +1989,9 @@ fn managed_session_append_charge(
                     .as_ref()
                     .map_or(0, |p| p.as_str().len())
                 + match &l.authority {
-                    PeerLaneAuthority::Workers { remote_main } => remote_main.agent.as_str().len(),
+                    PeerLaneAuthority::Independent { remote_main } => {
+                        remote_main.agent.as_str().len()
+                    }
                     _ => 0,
                 }
                 + vec_growth(&projection.membership.peer_lanes, 1)
