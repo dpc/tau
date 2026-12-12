@@ -228,7 +228,8 @@ impl VtWriter {
         contains
     }
 
-    fn cell_style(&self, row: u16, col: u16) -> (vt100::Color, vt100::Color, bool) {
+    /// Read the foreground, background, and bold flag of one terminal cell.
+    pub(crate) fn cell_style(&self, row: u16, col: u16) -> (vt100::Color, vt100::Color, bool) {
         let parser = self.parser.lock().expect("vt");
         let cell = parser
             .screen()

@@ -130,10 +130,9 @@ fn response_trailer_waits_for_authoritative_terminal() {
     );
 }
 
-/// Attention from a hidden agent reaches the active transcript once, even if
-/// the UI also receives replay history.
+/// Other agent and session views get the source identity but not the question.
 #[test]
-fn request_attention_visible_across_focus_only_on_live_delivery() {
+fn request_attention_shows_only_source_in_other_views() {
     use tau_harness::ui_alert::{UiAlert, UiAlertKind};
     let (_term, handle, vt) = crate::tests::setup(80, 24);
     let mut renderer = EventRenderer::new(
@@ -141,7 +140,9 @@ fn request_attention_visible_across_focus_only_on_live_delivery() {
         tau_cli_term::CompletionData::new(),
         tau_themes::Theme::new(),
     );
-    renderer.selection.current_agent_id = Some(agent_id("main"));
+    // Input may target the requester before its transcript replaces the visible
+    // one.
+    renderer.selection.current_agent_id = Some(agent_id("worker"));
     renderer.selection.displayed_agent_id = Some(agent_id("main"));
     let request = tau_proto::Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
         session_id: "session".parse().expect("valid session id"),
@@ -153,6 +154,9 @@ fn request_attention_visible_across_focus_only_on_live_delivery() {
         tau_proto::UnixMicros::new(1),
         RendererDeliveryId::new(1),
     );
+    handle.redraw_sync();
+    assert!(!vt.screen_contains(80, "requests your attention"));
+
     renderer.handle(&request);
     let local = "session".parse().expect("local session");
     let attention = |session| UiAlert {
@@ -176,23 +180,83 @@ fn request_attention_visible_across_focus_only_on_live_delivery() {
     );
     handle.redraw_sync();
     let output = vt.screen_text(80).join("\n");
-    assert!(
-        output.contains("&other/@worker requests your attention."),
-        "{output}"
-    );
-    assert!(!output.contains("&session/@worker"), "{output}");
+    for session in ["session", "other"] {
+        let notice = format!("□ {session}/worker requests your attention");
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.trim_end() == notice)
+                .count(),
+            1,
+            "{output}"
+        );
+    }
+    assert!(!output.contains("Pick the target."), "{output}");
     assert!(
         output.lines().any(|line| line.trim_end()
             == "□ severe cache miss: cache-miss:tau-zulip-bot:ap-zulip-bot-OLAZ-7937"),
         "{output}"
     );
-    assert_eq!(
-        output
-            .matches("worker requests your attention: Pick the target.")
-            .count(),
-        1,
-        "{output}"
+}
+
+/// Only a live delivery in the requesting transcript shows the question.
+#[test]
+fn request_attention_shows_warning_response_in_own_view() {
+    use tau_harness::ui_alert::{UiAlert, UiAlertKind};
+    let (_term, handle, vt) = crate::tests::setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        tau_themes::Theme::builtin(),
     );
+    let session: tau_proto::SessionId = "nix-abcd".parse().expect("valid session id");
+    let worker = agent_id("coordinator-Sg5t");
+    renderer.switch_agent(worker.clone());
+    let request = tau_proto::Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
+        session_id: session.clone(),
+        agent_id: worker.clone(),
+        reason: "Pick the target.".into(),
+    });
+    renderer.handle_replay_socket_delivery(
+        &request,
+        tau_proto::UnixMicros::new(1),
+        RendererDeliveryId::new(1),
+    );
+    renderer.handle_cold_attach_replay_socket_delivery(
+        &request,
+        tau_proto::UnixMicros::new(1),
+        RendererDeliveryId::new(2),
+    );
+    renderer.set_cold_attach_redraw(None);
+    renderer.handle(&request);
+    renderer.show_live_ui_alert(
+        &session,
+        UiAlert {
+            session: session.clone(),
+            agent: worker,
+            kind: UiAlertKind::Attention,
+        },
+    );
+    handle.redraw_sync();
+    let rows = vt.screen_text(80);
+    let mut matches = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("Pick the target."));
+    let (row, line) = matches.next().expect("the question is visible");
+    assert_eq!(line.trim_end(), "◆ Pick the target.");
+    assert_eq!(matches.next(), None, "{rows:?}");
+    assert!(!vt.screen_contains(80, "requests your attention"));
+    let expected = if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        vt100::Color::Default
+    } else {
+        vt100::Color::Idx(9)
+    };
+    assert_eq!(vt.cell_style(row as u16, 2).0, expected);
+
+    renderer.switch_agent(agent_id("main"));
+    handle.redraw_sync();
+    assert!(!vt.screen_contains(80, "Pick the target."));
 }
 
 /// Task presentation removes only typed spans, including overlapping bootstrap
