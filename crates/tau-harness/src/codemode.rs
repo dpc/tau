@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::Deserialize;
+use tau_config::settings::Codemode;
 use tau_proto::{CborValue, Event, ToolCallId, ToolName, ToolSpec, ToolType};
 
 use crate::event::{HarnessCommand, HarnessEvent};
@@ -394,7 +395,10 @@ impl crate::Harness {
     }
 }
 
-struct Handler;
+struct Handler {
+    /// Select guidance for the active model interface.
+    mode: Codemode,
+}
 
 impl InternalToolHandler for Handler {
     fn tool_specs(&self) -> Vec<ToolSpec> {
@@ -421,7 +425,14 @@ impl InternalToolHandler for Handler {
         Some(tau_proto::PromptFragment::new(
             "exec.python",
             tau_proto::PromptPriority::new(0),
-            include_str!("codemode/prompt.md"),
+            match self.mode {
+                Codemode::Hybrid => concat!(
+                    "Prefer `exec` when combining tools and only the final result matters. ",
+                    "Keep intermediate values in the sandbox, and turn repeated sequences of tool calls into reusable functions.\n\n",
+                    include_str!("codemode/prompt.md")
+                ),
+                _ => include_str!("codemode/prompt.md"),
+            },
         ))
     }
     fn handles(&self, name: &ToolName) -> bool {
@@ -455,6 +466,6 @@ impl InternalToolHandler for Handler {
     }
 }
 
-pub(crate) fn handler() -> Arc<dyn InternalToolHandler> {
-    Arc::new(Handler)
+pub(crate) fn handler(mode: Codemode) -> Arc<dyn InternalToolHandler> {
+    Arc::new(Handler { mode })
 }

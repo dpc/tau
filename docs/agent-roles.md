@@ -295,9 +295,10 @@ mismatches replace, while top-level `config: null` remains absent/no-op.
 Profiles do not expose per-instance outer extension fields or unrelated harness
 settings; keep those in base files or use a normal command-line override.
 
-Set `codemode: true` in a profile to register the built-in Python `exec` tool
-for new sessions started with that profile. See [Restricted Python tool](codemode.md)
-for the opt-in package and role setup.
+Set `codemode` in a profile to choose which tools to offer: `false` (the default)
+offers standard tools only, `hybrid` adds Python `exec`, and `true` offers only
+Python `exec`. For `hybrid` and `true`, add `exec` to `enable_tools` for each role
+that needs it. See [Restricted Python tool](codemode.md) for package and role setup.
 
 Profiles also support `tool_policy.canonical_main_only`, an add-only list of
 exact final registered internal tool names, not model-visible aliases. Tau first

@@ -6,18 +6,28 @@ from source, use Rust 1.98 or newer and run
 Install `tau-codemode-worker` next to the harness executable. Tau starts the
 worker only from that location; it does not search the agent workdir or `PATH`.
 
-To try codemode for selected sessions, add a harness profile with `codemode: true`:
+To try codemode in selected sessions, add this harness profile:
 
 ```yaml
 profiles:
   python:
-    codemode: true
+    codemode: hybrid
 ```
 
-Start Tau with `tau --profile python`. Include `exec` in `enable_tools` for
-each role that needs it. Without `codemode: true` in the effective harness
-settings, Tau leaves the `exec` name available to extensions even if the
-worker is installed.
+Start Tau with `tau --profile python`. Add `exec` to `enable_tools` for each
+role that needs it.
+
+Set `codemode` at the top level or in a profile:
+
+- `false` (default): Use standard tools only. Extensions can register the name
+  `exec`.
+- `hybrid`: Offer codemode `exec` alongside standard tools. Tau recommends
+  using Python to combine calls and automate repeated sequences. If you used
+  `true` to get both, switch to `hybrid` to keep that behavior.
+- `true`: Offer only codemode `exec`. A role that disables `exec` gets no
+  callable tools. Inside the sandbox, you can call only tools eligible for
+  the Python catalog. Tools such as `apply_patch`, `read_image`, and
+  provider-hosted search are unavailable.
 
 `exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 

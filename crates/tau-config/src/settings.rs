@@ -1126,13 +1126,49 @@ pub struct NotificationDeliveryPolicies {
     pub external_message: NotificationDeliveryPolicy,
 }
 
+/// Which tool interfaces a role can expose to the model.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(try_from = "serde_json::Value")]
+pub enum Codemode {
+    /// Use ordinary tools and leave the `exec` name available to extensions.
+    #[default]
+    Disabled,
+    /// Offer the Python sandbox alongside ordinary tools.
+    Hybrid,
+    /// Offer only the Python sandbox, with eligible tools nested inside it.
+    ExecOnly,
+}
+
+impl TryFrom<serde_json::Value> for Codemode {
+    type Error = &'static str;
+
+    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
+        match value {
+            serde_json::Value::Bool(false) => Ok(Self::Disabled),
+            serde_json::Value::String(s) if s == "hybrid" => Ok(Self::Hybrid),
+            serde_json::Value::Bool(true) => Ok(Self::ExecOnly),
+            _ => Err("expected codemode to be false, hybrid, or true"),
+        }
+    }
+}
+
+impl From<Codemode> for serde_json::Value {
+    fn from(mode: Codemode) -> Self {
+        match mode {
+            Codemode::Disabled => Self::Bool(false),
+            Codemode::Hybrid => Self::String("hybrid".into()),
+            Codemode::ExecOnly => Self::Bool(true),
+        }
+    }
+}
+
 /// Session startup decisions read from the top-level harness settings.
 #[derive(Clone, Debug)]
 pub struct HarnessStartup {
     /// Whether `tau serve` requests a canonical main during startup.
     pub create_main_on_serve: bool,
     /// Reserve the optional harness `exec` tool before ordinary role policy.
-    pub codemode: bool,
+    pub codemode: Codemode,
 }
 
 /// Monotonic scheduling policy for a live agent.
@@ -1289,7 +1325,7 @@ struct HarnessSettingsWire {
     create_main_on_serve: bool,
     /// Opt-in harness registration; other tools may use `exec` by default.
     #[serde(default)]
-    codemode: bool,
+    codemode: Codemode,
     /// Optional whole-session directory retention.
     session_retention: Option<RetentionDuration>,
     /// Optional runtime inactivity period before session shutdown.
@@ -1722,7 +1758,7 @@ struct HarnessAliasesWire {
 #[serde(default, deny_unknown_fields)]
 struct HarnessProfile {
     /// Whether to register the built-in `exec` tool at session startup.
-    codemode: Option<bool>,
+    codemode: Option<Codemode>,
     /// Default Tau-state presentation for supervised extension instances.
     tau_state_access: Option<TauStateAccess>,
     /// Session inter-session policy patch.
@@ -5029,7 +5065,7 @@ fn profile_config_source(
         .collect::<serde_json::Map<_, _>>();
     let mut values = serde_json::Map::new();
     if let Some(codemode) = profile.codemode {
-        values.insert("codemode".to_owned(), serde_json::Value::Bool(codemode));
+        values.insert("codemode".to_owned(), codemode.into());
     }
     if let Some(tau_state_access) = profile.tau_state_access {
         values.insert(

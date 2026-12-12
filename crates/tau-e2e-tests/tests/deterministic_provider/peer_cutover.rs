@@ -1530,7 +1530,7 @@ fn deterministic_peer_cutover_nested_message_receipts() -> Result<(), Error> {
     let b = make("nested-b", bob)?;
     let config_path = a.config_dir().join("harness.yaml");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
-    config["codemode"] = json!(true);
+    config["codemode"] = json!("hybrid");
     config["agents"]["role_groups"]["e2e"]["roles"]["deterministic-main"]["tools"] =
         json!(["message", "session_connect", "exec"]);
     std::fs::write(config_path, serde_json::to_vec(&config)?)?;

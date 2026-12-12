@@ -160,7 +160,7 @@ impl Harness {
             .tool_call_prompt(outer)
             .ok_or("exec prompt retired")?;
         let spec = self
-            .resolve_enabled_tool_spec_for_prompt(visible, prompt)
+            .frozen_tool_spec_for_prompt(visible, prompt)
             .ok_or("tool not enabled for this snippet")?;
         let provider = self
             .tool_routing
@@ -213,6 +213,25 @@ impl Harness {
         provider: &tau_core::ToolProvider,
         cid: Option<&AgentId>,
     ) -> Option<bool> {
+        if !self.tool_identity_is_authorized(&spec.name, cid) {
+            return None;
+        }
+        Self::exec_projection(spec, provider)
+    }
+
+    /// Provisioning checks run before the agent has an identity.
+    pub(super) fn exec_registration(&self, spec: &tau_proto::ToolSpec) -> Option<bool> {
+        let provider = self
+            .tool_routing
+            .registry
+            .resolve_provider(spec.name.as_str())?;
+        Self::exec_projection(spec, provider)
+    }
+
+    fn exec_projection(
+        spec: &tau_proto::ToolSpec,
+        provider: &tau_core::ToolProvider,
+    ) -> Option<bool> {
         let suffix = spec.exec_signature.as_deref()?;
         let shell = spec.tags.iter().any(|tag| {
             matches!(
@@ -225,7 +244,6 @@ impl Harness {
             && provider.tool == *spec
             && suffix.starts_with('(')
             && !suffix.contains(char::is_control)
-            && self.tool_identity_is_authorized(&spec.name, cid)
             && spec.tool_type == ToolType::Function
             && !spec.tags.iter().any(|tag| {
                 tag.as_str() == "provider-content:image"

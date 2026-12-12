@@ -581,7 +581,7 @@ impl Harness {
                         specs
                             .iter()
                             .any(|spec| {
-                                self.tool_model_visible_name(spec) == &call.name
+                                self.direct_tool(spec) && self.tool_model_visible_name(spec) == &call.name
                             // This is a text-only lane. Native image-bearing
                             // results retain their existing provider closure.
                             && !spec.tags.iter().any(|tag| tag.as_str() == "provider-content:image")

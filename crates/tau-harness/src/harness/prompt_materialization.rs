@@ -3,6 +3,8 @@
 //! This boundary preserves system-template gating and the committed compaction
 //! window authority described by `SPEC-compaction-and-context-recovery`.
 
+use tau_config::settings::Codemode;
+
 use super::prompt_discovery_render::PromptModelMetadata;
 #[cfg(test)]
 use super::prompt_materialization_timing::note_count_work;
@@ -273,18 +275,30 @@ fn serialized_json_len(value: &serde_json::Value) -> usize {
 
 /// Compile role policy against one exact route and one authorized tool
 /// snapshot.
+#[cfg(test)]
 fn compile_web_tools(
     policy: &tau_config::WebToolsPolicy,
     model: &tau_proto::ProviderModelInfo,
     specs: &[tau_proto::ToolSpec],
 ) -> Result<CompiledWebTools, String> {
-    compile_web_tools_inner(policy, Some(model), specs, true).map_err(|operation| {
-        format!(
-            "logical web {} is unavailable for exact route `{}`",
-            operation.as_str(),
-            model.id,
-        )
-    })
+    compile_web_tools_for_interface(policy, model, specs, true)
+}
+
+fn compile_web_tools_for_interface(
+    policy: &tau_config::WebToolsPolicy,
+    model: &tau_proto::ProviderModelInfo,
+    specs: &[tau_proto::ToolSpec],
+    allow_hosted: bool,
+) -> Result<CompiledWebTools, String> {
+    compile_web_tools_inner(policy, allow_hosted.then_some(model), specs, true).map_err(
+        |operation| {
+            format!(
+                "logical web {} is unavailable for exact route `{}`",
+                operation.as_str(),
+                model.id,
+            )
+        },
+    )
 }
 
 fn compile_provisional_web_tools(
@@ -2240,8 +2254,10 @@ impl Harness {
                 .map(|role| &role.web_tools),
             self.provider_runtime.model_info.get(model),
         ) {
-            let compiled = compile_web_tools(policy, model_info, &specs)
-                .map_err(PromptSurfaceError::WebUnavailable)?;
+            self.retain_reachable_web_candidates(policy, &mut specs);
+            let compiled =
+                compile_web_tools_for_interface(policy, model_info, &specs, !self.exec_only())
+                    .map_err(PromptSurfaceError::WebUnavailable)?;
             project_compiled_web_tools(policy, &compiled, &mut specs);
             hosted_tools = compiled.hosted_tools;
             invocation_policies = compiled.invocation_policies;
@@ -2355,6 +2371,7 @@ impl Harness {
             .get(role_name)
             .map(|role| &role.web_tools)
         {
+            self.retain_reachable_web_candidates(policy, &mut specs);
             let compiled = compile_provisional_web_tools(policy, &specs);
             project_compiled_web_tools(policy, &compiled, &mut specs);
         }
@@ -2526,10 +2543,15 @@ impl Harness {
             .template_value_filtered(context_agent_id, |key, contributor| {
                 key.as_ref() != "workdir" || visible_workdir_contributors.contains(contributor)
             });
+        // Keep the full role surface for the Python catalog, but expose only
+        // direct calls to template capability checks.
+        let mut direct = tool_specs
+            .iter()
+            .filter(|spec| self.direct_tool(spec))
+            .peekable();
+        let parallel = model_metadata.parallel_tool_calls && direct.peek().is_some();
         let mut capabilities = path_crate_prompt::PromptCapabilities::new(
-            tool_specs
-                .iter()
-                .map(|spec| self.tool_model_visible_name(spec).to_string()),
+            direct.map(|spec| self.tool_model_visible_name(spec).to_string()),
             self.extensions.enabled_names.iter().cloned().chain(
                 self.extensions
                     .entries
@@ -2542,7 +2564,7 @@ impl Harness {
                 .filter(|entry| entry.state == path_crate_extension::ExtensionState::Ready)
                 .map(|entry| entry.name.to_string()),
         )
-        .with_parallel_tool_calls(!tool_specs.is_empty() && model_metadata.parallel_tool_calls);
+        .with_parallel_tool_calls(parallel);
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             let mut catalog: Vec<_> = tool_specs
                 .iter()
@@ -2908,10 +2930,39 @@ impl Harness {
             && self.has_internal_capability(spec.name.as_str())
     }
 
-    /// Keep fragment selectors for all authorized capabilities, and expose only
-    /// callable tools to system prompt templates in both previews and dispatch.
+    /// Select the web winner only from backings the model can actually use.
+    fn retain_reachable_web_candidates(
+        &self,
+        policy: &tau_config::WebToolsPolicy,
+        specs: &mut Vec<tau_proto::ToolSpec>,
+    ) {
+        if self.exec_only() {
+            let granted = specs.iter().any(|spec| self.direct_tool(spec));
+            let candidates = policy.declared_tool_names().collect::<HashSet<_>>();
+            specs.retain(|spec| {
+                !candidates.contains(&spec.name)
+                    || (granted && self.exec_registration(spec).is_some())
+            });
+        }
+    }
+
+    fn exec_only(&self) -> bool {
+        self.config.accepted_harness_settings.startup.codemode == Codemode::ExecOnly
+    }
+
+    /// Nested calls retain the role's frozen specs even in exec-only mode.
+    pub(super) fn direct_tool(&self, spec: &tau_proto::ToolSpec) -> bool {
+        !self.exec_only() || spec.name.as_str() == crate::codemode::NAME
+    }
+
+    /// Keep hidden trailer selectors alongside direct tools. The remaining
+    /// specs also feed the Python catalog in both previews and dispatch.
     fn split_prompt_capabilities(&self, specs: &mut Vec<tau_proto::ToolSpec>) -> HashSet<ToolName> {
-        let selectors = specs.iter().map(|spec| spec.name.clone()).collect();
+        let selectors = specs
+            .iter()
+            .filter(|spec| self.direct_tool(spec) || self.is_model_hidden_tool(spec))
+            .map(|spec| spec.name.clone())
+            .collect();
         specs.retain(|spec| !self.is_model_hidden_tool(spec));
         selectors
     }
@@ -2922,7 +2973,7 @@ impl Harness {
     ) -> Vec<ToolDefinition> {
         specs
             .iter()
-            .filter(|spec| !self.is_model_hidden_tool(spec))
+            .filter(|spec| self.direct_tool(spec) && !self.is_model_hidden_tool(spec))
             .map(|spec| ToolDefinition {
                 name: spec.name.clone(),
                 model_visible_name: spec.model_visible_name.clone(),
@@ -2970,9 +3021,11 @@ impl Harness {
                 || !["web_search", "web_fetch"].contains(&alias.as_str())
                 || declared.contains(&spec.name)
         });
+        self.retain_reachable_web_candidates(&role.web_tools, &mut specs);
         if let Some(info) = model.and_then(|model| self.provider_runtime.model_info.get(model)) {
-            let compiled = compile_web_tools(&role.web_tools, info, &specs)
-                .map_err(|error| format!("role `{role_name}` tools unavailable: {error:?}"))?;
+            let compiled =
+                compile_web_tools_for_interface(&role.web_tools, info, &specs, !self.exec_only())
+                    .map_err(|error| format!("role `{role_name}` tools unavailable: {error:?}"))?;
             project_compiled_web_tools(&role.web_tools, &compiled, &mut specs);
         }
         select_ordinary_backings(&mut specs, &["web_search", "web_fetch"])
@@ -2980,11 +3033,7 @@ impl Harness {
         let missing = role
             .required_tools
             .iter()
-            .filter(|name| {
-                !specs
-                    .iter()
-                    .any(|spec| self.tool_model_visible_name(spec) == *name)
-            })
+            .filter(|name| !self.required_tool_available(&specs, name))
             .map(|name| format!("`{name}`"))
             .collect::<Vec<_>>();
         if missing.is_empty() {
@@ -2996,6 +3045,18 @@ impl Harness {
              or remove the requirement from `required_tools`",
             missing.join(", ")
         ))
+    }
+
+    /// Check the backing that won selection, including after an identity veto
+    /// makes a different backing win for the same public name.
+    fn required_tool_available(&self, specs: &[tau_proto::ToolSpec], name: &ToolName) -> bool {
+        if self.exec_only() && !specs.iter().any(|spec| self.direct_tool(spec)) {
+            return false;
+        }
+        specs.iter().any(|spec| {
+            self.tool_model_visible_name(spec) == name
+                && (self.direct_tool(spec) || self.exec_registration(spec).is_some())
+        })
     }
 
     /// Reject only requirements removed by the opt-in identity veto, preserving
@@ -3010,14 +3071,17 @@ impl Harness {
         let Some(role) = self.config.available_roles.get(role_name) else {
             return Ok(());
         };
+        // Withholding the sole entry point also withholds every nested tool.
+        // A different registration may share the public name `exec`.
+        let exec_withheld = self.exec_only()
+            && withheld_names.contains(crate::codemode::NAME)
+            && !specs.iter().any(|spec| self.direct_tool(spec));
         let missing = role
             .required_tools
             .iter()
             .filter(|name| {
-                withheld_names.contains(*name)
-                    && !specs
-                        .iter()
-                        .any(|spec| self.tool_model_visible_name(spec) == *name)
+                (exec_withheld || withheld_names.contains(*name))
+                    && !self.required_tool_available(specs, name)
             })
             .map(|name| format!("`{name}`"))
             .collect::<Vec<_>>();
@@ -3182,6 +3246,7 @@ impl Harness {
             .into_iter()
             .filter(|provider| {
                 self.is_tool_provider_enabled_for_role(provider, role_name)
+                    && self.direct_tool(&provider.tool)
                     && !self.is_model_hidden_tool(&provider.tool)
             })
             .map(|provider| self.tool_model_visible_name(&provider.tool).as_str());
@@ -3205,7 +3270,7 @@ impl Harness {
             .get(agent_prompt_id)?;
         let names = specs
             .iter()
-            .filter(|spec| !self.is_model_hidden_tool(spec))
+            .filter(|spec| self.direct_tool(spec) && !self.is_model_hidden_tool(spec))
             .map(|spec| self.tool_model_visible_name(spec).as_str());
         nearest_name_suggestion(requested_name.as_str(), names)
     }
@@ -3680,6 +3745,17 @@ impl Harness {
     }
 
     pub(super) fn resolve_enabled_tool_spec_for_prompt(
+        &self,
+        requested_name: &ToolName,
+        agent_prompt_id: &AgentPromptId,
+    ) -> Option<&tau_proto::ToolSpec> {
+        self.frozen_tool_spec_for_prompt(requested_name, agent_prompt_id)
+            .filter(|spec| self.direct_tool(spec))
+    }
+
+    /// Look up an authorized tool before selecting the direct or nested
+    /// interface.
+    pub(super) fn frozen_tool_spec_for_prompt(
         &self,
         requested_name: &ToolName,
         agent_prompt_id: &AgentPromptId,

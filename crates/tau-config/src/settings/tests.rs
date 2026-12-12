@@ -6443,6 +6443,8 @@ fn selected_profiles_can_enable_and_disable_codemode() {
 profiles:
   python:
     codemode: true
+  both:
+    codemode: hybrid
   unrelated: {}
   no_python:
     codemode: false
@@ -6450,12 +6452,16 @@ profiles:
     )
     .expect("write profiles");
     let dirs = dirs_with_config(td.path());
+    use Codemode::*;
+    let hybrid = HarnessConfigCliOverride::from_str("codemode=hybrid").expect("CLI override");
     let off = HarnessConfigCliOverride::from_str("codemode=false").expect("CLI override");
     for (selection, overrides, expected) in [
-        (None, &[][..], false),
-        (Some("python,unrelated"), &[], true),
-        (Some("python,no_python"), &[], false),
-        (Some("python"), std::slice::from_ref(&off), false),
+        (None, &[][..], Disabled),
+        (Some("python,unrelated"), &[], ExecOnly),
+        (Some("python,both"), &[], Hybrid),
+        (None, std::slice::from_ref(&hybrid), Hybrid),
+        (Some("python,no_python"), &[], Disabled),
+        (Some("python"), std::slice::from_ref(&off), Disabled),
     ] {
         let profile = selection.map(profile_selection);
         let settings = load_harness_settings_with_profile_and_cli_overrides_in(
@@ -6470,6 +6476,11 @@ profiles:
             "{selection:?} {overrides:?}"
         );
     }
+    std::fs::write(td.path().join("harness.yaml"), "codemode: mixed\n")
+        .expect("write invalid mode");
+    let error = load_harness_settings_with_profile_and_cli_overrides_in(&dirs, None, &[], &[])
+        .expect_err("invalid mode");
+    assert!(error.to_string().contains("expected codemode"), "{error}");
 }
 
 /// Ordered profiles inherit omitted inter-session fields while explicit nulls

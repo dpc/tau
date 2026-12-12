@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::os::unix::net::UnixStream;
 
-use tau_config::settings::{AgentRole, ShellToolStyle, TauDirs, ToolPolicy};
+use tau_config::settings::{AgentRole, Codemode, ShellToolStyle, TauDirs, ToolPolicy};
 use tau_core::ToolRegistration;
 use tau_proto::{
     BackgroundSupport, ModelId, ModelName, ModelTag, NativeReasoningEffort, ProviderModelInfo,
@@ -90,6 +90,54 @@ fn selected_asset(harness: &Harness) -> Option<String> {
                 .is_some_and(|name| name.as_str() == "render_asset")
         })
         .map(|tool| tool.name.to_string())
+}
+
+/// Required tools must use the same backing as the nested catalog.
+#[test]
+fn exec_only_requires_the_selected_backing_to_support_python() {
+    for generic_eligible in [true, false] {
+        let mut policy = policy_harness(
+            &[],
+            AgentRole {
+                enable_tools: vec![ToolName::new("exec")],
+                required_tools: vec![ToolName::new("render_asset")],
+                ..Default::default()
+            },
+        );
+        let h = &mut policy.harness;
+        h.config.accepted_harness_settings.startup.codemode = Codemode::ExecOnly;
+        h.install_internal_tool_handlers(Vec::new());
+        let mut generic = tagged_tool("generic_asset", true, &[]);
+        generic.model_visible_name = Some(ToolName::new("render_asset"));
+        generic.exec_signature = generic_eligible.then(|| "() -> dict".into());
+        h.tool_routing
+            .registry
+            .register(&crate::test_connection_id("generic"), generic);
+        let model = h.config.selected_model.as_ref().expect("selected model");
+        let mut scoped = tagged_tool("provider_asset", true, &[]);
+        scoped.model_visible_name = Some(ToolName::new("render_asset"));
+        scoped.exec_signature = (!generic_eligible).then(|| "() -> dict".into());
+        scoped.provider_scope = Some(ProviderName::new("provider"));
+        h.tool_routing
+            .registry
+            .register(&crate::test_connection_id("provider"), scoped);
+        assert_eq!(
+            h.validate_required_tools_for_role_model(ROLE, Some(model))
+                .is_ok(),
+            !generic_eligible
+        );
+        h.config.tool_policy.canonical_main_only = vec![ToolName::new("provider_asset")];
+        let side = tau_proto::AgentId::parse("side").expect("agent id");
+        let surface = h.prepare_tool_surface_for_dispatch(ROLE, &side, model);
+        if generic_eligible {
+            surface.expect("eligible generic fallback");
+        } else {
+            assert!(matches!(
+                surface,
+                Err(PromptSurfaceError::RequiredToolsUnavailable(_))
+            ));
+        }
+    }
 }
 
 /// Provider ownership includes connection generation, not just a matching

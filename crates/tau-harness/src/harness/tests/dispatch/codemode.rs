@@ -1,10 +1,12 @@
 //! Model-owned outer calls through the real optional worker binary.
 
+use tau_config::settings::Codemode;
+
 use super::*;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(dir).expect("harness");
-    enable_worker(&mut h);
+    enable_worker(&mut h, Codemode::Hybrid);
     connect_ready_configured_extension(
         &mut h,
         "nested-owner",
@@ -37,8 +39,8 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
     (h, prompt)
 }
 
-fn enable_worker(h: &mut Harness) {
-    h.config.accepted_harness_settings.startup.codemode = true;
+fn enable_worker(h: &mut Harness, mode: Codemode) {
+    h.config.accepted_harness_settings.startup.codemode = mode;
     h.install_internal_tool_handlers(Vec::new());
     let path = std::env::current_exe()
         .expect("test executable")
@@ -73,9 +75,13 @@ fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
 #[test]
 fn nested_workdir_returns_the_shell_instances_path() {
     let state = TempDir::new().expect("test state");
-    let mut h = real_shell_harness(state.path());
+    let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
     let cwd = h.session_runtime.project_root.display().to_string();
     let prompt = start_exec_prompt(&mut h, true);
+    assert_eq!(prompt.tools.len(), 1);
+    assert_eq!(prompt.tools[0].name.as_str(), "exec");
+    assert!(!prompt.system_prompt.contains("Prefer `exec`"));
+    assert!(prompt.system_prompt.contains("workdir("));
     assert_snippet(
         &mut h,
         &prompt,
@@ -85,7 +91,7 @@ fn nested_workdir_returns_the_shell_instances_path() {
     h.shutdown().expect("shutdown");
 }
 
-fn real_shell_harness(state: &std::path::Path) -> Harness {
+fn real_shell_harness(state: &std::path::Path, mode: Codemode) -> Harness {
     let mut h = quiet_provider_with_tools(
         "s1",
         state,
@@ -100,7 +106,7 @@ fn real_shell_harness(state: &std::path::Path) -> Harness {
         }],
     )
     .expect("boot real shell and quiet provider");
-    enable_worker(&mut h);
+    enable_worker(&mut h, mode);
     h.config
         .available_roles
         .get_mut(&h.config.selected_role)
@@ -113,7 +119,7 @@ fn real_shell_harness(state: &std::path::Path) -> Harness {
 #[test]
 fn nested_shell_aliases_return_buffered_output_and_process_status() {
     let state = TempDir::new().expect("test state");
-    let mut h = real_shell_harness(state.path());
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
 def finish(handle):
@@ -141,8 +147,17 @@ first['body'].strip() + '; ' + second['body'].strip()
 #[test]
 fn shell_alias_reflection_matches_the_injected_catalog() {
     let state = TempDir::new().expect("test state");
-    let mut h = real_shell_harness(state.path());
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
+    assert!(prompt.system_prompt.contains("Prefer `exec`"));
+    assert!(prompt.tools.iter().any(|tool| tool.name.as_str() == "exec"));
+    assert!(prompt.tools.iter().any(|tool| {
+        tool.model_visible_name
+            .as_ref()
+            .unwrap_or(&tool.name)
+            .as_str()
+            == "shell_command"
+    }));
     let catalog = prompt
         .system_prompt
         .split_once("### Available tools")
@@ -163,7 +178,7 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
 #[test]
 fn shell_example_in_the_rendered_fragment_runs_as_written() {
     let state = TempDir::new().expect("test state");
-    let mut h = real_shell_harness(state.path());
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
     let instructions = prompt
         .system_prompt
@@ -190,7 +205,7 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
 #[test]
 fn truncated_shell_capture_exposes_a_readable_complete_artifact() {
     let state = TempDir::new().expect("test state");
-    let mut h = real_shell_harness(state.path());
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
 r = wait(tools.shell_command(command='seq 1 4096', stream=False))
@@ -222,7 +237,7 @@ fn catalog_and_binding_exclude_ineligible_tools() {
     let catalog = prompt
         .system_prompt
         .split_once("### Available tools")
-        .unwrap()
+        .expect("exec catalog")
         .1;
     assert!(catalog.lines().any(|l| l == "structured() -> dict"));
     for name in ["unsigned", "streamed", "hidden", "exec"] {
@@ -328,6 +343,7 @@ fn exec_requires_an_explicit_tool_grant() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), false);
     assert!(!prompt.system_prompt.contains("### Available tools"));
+    assert!(!prompt.system_prompt.contains("Prefer `exec`"));
     batch(&mut h, &prompt, &[("one", "main", "print(123)")]);
     assert!(event_log_contains_any_source(
         &h,
