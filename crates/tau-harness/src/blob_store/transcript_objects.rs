@@ -16,10 +16,10 @@ impl BlobStore {
     /// Mirrors a new explicit put's age into any private alias, never on reads.
     pub(super) fn renew_transcript_object(
         &self,
+        digest: &StorageDigest,
         descriptor: &BlobDescriptor,
         put_at: u64,
     ) -> Result<(), BlobError> {
-        let digest = self.storage_digest(&descriptor.key)?;
         let directory = self.root.join("transcript-objects").join(digest.as_hex());
         if !path_present(&directory)? {
             return Ok(());
@@ -49,18 +49,11 @@ impl BlobStore {
 
     /// Resolves a public identity to its full private storage digest.
     pub(super) fn storage_digest(&self, key: &BlobKey) -> Result<StorageDigest, BlobError> {
-        self.resolve_short_digest(key)
-    }
-
-    /// Finds one private full-digest locator across both catalogs, never a
-    /// first arbitrary prefix match. Duplicate hardlink aliases count as
-    /// one object. The bounded scan needs no migration index or writes
-    /// during reads.
-    pub(super) fn resolve_short_digest(&self, key: &BlobKey) -> Result<StorageDigest, BlobError> {
         self.find_storage_digest(key)?.ok_or(BlobError::Unavailable)
     }
 
-    /// Only a completed catalog lookup can confirm object absence.
+    /// Finds one full digest across both catalogs, treating hardlink aliases as
+    /// one object. Only a completed bounded scan can confirm absence.
     pub(super) fn find_storage_digest(
         &self,
         key: &BlobKey,

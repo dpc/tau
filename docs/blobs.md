@@ -24,9 +24,9 @@ state="${XDG_STATE_HOME:-$HOME/.local/state}/tau"
 ```
 
 If either name is a symlink or both directories exist, stop: do not merge them.
-The move preserves bytes, keys, immutable metadata, retry receipts and transcript
-retention roots. It does not make incompatible journals readable or rewrite
-text in old conversations, config, scripts or prompts. When copying an old
+The move preserves bytes, keys, immutable metadata and transcript retention
+roots. It does not make incompatible journals readable or rewrite text in old
+conversations, config, scripts or prompts. When copying an old
 reference, replace `tau-artifact:` with `tau-blob:` and keep the bare key.
 Before restarting, rename `artifact_limits` and `artifact_retention` in local
 configuration, update grants and rebuild separately packaged peers for
@@ -227,9 +227,9 @@ transcript objects remain accessible without renaming. Fixed-width lookup reject
 ambiguous matches, and publication rejects different bytes sharing an identity.
 There is no arbitrary-length abbreviation lookup or hash-algorithm negotiation.
 Protocol 20.0 introduced the short-key format.
-Old full-key typed image/history records and upload receipts no longer decode;
+Old full-key typed image/history records no longer decode;
 plain-text history and current short-key records are unchanged. There is no
-automatic history or receipt migration. Changing the source does not update an
+automatic history migration. Changing the source does not update an
 installed runtime or publish an SDK release.
 
 The shell extension registers `export(path, mime_type?)` and
@@ -422,14 +422,15 @@ that originals cannot be saved. Availability is not a disk-space reservation.
 Persistent ephemeral sessions can store blobs; tool guidance must say that
 original bytes persist independently of their ephemeral transcript.
 
-`next_op()` does not advance transfer state. On a lost Write or Finalize
-response, resend the same operation/identity; do not begin a new upload and do
-not regenerate content. A response-lost Begin can leave only an expiring
-unfinished upload, not a published original. A recognized finalized upload
-receipt remains retryable across reconnection/restart by the same configured
-instance and session for one day; expired identities fail unavailable. Durable
-receipts return the original descriptor even if independent retention has since
-removed those original bytes. A new explicit upload is a new age renewal.
+`next_op()` does not advance client state. If you lose a Write reply, you can
+resend the same chunk while the upload is live. A lost Begin reply can leave
+only an unfinished upload that will expire. If you lose a Finalize reply, the
+harness may have already published the original. Publication consumes the ID
+as soon as it starts, and another Finalize returns `Unavailable`. Disconnect
+and expiry also end the upload. After restart, even IDs in old receipts are
+unavailable. To repeat an export, send a fresh Begin and upload the available
+source bytes. Uploading the same bytes and immutable metadata returns the same
+descriptor and renews the original's retention age.
 
 On cancellation, stop submitting chunks and send `abort_op()` or `close_op()`
 best-effort. Do not delete a shared object or assume cancellation reversed a
@@ -467,12 +468,13 @@ does not authenticate a producer or make content safe to execute.
   currently make finalization return `Busy` and cause cleanup to skip its pass,
   even for unrelated digests. No blocking lock wait stalls the worker. A caller
   can close its own reads and retry the same finalization operation.
-- Finalization staging and receipts use a separate one-day recovery window.
-  Startup processes at most 1,024 entries per domain per pass. These are finite
-  maintenance bounds, not an aggregate persistent disk quota.
+- At startup, the harness cleans up abandoned staging and private legacy
+  finalization records past their stored expiry. It processes at most 1,024 entries
+  per domain per pass; this is a maintenance bound, not a disk quota.
 
-The harness owns `<state>/blobs/blake3/<hex>/{data,meta.json}`, private
-finalization receipts in `operations`, and private detach staging in `.cleanup`.
+The harness owns `<state>/blobs/blake3/<hex>/{data,meta.json}` and private
+detach staging in `.cleanup`. Older stores may also contain an `operations`
+directory that the harness uses only for cleanup.
 Extensions never receive these raw paths and must not inspect them directly.
 Completed originals are independent of session directories. Different state
 roots do not fetch from one another automatically.

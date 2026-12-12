@@ -1,4 +1,4 @@
-//! Shared immutable originals and retry receipts, outside semantic persistence.
+//! Shared immutable originals, outside semantic persistence.
 //!
 //! `SPEC-shared-blobs` governs the cross-component contract. All operations
 //! run on the blob worker, never on the event publication owner.
@@ -26,7 +26,6 @@ mod metadata;
 #[cfg(test)]
 mod migration_tests;
 mod reader;
-mod receipt;
 mod storage_digest;
 #[cfg(test)]
 mod tests;
@@ -39,7 +38,6 @@ mod upload;
 use filesystem::*;
 use metadata::Metadata;
 use reader::Reader;
-use receipt::Receipt;
 use storage_digest::StorageDigest;
 use upload::Upload;
 
@@ -47,8 +45,6 @@ use upload::Upload;
 const TRANSFER_LIMIT: usize = 8;
 /// Non-renewable transfer lifetime; chunk traffic cannot extend it.
 const TRANSFER_LIFETIME: Duration = Duration::from_secs(120);
-/// Completed or interrupted finalization receipts remain retryable for one day.
-const RECEIPT_LIFETIME: u64 = 24 * 60 * 60;
 
 /// Worker-owned state; construction itself performs no filesystem access.
 pub(crate) struct BlobStore {
@@ -79,8 +75,7 @@ impl BlobStore {
         self.max_bytes = max_bytes.get();
     }
 
-    /// Drops abandoned connection state; committed objects and receipts
-    /// survive.
+    /// Drops abandoned connection state while preserving committed objects.
     pub(crate) fn disconnect(&mut self, connection: &str) {
         self.uploads
             .retain(|_, upload| upload.connection != connection);
@@ -119,8 +114,8 @@ impl BlobStore {
                     return Err(BlobError::Permission);
                 }
                 self.uploads.remove(&upload);
-                // Once finalization has an intent, it may have committed. Abort
-                // never removes an intent, receipt, or shared original.
+                // Finalization may already have committed. Abort never removes
+                // a shared original.
                 Ok(BlobValue::Done)
             }
             BlobOp::Stat { key } => {
@@ -284,82 +279,49 @@ impl BlobStore {
         id: &BlobUploadId,
         now: u64,
     ) -> Result<BlobValue, BlobError> {
-        let _lock = self.lock(true)?;
-        let receipt_path = self.root.join("operations").join(id.as_str());
-        let mut receipt = if receipt_path.exists() {
-            let receipt: Receipt = read_json(&receipt_path.join("receipt.json"))?;
-            if receipt.version != 1 || receipt.owner != owner {
-                return Err(BlobError::Permission);
-            }
-            if now >= receipt.expires_at {
-                return Err(BlobError::Unavailable);
-            }
-            receipt
-        } else {
-            let upload = self.uploads.get(id).ok_or(BlobError::Unavailable)?;
-            if upload.connection != connection || upload.owner != owner {
-                return Err(BlobError::Permission);
-            }
-            if upload.bytes.len() as u64 != upload.size.get() {
-                return Err(BlobError::Invalid);
-            }
-            let receipt = Receipt {
-                version: 1,
-                owner: owner.to_owned(),
-                descriptor: BlobDescriptor::from_bytes(&upload.bytes, upload.identity.clone())?,
-                put_at: now,
-                expires_at: now.saturating_add(RECEIPT_LIFETIME),
-                complete: false,
-            };
-            let staging = tempfile::Builder::new()
-                .prefix(".staging-")
-                .tempdir_in(self.root.join("operations"))
-                .map_err(io_error)?;
-            fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))
-                .map_err(io_error)?;
-            write_synced(&staging.path().join("data"), &upload.bytes)?;
-            write_json(&staging.path().join("receipt.json"), &receipt)?;
-            sync_dir(staging.path())?;
-            fs::rename(staging.path(), &receipt_path).map_err(io_error)?;
-            sync_dir(&self.root.join("operations"))?;
-            receipt
-        };
-        // A previous rename may have succeeded while its directory sync failed.
-        // Re-establish the intent boundary before any retry mutates shared age.
-        sync_dir(&receipt_path)?;
-        sync_dir(&self.root.join("operations"))?;
-        if !receipt.complete {
-            self.publish_receipt(&receipt_path, &receipt)?;
-            receipt.complete = true;
-            replace_json(&receipt_path.join("receipt.json"), &receipt)?;
+        let upload = self.uploads.get(id).ok_or(BlobError::Unavailable)?;
+        if upload.connection != connection || upload.owner != owner {
+            return Err(BlobError::Permission);
         }
-        // A response-lost retry also repairs a previous receipt-parent sync
-        // error.
-        sync_dir(&receipt_path)?;
-        // Data removal is recovery housekeeping, never a precondition for
-        // success.
-        let _ = fs::remove_file(receipt_path.join("data"));
-        self.uploads.remove(id);
-        Ok(BlobValue::Descriptor(receipt.descriptor))
+        if upload.bytes.len() as u64 != upload.size.get() {
+            return Err(BlobError::Invalid);
+        }
+        // Incomplete uploads and Busy leave the live ID usable. Check both
+        // sources of Busy (the lock and the bounded catalog scan) before
+        // consuming the upload.
+        let _lock = self.lock(true)?;
+        let digest = StorageDigest::from_hash(upload.identity.digest(&upload.bytes));
+        let descriptor = BlobDescriptor {
+            key: BlobKey::from_digest(digest.as_hex())?,
+            size: upload.size,
+            identity: upload.identity.clone(),
+        };
+        // The exclusive lock keeps this collision check valid until publish.
+        let existing = self.find_storage_digest(&descriptor.key);
+        if matches!(existing, Err(BlobError::Busy)) {
+            return Err(BlobError::Busy);
+        }
+        let upload = self.uploads.remove(id).expect("validated live upload");
+        if existing?.is_some_and(|existing| existing != digest) {
+            return Err(BlobError::Integrity);
+        }
+        self.publish_original(&digest, &descriptor, &upload.bytes, now)?;
+        Ok(BlobValue::Descriptor(descriptor))
     }
 
-    fn publish_receipt(&self, receipt_path: &Path, receipt: &Receipt) -> Result<(), BlobError> {
-        let key = &receipt.descriptor.key;
+    fn publish_original(
+        &self,
+        digest: &StorageDigest,
+        descriptor: &BlobDescriptor,
+        data: &[u8],
+        now: u64,
+    ) -> Result<(), BlobError> {
+        let key = &descriptor.key;
         let objects = self.root.join("blake3");
-        let data = read_bounded(&receipt_path.join("data"))?;
-        verify(&receipt.descriptor, &data)?;
-        // Full digests remain private physical locators, not public identities.
-        // The exclusive store lock serializes this collision check and publish.
-        let digest = StorageDigest::from_hash(receipt.descriptor.identity.digest(&data));
-        match self.resolve_short_digest(key) {
-            Ok(existing) if existing != digest => return Err(BlobError::Integrity),
-            Ok(_) | Err(BlobError::Unavailable) => {}
-            Err(error) => return Err(error),
-        }
         let object = objects.join(digest.as_hex());
         if object.exists() {
-            let old = self.metadata(key)?;
-            if old.descriptor(key.clone())? != receipt.descriptor {
+            let old = self.metadata_at_digest(digest)?;
+            if old.descriptor(key.clone())? != *descriptor {
                 return Err(BlobError::Integrity);
             }
             if read_bounded(&object.join("data"))? != data {
@@ -368,10 +330,10 @@ impl BlobStore {
             replace_json(
                 &object.join("meta.json"),
                 &Metadata {
-                    version: Metadata::version(&receipt.descriptor.identity),
-                    identity: receipt.descriptor.identity.clone(),
-                    size: receipt.descriptor.size.get(),
-                    last_put_at: old.last_put_at.max(receipt.put_at),
+                    version: Metadata::version(&descriptor.identity),
+                    identity: descriptor.identity.clone(),
+                    size: descriptor.size.get(),
+                    last_put_at: old.last_put_at.max(now),
                 },
             )?;
         } else {
@@ -390,17 +352,17 @@ impl BlobStore {
                 }
                 fs::hard_link(protected.join("data"), staging.path().join("data"))
                     .map_err(io_error)?;
-                self.metadata(key)?.last_put_at.max(receipt.put_at)
+                self.metadata_at_digest(digest)?.last_put_at.max(now)
             } else {
-                write_synced(&staging.path().join("data"), &data)?;
-                receipt.put_at
+                write_synced(&staging.path().join("data"), data)?;
+                now
             };
             write_json(
                 &staging.path().join("meta.json"),
                 &Metadata {
-                    version: Metadata::version(&receipt.descriptor.identity),
-                    identity: receipt.descriptor.identity.clone(),
-                    size: receipt.descriptor.size.get(),
+                    version: Metadata::version(&descriptor.identity),
+                    identity: descriptor.identity.clone(),
+                    size: descriptor.size.get(),
                     last_put_at,
                 },
             )?;
@@ -408,9 +370,9 @@ impl BlobStore {
             fs::rename(staging.path(), &object).map_err(io_error)?;
             sync_dir(&objects)?;
         }
-        self.renew_transcript_object(&receipt.descriptor, receipt.put_at)?;
+        self.renew_transcript_object(digest, descriptor, now)?;
         // Also repairs an earlier object rename whose parent sync failed before
-        // this retry took the existing-object branch.
+        // this fresh put took the existing-object branch.
         sync_dir(&objects)
     }
 
@@ -538,7 +500,7 @@ impl BlobStore {
                 io_error(error)
             }
         })?;
-        for name in ["blake3", "operations", ".cleanup"] {
+        for name in ["blake3", ".cleanup"] {
             private_dir(&self.root.join(name))?;
         }
         sync_dir(&self.root)?;

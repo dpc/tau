@@ -364,7 +364,7 @@ impl Drop for BlobWorker {
     }
 }
 
-/// Wall-clock seconds used solely for blob age and retry receipt expiry.
+/// Wall-clock seconds used for blob age and startup maintenance.
 pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

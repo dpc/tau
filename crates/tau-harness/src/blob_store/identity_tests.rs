@@ -25,8 +25,8 @@ fn upload(store: &mut BlobStore, filename: &str, mime: &str, now: u64) -> BlobDe
         .clone()
 }
 
-/// Metadata survives deduplication, restart, list/stat, protected-only reads
-/// and receipt retries; changed metadata never aliases equal payload bytes.
+/// Metadata survives deduplication, restart, list/stat and protected-only
+/// reads; changed metadata never aliases equal payload bytes.
 #[test]
 fn immutable_metadata_roundtrip_restart_and_protected_reads() {
     let temp = tempfile::tempdir().expect("create blob store directory");

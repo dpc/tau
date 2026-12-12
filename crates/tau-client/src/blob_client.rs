@@ -27,11 +27,11 @@ impl BlobClient {
 
     /// Sends one exact-session bounded request and returns its correlation id.
     ///
-    /// A transport timeout or disconnect is an unknown operation outcome. Retry
-    /// the same Write or Finalize upload identity, never a producer's paid
-    /// effect. New Begin requests are distinct uploads. Availability must
-    /// be checked before expensive generation in a possibly memory-only
-    /// harness.
+    /// A transport timeout or disconnect leaves the outcome unknown. A matching
+    /// Write can be repeated while its upload is live. An explicit repeat
+    /// export after an unknown Finalize starts with a fresh Begin and available
+    /// bytes. Check availability before expensive generation in a possibly
+    /// memory-only harness.
     pub fn start_request(
         &self,
         session: SessionId,

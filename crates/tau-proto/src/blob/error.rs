@@ -12,7 +12,7 @@ pub enum BlobError {
     Invalid,
     /// Transfer capacity or cross-process coordination is currently busy.
     Busy,
-    /// Object or bounded transfer/receipt no longer exists.
+    /// Object or bounded transfer no longer exists.
     Unavailable,
     /// Original content or canonical metadata failed validation.
     Integrity,

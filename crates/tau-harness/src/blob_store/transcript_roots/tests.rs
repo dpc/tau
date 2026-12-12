@@ -58,10 +58,9 @@ fn roots_are_a_durable_union_without_age_renewal() {
     );
 }
 
-/// A stopped pre-rename store moves as a unit: no key, receipt or live root is
-/// reissued.
+/// A stopped pre-rename store moves as a unit, preserving keys and live roots.
 #[test]
-fn moved_v1_store_preserves_originals_receipts_and_retention_roots() {
+fn moved_v1_store_preserves_originals_and_retention_roots() {
     let temp = tempfile::tempdir().expect("state");
     let old_root = temp.path().join("artifacts");
     let mut old = BlobStore::new(temp.path());
@@ -89,8 +88,8 @@ fn moved_v1_store_preserves_originals_receipts_and_retention_roots() {
     fs::rename(&old_root, temp.path().join("blobs")).expect("move offline store");
     let mut store = BlobStore::new(temp.path());
     assert_eq!(
-        store.finalize("tool", "conn", &upload, 2).expect("receipt"),
-        BlobValue::Descriptor(descriptor.clone())
+        store.finalize("tool", "conn", &upload, 2),
+        Err(BlobError::Unavailable)
     );
     store
         .cleanup(Some(Duration::from_secs(1)), 100)

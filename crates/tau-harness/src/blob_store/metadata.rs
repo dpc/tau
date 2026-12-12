@@ -35,8 +35,7 @@ impl Metadata {
         Ok(descriptor)
     }
 
-    /// Uses the schema matching the identity, including for historical receipt
-    /// recovery.
+    /// Uses the object schema matching the immutable identity.
     pub(super) fn version(identity: &tau_proto::BlobIdentity) -> u32 {
         match identity {
             tau_proto::BlobIdentity::LegacyPayload => 1,

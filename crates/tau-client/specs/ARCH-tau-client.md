@@ -30,7 +30,7 @@ snapshot updates and fences stale automatic resolutions against manual handoffs.
 See [SPEC-bridge-receiver-designation](../../../specs/SPEC-bridge-receiver-designation.md).
 
 `BlobClient` uses existing bounded detached output and leaves correlation to
-the ordinary receive loop. `BlobUpload` and `BlobDownload` keep retryable
+the ordinary receive loop. `BlobUpload` and `BlobDownload` keep
 transfer state separate from transport and tool lifecycle; downloads verify exact
 original size and digest before exposing bytes. They provide no direct operational
 filesystem access. See

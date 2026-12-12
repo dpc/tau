@@ -31,7 +31,7 @@ Former algorithm-labelled references and full64hex typed keys are rejected.
 
 Private CAS paths retain full BLAKE3 digests as validated, harness-private
 `StorageDigest` values. Debug output is redacted; the explicit hex accessor is
-for storage joins, not generic notices. Existing objects, receipts, and protected
+for storage joins, not generic notices. Existing objects and protected
 aliases need no renaming. Short identities resolve to one unique
 full digest across ordinary and protected catalogs; duplicate aliases of that
 digest are not ambiguous. Distinct matching digests fail closed, and publication
@@ -39,7 +39,7 @@ under the store lock rejects collisions rather than overwriting or aliasing
 different bytes. Lookup scans have bounded memory and a two-second decision
 budget between filesystem calls. Current typed roots retain their corresponding
 physical objects. No physical-store migration is required. Old full-key typed
-history and upload receipts do not decode; ordinary textual history is unchanged.
+history does not decode; ordinary textual history is unchanged.
 
 The 96-bit identity targets mostly trusted local development. It makes no new
 adversarial-content security claim and adds no algorithm-negotiation mechanism.
@@ -72,10 +72,10 @@ of publication. Transfer size validation still applies to the raw payload.
 Upload clients require the returned scheme and metadata to equal their request.
 Downloads verify the complete payload using the descriptor's stored scheme:
 historical `MetadataV1` includes a payload-length prefix; stored metadata without
-an identity uses the legacy payload-only hash. Historical objects and short-key
-receipts keep their keys without migration. New uploads do not recreate
-historical keys. Unknown schemes fail closed. Descriptors, protected aliases,
-roots, retry receipts and listing preserve the exact immutable identity.
+an identity uses the legacy payload-only hash. Historical objects keep their
+keys without migration. New uploads do not recreate historical keys. Unknown
+schemes fail closed. Descriptors, protected aliases, roots and listing preserve
+the exact immutable identity.
 
 Persistent ephemeral sessions may explicitly create and read shared blobs.
 Consumers must disclose that this persists original bytes independently of
@@ -184,21 +184,25 @@ blob's stored metadata.
 
 Finalization publishes complete originals and explicit metadata atomically,
 synchronizing files and publication directories before a successful descriptor.
-New explicit uploads of duplicate bytes and metadata renew shared age, without
-rewriting
-the original. Recognized same-upload retries recover a durable receipt and do
-not renew age, including after restart. Interrupted finalization intents retain
-their original fixed put timestamp. Receipt recovery is bounded independently
-of original retention; an expired upload identity fails unavailable rather than
-becoming a new put. Cancellation, disconnect, response loss, or an unsuccessful
-sync may leave a committed orphan. No blob-plus-tool-journal transaction or
-exactly-once producer effect is claimed.
+An upload ID belongs to its live connection. The harness consumes the ID as
+soon as publication starts. Finalize returns `Unavailable` if the harness
+has consumed the ID, the owning connection has closed, or the upload has expired.
+That also applies after restart, including to IDs in legacy receipts.
+While an ID is live, clients can
+retry a matching Write or a Finalize that returned `Busy`. A lost Finalize reply
+may mean the harness published the original. To repeat an export, send a fresh
+Begin and reuse the available original bytes without rerunning the producer.
+Uploading the same bytes and immutable metadata returns the same descriptor
+and renews shared age without rewriting the original.
+Cancellation, disconnect, response loss, or an unsuccessful sync may leave a
+committed orphan. No blob-plus-tool-journal transaction or exactly-once producer
+effect is claimed.
 
 `blob_retention: null` disables age-based original cleanup, not storage.
 Enabled retention uses the existing positive integral single-unit duration
 grammar and last successful new explicit put/export metadata. Reads, imports,
-sharing, replay, and recognized retries do not renew age. Clock rollback cannot
-decrease a duplicate's age timestamp; future timestamps and malformed metadata
+sharing, and replay do not renew age. Clock rollback cannot decrease a
+duplicate's age timestamp; future timestamps and malformed metadata
 are retained rather than replaced by file mtime or epoch zero. Session and agent
 deletion do not delete shared objects.
 

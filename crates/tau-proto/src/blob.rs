@@ -127,10 +127,10 @@ pub enum BlobOp {
         #[serde(with = "serde_bytes")]
         bytes: Vec<u8>,
     },
-    /// Publish complete synced bytes; recognized retries do not renew age.
+    /// Publish complete synced bytes, consuming the live upload when
+    /// publication starts.
     Finalize {
-        /// Upload identity; completed receipts survive reconnection and
-        /// restart.
+        /// Upload identity scoped to its live connection.
         upload: BlobUploadId,
     },
     /// Cancel unfinished staging without deleting any committed shared object.

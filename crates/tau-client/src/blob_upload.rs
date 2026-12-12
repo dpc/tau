@@ -1,4 +1,4 @@
-//! Retry-safe upload state, independent of runtime threading and tool
+//! Live upload state, independent of runtime threading and tool
 //! lifecycle.
 
 use tau_proto::{BLOB_CHUNK_BYTES, BlobDescriptor, BlobError, BlobOp, BlobUploadId, BlobValue};
@@ -9,7 +9,8 @@ mod tests;
 /// A producer's original bytes and next idempotent upload operation.
 ///
 /// Keep this state until the correlated response arrives. `next_op` does not
-/// advance state, so response loss can resend a matching chunk or finalization.
+/// advance state. Matching chunks and Busy finalizations can be retried while
+/// live; a missing finalization reply may already have consumed the upload.
 /// Before Begin succeeds an unknown Begin can only leave expiring staging.
 pub struct BlobUpload {
     /// Original bytes retained without transformations or media interpretation.
@@ -49,7 +50,7 @@ impl BlobUpload {
         })
     }
 
-    /// Returns the next request without changing state; safe to resend on loss.
+    /// Returns the next request without changing client state.
     #[must_use]
     pub fn next_op(&self) -> Option<BlobOp> {
         if self.descriptor.is_some() {

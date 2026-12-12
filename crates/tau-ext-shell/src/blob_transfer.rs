@@ -77,7 +77,7 @@ enum Command {
         invoke: ToolStarted,
         /// Lifecycle retained until the terminal is flushed.
         lifecycle: ToolLifecycle,
-        /// Retry-safe upload state.
+        /// Live upload state.
         upload: BlobUpload,
     },
     /// A key has been validated and is ready to open.
@@ -114,7 +114,7 @@ enum Transfer {
         invoke: ToolStarted,
         /// Lifecycle retained until terminal publication.
         lifecycle: ToolLifecycle,
-        /// Retry-safe typed upload helper.
+        /// Live typed upload helper.
         upload: BlobUpload,
     },
     /// Download of one validated key.

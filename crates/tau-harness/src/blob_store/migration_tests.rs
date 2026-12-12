@@ -3,9 +3,8 @@
 use super::*;
 
 /// Existing full-digest object paths remain readable without renaming bytes.
-/// Short-key receipts survive restart without renewing age.
 #[test]
-fn full_digest_objects_and_short_key_receipts_survive_restart() {
+fn historical_full_digest_objects_and_new_objects_survive_restart() {
     let root = tempfile::tempdir().expect("root");
     let mut store = BlobStore::new(root.path());
     let bytes = b"pre-migration bytes";
@@ -26,16 +25,10 @@ fn full_digest_objects_and_short_key_receipts_survive_restart() {
             .expect("verify");
     }
     assert_eq!(download.into_bytes().expect("original"), bytes);
-    let (upload, descriptor) = tests::put(&mut store, "owner", "connection", bytes, 3);
+    let (_, descriptor) = tests::put(&mut store, "owner", "connection", bytes, 3);
     assert_ne!(descriptor.key, short);
     drop(store);
-    let mut restarted = BlobStore::new(root.path());
-    assert_eq!(
-        restarted
-            .finalize("owner", "connection", &upload, 4)
-            .expect("old retry"),
-        BlobValue::Descriptor(descriptor.clone())
-    );
+    let restarted = BlobStore::new(root.path());
     let BlobValue::Listed { entries } = restarted.list("", 10, || true).expect("list") else {
         panic!("list");
     };
@@ -56,31 +49,41 @@ fn full_digest_objects_and_short_key_receipts_survive_restart() {
     }
 }
 
-/// A removed full-key receipt fails closed on retry without rewriting either
-/// the receipt or the immutable original.
+/// Legacy completed receipts are unreadable by Finalize, regardless of key
+/// format. Cleanup removes valid expired receipts and preserves malformed ones.
 #[test]
-fn historical_full_key_receipt_is_rejected_without_store_migration() {
+fn legacy_completed_receipts_are_only_read_by_cleanup() {
     let root = tempfile::tempdir().expect("root");
     let mut store = BlobStore::new(root.path());
     let bytes = b"historical original";
-    let (upload, descriptor) = tests::put(&mut store, "owner", "connection", bytes, 1);
-    let path = store
-        .root
-        .join("operations")
-        .join(upload.as_str())
-        .join("receipt.json");
-    let mut receipt: serde_json::Value = read_json(&path).expect("receipt");
+    let (_, descriptor) = tests::put(&mut store, "owner", "connection", bytes, 1);
+    let operations = store.root.join("operations");
+    let short_id = BlobUploadId::parse(new_id()).expect("short receipt ID");
+    let full_id = BlobUploadId::parse(new_id()).expect("full receipt ID");
+    let short = operations.join(short_id.as_str());
+    let full = operations.join(full_id.as_str());
+    let mut receipt = serde_json::json!({
+        "version": 1, "owner": "owner", "descriptor": descriptor,
+        "put_at": 1, "expires_at": 10, "complete": true,
+    });
+    private_dir(&short).expect("short receipt directory");
+    write_json(&short.join("receipt.json"), &receipt).expect("short receipt");
     receipt["descriptor"]["key"] =
         serde_json::json!(format!("blake3:{}", blake3::hash(bytes).to_hex()));
-    replace_json(&path, &receipt).expect("historical receipt");
+    private_dir(&full).expect("full receipt directory");
+    write_json(&full.join("receipt.json"), &receipt).expect("full receipt");
     drop(store);
     let mut restarted = BlobStore::new(root.path());
+    for id in [&short_id, &full_id] {
+        assert_eq!(
+            restarted.finalize("owner", "connection", id, 2),
+            Err(BlobError::Unavailable)
+        );
+    }
+    assert_eq!(restarted.cleanup(None, 10), Err(BlobError::Integrity));
+    assert!(!short.exists());
     assert_eq!(
-        restarted.finalize("owner", "connection", &upload, 2),
-        Err(BlobError::Integrity)
-    );
-    assert_eq!(
-        read_json::<serde_json::Value>(&path).expect("unchanged receipt"),
+        read_json::<serde_json::Value>(&full.join("receipt.json")).expect("unchanged receipt"),
         receipt
     );
     assert_eq!(
@@ -114,10 +117,15 @@ fn short_identity_collision_never_selects_or_overwrites_an_object() {
     assert_eq!(store.list("", 10, || true), Err(BlobError::Integrity));
     let mut upload = tau_client::BlobUpload::new(bytes.to_vec()).expect("upload");
     while let Some(op) = upload.next_op() {
-        match store.execute("owner", "second", op, 20) {
+        match store.execute("owner", "second", op.clone(), 20) {
             Ok(value) => upload.accept(value).expect("upload progress"),
             Err(error) => {
                 assert_eq!(error, BlobError::Integrity);
+                assert!(matches!(op, BlobOp::Finalize { .. }));
+                assert_eq!(
+                    store.execute("owner", "second", op, 21),
+                    Err(BlobError::Unavailable)
+                );
                 break;
             }
         }

@@ -2,9 +2,8 @@ use std::process::Command;
 
 use super::*;
 
-/// Larger originals retain chunked transfer, digest verification, retry
-/// identity and restart lookup; lowering operational policy rejects Open/Begin,
-/// not replay.
+/// Losing a finalization reply leaves a readable original after restart, but
+/// no reusable upload ID. A lower operational limit still rejects Open/Begin.
 #[test]
 fn larger_original_roundtrip_restart_and_policy() {
     let root = tempfile::tempdir().expect("store fixture");
@@ -14,11 +13,10 @@ fn larger_original_roundtrip_restart_and_policy() {
     drop(store);
     let mut store = BlobStore::new(root.path());
     assert_eq!(
-        store
-            .finalize("owner", "connection", &upload, 2)
-            .expect("restart finalize retry"),
-        BlobValue::Descriptor(descriptor.clone())
+        store.finalize("owner", "connection", &upload, 2),
+        Err(BlobError::Unavailable)
     );
+    assert_eq!(store.descriptor(&descriptor.key), Ok(descriptor.clone()));
     let mut download = tau_client::BlobDownload::with_max_bytes(
         descriptor.key.clone(),
         tau_proto::BlobSize::new(bytes.len() as u64).expect("valid fixture size"),
@@ -226,9 +224,9 @@ pub(crate) fn put(
 }
 
 /// Original identity excludes hints and creator sessions; new duplicates renew
-/// shared age, while finalization retries survive restart without renewal.
+/// shared age, while a consumed ID fails without renewal.
 #[test]
-fn duplicates_and_restart_retries_have_distinct_age_semantics() {
+fn fresh_duplicates_renew_age_but_consumed_ids_do_not() {
     let temp = tempfile::tempdir().expect("private root");
     let mut first = BlobStore::new(temp.path());
     let (upload, descriptor) = put(
@@ -255,17 +253,17 @@ fn duplicates_and_restart_retries_have_distinct_age_semantics() {
         200
     );
     drop(first);
-    let result = second
-        .execute(
+    assert_eq!(
+        second.execute(
             "image/session-a",
             "reconnected",
             BlobOp::Finalize {
                 upload: upload.clone(),
             },
             300,
-        )
-        .expect("retry finalize");
-    assert_eq!(result, BlobValue::Descriptor(descriptor.clone()));
+        ),
+        Err(BlobError::Unavailable)
+    );
     assert_eq!(
         second
             .metadata(&descriptor.key)
@@ -280,7 +278,7 @@ fn duplicates_and_restart_retries_have_distinct_age_semantics() {
             BlobOp::Finalize { upload },
             300
         ),
-        Err(BlobError::Permission)
+        Err(BlobError::Unavailable)
     );
     let (_, rolled_back) = put(
         &mut second,
@@ -351,6 +349,14 @@ fn writes_are_bounded_and_retry_safe() {
         Err(BlobError::Invalid)
     );
     store.write("one", &upload, 2, b"cd").expect("finish bytes");
+    assert_eq!(
+        store.finalize("owner/other-session", "one", &upload, 2),
+        Err(BlobError::Permission)
+    );
+    assert_eq!(
+        store.finalize("owner/session", "other", &upload, 2),
+        Err(BlobError::Permission)
+    );
     assert!(store.finalize("owner/session", "one", &upload, 2).is_ok());
     assert!(matches!(
         tau_proto::BlobSize::new(BLOB_MAX_BYTES + 1),
@@ -590,60 +596,42 @@ fn put_corrupt_duplicate(store: &mut BlobStore) -> Result<BlobValue, BlobError> 
     store.finalize("tool/one", "one", &upload, 1001)
 }
 
-/// An interrupted finalization retains the original fixed timestamp and
-/// identity; retrying its durable intent publishes once and later retries do
-/// not renew it.
+/// Legacy staged bytes are never published, even before their recorded expiry.
+/// Bounded startup cleanup still removes the expired intent.
 #[test]
-fn durable_intent_recovery_and_completed_receipt_expiry() {
+fn legacy_intent_is_unavailable_and_cleaned_at_expiry() {
     let temp = tempfile::tempdir().expect("private root");
-    let mut store = BlobStore::new(temp.path());
+    let store = BlobStore::new(temp.path());
     let _lock = store.lock(true).expect("coordinate fixture");
     let id = BlobUploadId::parse(new_id()).expect("upload identity");
     let path = store.root.join("operations").join(id.as_str());
     private_dir(&path).expect("intent directory");
-    let receipt = Receipt {
-        version: 1,
-        owner: "tool/session".to_owned(),
-        descriptor: BlobDescriptor::new(
-            BlobKey::from_digest(blake3::hash(b"bytes").to_hex().as_str()).expect("valid key"),
-            5,
-        )
-        .expect("valid descriptor"),
-        put_at: 50,
-        expires_at: 1000,
-        complete: false,
-    };
+    let key = BlobKey::from_digest(blake3::hash(b"bytes").to_hex().as_str()).expect("valid key");
     write_synced(&path.join("data"), b"bytes").expect("intent bytes");
-    let mut historical = serde_json::to_value(&receipt).expect("receipt JSON");
-    historical["descriptor"]
-        .as_object_mut()
-        .expect("serialized historical descriptor is an object")
-        .remove("identity");
+    let historical = serde_json::json!({
+        "version": 1, "owner": "tool/session", "descriptor": {"key": key, "size": 5},
+        "put_at": 50, "expires_at": 1000, "complete": false,
+    });
     write_json(&path.join("receipt.json"), &historical).expect("historical intent metadata");
     sync_dir(&path).expect("sync intent");
     sync_dir(&store.root.join("operations")).expect("sync publication");
     drop(_lock);
+    drop(store);
+    let mut store = BlobStore::new(temp.path());
     assert_eq!(
-        store
-            .finalize("tool/session", "restarted", &id, 100)
-            .expect("recover intent"),
-        BlobValue::Descriptor(receipt.descriptor.clone())
+        store.finalize("tool/session", "restarted", &id, 100),
+        Err(BlobError::Unavailable)
     );
-    assert_eq!(
-        store
-            .metadata(&receipt.descriptor.key)
-            .expect("metadata")
-            .last_put_at,
-        50
-    );
-    assert!(!path.join("data").exists());
+    assert_eq!(store.descriptor(&key), Err(BlobError::Unavailable));
+    store.cleanup(None, 999).expect("preserve unexpired intent");
+    assert_eq!(fs::read(path.join("data")).expect("intent bytes"), b"bytes");
     store.cleanup(None, 1000).expect("expire receipt");
     assert!(!path.exists());
     assert_eq!(
         store.finalize("tool/session", "restarted", &id, 1001),
         Err(BlobError::Unavailable)
     );
-    assert!(store.descriptor(&receipt.descriptor.key).is_ok());
+    assert_eq!(store.descriptor(&key), Err(BlobError::Unavailable));
 }
 
 /// Disconnect, explicit abort, and non-renewable timeout release transfer
@@ -656,16 +644,22 @@ fn cancellation_expiry_and_admission_are_bounded() {
     store
         .execute("tool/session", "one", BlobOp::Abort { upload: finished }, 2)
         .expect("abort completed upload");
-    for _ in 0..TRANSFER_LIMIT {
-        store
-            .begin(
-                "tool/session",
-                "one",
-                tau_proto::BlobSize::new(16 * 1024 * 1024).expect("size"),
-                tau_proto::BlobIdentity::metadata(None, None).expect("metadata"),
-            )
-            .expect("admit bounded upload");
-    }
+    let disconnected: Vec<_> = (0..TRANSFER_LIMIT)
+        .map(|_| {
+            let BlobValue::Upload { upload } = store
+                .begin(
+                    "tool/session",
+                    "one",
+                    tau_proto::BlobSize::new(16 * 1024 * 1024).expect("size"),
+                    tau_proto::BlobIdentity::metadata(None, None).expect("metadata"),
+                )
+                .expect("admit bounded upload")
+            else {
+                panic!("upload");
+            };
+            upload
+        })
+        .collect();
     assert_eq!(
         store.begin(
             "tool/session",
@@ -676,6 +670,10 @@ fn cancellation_expiry_and_admission_are_bounded() {
         Err(BlobError::Busy)
     );
     store.disconnect("one");
+    assert_eq!(
+        store.finalize("tool/session", "two", &disconnected[0], 3),
+        Err(BlobError::Unavailable)
+    );
     store
         .begin(
             "tool/session",
@@ -747,7 +745,7 @@ fn busy_finalize_preserves_upload_until_abort_releases_it() {
 }
 
 /// Fake client state machines exercise multi-chunk wire encoding, original-byte
-/// verification, and response-lost retry without a provider, network, or shell.
+/// verification and transfer-ID lifetime without a provider, network, or shell.
 #[test]
 fn client_wire_store_roundtrip_preserves_original_bytes() {
     let temp = tempfile::tempdir().expect("private root");
@@ -775,13 +773,16 @@ fn client_wire_store_roundtrip_preserves_original_bytes() {
         let response = store
             .execute("tool/session", "one", request.op.clone(), 100)
             .expect("execute request");
-        if matches!(request.op, BlobOp::Write { .. } | BlobOp::Finalize { .. }) {
-            assert_eq!(
-                store
-                    .execute("tool/session", "one", request.op, 200)
-                    .expect("retry request"),
-                response
-            );
+        match request.op {
+            op @ BlobOp::Write { .. } => assert_eq!(
+                store.execute("tool/session", "one", op, 200),
+                Ok(response.clone())
+            ),
+            op @ BlobOp::Finalize { .. } => assert_eq!(
+                store.execute("tool/session", "one", op, 200),
+                Err(BlobError::Unavailable)
+            ),
+            _ => {}
         }
         upload.accept(response).expect("upload response");
     }
@@ -840,13 +841,14 @@ fn cleanup_recovers_detach_and_staging_without_references() {
     );
 }
 
-/// Every published original and receipt is owner-private, not executable.
+/// Published originals and metadata are owner-private; fresh stores have no
+/// operation records, even after maintenance.
 #[test]
 fn published_storage_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().expect("private root");
     let mut store = BlobStore::new(temp.path());
-    let (id, descriptor) = put(&mut store, "tool/session", "one", b"bytes", 1);
+    let (_, descriptor) = put(&mut store, "tool/session", "one", b"bytes", 1);
     let object = store.root.join("blake3").join(
         store
             .storage_digest(&descriptor.key)
@@ -870,19 +872,15 @@ fn published_storage_is_private() {
         0o600
     );
     assert_eq!(
-        fs::metadata(
-            store
-                .root
-                .join("operations")
-                .join(id.as_str())
-                .join("receipt.json")
-        )
-        .expect("receipt permissions")
-        .permissions()
-        .mode()
+        fs::metadata(object.join("meta.json"))
+            .expect("metadata permissions")
+            .permissions()
+            .mode()
             & 0o777,
         0o600
     );
+    store.cleanup(None, 2).expect("clean fresh store");
+    assert!(!store.root.join("operations").exists());
 }
 
 /// The stable lock protects active reads across actual OS processes, not merely

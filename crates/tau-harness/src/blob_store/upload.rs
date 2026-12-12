@@ -2,10 +2,9 @@ use std::time::Instant;
 
 use tau_proto::BlobSize;
 
-/// Incomplete bytes have no durable identity until finalization starts.
+/// Connection-owned original bytes buffered until publication.
 pub(super) struct Upload {
-    /// Stable configured instance and exact session for durable retry
-    /// authority.
+    /// Configured instance and exact session admitted for finalization.
     pub(super) owner: String,
     /// Connection generation permitted to continue this unfinished operation.
     pub(super) connection: String,

@@ -12,7 +12,7 @@ use crate::read_image::MAX_ENCODED_BYTES;
 /// A bounded prepared payload and its terminal metadata awaiting durable
 /// upload.
 pub(super) struct PreparedImageUpload {
-    /// Existing retry-safe Begin/Write/Finalize state machine.
+    /// Live Begin/Write/Finalize state machine.
     upload: BlobUpload,
     /// Original causal result with its inline content removed during transfer.
     result: ToolResult,

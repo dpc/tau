@@ -1,7 +1,7 @@
 use super::*;
 
 /// A server must return the requested metadata, not a valid but substituted
-/// metadata/payload tuple; rejection must leave Finalize retryable.
+/// metadata/payload tuple; rejection must leave the client state unchanged.
 #[test]
 fn upload_rejects_valid_server_selected_metadata() {
     let mut upload = BlobUpload::with_metadata(
@@ -47,7 +47,7 @@ fn upload_rejects_valid_server_selected_metadata() {
     assert!(upload.next_op().is_none());
 }
 
-/// Rejections at every upload stage preserve the next retryable operation.
+/// Rejections at every upload stage preserve the pending client operation.
 #[test]
 fn rejected_responses_do_not_advance_upload() {
     let mut upload = BlobUpload::new(b"original".to_vec()).expect("bounded original");

@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.33 limits Blob upload IDs to live uploads. Older clients can still
+upload. If they retry a consumed ID, the new harness returns the existing
+`Unavailable` error. New clients can use older harnesses without relying on
+receipt recovery. The wire format stays the same.
+
 Protocol 29.32 adds private named socket requests and deliveries. Runtime
 extensions check Configure for harness support, and the harness checks Hello
 before use. Older peers can run ordinary workloads. The SDK reports named

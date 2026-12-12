@@ -424,7 +424,7 @@ fn blob_cleanup_corruption_warning_is_visible_after_startup() {
     let mut store = BlobStore::new(td.path());
     put_fixture(&mut store, "tool", "connection", b"data", 1);
     let operation = td.path().join("blobs/operations/corrupt");
-    std::fs::create_dir(&operation).expect("operation");
+    std::fs::create_dir_all(&operation).expect("legacy operation");
     let offending = operation.join("receipt.json");
     std::fs::write(&offending, b"{broken").expect("corrupt receipt");
     let report = store.cleanup_reporting(None, 10);

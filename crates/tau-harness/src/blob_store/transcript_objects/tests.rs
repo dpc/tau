@@ -129,10 +129,10 @@ fn legacy_cleanup_preserves_hardlink_and_private_read_fallback() {
         .expect("new retained occurrence uses protected backing");
 }
 
-/// Explicit duplicate puts preserve immutable backing and age; retry is not a
+/// Explicit duplicate puts preserve immutable backing; a consumed ID is not a
 /// put.
 #[test]
-fn duplicate_put_and_receipt_retry_never_mutate_backing() {
+fn duplicate_puts_never_mutate_protected_backing() {
     let (_temp, mut store, descriptor) = rooted_fixture();
     let digest = store
         .storage_digest(&descriptor.key)
@@ -141,9 +141,10 @@ fn duplicate_put_and_receipt_retry_never_mutate_backing() {
     let original_inode = fs::metadata(protected.join("data")).expect("data").ino();
     let (upload, duplicate) = put(&mut store, "tool", "connection", b"prepared pixels", 20);
     assert_eq!(duplicate, descriptor);
-    store
-        .execute("tool", "connection", BlobOp::Finalize { upload }, 90)
-        .expect("completed receipt retry");
+    assert_eq!(
+        store.execute("tool", "connection", BlobOp::Finalize { upload }, 90),
+        Err(BlobError::Unavailable)
+    );
     let metadata: Metadata = read_json(&protected.join("meta.json")).expect("metadata");
     assert_eq!(metadata.last_put_at, 20);
     assert_eq!(
@@ -336,41 +337,4 @@ fn backing_rejects_symlink_and_wrong_size_metadata() {
         store.protect_transcript_object(&descriptor),
         Err(BlobError::Integrity)
     );
-}
-
-/// An interrupted finalization retries metadata publication without changing
-/// bytes.
-#[test]
-fn incomplete_receipt_recovery_preserves_protected_inode() {
-    let (_temp, mut store, descriptor) = rooted_fixture();
-    let digest = store
-        .storage_digest(&descriptor.key)
-        .expect("storage digest");
-    let protected = store
-        .root
-        .join("transcript-objects")
-        .join(digest.as_hex())
-        .join("data");
-    let inode = fs::metadata(&protected).expect("data").ino();
-    let (upload, _) = put(&mut store, "tool", "connection", b"prepared pixels", 20);
-    let operation = store.root.join("operations").join(upload.as_str());
-    let mut receipt: Receipt = read_json(&operation.join("receipt.json")).expect("receipt");
-    receipt.complete = false;
-    replace_json(&operation.join("receipt.json"), &receipt).expect("interrupted intent");
-    fs::write(operation.join("data"), b"prepared pixels").expect("recoverable bytes");
-    {
-        let _lock = store.lock(true).expect("lock blob store for detachment");
-        store
-            .detach(&store.root.join("blake3").join(digest.as_hex()))
-            .expect("detach original blob storage");
-    }
-    store
-        .execute("tool", "connection", BlobOp::Finalize { upload }, 200)
-        .expect("recover");
-    assert_eq!(
-        store.metadata(&descriptor.key).expect("age").last_put_at,
-        20
-    );
-    assert_eq!(fs::metadata(&protected).expect("data").ino(), inode);
-    verify(&descriptor, &read_bounded(&protected).expect("bytes")).expect("verified");
 }

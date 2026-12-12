@@ -5,6 +5,27 @@ use super::*;
 /// Bound work in a single startup maintenance pass.
 const CLEANUP_LIMIT: usize = 1024;
 
+/// Historical v1 operation record, read only to validate expiry cleanup.
+#[derive(serde::Deserialize)]
+struct LegacyReceipt {
+    /// Closed schema version.
+    version: u32,
+    /// Original expiry, independent of blob retention.
+    expires_at: u64,
+    /// Historical configured instance/session owner.
+    #[serde(rename = "owner")]
+    _owner: String,
+    /// Historical immutable object metadata.
+    #[serde(rename = "descriptor")]
+    _descriptor: BlobDescriptor,
+    /// Historical fixed publication timestamp.
+    #[serde(rename = "put_at")]
+    _put_at: u64,
+    /// Whether original publication was recorded as complete.
+    #[serde(rename = "complete")]
+    _complete: bool,
+}
+
 /// Path-free summary shared by the startup log and harness notice.
 #[derive(Debug, Default)]
 pub(crate) struct BlobCleanupReport {
@@ -92,7 +113,15 @@ impl BlobStore {
         let _lock = self.lock(true)?;
         let cleanup = self.root.join(".cleanup");
         // Recover a detach whose process may have died before parent sync.
-        sync_dir(&self.root.join("operations"))?;
+        let operations = self.root.join("operations");
+        let legacy_operations = match fs::read_dir(&operations) {
+            Ok(entries) => {
+                sync_dir(&operations)?;
+                Some(entries)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(io_error(error)),
+        };
         sync_dir(&self.root.join("blake3"))?;
         sync_dir(&cleanup)?;
         for entry in fs::read_dir(&cleanup)
@@ -107,12 +136,9 @@ impl BlobStore {
                 sync_dir(&cleanup)?;
             }
         }
-        // Intents and receipts have their own finite recovery lifetime;
-        // ordinary textual references never pin original bytes.
-        for entry in fs::read_dir(self.root.join("operations"))
-            .map_err(io_error)?
-            .take(CLEANUP_LIMIT)
-        {
+        // Respect the expiry of pre-existing private finalization data. Live
+        // upload handling never reads or creates this directory.
+        for entry in legacy_operations.into_iter().flatten().take(CLEANUP_LIMIT) {
             let entry = entry.map_err(io_error)?;
             if !entry.file_type().map_err(io_error)?.is_dir() {
                 continue;
@@ -123,7 +149,7 @@ impl BlobStore {
                 self.detach(&entry.path())?;
             } else if blob_identifier(&name) {
                 let receipt_path = entry.path().join("receipt.json");
-                let receipt: Receipt = match read_json::<Receipt>(&receipt_path) {
+                let receipt = match read_json::<LegacyReceipt>(&receipt_path) {
                     Ok(receipt) if receipt.version == 1 => receipt,
                     Ok(_) | Err(BlobError::Integrity) => {
                         report.receipts += 1;
