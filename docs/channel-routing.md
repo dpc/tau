@@ -7,6 +7,11 @@ reconcile native creates. Protocol 29.16 adds directed native mutations and
 for ordinary peer messages. Protocol 29.19 lets you hand off an existing idle
 conversation that the configured tool provider advertises.
 
+Call `route` with `{}` or `{"operation":"list"}` to see rules and resources.
+Forwarding stats count committed peer and reconciled bridge messages since
+restart or rule change. The last-minute estimate covers the current second
+and the preceding 59 seconds. A missing `stats` field means unmeasured, not idle.
+
 ## Live conversation handoff
 
 A tool provider can opt into `live_handoff` to transfer an idle conversation

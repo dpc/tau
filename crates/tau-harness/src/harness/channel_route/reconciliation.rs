@@ -267,7 +267,7 @@ impl Harness {
         &self,
         key: &Key,
         pin: &ReconciliationPin,
-    ) -> Option<RouteEndpoint> {
+    ) -> Option<(RouteEndpoint, Option<ObservationId>)> {
         let ReconciliationPin::Selected { selection } = pin else {
             return None;
         };
@@ -279,12 +279,9 @@ impl Harness {
             .get(&key.0)?
             .live
             .get(&key.1)?;
-        (original.selection == *selection).then(|| {
-            original
-                .delegation
-                .as_ref()
-                .map_or(&original.endpoint, |d| &d.issuer)
-                .clone()
+        (original.selection == *selection).then(|| match &original.delegation {
+            Some(d) => (d.issuer.clone(), Some(d.generation)),
+            None => (original.endpoint.clone(), None),
         })
     }
 

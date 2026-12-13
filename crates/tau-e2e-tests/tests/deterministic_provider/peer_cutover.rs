@@ -1422,6 +1422,7 @@ fn worker_journey(connected: bool) -> Result<(), Error> {
         send_args(bob, "new report"),
         false,
     );
+    peer(&mut mb, "traffic", "route", json!({}), false);
     let lane = |id: &str, actions| ScenarioLaneV2 {
         ctx_id: id.into(),
         actions,
@@ -1472,12 +1473,17 @@ fn worker_journey(connected: bool) -> Result<(), Error> {
     drive(&mut left, WORKER_A, "inbound blocked")?;
     drive(&mut right, MAIN_B, "delegate")?;
     drive(&mut left, WORKER_A, "direct")?;
+    drive(&mut right, MAIN_B, "traffic")?;
     left.stop()?;
     right.stop()?;
     a.assert_consumed()?;
     b.assert_consumed()?;
     let sa = snapshot(&a, SESSION_A)?;
     let sb = snapshot(&b, SESSION_B)?;
+    let traffic: Value = tool_result(&sb, MAIN_B, "traffic")?.deserialized()?;
+    let rule = &traffic["assignments"][0];
+    assert_eq!(rule["source"], amy);
+    assert_eq!(rule["stats"]["hits"], 1);
     assert!(worker_error(&sa, "blocked")?.contains("denied"));
     assert!(worker_error(&sa, "first contact")?.contains("route-change note"));
     let local = sa

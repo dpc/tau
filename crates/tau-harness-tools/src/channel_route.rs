@@ -34,14 +34,13 @@ pub(super) fn tool_spec() -> ToolSpec {
             "request": {"type":"string","description":"Assign or reject a native bridge request delivered to your main."},
             "generation": {"type":"string"}
         },
-        "required": ["operation"],
         "additionalProperties": false
     });
     ToolSpec {
         exec_signature: None,
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List routes, assign the main's whole capability on one bridge resource or exact peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; forward with source, target and purpose for two-way access. Add current to hand off that message. Use bare bridge locators without !route:. Peer deny with target blocks that worker sending to the source; without target blocks inbound messages. Clear conflicting rules first.".into()),
+        description: Some("List routes (default; stats count committed peer and reconciled bridge ingress since restart or rule change), assign the main's whole capability on one bridge resource or exact peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; forward with source, target and purpose for two-way access. Add current to hand off that message. Use bare bridge locators without !route:. Peer deny with target blocks that worker sending to the source; without target blocks inbound messages. Clear conflicting rules first.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

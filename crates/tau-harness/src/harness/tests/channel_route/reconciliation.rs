@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use tau_proto::MessageAcceptanceOutcome as Accepted;
 
 use super::*;
@@ -84,6 +86,11 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
         resolve(&mut h, &sink, "native-42", 2, ProvenFirst),
         Out::Rejected { .. }
     ));
+    control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"forward","purpose":"New shift","source":resource.locator,"target":worker}),
+    );
     assert_eq!(
         publish(
             &mut h,
@@ -94,6 +101,17 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
             Some(owner.pin())
         ),
         Accepted::Accepted { duplicate: false }
+    );
+    let rows: serde_json::Value = h
+        .list_channel_routes(Instant::now())
+        .deserialized()
+        .expect("route list");
+    let replacement = &rows["assignments"][0];
+    assert_eq!(replacement["stats"]["hits"], 0);
+    control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"clear","generation":replacement["generation"]}),
     );
     // A saved member can bring its own session's marked occurrence. Seed the
     // imported journal directly, then run the ordinary resident-history
@@ -483,4 +501,85 @@ fn main_runtime_loss_retires_pins_without_a_membership_unload() {
     assert!(
         matches!(select(&mut h,&other,"new"),ChannelRouteOutcome::Reconciled{endpoint,..} if endpoint.member.agent==other)
     );
+}
+
+/// Probes don't measure traffic. Only the fresh committed occurrence counts,
+/// and a retained retry cannot extend the burst.
+#[test]
+fn route_stats_count_commits_and_expire_without_changing_policy() {
+    let dir = TempDir::new().expect("state directory");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("load main").expect("main");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let resource = resource(&main, &["infra"], RouteLifetime::Stable);
+    let assign = |h: &mut Harness| {
+        control(
+            h,
+            &main,
+            serde_json::json!({"operation":"forward","purpose":"Handle reports","source":resource.locator,"target":worker}),
+        );
+    };
+    let stats = |h: &Harness, seconds| {
+        let rows: serde_json::Value = h
+            .list_channel_routes(Instant::now() + Duration::from_secs(seconds))
+            .deserialized()
+            .expect("route list");
+        rows["assignments"][0]["stats"].clone()
+    };
+    rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::Advertise {
+            resource: resource.clone(),
+        },
+    );
+    assign(&mut h);
+    for duplicate in [false, true] {
+        let ChannelRouteOutcome::Reconciled {
+            endpoint,
+            connection,
+            owner,
+        } = rpc(
+            &mut h,
+            &sink,
+            ChannelRouteOperation::Reconcile {
+                resource: resource.clone(),
+                occurrence: NativeOccurrence {
+                    message_id: tau_proto::MessageFactId::new("native-42"),
+                    namespace: [4; 32],
+                    content: [1; 32],
+                },
+                intent: ReconciliationIntent::ProvenFirst,
+            },
+        )
+        else {
+            panic!("selection")
+        };
+        assert_eq!(stats(&h, 0)["hits"], u64::from(duplicate));
+        assert_eq!(
+            publish(
+                &mut h,
+                &sink,
+                &resource,
+                &connection,
+                &endpoint,
+                Some(owner.pin())
+            ),
+            Accepted::Accepted { duplicate }
+        );
+        assert_eq!(stats(&h, 0)["hits_last_minute"], 1);
+    }
+    let later = stats(&h, 65);
+    assert_eq!(later["hits"], 1);
+    assert_eq!(later["hits_last_minute"], 0);
+    assert!(later["last_hit_secs_ago"].as_u64().is_some_and(|s| s >= 65));
+    h.shutdown().expect("flush");
+    drop(h);
+    let h =
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    assert_eq!(stats(&h, 0)["hits"], 0);
 }

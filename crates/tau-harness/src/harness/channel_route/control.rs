@@ -25,9 +25,25 @@ pub(super) struct PendingMutation {
 }
 
 impl Harness {
-    fn list_channel_routes(&self) -> CborValue {
+    pub(in crate::harness) fn list_channel_routes(&self, now: Instant) -> CborValue {
         let mut resources = Vec::new();
-        let mut assignments = self.forwardings().map(|f| f.row()).collect::<Vec<_>>();
+        let mut assignments = self
+            .forwardings()
+            .map(|f| {
+                let mut row = f.row();
+                if !f.denied {
+                    row["operation"] = "forward".into();
+                    if f.counts_ingress() {
+                        row["stats"] = self
+                            .extensions
+                            .channel_routes
+                            .stats
+                            .snapshot(f.assignment.generation, now);
+                    }
+                }
+                row
+            })
+            .collect::<Vec<_>>();
         for cat in self.extensions.channel_routes.catalogs.values() {
             resources.extend(
                 cat.handoffs
@@ -37,7 +53,7 @@ impl Harness {
             );
         }
         resources.sort_unstable();
-        assignments.sort_by_key(|r| r.to_string());
+        assignments.sort_by_cached_key(|r| (r["source"].to_string(), r["generation"].to_string()));
         tau_proto::json_to_cbor(
             &serde_json::json!({"resources":resources,"assignments":assignments}),
         )
@@ -79,7 +95,11 @@ impl Harness {
         visible: ToolName,
     ) -> Result<Option<CborValue>, &'static str> {
         let args = &call.arguments;
-        let op = tau_proto::cbor_text_field(args, "operation").ok_or("operation required")?;
+        let op = match tau_proto::cbor_field(args, "operation") {
+            None => "list".to_owned(),
+            Some(CborValue::Text(op)) => op.clone(),
+            _ => return Err("invalid operation"),
+        };
         let retry = op == "forward" && tau_proto::cbor_field(args, "generation").is_some();
         let purpose = match (
             if retry { "retry" } else { op.as_str() },
@@ -227,7 +247,7 @@ impl Harness {
             return Ok(None);
         }
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
-            return Ok(Some(self.list_channel_routes()));
+            return Ok(Some(self.list_channel_routes(Instant::now())));
         }
         if let Some(result) = self.peer_route_control(
             caller,

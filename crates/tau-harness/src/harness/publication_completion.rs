@@ -2636,8 +2636,11 @@ impl Harness {
             PendingPeerReceiveCompletion::Remote {
                 client_id,
                 request_id,
-                ..
+                pin,
             } => {
+                if let Some(generation) = pin.and_then(|p| p.selected().assignment) {
+                    self.record_route_hit(generation);
+                }
                 let _ = self.runtime_io.bus.send_to(
                     &client_id,
                     None,

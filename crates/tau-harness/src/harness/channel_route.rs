@@ -14,6 +14,7 @@ mod current;
 mod forwarding;
 pub(super) use forwarding::Forwarding;
 mod notice;
+mod stats;
 mod transition;
 pub(super) use notice::NoticeCompletion;
 mod facts;
@@ -42,6 +43,8 @@ struct BridgeCatalog {
 /// Run-local state only. Stable policy lives in the session store.
 #[derive(Default)]
 pub(super) struct ChannelRouting {
+    /// Fresh ingress by assignment generation.
+    stats: stats::Stats,
     /// Bounded retry records for live changes absent from session history.
     failed_live_notes: std::collections::VecDeque<transition::Note>,
     /// Directed controls awaiting the adapter's atomic decision.

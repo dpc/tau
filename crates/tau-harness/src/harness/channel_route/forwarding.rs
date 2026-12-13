@@ -47,6 +47,11 @@ impl Forwarding {
         }
     }
 
+    /// Provider-owned handoffs and outbound denials have no Tau delivery pin.
+    pub(super) fn counts_ingress(&self) -> bool {
+        self.worker.is_none() && !self.denied
+    }
+
     /// Name the exact worker selector when the native provider exposes one.
     pub(super) fn notice_source(&self) -> String {
         match &self.worker {

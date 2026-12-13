@@ -57,6 +57,11 @@ impl Harness {
         live: bool,
         call: Call,
     ) {
+        if let Some(route) = &new
+            && route.counts_ingress()
+        {
+            self.start_route_counter(route.assignment.generation);
+        }
         let result = new.as_ref().map_or_else(
             || CborValue::Text("cleared".into()),
             |f| tau_proto::json_to_cbor(&f.row()),

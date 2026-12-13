@@ -13,8 +13,8 @@ use super::*;
 /// Private attempt authority captured before asynchronous interception.
 #[derive(Clone)]
 pub(crate) struct PendingMessageAcceptance {
-    /// Original native receiving endpoint, captured only for a live selection.
-    authority: Option<RouteEndpoint>,
+    /// Original native receiving endpoint and optional delegation generation.
+    authority: Option<(RouteEndpoint, Option<tau_proto::ObservationId>)>,
     /// Immutable submitted fact, including opaque CBOR which lacks reflexive
     /// equality.
     pub(super) original: Box<Event>,
@@ -141,7 +141,7 @@ impl Harness {
         admission: ExtensionFrameAdmission,
         endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
         binding: Option<tau_proto::channel_route::NativeAcceptanceBinding>,
-        authority: Option<RouteEndpoint>,
+        authority: Option<(RouteEndpoint, Option<tau_proto::ObservationId>)>,
     ) {
         let refusal = |reason: &str| Outcome::Rejected {
             reason: reason.to_owned(),
@@ -374,8 +374,11 @@ impl Harness {
         } else {
             false
         };
+        if accepted && let Some((_, Some(generation))) = &pending.authority {
+            self.record_route_hit(*generation);
+        }
         let witness = match (accepted, event, &pending.endpoint, &pending.authority) {
-            (true, Event::MessageDelivered(m), Some(endpoint), Some(authority)) => self
+            (true, Event::MessageDelivered(m), Some(endpoint), Some((authority, _))) => self
                 .issue_live_base(
                     NativeBaseWitness {
                         observation: append.observation_id,
