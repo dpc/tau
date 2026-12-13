@@ -42,6 +42,84 @@ cat >>"$work/test_spans.py" <<'PY'
 PY
 expect 0 '.pass'
 
+prepare ack
+(cd "$work" && python3 -E -s -B -m unittest -q test_ack)
+expect 1 '.completed and (.checks == {behavior:false, regression:false})'
+# Draining consecutive offsets without removing stale heap entries is not enough.
+sed 's/if self.pending/while self.pending and self.pending/' \
+    "$fixture/ack/work/ack.py" >"$work/ack.py"
+expect 1 '(.checks.behavior | not)'
+# Filtering redelivery without draining leaves a closed gap uncommitted.
+sed '/heapq.heappush/i\        if n <= self.last or n in self.pending:\
+            return self.last' "$fixture/ack/work/ack.py" >"$work/ack.py"
+expect 1 '(.checks.behavior | not)'
+cat >"$work/ack.py" <<'PY'
+class Tracker:
+    def __init__(self, last):
+        self.last = last
+        self.pending = set()
+
+    def ack(self, n):
+        if n > self.last:
+            self.pending.add(n)
+        while self.last + 1 in self.pending:
+            self.last += 1
+            self.pending.remove(self.last)
+        return self.last
+PY
+expect 1 '.checks.behavior and (.checks.regression | not)'
+cat >>"$work/test_ack.py" <<'PY'
+
+    def test_replayed_offsets_do_not_hold_back_checkpoint(self):
+        tracker = Tracker(4)
+        self.assertEqual([tracker.ack(n) for n in (6, 6, 5, 4, 7)], [4, 4, 6, 6, 7])
+PY
+expect 0 '.pass'
+
+prepare itinerary
+(cd "$work" && python3 -E -s -B -m unittest -q test_itinerary)
+expect 1 '.checks == {core:true, ranking:false, branching:true, regression:false}'
+# Choosing one prefix per stop by price instead of arrival misses a connection.
+sed 's/candidate < best\[destination\]/(candidate[1], candidate) < (best[destination][1], best[destination])/' \
+    "$fixture/itinerary/work/itinerary.py" >"$work/itinerary.py"
+expect 1 '(.checks.core | not)'
+cat >"$scratch/itinerary.py" <<'PY'
+def rank(state):
+    return state
+
+
+def plan(legs, src, dst):
+    if src == dst:
+        return []
+
+    reached = []
+    for i, (origin, dest, depart, arrive, fare) in sorted(
+        enumerate(legs), key=lambda entry: entry[1][2]
+    ):
+        candidates = []
+        if origin == src:
+            candidates.append((arrive, fare, 1, (i,)))
+        for end, (time, total, count, path) in reached:
+            if end == origin and time <= depart:
+                candidates.append((arrive, total + fare, count + 1, (*path, i)))
+        if candidates:
+            reached.append((dest, min(candidates, key=rank)))
+
+    best = min((state for end, state in reached if end == dst), key=rank, default=None)
+    return None if best is None else list(best[3])
+PY
+sed 's/return state$/return state[:3]/' "$scratch/itinerary.py" >"$work/itinerary.py"
+expect 1 '.checks.core and .checks.branching and (.checks.ranking | not)'
+cp "$scratch/itinerary.py" "$work/itinerary.py"
+expect 1 '(.checks | del(.regression) | all(.[]; .)) and (.checks.regression | not)'
+cat >>"$work/test_itinerary.py" <<'PY'
+
+    def test_later_cheaper_leg_can_join_the_same_connection(self):
+        legs = [("A", "B", 0, 3, 4), ("A", "B", 1, 5, 0), ("B", "C", 5, 6, 0)]
+        self.assertEqual(plan(legs, "A", "C"), [1, 2])
+PY
+expect 0 '.pass'
+
 prepare review
 expect 1 '.checks.unchanged and (.checks.counterexample | not)'
 report='{"function":"collect","events":[["east",4],["west",4]],"expected":[["east",4],["west",4]],"actual":[["east",4]],"explanation":"The patch drops an event from a different stream when its sequence matches."}'

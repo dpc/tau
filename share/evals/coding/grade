@@ -28,20 +28,33 @@ rejects() {
 }
 
 grade_repair() {
-    local behavior=false regression=false
-    if present "$work/spans.py" && present "$work/test_spans.py"; then
-        mkdir "$scratch"/{behavior,fixed,original}
-        cp "$work/spans.py" "$fixture/repair/oracle.py" "$scratch/behavior/"
-        cp "$work/spans.py" "$work/test_spans.py" "$scratch/fixed/"
-        cp "$fixture/repair/work/spans.py" "$work/test_spans.py" "$scratch/original/"
-        if run_tests "$scratch/behavior" oracle >&3 2>&1; then behavior=true; fi
-        if run_tests "$scratch/fixed" test_spans >&3 2>&1 &&
-            rejects "$scratch/original" spans '^FAILED (failures='; then
+    local module=$1
+    shift
+    local regression=false
+    local checks='{}' check suite passed
+    if present "$work/$module.py"; then
+        mkdir "$scratch/behavior"
+        cp "$work/$module.py" "$fixture/$case_name/oracle.py" "$scratch/behavior/"
+    fi
+    if [[ -d $scratch/behavior ]] && present "$work/test_$module.py"; then
+        mkdir "$scratch"/{fixed,original}
+        cp "$work/$module.py" "$work/test_$module.py" "$scratch/fixed/"
+        cp "$fixture/$case_name/work/$module.py" "$work/test_$module.py" "$scratch/original/"
+        if run_tests "$scratch/fixed" "test_$module" >&3 2>&1 &&
+            rejects "$scratch/original" "$module" '^FAILED (failures='; then
             regression=true
         fi
     fi
-    jq -n --argjson behavior "$behavior" --argjson regression "$regression" \
-        '{$behavior, $regression}'
+    for check in "$@"; do
+        suite=${check#*:}
+        passed=false
+        if [[ -d $scratch/behavior ]] && run_tests "$scratch/behavior" "$suite" >&3 2>&1; then
+            passed=true
+        fi
+        checks=$(jq --arg name "${check%%:*}" --argjson passed "$passed" \
+            '.[$name] = $passed' <<<"$checks")
+    done
+    jq --argjson regression "$regression" '. + {$regression}' <<<"$checks"
 }
 
 grade_review() {
@@ -122,7 +135,11 @@ grade_rebase() (
 )
 
 case "$case_name" in
-    repair|review|roundtrip|rebase) checks=$(set -e; "grade_$case_name" 2>&3) ;;
+    repair) checks=$(set -e; grade_repair spans behavior:oracle 2>&3) ;;
+    ack) checks=$(set -e; grade_repair ack behavior:oracle 2>&3) ;;
+    itinerary) checks=$(set -e; grade_repair itinerary core:oracle.Core \
+        ranking:oracle.Ranking branching:oracle.Branching 2>&3) ;;
+    review|roundtrip|rebase) checks=$(set -e; "grade_$case_name" 2>&3) ;;
     *) echo "Unknown scenario: $case_name" >&2; exit 2 ;;
 esac
 

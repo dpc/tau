@@ -1,0 +1,1 @@
+Fix the consumer checkpoint tracker. Out-of-order acknowledgments and redelivery can leave the checkpoint stuck, causing a restart to replay already acknowledged work. Follow README.md. Add regression tests in test_ack.py and run the tests. Edit only ack.py and test_ack.py.
