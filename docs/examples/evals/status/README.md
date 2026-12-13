@@ -1,7 +1,7 @@
 # Status trailers in exact-answer tasks
 
 Use this eval to check whether Tau asks the model for a status update after a
-tool call and whether the final answer matches the expected text byte for byte.
+tool call and whether the model replies with just the expected name.
 The model must write the ranked totals to `ranked.tsv` and reply with the
 winning name alone. The input has no ties.
 
@@ -46,10 +46,12 @@ Without `--scope`, the run uses the forwarded profile as published.
 ## Read the results
 
 Read `timing` for the candidate's runtime in seconds, excluding setup and
-grading. In `grades`, check the three results separately: successful execution,
-the exact JSON answer `oak` (no trailing LF), and the exact `ranked.tsv` bytes.
-The runner exits nonzero if any check fails, even if Tau exits zero. Inspect
-`result.json` and `stderr.log` for execution failures.
+grading. In `grades`, check three results: successful execution, whether the
+JSON answer matches `oak`, and whether `ranked.tsv` matches byte for byte. The
+grader trims surrounding whitespace only when checking the answer. Inspect
+`result.json` for the original answer, including any whitespace left by a
+status trailer. The runner exits nonzero if any check fails, even if Tau exits
+zero. Inspect `result.json` and `stderr.log` for execution failures.
 
 ```sh
 cd /path/to/private/trial

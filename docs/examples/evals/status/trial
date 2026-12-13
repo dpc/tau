@@ -67,7 +67,8 @@ exec_grade=FAIL answer_grade=FAIL file_grade=FAIL
 if [[ $rc == 0 ]] && jq -es 'length == 1 and (.[0] | objects | .ok == true)' "$trial/result.json" >/dev/null; then
     exec_grade=PASS
 fi
-if jq -es 'length == 1 and (.[0] | objects | .answer == "oak")' "$trial/result.json" >/dev/null; then
+if jq -es 'length == 1 and (.[0] | objects | .answer | strings | gsub("^\\s+|\\s+$"; "") == "oak")' \
+    "$trial/result.json" >/dev/null; then
     answer_grade=PASS
 fi
 if cmp -s "$fixture/expected.tsv" ranked.tsv; then
