@@ -897,7 +897,7 @@ impl ScenarioV1 {
 pub const EXEC_AGENT_MESSAGES: &str = r#"send = tools.message
 assert 'recipient_id:' in signature(send)
 assert 'delivery_delay' not in signature(send)
-for address in ['!cli-final', '!route:native-fixture/#private/thread']:
+for address in ['!cli-final', '!native-fixture/#private/thread', '!route:native-fixture/#private/thread']:
     try:
         send(recipient_id=address, message='unauthorized')
         assert False, address

@@ -51,7 +51,7 @@ impl Harness {
                 cat.handoffs
                     .keys()
                     .chain(cat.resources.keys())
-                    .map(RouteLocator::as_str),
+                    .map(RouteLocator::message_address),
             );
         }
         resources.sort_unstable();
@@ -143,6 +143,13 @@ impl Harness {
             return Err("use source and target instead of a request");
         }
         let mut source = tau_proto::cbor_text_field(args, "source");
+        if let Some(address) = &source
+            && address.starts_with('!')
+        {
+            // Validate before unwrapping so an explicit native address cannot
+            // be reinterpreted by current-message or peer routing.
+            source = Some(RouteLocator::parse_tool_address(address)?.to_string());
+        }
         let target = tau_proto::cbor_text_field(args, "target");
         let generation = tau_proto::cbor_text_field(args, "generation");
         let current = match tau_proto::cbor_field(args, "current") {
@@ -334,7 +341,7 @@ impl Harness {
                         (locator.clone(), assignment.clone()),
                     );
                     self.notify_route_change(
-                        old.map(|(l, a)| Forwarding::new(l, &a)),
+                        old.map(|(l, a)| Forwarding::new(&l, &a)),
                         Some(Forwarding::new(&locator, &assignment)),
                         true,
                         (call.id.clone(), visible, call.tool_type),
@@ -366,7 +373,7 @@ impl Harness {
                     {
                         let (l, a) = cat.live.remove(&scope).expect("matched live scope");
                         self.notify_route_change(
-                            Some(Forwarding::new(l, &a)),
+                            Some(Forwarding::new(&l, &a)),
                             None,
                             true,
                             (call.id.clone(), visible, call.tool_type),

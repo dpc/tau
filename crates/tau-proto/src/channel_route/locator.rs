@@ -61,15 +61,24 @@ impl RouteLocator {
         text.parse()
     }
 
-    /// Borrow the canonical spelling used in prompts and route commands.
+    /// Borrow the bare canonical spelling used in stored and wire data.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Format an exact native destination, even when its bare spelling names a
-    /// peer.
+    /// Format a native address for display and tool calls, even when the bare
+    /// spelling names a peer.
     pub fn message_address(&self) -> String {
-        format!("!route:{self}")
+        format!("!{self}")
+    }
+
+    /// Parse a tool address in compact, legacy-prefixed, or bare form.
+    pub fn parse_tool_address(address: &str) -> Result<Self, &'static str> {
+        address
+            .strip_prefix("!route:")
+            .or_else(|| address.strip_prefix('!'))
+            .unwrap_or(address)
+            .parse()
     }
 
     /// Borrow the configured instance prefix without decoding any names.

@@ -8,7 +8,9 @@ impl Harness {
     /// Classify without looking at the catalog: a reconnect or retirement
     /// must never reinterpret a native send as a peer send, or vice versa.
     pub(crate) fn native_message_address(address: &str) -> bool {
-        if address.starts_with("!route:") {
+        // CLI reply addresses are slashless, but a bridge can start with
+        // `cli-`.
+        if address.starts_with("!route:") || (address.starts_with('!') && address.contains('/')) {
             return true;
         }
         if let Some((session, agent)) = address.split_once('/')
@@ -49,11 +51,7 @@ impl Harness {
     }
 
     fn outbound_address(&self, address: &str) -> Option<(ConnectionId, ObservationId, Offer)> {
-        let locator: RouteLocator = address
-            .strip_prefix("!route:")
-            .unwrap_or(address)
-            .parse()
-            .ok()?;
+        let locator = RouteLocator::parse_tool_address(address).ok()?;
         self.extensions
             .channel_routes
             .catalogs

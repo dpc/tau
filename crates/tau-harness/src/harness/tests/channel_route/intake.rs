@@ -50,6 +50,14 @@ fn native_denial_counts_attempts_and_preserves_live_and_retained_owners() {
             Out::Updated
         );
     }
+    let list: serde_json::Value = h
+        .list_channel_routes(Instant::now())
+        .deserialized()
+        .expect("route list");
+    assert_eq!(
+        list["resources"],
+        serde_json::json!(["!bridge/infra", "!bridge/infra/builds"])
+    );
     control(
         &mut h,
         &main,
@@ -102,11 +110,12 @@ fn native_denial_counts_attempts_and_preserves_live_and_retained_owners() {
     };
     assert_eq!(endpoint.member.agent, worker);
     assert_eq!(rpc(&mut h, &sink, admit("blocked")), Out::Denied);
+    assert_eq!(rules(&h)[1]["source"], "!bridge/infra/builds");
     assert_eq!(rules(&h)[1]["stats"]["hits"], 1);
     control(
         &mut h,
         &main,
-        serde_json::json!({"operation":"delete","source":child.locator}),
+        serde_json::json!({"operation":"delete","source":child.locator.message_address()}),
     );
     assert_eq!(
         rpc(

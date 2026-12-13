@@ -129,13 +129,13 @@ main in the same call, pass `current` from the inbound peer envelope:
 Omit `source` to route messages from the exact sender. Set `source` to `&A`
 to hand off this message and install the session default instead. For a native
 bridge message, pass `route.current` as `current`. To route a broader native scope,
-set `source` to an advertised resource that covers the sender, without the
-`!route:` prefix. If the encoded local copy alone exceeds 256 KiB, Tau rejects
+set `source` to the address of an advertised resource that covers the sender.
+If the encoded local copy alone exceeds 256 KiB, Tau rejects
 the operation before changing policy. You can still assign a route for future
 messages in a separate call. Otherwise, Tau commits the route
 before delivering the ordinary route notice and a separate copy of the message
 to the worker. Under the current grant, the worker replies to the peer sender or
-the original native `!route:` address. The sender need not retry.
+the original native address. The sender need not retry.
 
 If the tool reports “assigned, not forwarded”, retry just the copy:
 
@@ -180,7 +180,7 @@ To refuse new input at an advertised native source, use `deny` with an optional
 `purpose` and no `target`:
 
 ```json
-{"operation":"deny","source":"zulip-work/infra"}
+{"operation":"deny","source":"!zulip-work/infra"}
 ```
 
 The denial replaces any assignment at that exact scope. A more specific
@@ -292,8 +292,10 @@ resource's named native operations, pass the same address to `channel_action`.
 schema. Use upload mode only for destinations that advertise it.
 
 A bridge supplies the exact channel, thread or conversation locator it admitted.
-The harness renders it with `!route:` so it cannot be mistaken for a peer
-address. A bare unambiguous locator like `slack/#infra/builds` also works.
+Tau displays it in `!instance/path` form, such as `!slack/#infra/builds`.
+Copy the same address into `message`, `channel_action`, or `route`. Tau still
+accepts legacy `!route:instance/path` addresses and bare native locators.
+In `message`, a bare `session/agent` resolves as a peer address first.
 A send needs an exact live offer and the caller's current grant. A private
 child offer can use a covering assignment without advertising that child.
 A worker without a grant can pass an unsent draft to its local main only for

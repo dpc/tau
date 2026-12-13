@@ -1029,7 +1029,7 @@ fn historical_delivery_only_projects_its_recorded_sender_resource() {
             Event::MessageDelivered(crate::decode_message_from_slice(&wire).expect("old delivery"));
         let text = mention_projection(&cold);
         assert_eq!(
-            text.contains(r#" source="!route:bridge-main/room""#),
+            text.contains(r#" source="!bridge-main/room""#),
             source.is_some()
         );
         assert!(!text.contains("reply.address"));
@@ -1590,7 +1590,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
     assert_eq!(
         rendered,
         vec![
-            "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" source=\"!route:bridge-main/infra\" route.current=\"39\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\">\n<hello>\n</message>",
+            "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" source=\"!bridge-main/infra\" route.current=\"39\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\">\n<hello>\n</message>",
             "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">\nPrevious text unavailable.\nNew text: edited\n</message>",
             "<message event=\"deleted\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\"/>",
             "<message event=\"moved\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" source=\"&lt;old&gt;\" target=\"new&amp;topic\"/>",

@@ -15,9 +15,10 @@ pub(in crate::harness) struct Forwarding {
 }
 
 impl Forwarding {
-    pub(in crate::harness) fn new(source: impl ToString, assignment: &RouteAssignment) -> Self {
+    /// Present a native assignment with a copyable tool address.
+    pub(in crate::harness) fn new(source: &RouteLocator, assignment: &RouteAssignment) -> Self {
         Self {
-            source: source.to_string(),
+            source: source.message_address(),
             assignment: assignment.clone(),
             worker: None,
             denied: false,
@@ -26,20 +27,19 @@ impl Forwarding {
 
     pub(in crate::harness) fn peer(l: &tau_proto::peer_lane::PeerLane) -> Self {
         Self {
+            source: match l.actor() {
+                Some(actor) => format!("&{}/@{actor}", l.peer),
+                None => format!("&{}", l.peer),
+            },
+            assignment: l.assignment.clone(),
+            worker: None,
             denied: l.denied(),
-            ..Self::new(
-                match l.actor() {
-                    Some(actor) => format!("&{}/@{actor}", l.peer),
-                    None => format!("&{}", l.peer),
-                },
-                &l.assignment,
-            )
         }
     }
 
     pub(super) fn native(b: &HandoffBinding, purpose: &RoutePurpose) -> Self {
         Self {
-            source: b.slot.resource.locator.to_string(),
+            source: b.slot.resource.locator.message_address(),
             assignment: RouteAssignment {
                 current: None,
                 request: None,

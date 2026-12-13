@@ -796,7 +796,7 @@ fn forward_current_native_retries_only_the_copy_after_restart() {
         control(
             h,
             &main,
-            serde_json::json!({"operation":"forward","source":channel.locator,"current":id,"target":worker,"purpose":"Triage incoming reports"}),
+            serde_json::json!({"operation":"forward","source":channel.locator.message_address(),"current":id,"target":worker,"purpose":"Triage incoming reports"}),
         )
     };
     let wrong = control(
@@ -885,7 +885,7 @@ fn forward_current_native_retries_only_the_copy_after_restart() {
     let rendered = copy[0].message.render();
     assert!(
         rendered.contains("sender_ref=\"sender-9\"")
-            && rendered.contains("source=\"!route:bridge/infra/builds\""),
+            && rendered.contains("source=\"!bridge/infra/builds\""),
         "{rendered}"
     );
     assert_worker_receipt(&h, &worker, &main, generation, channel.locator.as_str());

@@ -17,7 +17,7 @@ pub(super) fn action_spec() -> ToolSpec {
     spec.name = ToolName::new("channel_action");
     spec.description = Some("Describe the operations you can perform on an exact bridge resource, or run a named control or read. Send to the same resource with message.".into());
     spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
-        "destination":{"type":"string"}, "operation":{"type":"string"}, "options":{"type":"object"}
+        "destination":{"type":"string","description":"Native address, e.g. !bridge/room"}, "operation":{"type":"string"}, "options":{"type":"object"}
     }, "required":["destination","operation"], "additionalProperties":false}));
     spec
 }
@@ -39,7 +39,7 @@ pub(super) fn tool_spec() -> ToolSpec {
         exec_signature: None,
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List routes (default; stats count native denials and committed peer and reconciled bridge ingress since restart or rule change). Forward a source to a loaded local target with a purpose. Use a bridge locator without !route:, &B/@bob for two-way access to Bob, or &B for all B senders (send access only to B's main). Most specific source wins. Deny blocks inbound messages; deny with target blocks that worker sending to an exact peer actor. Delete one source rule with optional generation, clear by generation, or retry a worker notice with notify. Clear conflicting rules first.".into()),
+        description: Some("List routes (default; stats count native denials and committed peer and reconciled bridge ingress since restart or rule change). Forward a source to a loaded local target with a purpose. Use !bridge/room, &B/@bob for two-way access to Bob, or &B for all B senders (send access only to B's main). Most specific source wins. Deny blocks inbound messages; deny with target blocks that worker sending to an exact peer actor. Delete one source rule with optional generation, clear by generation, or retry a worker notice with notify. Clear conflicting rules first.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

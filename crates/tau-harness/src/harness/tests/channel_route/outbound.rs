@@ -146,6 +146,9 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         assert!(!Harness::native_message_address(peer));
     }
     assert!(Harness::native_message_address("!route:bridge/infra"));
+    assert!(Harness::native_message_address("!bridge/infra"));
+    assert!(Harness::native_message_address("!cli-bridge/infra"));
+    assert!(!Harness::native_message_address("!cli-final"));
     let locator = topic.locator.to_string();
     let address = offer(&mut h, topic.clone(), true).expect("public offer");
     let other = offer(
@@ -178,16 +181,25 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     control(
         &mut h,
         &main,
-        json!({"operation":"assign","purpose":"Triage incoming reports","source":channel.locator,"target":worker}),
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":format!("!route:{}", channel.locator),"target":worker}),
     );
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&other)).is_none());
     assert!(!event_log_events(&h).iter().any(|e| matches!(e,
         Event::AgentMessageReceived(m) if m.sender_id == worker && m.recipient_id == main
     )));
-    assert_eq!(other, "!route:bridge/elsewhere");
+    assert_eq!(other, "!bridge/elsewhere");
     let main_send = invoke(&mut h, &sink, &main, "message", msg(&other))
         .expect("private ordinary owner; bare spelling is a peer address");
     assert_eq!(main_send.actor.member.agent, main);
+    let legacy = invoke(
+        &mut h,
+        &sink,
+        &main,
+        "message",
+        msg("!route:bridge/elsewhere"),
+    )
+    .expect("legacy native spelling");
+    assert_eq!(legacy.destination, main_send.destination);
     for (field, value) in [
         ("delivery_delay", json!({"secs":0,"nanos":0})),
         ("options", json!({"mention":"yes"})),

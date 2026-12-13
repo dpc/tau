@@ -70,13 +70,14 @@ survive shutdown/unload; rewatch after reload.
   to your worker. To hand off the message in the same call, pass `current` from
   the inbound peer envelope:
   `route {"operation":"forward","source":"&A/@alice","target":"bob","purpose":"Handle reports","current":"42"}`.
-  For native messages, pass `route.current` as `current` and omit `!route:` from
-  `source`. If the route was assigned but the copy failed, retry just the copy
-  with `forward`, `generation`, and `current`. To block future peer messages,
+  For native messages, use `source` (for example, `!bridge/room`) as the route
+  source and pass `route.current` as `current`. If the assignment succeeded
+  but the copy failed, retry just the copy with `forward`, `generation`, and
+  `current`. To block future peer messages,
   `deny` the source with a purpose and no target.
 - If a native `message` fails with an error confirming draft delivery, Tau
   sent the draft only to your local main. As main, you can delegate with
-  `route {"operation":"forward","source":"<locator>","target":"<worker>","purpose":"…"}`.
+  `route {"operation":"forward","source":"!bridge/room","target":"<worker>","purpose":"…"}`.
   The draft stays unsent. To post, the worker must call `message` again after
   delegation.
 

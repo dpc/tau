@@ -19,9 +19,9 @@ use super::*;
 const SESSION: &str = "deterministic-e2e-session";
 const MAIN: &str = "native-main";
 const WORKER: &str = "native-worker";
-const INCIDENT: &str = "native-fixture/#incident/thread";
-const RESTRICTED: &str = "native-fixture/#restricted/thread";
-const PRIVATE: &str = "native-fixture/#private/thread";
+const INCIDENT: &str = "!native-fixture/#incident/thread";
+const RESTRICTED: &str = "!native-fixture/#restricted/thread";
+const PRIVATE: &str = "!native-fixture/#private/thread";
 const FIRST: &str = "Unsent incident message";
 const RETRY: &str = "Explicitly retried incident message";
 const DENIED: &str = "Unsent restricted message";
@@ -56,7 +56,12 @@ fn deterministic_native_draft_requires_explicit_retry() -> Result<(), Error> {
         ("attempt private", PRIVATE, PRIVATE_BODY, true),
         ("attempt incident", INCIDENT, FIRST, true),
         ("retry incident", INCIDENT, RETRY, false),
-        ("attempt restricted", RESTRICTED, DENIED, true),
+        (
+            "attempt restricted",
+            "!route:native-fixture/#restricted/thread",
+            DENIED,
+            true,
+        ),
     ] {
         if label == "retry incident" {
             worker.push(text("route-added", "observed grant"));
@@ -378,6 +383,7 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
     assert!(grant.route_request.is_none());
     assert_eq!(grant.sender_id.as_str(), MAIN);
     assert_eq!(grant.recipient_id.as_str(), WORKER);
+    assert!(grant.message.body().contains(INCIDENT));
     assert!(!grant.message.body().contains(FIRST));
     let AgentMessageKind::RouteAssignment(generation) = &grant.kind else {
         panic!("missing assignment: {grant:?}")

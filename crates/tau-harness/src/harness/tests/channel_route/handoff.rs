@@ -57,7 +57,7 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
         request(&mut h, HandoffRequest::Advertise { slot: slot.clone() }),
         ChannelRouteOutcome::Updated
     );
-    let assign = json!({"operation":"assign","purpose":"Triage incoming reports","source":r.locator,"target":worker});
+    let assign = json!({"operation":"assign","purpose":"Triage incoming reports","source":r.locator.message_address(),"target":worker});
     let transfer = |h: &mut Harness, args| {
         control(h, &main, args);
         sink.lock()
@@ -111,7 +111,7 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
         second.binding.generation,
         &format!(
             "{} (worker selector: {})",
-            r.locator,
+            r.locator.message_address(),
             second.binding.selector()
         ),
     );

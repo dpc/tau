@@ -39,6 +39,7 @@ impl Harness {
             .peer_member(&caller)
             .filter(|p| p.0 == worker)
             .ok_or("worker unavailable")?;
+        let locator = locator.message_address();
         let body = format!(
             "Unsent draft for {locator}. Nothing was posted. To delegate future messages, use route forward with source {locator}, target {caller} and a purpose. This will not send the draft.\n\n{attempted}"
         );

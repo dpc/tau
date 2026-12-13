@@ -24,6 +24,16 @@ fn ambiguous_display_names_never_reparse_as_another_selector() {
     ] {
         let locator = RouteLocator::new(&instance, &parts).expect("locator");
         assert_eq!(locator.as_str(), wire);
+        assert_eq!(locator.to_string(), wire);
+        assert_eq!(serde_json::to_value(&locator).expect("wire"), wire);
+        assert_eq!(locator.message_address(), format!("!{wire}"));
+        for address in [locator.message_address(), format!("!route:{wire}")] {
+            assert_eq!(
+                RouteLocator::parse_tool_address(&address),
+                Ok(locator.clone())
+            );
+            assert!(serde_json::from_value::<RouteLocator>(serde_json::json!(address)).is_err());
+        }
         let restored: RouteLocator =
             serde_json::from_value(serde_json::json!(wire)).expect("strict decode");
         assert_eq!(restored, locator);
@@ -39,6 +49,7 @@ fn ambiguous_display_names_never_reparse_as_another_selector() {
             .collect::<Vec<_>>();
         assert_eq!(parts, decoded);
     }
+    assert!(RouteLocator::parse_tool_address("!&session/@bob").is_err());
     for bad in [
         "ext",
         "ext/",
