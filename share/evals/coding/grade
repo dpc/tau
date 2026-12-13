@@ -30,16 +30,29 @@ rejects() {
 grade_repair() {
     local module=$1
     shift
+    local -a sources=("$module.py")
+    while [[ $1 != -- ]]; do
+        sources+=("$1")
+        shift
+    done
+    shift
     local regression=false
-    local checks='{}' check suite passed
-    if present "$work/$module.py"; then
+    local checks='{}' check suite passed file ready=true
+    local baseline=$fixture/$case_name/work
+    local -a candidate=() original=()
+    for file in "${sources[@]}"; do
+        if ! present "$work/$file"; then ready=false; fi
+        candidate+=("$work/$file")
+        original+=("$baseline/$file")
+    done
+    if [[ $ready == true ]]; then
         mkdir "$scratch/behavior"
-        cp "$work/$module.py" "$fixture/$case_name/oracle.py" "$scratch/behavior/"
+        cp "${candidate[@]}" "$fixture/$case_name/oracle.py" "$scratch/behavior/"
     fi
     if [[ -d $scratch/behavior ]] && present "$work/test_$module.py"; then
         mkdir "$scratch"/{fixed,original}
-        cp "$work/$module.py" "$work/test_$module.py" "$scratch/fixed/"
-        cp "$fixture/$case_name/work/$module.py" "$work/test_$module.py" "$scratch/original/"
+        cp "${candidate[@]}" "$work/test_$module.py" "$scratch/fixed/"
+        cp "${original[@]}" "$work/test_$module.py" "$scratch/original/"
         if run_tests "$scratch/fixed" "test_$module" >&3 2>&1 &&
             rejects "$scratch/original" "$module" '^FAILED (failures='; then
             regression=true
@@ -135,12 +148,16 @@ grade_rebase() (
 )
 
 case "$case_name" in
-    repair) checks=$(set -e; grade_repair spans behavior:oracle 2>&3) ;;
-    ack) checks=$(set -e; grade_repair ack behavior:oracle 2>&3) ;;
-    itinerary) checks=$(set -e; grade_repair itinerary core:oracle.Core \
+    repair) checks=$(set -e; grade_repair spans -- behavior:oracle 2>&3) ;;
+    ack) checks=$(set -e; grade_repair ack -- behavior:oracle 2>&3) ;;
+    itinerary) checks=$(set -e; grade_repair itinerary -- core:oracle.Core \
         ranking:oracle.Ranking branching:oracle.Branching 2>&3) ;;
-    replica) checks=$(set -e; grade_repair replica core:oracle.Core cycles:oracle.Cycles \
+    replica) checks=$(set -e; grade_repair replica -- core:oracle.Core cycles:oracle.Cycles \
         ties:oracle.Ties differential:oracle.Differential scaling:oracle.Scaling 2>&3) ;;
+    digest) checks=$(set -e; grade_repair digest cursor.py expand.py source.py -- \
+        core:oracle.Core resume:oracle.Resume reads:oracle.Reads 2>&3) ;;
+    flight) checks=$(set -e; grade_repair flight -- peers:oracle.Peers \
+        departure:oracle.Departure retry:oracle.Retry 2>&3) ;;
     review|roundtrip|rebase) checks=$(set -e; "grade_$case_name" 2>&3) ;;
     *) echo "Unknown scenario: $case_name" >&2; exit 2 ;;
 esac

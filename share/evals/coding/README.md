@@ -9,6 +9,8 @@ The grader and original fixtures stay outside `work/`.
 | --- | --- | --- |
 | `repair` | Fix coverage loss in a half-open interval library and add a regression test. | The fix passes an independent pointwise oracle check. The submitted tests pass with the fix and catch the original bug. |
 | `ack` | Fix checkpoint tracking for out-of-order acknowledgments and redelivery. | Every returned checkpoint matches an independent oracle. The submitted tests pass with the fix and catch the original bug. |
+| `digest` | Fix notification rows lost on reconnect. | Pages keep rows in order, retain duplicates across reconnects, return exact cursors, and stay within fetch bounds. The submitted tests catch the original bug. |
+| `flight` | Fix hangs and restarts when callers cancel shared async loads. | Remaining callers share results, detached producers leave replacements unaffected, and callers can retry after failure. The submitted tests catch the original bug. |
 | `itinerary` | Fix a timetable planner to respect transfer times and rank complete trips, including ties. | The fix passes connection and ranking checks, matches exhaustive search on small inputs, and handles a highly branching case within the timeout. The submitted tests pass with the fix and catch the original bug. |
 | `replica` | Find a minimum-cost directed replication tree rooted at server 0, breaking ties by the sorted list of link indices. | The fix handles cycles, disconnected graphs, and ties between complete trees. It matches exhaustive search on small graphs and solves a large graph within the timeout. The submitted tests pass with the fix and catch the original bug. |
 | `review` | Review a replay-deduplication patch without editing the files. | Name the function and give a minimal counterexample with the correct input, expected output, and output from the proposed patch. The grader checks the counterexample and whether the agent included an explanation, without scoring the prose. |
@@ -19,10 +21,11 @@ The grader and original fixtures stay outside `work/`.
 `repair` also borrows the separate oracle and regression-test check used by
 Rho's `retry-report` eval. The fixtures do not need Rho or an upstream checkout.
 
-The repair tasks get harder. `repair` needs a local fix, while `ack` tracks
-state across calls. `itinerary` ranks complete trips without enumerating
-them all. `replica` finds a minimum-cost tree even when the input graph
-contains cycles. The grader checks the code and tests, not the answer text.
+`repair` needs a local fix; `ack` tracks state across calls. In `digest`, a
+reconnect exposes a cursor bug across layers. In `flight`, an explicit order of
+async events reproduces a cancellation bug. `itinerary` ranks complete trips
+without enumerating them all, and `replica` finds a minimum-cost tree in a
+graph with cycles. For these repairs, the grader checks code and tests.
 
 ## Run a trial
 

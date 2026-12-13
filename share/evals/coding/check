@@ -143,6 +143,104 @@ cat >>"$work/test_replica.py" <<'PY'
 PY
 expect 0 '.pass'
 
+prepare digest
+(cd "$work" && python3 -E -s -B -m unittest -q test_digest)
+expect 1 '.checks == {core:false, resume:false, reads:false, regression:false}'
+digest=$fixture/digest
+# Return the lookahead position, but count only visible slots.
+sed 's/encode(event_index, 0)/encode(index, slot)/' "$digest/work/digest.py" >"$work/digest.py"
+expect 1 '.checks.core and (.checks.resume | not)'
+# Fix the slot numbers, but still lose position when prefetching.
+cp "$digest/reference_expand.py" "$work/expand.py"
+cp "$digest/work/digest.py" "$work/digest.py"
+expect 1 '(.checks.core | not) and (.checks.resume | not)'
+# A full scan can get every cursor right while violating the remote read budget.
+cat >"$work/digest.py" <<'PY'
+from cursor import decode, encode
+from expand import visible
+
+
+def page(source, cursor, limit):
+    index, slot = decode(cursor)
+    start = (index, slot)
+    remaining = []
+    while batch := source.fetch(index):
+        for slots in batch:
+            remaining.extend((index, j, row) for j, row in visible(slots) if (index, j) >= start)
+            index += 1
+    rows = [row for _, _, row in remaining[:limit]]
+    return rows, encode(*remaining[limit][:2]) if len(remaining) > limit else None
+PY
+expect 1 '.checks.core and .checks.resume and (.checks.reads | not)'
+cp "$digest/reference.py" "$work/digest.py"
+expect 1 '(.checks | del(.regression) | all(.[]; .)) and (.checks.regression | not)'
+cat >>"$work/test_digest.py" <<'PY'
+
+    def test_resume_after_a_suppressed_slot_in_the_same_event(self):
+        events = [["first", None, "second"], ["third"]]
+        first, cursor = page(Source(events, 2), None, 1)
+        self.assertEqual((first, cursor), (["first"], [0, 2]))
+        self.assertEqual(page(Source(events, 1), cursor, 2), (["second", "third"], None))
+PY
+expect 0 '.pass'
+
+prepare flight
+(cd "$work" && python3 -E -s -B -m unittest -q test_flight)
+expect 1 '.checks == {peers:false, departure:false, retry:true, regression:false}'
+flight=$fixture/flight
+# Shielding peers alone leaves an orphan active after the last caller leaves.
+sed 's/return await task$/return await asyncio.shield(task)/' "$flight/work/flight.py" >"$work/flight.py"
+expect 1 '.checks.peers and (.checks.departure | not)'
+# An old completion can accidentally remove the replacement by key.
+sed '/task.add_done_callback(_retrieve_error)/a\            task.add_done_callback(lambda _: self._active.pop(key, None))' \
+    "$flight/reference.py" >"$work/flight.py"
+expect 1 '.checks.peers and (.checks.departure | not)'
+# A producer that has finished must not accept new callers while waiters unwind.
+sed 's/flight is None or flight.task.done()/flight is None/' \
+    "$flight/reference.py" >"$work/flight.py"
+expect 1 '.checks.peers and .checks.departure and (.checks.retry | not)'
+# Retaining a detached producer must not hide its unretrieved error.
+sed -e '/self._active = {}/a\        self._detached = []' \
+    -e '/task.add_done_callback(_retrieve_error)/d' \
+    -e '/flight.task.cancel()/a\                    self._detached.append(flight.task)' \
+    "$flight/reference.py" >"$work/flight.py"
+expect 1 '.checks.peers and (.checks.departure | not) and .checks.retry'
+# Two synchronous cancellation requests can deliver a single CancelledError.
+if python3 -E -s -B -c 'import asyncio; raise SystemExit(not hasattr(asyncio.Task, "cancelling"))'; then
+    sed '/flight.task.cancel()/p' "$flight/reference.py" >"$work/flight.py"
+    expect 1 '.checks.peers and (.checks.departure | not) and .checks.retry'
+fi
+cp "$flight/reference.py" "$work/flight.py"
+expect 1 '(.checks | del(.regression) | all(.[]; .)) and (.checks.regression | not)'
+cat >>"$work/test_flight.py" <<'PY'
+
+    async def test_cancel_one_of_two_callers(self):
+        flights = Flights()
+        started = asyncio.Event()
+        joined = asyncio.Event()
+        release = asyncio.Event()
+
+        async def load():
+            started.set()
+            await release.wait()
+            return 42
+
+        async def join():
+            joined.set()
+            return await flights.get("key", load)
+
+        first = asyncio.create_task(flights.get("key", load))
+        await started.wait()
+        second = asyncio.create_task(join())
+        await joined.wait()
+        first.cancel()
+        canceled, = await asyncio.gather(first, return_exceptions=True)
+        release.set()
+        self.assertIsInstance(canceled, asyncio.CancelledError)
+        self.assertEqual((await asyncio.gather(second, return_exceptions=True))[0], 42)
+PY
+expect 0 '.pass'
+
 prepare review
 expect 1 '.checks.unchanged and (.checks.counterexample | not)'
 report='{"function":"collect","events":[["east",4],["west",4]],"expected":[["east",4],["west",4]],"actual":[["east",4]],"explanation":"The patch drops an event from a different stream when its sequence matches."}'

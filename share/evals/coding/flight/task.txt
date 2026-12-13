@@ -1,0 +1,1 @@
+Fix coalesced async loads that hang or restart after a caller cancels. Follow README.md. Add a regression test in test_flight.py that fails an assertion on the original code and passes with your fix. Run the tests. Edit only flight.py and test_flight.py.
