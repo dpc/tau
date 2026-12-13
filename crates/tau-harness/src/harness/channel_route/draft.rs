@@ -1,83 +1,60 @@
-//! One protected local receipt per request or decision. Completion consumes
+//! One protected local unsent draft. Completion consumes
 //! only the foreground tool; no continuation can dispatch the attempted send.
 
 use super::*;
 use crate::harness::subagents_tool;
 
-pub(crate) struct RequestCompletion {
+/// Foreground send waiting on publication to the local main.
+pub(crate) struct DraftCompletion {
     /// Actor whose foreground operation awaits publication.
     pub caller: AgentId,
     /// Original call identity and model-visible name.
     pub call: (ToolCallId, ToolName, tau_proto::ToolType),
-    /// Return the request-specific send refusal after publication.
-    pub refused: Option<String>,
+    /// Return the send refusal after publication.
+    pub refused: String,
     /// Actual main/worker creations and runtime loads at publication start.
     pub parties: [(RouteMember, u64); 2],
+    /// Exact live offer for a native draft; absent for peer reports.
+    pub native: Option<(ConnectionId, tau_proto::ObservationId)>,
 }
 
 impl Harness {
-    pub(in crate::harness) fn publish_request_receipt(
+    pub(super) fn report_native_draft(
         &mut self,
-        request: &RouteRequest,
-        rejected: bool,
-        body: String,
-        caller: &AgentId,
+        (owner, worker): (RouteMember, RouteMember),
+        native: (ConnectionId, tau_proto::ObservationId),
+        locator: &RouteLocator,
+        attempted: String,
         call: (ToolCallId, ToolName, tau_proto::ToolType),
     ) -> Result<(), String> {
-        let (receipt, refused) = if rejected {
-            (
-                RouteRequestReceipt::Decided {
-                    request: request.id,
-                    owner: request.owner.clone(),
-                    worker: request.worker.clone(),
-                    granted: None,
-                },
-                None,
-            )
-        } else {
-            (
-                RouteRequestReceipt::Requested {
-                    request: request.clone(),
-                },
-                Some(format!(
-                    "Message not delivered. @{} was notified to approve or reject the route request. You’ll be informed when it’s granted or rejected, and you can retry then.",
-                    request.owner.agent
-                )),
-            )
-        };
-        let main = self
-            .peer_member(&request.owner.agent)
-            .filter(|p| p.0 == request.owner)
-            .ok_or("original main unavailable")?;
-        let worker = self
-            .peer_member(&request.worker.agent)
-            .filter(|p| p.0 == request.worker)
-            .ok_or("original worker unavailable")?;
-        let busy = self
-            .peer_messaging
-            .pending_external_receive_acks
-            .values()
-            .any(|p| match p.expected_receive.route_request.as_deref() {
-                Some(RouteRequestReceipt::Requested { request: r }) => {
-                    r.owner == request.owner
-                        && r.worker == request.worker
-                        && r.destination == request.destination
-                }
-                Some(RouteRequestReceipt::Decided { request: id, .. }) => *id == request.id,
-                _ => false,
-            });
-        if busy {
-            return Err("route request receipt is busy; retry later".into());
+        if attempted.len() > 64 * 1024 {
+            return Err("Message not sent. Local draft exceeds 64 KiB.".into());
         }
+        let main = self
+            .peer_member(&owner.agent)
+            .filter(|p| p.0 == owner)
+            .ok_or("main unavailable")?;
+        let caller = worker.agent.clone();
+        let worker = self
+            .peer_member(&caller)
+            .filter(|p| p.0 == worker)
+            .ok_or("worker unavailable")?;
+        let body = format!(
+            "Unsent draft for {locator}. Nothing was posted. To delegate future messages, use route forward with source {locator}, target {caller} and a purpose. This will not send the draft.\n\n{attempted}"
+        );
+        let refused = format!(
+            "Message not sent. Only your local main @{} received the draft. A route change will not post it. Send again only after delegation.",
+            owner.agent
+        );
         self.publish_route_report(
-            RequestCompletion {
-                caller: caller.clone(),
+            DraftCompletion {
+                caller,
                 call,
                 refused,
                 parties: [main, worker],
+                native: Some(native),
             },
             body,
-            Some(receipt),
         )
     }
 
@@ -125,29 +102,24 @@ impl Harness {
             "Not authorized; message not sent. @{owner} received your attempt and must forward or deny the route. You’ll get a route-change note. Send again only if granted."
         );
         self.publish_route_report(
-            RequestCompletion {
+            DraftCompletion {
                 caller: caller.clone(),
                 call,
-                refused: Some(refused),
+                refused,
+                native: None,
                 parties: [main, worker],
             },
             body,
-            None,
         )
     }
 
     fn publish_route_report(
         &mut self,
-        completion: RequestCompletion,
+        completion: DraftCompletion,
         body: String,
-        receipt: Option<RouteRequestReceipt>,
     ) -> Result<(), String> {
         let [main, worker] = &completion.parties;
-        let (sender, recipient) = if completion.refused.is_some() {
-            (&worker.0, &main.0)
-        } else {
-            (&main.0, &worker.0)
-        };
+        let (sender, recipient) = (&worker.0, &main.0);
         let received = tau_proto::AgentMessageReceived {
             delivery_delay: None,
             message_id: subagents_tool::next_agent_message_id(&sender.agent),
@@ -165,12 +137,12 @@ impl Harness {
             peer_review: None,
             peer_address: None,
             intended_recipient: None,
-            route_request: receipt.map(Box::new),
+            route_request: None,
             message: body.into(),
         };
         let pending = &self.peer_messaging.pending_external_receive_acks;
         if pending.len() >= subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS {
-            return Err("route request receipt is busy; retry later".into());
+            return Err("draft delivery is busy; retry later".into());
         }
         let rate_admitted_at = self.admit_peer_input(
             &recipient.agent,
@@ -186,35 +158,20 @@ impl Harness {
                 canceled: false,
                 started: false,
                 rate_admitted_at,
-                completion: PendingPeerReceiveCompletion::RouteRequest(Box::new(completion)),
+                completion: PendingPeerReceiveCompletion::Draft(Box::new(completion)),
             },
         );
         self.publish_agent_receive_at(received, Instant::now());
         Ok(())
     }
-    pub(in crate::harness) fn finish_request_receipt(
-        &mut self,
-        n: RequestCompletion,
-        error: Option<&str>,
-    ) {
+    pub(in crate::harness) fn finish_draft(&mut self, n: DraftCompletion, error: Option<&str>) {
         if self.live_message_call_owner(&n.call.0) != Some(&n.caller) {
             return;
         }
         let (call, name, ty) = n.call;
-        if let Some(error) = error
-            .map(|s| format!("Route notification failed: {s}"))
-            .or(n.refused)
-        {
-            self.finish_harness_owned_tool_with_error(&n.caller, call, name, ty, error, None);
-        } else {
-            self.finish_harness_owned_tool_with_cbor_result(
-                &n.caller,
-                call,
-                name,
-                ty,
-                CborValue::Text("rejected; requester notified".into()),
-                None,
-            );
-        }
+        let error = error.map_or(n.refused, |s| {
+            format!("Message not sent. Local draft delivery failed: {s}")
+        });
+        self.finish_harness_owned_tool_with_error(&n.caller, call, name, ty, error, None);
     }
 }

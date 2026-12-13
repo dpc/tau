@@ -102,18 +102,9 @@ impl Harness {
         let grant = self.outbound_grant(source, actor, offer, action);
         if grant.is_none() {
             let (owner, worker) = self
-                .native_request_parties(source, actor, offer, action)
+                .native_draft_parties(source, actor, offer, action)
                 .ok_or(UNAVAILABLE)?;
             arguments::validate(action, &args)?;
-            let request = RouteRequest {
-                id: ObservationId::random(),
-                owner,
-                worker,
-                destination: RouteRequestDestination::Native {
-                    resource: offer.destination.resource.clone(),
-                    offer: handle,
-                },
-            };
             let mut body = args.message.unwrap_or_default();
             for a in args.attachments {
                 body.push('\n');
@@ -122,8 +113,10 @@ impl Harness {
             if args.options != serde_json::json!({}) {
                 body.push_str(&format!("\nOptions: {}", args.options));
             }
-            self.begin_route_request(
-                request,
+            self.report_native_draft(
+                (owner, worker),
+                (source.clone(), handle),
+                &offer.destination.resource.locator,
                 body,
                 (call.id.clone(), visible.clone(), call.tool_type),
             )?;

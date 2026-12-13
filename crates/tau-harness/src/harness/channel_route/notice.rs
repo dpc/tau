@@ -22,8 +22,6 @@ struct Batch {
 pub(crate) struct NoticeCompletion {
     /// Exact transition, retained even when the assignment is gone.
     note: Note,
-    /// Original assignment request, never resolved again on removal.
-    request: Option<tau_proto::ObservationId>,
     /// The last completion settles the tool.
     batch: Arc<Batch>,
 }
@@ -131,14 +129,8 @@ impl Harness {
             outcomes: Mutex::default(),
         });
         for note in notes {
-            let request = if note.action == Action::Removed {
-                None
-            } else {
-                note.route.assignment.request
-            };
             self.publish_route_note(NoticeCompletion {
                 note,
-                request,
                 batch: batch.clone(),
             });
         }
@@ -203,23 +195,13 @@ impl Harness {
             Action::Changed => format!("I changed your assignment for {source}"),
             Action::Removed => format!("I removed your assignment for {source}"),
         };
-        let mut body = format!(
+        let body = format!(
             "{action} (generation {}). Purpose: {}",
             a.generation,
             a.purpose
                 .as_ref()
                 .map_or("not recorded", RoutePurpose::as_str)
         );
-        let decision = n.request.and_then(|request| {
-            let r = self.asked_route(&a.issuer.agent, request)?;
-            match &r.destination {
-                RouteRequestDestination::Peer { .. } => return None,
-                RouteRequestDestination::Native { .. } => body.push_str(". Your route request was granted. The original message was not delivered; you can retry now."),
-            }
-            Some(Box::new(RouteRequestReceipt::Decided {
-                request, owner: a.issuer.clone(), worker: a.target.clone(), granted: Some(a.generation)
-            }))
-        });
         let received = tau_proto::AgentMessageReceived {
             kind,
             message: body.into(),
@@ -237,7 +219,7 @@ impl Harness {
             recipient_notice: None,
             peer_address: None,
             intended_recipient: None,
-            route_request: decision,
+            route_request: None,
             peer_review: None,
         };
         self.publish_route_receive(n, received);

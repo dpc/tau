@@ -7,8 +7,8 @@ use tau_proto::channel_route::*;
 
 use super::*;
 
-mod request;
-pub(super) use request::RequestCompletion;
+mod draft;
+pub(super) use draft::DraftCompletion;
 mod control;
 mod current;
 mod forwarding;

@@ -4,32 +4,32 @@
 use super::*;
 
 impl Harness {
-    pub(in crate::harness) fn native_request_is_current(&mut self, request: &RouteRequest) -> bool {
-        let RouteRequestDestination::Native { resource, offer } = &request.destination else {
+    pub(in crate::harness) fn native_draft_is_current(
+        &mut self,
+        source: &ConnectionId,
+        handle: ObservationId,
+        actor: &AgentId,
+    ) -> bool {
+        let Some(offer) = self.lookup_offer(source, handle) else {
             return false;
         };
-        let candidate = self
-            .extensions
-            .channel_routes
-            .catalogs
+        let Some(action) = offer
+            .destination
+            .actions
             .iter()
-            .find_map(|(source, cat)| {
-                let o = cat.outbound.get(offer)?;
-                (o.destination.resource == *resource
-                    && cat.resources.get(&resource.locator) == Some(resource))
-                .then(|| (source.clone(), o.clone()))
-            });
-        let Some((source, o)) = candidate else {
+            .find(|a| a.name == "message")
+        else {
             return false;
         };
-        let Some(action) = o.destination.actions.iter().find(|a| a.name == "message") else {
-            return false;
-        };
-        self.native_request_parties(&source, &request.worker.agent, &o, action)
-            .is_some_and(|(main, worker)| main == request.owner && worker == request.worker)
+        !self.ui_runtime.shutdown_requested
+            && !self.session_runtime.shutdown_published
+            && self.agent_runtime.agent_registry.roster_valid
+            && self
+                .native_draft_parties(source, actor, &offer, action)
+                .is_some()
     }
 
-    pub(super) fn native_request_parties(
+    pub(super) fn native_draft_parties(
         &mut self,
         source: &ConnectionId,
         actor: &AgentId,

@@ -2365,28 +2365,22 @@ impl FakeState {
             }
             return Err(self.mismatch(0, "missing attributed route change"));
         }
-        if scenario_name == "native-route" {
-            if let Some(locator) = expected.strip_prefix("native-request:") {
-                if peer_fixture::native_request_id(prompt, locator).is_some() {
-                    return Ok(());
-                }
-                return Err(self.mismatch(0, "missing attributed native route request"));
+        if scenario_name == "native-route"
+            && let Some(locator) = expected.strip_prefix("native-draft:")
+        {
+            if provider_texts(prompt, &[ContextRole::ToolData])
+                .last()
+                .is_some_and(|text| {
+                    tau_proto::SemanticEnvelope::AgentMessage
+                        .family()
+                        .matches_whole(text)
+                        && text
+                            .contains(&format!("Unsent draft for {locator}. Nothing was posted."))
+                })
+            {
+                return Ok(());
             }
-            if expected == "native-rejection" {
-                if provider_texts(prompt, &[ContextRole::ToolData])
-                    .last()
-                    .is_some_and(|text| {
-                        tau_proto::SemanticEnvelope::AgentMessage
-                            .family()
-                            .matches_whole(text)
-                            && text.contains("I rejected your route request ")
-                            && text.contains("The message was not delivered.")
-                    })
-                {
-                    return Ok(());
-                }
-                return Err(self.mismatch(0, "missing attributed native route rejection"));
-            }
+            return Err(self.mismatch(0, "missing attributed native draft"));
         }
         if matches!(scenario_name, "shell-endpoint" | "shell-fifo") {
             // Workdir discovery may follow the command; the operator submitted

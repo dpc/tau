@@ -297,8 +297,8 @@ The harness renders it with `!route:` so it cannot be mistaken for a peer
 address. A bare unambiguous locator like `slack/#infra/builds` also works.
 A send needs an exact live offer and the caller's current grant. A private
 child offer can use a covering assignment without advertising that child.
-Only an advertised resource explicitly offered with `requestable: true` allows
-a worker to request assignment. An unoffered child never falls back to a parent.
+A worker without a grant can pass an unsent draft to its local main only for
+an advertised resource offered with `requestable: true`. An unoffered child never falls back to a parent.
 
 Offer one destination per resource, not per delivery. Each action names its
 registered backing tool. Offer only provable scopes, capabilities, attachment
@@ -370,19 +370,13 @@ an exact grant and the receiving rule must select the addressed worker.
 ### When a worker lacks a native route
 
 For a requestable proactive message offer, the bridge must also advertise the
-exact resource for assignment under the worker's main. If the worker names
-that resource without an assignment, Tau sends the worker's main an approval
-request with the attempted message text. Tau returns an error telling the
-worker that it did not deliver the message, that it notified the main, and
-that the worker must retry after approval. Tau issues no send to the bridge.
-Private destinations, invalid arguments, and conflicting assignments
-do not prompt the main.
+exact resource for assignment under the worker's main. If the worker lacks
+an assignment, Tau delivers the attempted message as an unsent draft to the
+worker's local main. The worker gets an error confirming that Tau delivered
+the draft locally without sending anything to the bridge. Tau does not notify
+the main for private destinations, invalid arguments, or conflicting assignments.
 
-The main can call `route` with `operation: "assign"`, the `request` ID and a
-`purpose`, or with `operation: "reject"` and the `request` ID. Assigning the
-same exact source to the requester also grants the pending request. Tau
-notifies the worker of the decision. After approval, the worker must call
-`message` again with the content it wants to send; Tau does not replay the
-first attempt. If the bridge retires or
-replaces the offer, the main cannot use the old request to grant a route to a
-replacement. The main can still reject the original request to close it.
+The main can delegate the current resource with `route forward`: use the
+locator as `source`, the worker as `target`, and provide a `purpose`. The worker
+gets an ordinary route-change note. The draft stays unsent. To post after
+delegation, the worker must call `message` again.

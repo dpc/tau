@@ -8,7 +8,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tau_e2e_tests::DurableSessionSnapshot;
-use tau_proto::channel_route::{OutboundInvoke, RouteRequestDestination, RouteRequestReceipt};
+use tau_proto::channel_route::OutboundInvoke;
 use tau_proto::{
     AgentMessageKind, AgentMessageReceived, AgentStarted, PromptMessageClass, PromptOriginator,
     ProviderStopReason, SessionAgentLoaded, ToolCallId, UiPromptSubmitted,
@@ -31,32 +31,25 @@ const PURPOSE: &str = "Handle incident updates";
 type Error = Box<dyn std::error::Error>;
 
 /// An opted-in native bridge receives exactly the fresh, explicitly retried
-/// message; requests, decisions and private addresses never invoke the bridge.
+/// message; drafts, assignments and private addresses never invoke the bridge.
 #[test]
-fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Error> {
+fn deterministic_native_draft_requires_explicit_retry() -> Result<(), Error> {
     let mut main = vec![text("boot native bridge", "bridge startup trigger")];
     main.push(text(
-        &format!("native-request:{INCIDENT}"),
-        "received incident request",
+        &format!("native-draft:{INCIDENT}"),
+        "received incident draft",
     ));
     tool(
         &mut main,
         "grant incident",
         "route",
-        json!({"operation":"assign","request":format!("native-request:{INCIDENT}"),"purpose":PURPOSE}),
+        json!({"operation":"forward","source":INCIDENT,"target":WORKER,"purpose":PURPOSE}),
         false,
     );
     main.push(text(
-        &format!("native-request:{RESTRICTED}"),
-        "received restricted request",
+        &format!("native-draft:{RESTRICTED}"),
+        "received restricted draft",
     ));
-    tool(
-        &mut main,
-        "reject restricted",
-        "route",
-        json!({"operation":"reject","request":format!("native-request:{RESTRICTED}")}),
-        false,
-    );
 
     let mut worker = Vec::new();
     for (label, recipient, body, rejected) in [
@@ -76,7 +69,6 @@ fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Er
             rejected,
         );
     }
-    worker.push(text("native-rejection", "observed rejection"));
 
     let scenario = ScenarioV2::new(
         "native-route",
@@ -92,7 +84,7 @@ fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Er
         ],
     );
     let fixture = DeterministicFixture::new_session_message(
-        "deterministic_native_route_request_requires_explicit_retry",
+        "deterministic_native_draft_requires_explicit_retry",
         &scenario,
         FAKE_PROVIDER,
     )?;
@@ -133,7 +125,7 @@ fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Er
     wait_turns(
         &mut ui,
         &[
-            (MAIN, "received incident request"),
+            (MAIN, "received incident draft"),
             (WORKER, "review action complete"),
         ],
     )?;
@@ -153,16 +145,8 @@ fn deterministic_native_route_request_requires_explicit_retry() -> Result<(), Er
     wait_turns(
         &mut ui,
         &[
-            (MAIN, "received restricted request"),
+            (MAIN, "received restricted draft"),
             (WORKER, "review action complete"),
-        ],
-    )?;
-    submit(&mut ui, MAIN, "reject restricted")?;
-    wait_turns(
-        &mut ui,
-        &[
-            (MAIN, "review action complete"),
-            (WORKER, "observed rejection"),
         ],
     )?;
 
@@ -362,9 +346,7 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
         Ok(snapshot.agent_events[&id]
             .iter()
             .filter_map(|record| match &record.event {
-                Event::AgentMessageReceived(received) if received.route_request.is_some() => {
-                    Some(received)
-                }
+                Event::AgentMessageReceived(received) => Some(received),
                 _ => None,
             })
             .collect())
@@ -372,10 +354,10 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
     let main = receipts(MAIN)?;
     let worker = receipts(WORKER)?;
     let [incident, restricted] = main.as_slice() else {
-        panic!("expected just the two opted-in requests: {main:?}");
+        panic!("expected just the two opted-in drafts: {main:?}");
     };
-    let [grant, reject] = worker.as_slice() else {
-        panic!("expected just the grant and rejection: {worker:?}");
+    let [grant] = worker.as_slice() else {
+        panic!("expected just the assignment note: {worker:?}");
     };
     for (received, expected_locator, body) in [
         (incident, INCIDENT, FIRST),
@@ -387,56 +369,20 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
             received
                 .message
                 .body()
-                .contains("My message was not delivered")
+                .starts_with(&format!("Unsent draft for {expected_locator}."))
         );
+        assert!(received.route_request.is_none());
+        assert_eq!(received.kind, AgentMessageKind::Message);
         assert!(received.message.body().ends_with(body));
-        let Some(RouteRequestReceipt::Requested { request }) = received.route_request.as_deref()
-        else {
-            panic!("unexpected main receipt: {received:?}");
-        };
-        let RouteRequestDestination::Native { resource, .. } = &request.destination else {
-            panic!("expected the bridge's exact native resource");
-        };
-        assert_eq!(resource.locator.as_str(), expected_locator);
     }
-    for (decision, incoming) in [(grant, incident), (reject, restricted)] {
-        assert_eq!(decision.sender_id.as_str(), MAIN);
-        assert_eq!(decision.recipient_id.as_str(), WORKER);
-        let Some(RouteRequestReceipt::Requested { request }) = incoming.route_request.as_deref()
-        else {
-            unreachable!()
-        };
-        assert!(matches!(decision.route_request.as_deref(),
-            Some(RouteRequestReceipt::Decided {request: id, owner, worker, ..})
-                if *id == request.id && *owner == request.owner && *worker == request.worker));
-        assert!(!decision.message.body().contains(FIRST));
-        assert!(!decision.message.body().contains(DENIED));
-    }
-    let Some(RouteRequestReceipt::Decided {
-        granted: Some(generation),
-        ..
-    }) = grant.route_request.as_deref()
-    else {
-        panic!("missing grant generation: {grant:?}");
+    assert!(grant.route_request.is_none());
+    assert_eq!(grant.sender_id.as_str(), MAIN);
+    assert_eq!(grant.recipient_id.as_str(), WORKER);
+    assert!(!grant.message.body().contains(FIRST));
+    let AgentMessageKind::RouteAssignment(generation) = &grant.kind else {
+        panic!("missing assignment: {grant:?}")
     };
-    assert_eq!(grant.kind, AgentMessageKind::RouteAssignment(*generation));
     assert!(grant.message.body().contains(PURPOSE));
-    assert!(
-        grant
-            .message
-            .body()
-            .contains("original message was not delivered")
-    );
-    assert!(matches!(
-        reject.route_request.as_deref(),
-        Some(RouteRequestReceipt::Decided { granted: None, .. })
-    ));
-    assert!(
-        reject
-            .message
-            .body()
-            .contains("The message was not delivered")
-    );
 
     let worker_id: AgentId = WORKER.parse()?;
     for label in ["attempt incident", "attempt restricted"] {
@@ -451,9 +397,9 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
         let [error] = errors.as_slice() else {
             panic!("expected one worker error for {label}: {errors:?}");
         };
-        assert!(error.message.contains("Message not delivered"));
-        assert!(error.message.contains("was notified to approve or reject"));
-        assert!(error.message.contains("you can retry"));
+        assert!(error.message.contains("Message not sent"));
+        assert!(error.message.contains("received the draft"));
+        assert!(error.message.contains("Send again only after delegation"));
     }
     Ok(*generation)
 }

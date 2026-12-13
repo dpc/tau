@@ -74,9 +74,11 @@ survive shutdown/unload; rewatch after reload.
   `source`. If the route was assigned but the copy failed, retry just the copy
   with `forward`, `generation`, and `current`. To block future peer messages,
   `deny` the source with a purpose and no target.
-- For an eligible native `message` locator, send again after your main approves.
-  As main, use `route {"operation":"assign","request":"<id>","purpose":"…"}`
-  or `route {"operation":"reject","request":"<id>"}` for these native requests.
+- If a native `message` fails with an error confirming draft delivery, Tau
+  sent the draft only to your local main. As main, you can delegate with
+  `route {"operation":"forward","source":"<locator>","target":"<worker>","purpose":"…"}`.
+  The draft stays unsent. To post, the worker must call `message` again after
+  delegation.
 
 - A plain agent ID addresses an agent in the current session.
 

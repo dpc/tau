@@ -1,0 +1,227 @@
+//! Drive the bridge's private protocol and the agent tool path independently.
+use serde_json::json;
+
+use super::super::dispatch::shared_test_tool_spec;
+use super::*;
+
+fn park(h: &mut Harness, event: tau_proto::EventName) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let sink = connect_ready_configured_extension(
+        h,
+        "draft-observer",
+        "draft-observer",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "draft-observer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(event)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("interceptor");
+    sink
+}
+fn release(h: &mut Harness) {
+    h.handle_extension_event(
+        "draft-observer",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release");
+    h.handle_disconnect(&crate::test_connection_id("draft-observer"));
+}
+
+#[test]
+fn native_drafts_stay_local_until_worker_sends_again() {
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    let backing = ToolName::new("bridge_send");
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .enable_tools = vec![backing.clone()];
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("bridge"),
+        shared_test_tool_spec(backing.as_str()),
+    );
+    let resource = resource(&main, &["#incident", "thread"], RouteLifetime::Stable);
+    let locator = resource.locator.to_string();
+    rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::Advertise {
+            resource: resource.clone(),
+        },
+    );
+    let key = tau_proto::ObservationId::random();
+    let offer = OutboundDestination {
+        resource,
+        key,
+        requestable: true,
+        actions: vec![RouteAction {
+            name: "message".into(),
+            backing,
+            options: json!({"type":"object","additionalProperties":false}),
+            modes: vec![],
+            attachments_only: false,
+        }],
+    };
+    let ChannelRouteOutcome::Offered { handle, .. } = outbound::out(
+        &mut h,
+        &sink,
+        OutboundRequest::Offer {
+            destination: Box::new(offer.clone()),
+        },
+    ) else {
+        panic!("native offer")
+    };
+    let send = |h: &mut Harness, body: &str| {
+        outbound::invoke_tracked(
+            h,
+            &sink,
+            &worker,
+            "message",
+            json!({"recipient_id":locator,"message":body}),
+        )
+    };
+    let drafts = |h: &Harness| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(main.as_str())
+            .expect("main")
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Event::AgentMessageReceived(m)
+                    if m.sender_id == worker && m.recipient_id == main =>
+                {
+                    assert!(m.route_request.is_none());
+                    Some(m.message.body().to_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let assert_error = |h: &Harness, id: ToolCallId, expected: &str| {
+        let errors = event_log_events(h)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ToolError(err) if err.call_id == id => Some(err.message),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            matches!(errors.as_slice(), [error] if error.contains(expected)),
+            "{id}: {errors:?}"
+        );
+    };
+    assert!(
+        outbound::invoke(
+            &mut h,
+            &sink,
+            &worker,
+            "message",
+            json!({"recipient_id":locator,"message":"bad parameters", "options":{"bad":true}})
+        )
+        .is_none()
+    );
+    assert!(drafts(&h).is_empty());
+    let interceptor = park(&mut h, tau_proto::EventName::AGENT_MESSAGE_RECEIVED);
+    let (id, dispatch) = send(&mut h, "intercepted original");
+    assert!(dispatch.is_none());
+    assert!(matches!(
+        intercepted_payload(&interceptor).0,
+        Event::AgentMessageReceived(_)
+    ));
+    assert!(drafts(&h).is_empty());
+    let role = h.config.available_roles.remove("engineer").expect("role");
+    release(&mut h);
+    assert!(drafts(&h).is_empty());
+    assert_error(&h, id, "Local draft delivery failed");
+    h.config.available_roles.insert("engineer".into(), role);
+    let observer = park(&mut h, tau_proto::EventName::AGENT_MESSAGE_RECEIVED);
+    let (id, dispatch) = send(&mut h, "retired while intercepted");
+    assert!(dispatch.is_none());
+    assert!(matches!(
+        intercepted_payload(&observer).0,
+        Event::AgentMessageReceived(_)
+    ));
+    assert_eq!(
+        outbound::out(
+            &mut h,
+            &sink,
+            OutboundRequest::Retire {
+                destination: handle
+            }
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    release(&mut h);
+    assert!(drafts(&h).is_empty());
+    assert_error(&h, id, "Local draft delivery failed");
+    let key = tau_proto::ObservationId::random();
+    let fresh = OutboundDestination { key, ..offer };
+    assert!(matches!(
+        outbound::out(
+            &mut h,
+            &sink,
+            OutboundRequest::Offer {
+                destination: Box::new(fresh)
+            }
+        ),
+        ChannelRouteOutcome::Offered { .. }
+    ));
+    for body in ["first body", "second body"] {
+        let (id, dispatch) = send(&mut h, body);
+        assert!(dispatch.is_none());
+        assert_error(&h, id, &format!("@{main} received the draft"));
+    }
+    let received = drafts(&h);
+    assert_eq!(received.len(), 2);
+    assert!(received[0].ends_with("first body"));
+    assert!(received[1].ends_with("second body"));
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"forward","source":locator,"target":worker,"purpose":"investigate the incident"}),
+    );
+    assert!(event_log_events(&h).iter().any(|e|matches!(e,Event::AgentMessageReceived(m) if m.recipient_id==worker && m.delivery_delay.is_none() && m.route_request.is_none() && m.message.body().contains("investigate the incident"))));
+    assert!(
+        !sink
+            .lock()
+            .expect("sink")
+            .iter()
+            .any(|f| matches!(f.frame, HarnessOutputMessage::OutboundInvoke(_)))
+    );
+    let invoke = send(&mut h, "deliberate fresh send")
+        .1
+        .expect("authorized native invocation");
+    assert_eq!(invoke.destination, key);
+    assert_eq!(
+        invoke.arguments.message.as_deref(),
+        Some("deliberate fresh send")
+    );
+    assert_eq!(
+        outbound::out(
+            &mut h,
+            &sink,
+            OutboundRequest::Admit {
+                attempt: invoke.attempt
+            }
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    assert_eq!(drafts(&h), received);
+    h.shutdown().expect("shutdown");
+}

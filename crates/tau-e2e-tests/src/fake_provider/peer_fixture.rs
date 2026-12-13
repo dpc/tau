@@ -85,17 +85,6 @@ pub(super) fn emit(
     mut arguments: serde_json::Value,
     generation_from_offer: Option<&ToolCallId>,
 ) -> ClientResult<()> {
-    if tool == "route"
-        && matches!(arguments["operation"].as_str(), Some("assign" | "reject"))
-        && let Some(locator) = arguments["request"]
-            .as_str()
-            .and_then(|x| x.strip_prefix("native-request:"))
-    {
-        let id = native_request_id(prompt, locator)
-            .ok_or_else(|| ClientError::handler("missing native request reference in context"))?;
-        arguments["request"] =
-            serde_json::to_value(id).map_err(|error| ClientError::handler(error.to_string()))?;
-    }
     if let Some(offer) = generation_from_offer {
         let generation = prompt
             .context
@@ -123,28 +112,6 @@ pub(super) fn emit(
         tool,
         tau_proto::json_to_cbor(&arguments),
     )
-}
-
-/// Resolve the exact live request advertised in an attributed native-route
-/// notice.
-pub(super) fn native_request_id(
-    prompt: &AgentPromptCreated,
-    locator: &str,
-) -> Option<tau_proto::ObservationId> {
-    let request = format!("I’d like a route to {locator}. Approve with route assign(request=");
-    provider_texts(prompt, &[ContextRole::ToolData])
-        .iter()
-        .rev()
-        .filter(|text| {
-            tau_proto::SemanticEnvelope::AgentMessage
-                .family()
-                .matches_whole(text)
-        })
-        .find_map(|text| {
-            let (_, tail) = text.split_once(&request)?;
-            let (id, _) = tail.split_once(", purpose=")?;
-            serde_json::from_value(serde_json::json!(id)).ok()
-        })
 }
 
 /// Resolve a new hold from the main's review instruction, never from the body.

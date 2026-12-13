@@ -2271,10 +2271,22 @@ impl Harness {
         let Some(message_id) = Self::pending_external_receive_message_id(event) else {
             return true;
         };
-        let request_live = match event {
-            Event::AgentMessageReceived(m) => self.route_receipt_is_current(m),
-            _ => true,
+        // Interception can outlive the pinned native offer. Revalidate
+        // before committing any draft content to main.
+        let native = match self
+            .peer_messaging
+            .pending_external_receive_acks
+            .get(message_id)
+            .map(|p| &p.completion)
+        {
+            Some(PendingPeerReceiveCompletion::Draft(n)) => {
+                n.native.clone().map(|pin| (pin, n.caller.clone()))
+            }
+            _ => None,
         };
+        let draft_live = native.is_none_or(|((source, handle), actor)| {
+            self.native_draft_is_current(&source, handle, &actor)
+        });
         let Some(pending) = self
             .peer_messaging
             .pending_external_receive_acks
@@ -2283,9 +2295,9 @@ impl Harness {
             return matches!(event, Event::AgentMessageReceived(m) if m.route_request.is_none());
         };
         let completion_live = match &pending.completion {
-            PendingPeerReceiveCompletion::RouteRequest(n) => {
+            PendingPeerReceiveCompletion::Draft(n) => {
                 self.live_message_call_owner(&n.call.0) == Some(&n.caller)
-                    && (pending.expected_receive.route_request.is_some()
+                    && (n.native.is_some()
                         || (self.live_consent_owner(&n.parties[0].0.agent).is_some()
                             && n.parties
                                 .iter()
@@ -2404,7 +2416,7 @@ impl Harness {
         };
         let valid = pending.session_generation == self.session_runtime.current_session_generation
             && !pending.canceled
-            && request_live
+            && draft_live
             && completion_live
             && route_valid
             && matches!(
@@ -2481,9 +2493,7 @@ impl Harness {
             return;
         }
         match pending.completion {
-            PendingPeerReceiveCompletion::RouteRequest(n) => {
-                self.finish_request_receipt(*n, Some(error))
-            }
+            PendingPeerReceiveCompletion::Draft(n) => self.finish_draft(*n, Some(error)),
             PendingPeerReceiveCompletion::RouteNotice(n) => {
                 self.finish_route_notice(*n, Some(error));
             }
@@ -2587,7 +2597,7 @@ impl Harness {
             return;
         };
         match pending.completion {
-            PendingPeerReceiveCompletion::RouteRequest(n) => self.finish_request_receipt(*n, None),
+            PendingPeerReceiveCompletion::Draft(n) => self.finish_draft(*n, None),
             PendingPeerReceiveCompletion::RouteNotice(n) => {
                 self.finish_route_notice(*n, None);
             }

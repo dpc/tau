@@ -117,8 +117,8 @@ pub(crate) struct PendingExternalReceiveAck {
 
 /// Live-only completion waiting for one exact peer receive commit.
 pub(crate) enum PendingPeerReceiveCompletion {
-    /// One local request/decision receipt; never resumes a send.
-    RouteRequest(Box<super::channel_route::RequestCompletion>),
+    /// One local unsent draft; never resumes a send.
+    Draft(Box<super::channel_route::DraftCompletion>),
     /// Local assignment is already committed; only its worker receipt is
     /// pending.
     RouteNotice(Box<super::channel_route::NoticeCompletion>),

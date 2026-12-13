@@ -26,12 +26,11 @@ pub(super) fn tool_spec() -> ToolSpec {
     let parameters = serde_json::json!({
         "type": "object",
         "properties": {
-            "operation": {"type":"string", "enum":["list", "assign", "forward", "deny", "delete", "clear", "notify", "reject"]},
+            "operation": {"type":"string", "enum":["list", "assign", "forward", "deny", "delete", "clear", "notify"]},
             "purpose": {"type":"string", "description":"Required for new assignments, forwards and targeted denials. Explain this rule (up to 4096 bytes)."},
             "current":{"type":"string","description":"With forward: copy this inbound current (native: route.current) to the worker too. Omit source to assign the exact sender, or specify a covering session or bridge resource. Retry the copy only with forward, generation and current."},
             "source": {"type":"string"},
             "target": {"type":"string"},
-            "request": {"type":"string","description":"Assign or reject a native bridge request delivered to your main."},
             "generation": {"type":"string"}
         },
         "additionalProperties": false

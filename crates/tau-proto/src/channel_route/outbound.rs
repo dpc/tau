@@ -32,8 +32,8 @@ pub struct OutboundDestination {
     /// Opaque native lookup key, not authority. New incarnations get fresh
     /// keys.
     pub key: ObservationId,
-    /// Let a worker without a current grant request assignment of this exact
-    /// resource.
+    /// Let a worker without a grant send a local draft for this exact
+    /// resource to its main.
     #[serde(default)]
     pub requestable: bool,
     /// Only resource-scoped native actions belong here.

@@ -16,6 +16,16 @@ pub(super) fn invoke(
     name: &str,
     args: serde_json::Value,
 ) -> Option<Box<OutboundInvoke>> {
+    invoke_tracked(h, sink, actor, name, args).1
+}
+
+pub(super) fn invoke_tracked(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    actor: &AgentId,
+    name: &str,
+    args: serde_json::Value,
+) -> (ToolCallId, Option<Box<OutboundInvoke>>) {
     let call = AgentToolCall {
         call_ref: None,
         id: tau_proto::ObservationId::random().to_string().into(),
@@ -35,13 +45,15 @@ pub(super) fn invoke(
         invocation_policy: Default::default(),
     };
     assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
-    sink.lock()
+    let dispatch = sink
+        .lock()
         .expect("sink")
         .drain(..)
         .find_map(|f| match f.frame {
             HarnessOutputMessage::OutboundInvoke(i) => Some(i),
             _ => None,
-        })
+        });
+    (call.id, dispatch)
 }
 
 #[test]
@@ -169,15 +181,9 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         json!({"operation":"assign","purpose":"Triage incoming reports","source":channel.locator,"target":worker}),
     );
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&other)).is_none());
-    assert!(
-        h.session_runtime
-            .agent_store
-            .agent(main.as_str())
-            .expect("main")
-            .route_requests()
-            .next()
-            .is_none()
-    );
+    assert!(!event_log_events(&h).iter().any(|e| matches!(e,
+        Event::AgentMessageReceived(m) if m.sender_id == worker && m.recipient_id == main
+    )));
     assert_eq!(other, "!route:bridge/elsewhere");
     let main_send = invoke(&mut h, &sink, &main, "message", msg(&other))
         .expect("private ordinary owner; bare spelling is a peer address");
