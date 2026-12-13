@@ -360,6 +360,9 @@ impl Harness {
     /// Observe a live background-transition decision before publishing its
     /// foreground placeholder.
     pub(crate) fn observe_tool_backgrounded(&mut self, call_id: &ToolCallId) {
+        if let Some(reminder) = self.tool_routing.tool_runtime.reminders.get_mut(call_id) {
+            reminder.defer_until_background = false;
+        }
         self.provider_runtime
             .cache_refresh_tool_window_calls
             .remove(call_id);
@@ -2337,10 +2340,11 @@ impl Harness {
             .tool_routing
             .registry
             .resolve_provider(&internal_tool_name);
+        let internal =
+            provider.is_some_and(|provider| provider.kind == tau_core::ToolProviderKind::Internal);
         let is_internal_wait = internal_tool_name.as_str()
             == path_crate_harness::subagents_tool::WAIT_TOOL_NAME
-            && provider
-                .is_some_and(|provider| provider.kind == tau_core::ToolProviderKind::Internal);
+            && internal;
         if provider.is_some()
             && let Err(error) = validate_tool_arguments(tool_spec, &call.arguments)
         {
@@ -2445,6 +2449,18 @@ impl Harness {
             self.clear_tool_runtime_reminders(&call_id);
         } else {
             self.start_tool_runtime_reminders(&call_id, Instant::now());
+            // Freeze the agent's scheduling preference before publication. An
+            // interceptor may hold or replace ToolStarted after dispatch.
+            if internal
+                && internal_tool_name.as_str() == crate::codemode::NAME
+                && let Some(wait) = crate::codemode::quiet_wait(&arguments)
+            {
+                let runtime = &mut self.tool_routing.tool_runtime;
+                runtime.tool_turn.set_quiet_fallback(&call_id, wait);
+                if let Some(reminder) = runtime.reminders.get_mut(&call_id) {
+                    reminder.defer_until_background = true;
+                }
+            }
         }
         let published_request = ToolRequest {
             call_id: call_id.clone(),

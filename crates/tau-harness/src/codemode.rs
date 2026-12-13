@@ -37,6 +37,8 @@ const MAX_NESTED_CALLS: usize = 1024;
 const MAX_SESSION_VMS: usize = 512;
 const MAX_AGENT_VMS: usize = 128;
 const MAX_QUEUED: usize = 8;
+const MIN_WAIT_SECONDS: u64 = 2;
+const MAX_WAIT_SECONDS: u64 = 1440;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +47,16 @@ pub(crate) struct Arguments {
     code: String,
     /// Omitted names select the agent's main VM.
     vm_id: Option<String>,
+    /// Optional quiet fallback for the outer invocation only.
+    wait_seconds: Option<u64>,
+}
+
+/// Read only the dispatch preference, leaving Python source in place.
+pub(crate) fn quiet_wait(arguments: &CborValue) -> Option<Duration> {
+    let seconds = u64::try_from(tau_proto::cbor_int_field(arguments, "wait_seconds")?).ok()?;
+    (MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS)
+        .contains(&seconds)
+        .then(|| Duration::from_secs(seconds))
 }
 
 /// Isolated VM identity within this live harness session.
@@ -412,7 +424,13 @@ impl InternalToolHandler for Handler {
             description: Some("Run restricted Python in a named VM (default main). Use the Python tool catalog in the system prompt.".into()),
             tool_type: ToolType::Function,
             parameters: Some(serde_json::json!({
-                "type":"object", "properties":{"code":{"type":"string"},"vm_id":{"type":"string"}},
+                "type":"object", "properties":{
+                    "code":{"type":"string"},"vm_id":{"type":"string"},
+                    "wait_seconds":{
+                        "type":"integer","minimum":MIN_WAIT_SECONDS,"maximum":MAX_WAIT_SECONDS,
+                        "description":"Quiet foreground wait from dispatch (default 15s). Use 120 when you need a slow result. Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."
+                    }
+                },
                 "required":["code"],"additionalProperties":false
             })),
             format: None,
@@ -456,10 +474,16 @@ impl InternalToolHandler for Handler {
             .agent_owned_internal_started_call(started)
             .ok_or("Only an agent can invoke exec")
             .and_then(|owner| {
-                let args = call
+                let args: Arguments = call
                     .arguments
                     .deserialized()
                     .map_err(|_| "invalid exec arguments")?;
+                if args
+                    .wait_seconds
+                    .is_some_and(|s| !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&s))
+                {
+                    return Err("wait_seconds must be an integer from 2 to 1440");
+                }
                 host.submit_exec(owner, args)
             });
         if let Err(error) = result {

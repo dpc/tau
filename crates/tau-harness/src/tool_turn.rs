@@ -224,10 +224,18 @@ struct InFlightToolInvocation {
     /// A completed foreground terminal awaiting earlier output or persistence.
     foreground_terminal: bool,
     backgrounded: bool,
-    foreground_deadline: Option<Instant>,
-    /// Earliest legal placeholder reservation, distinct from fallback
-    /// readiness.
-    background_eligible_at: Option<Instant>,
+    /// Live only while this call can still become provisional background work.
+    timing: Option<ForegroundTiming>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ForegroundTiming {
+    /// Anchor for per-invocation fallback overrides accepted at tool start.
+    dispatched_at: Instant,
+    /// Earliest legal placeholder reservation.
+    eligible_at: Instant,
+    /// Deadline for a quiet round.
+    fallback_at: Instant,
 }
 
 impl ToolTurnMachine {
@@ -320,8 +328,7 @@ impl ToolTurnMachine {
                 backgrounding: false,
                 foreground_terminal: false,
                 backgrounded: false,
-                foreground_deadline: None,
-                background_eligible_at: None,
+                timing: None,
                 turn_categories: turn_categories.normalized_call(),
             },
         );
@@ -337,12 +344,27 @@ impl ToolTurnMachine {
         self.mark_complete(call_id)
     }
 
+    /// Override the quiet deadline without delaying input-triggered handoff.
+    pub(crate) fn set_quiet_fallback(
+        &mut self,
+        call_id: &ToolCallId,
+        wait: path_std_time::Duration,
+    ) {
+        if let Some(timing) = self
+            .in_flight_tool_invocations
+            .get_mut(call_id)
+            .and_then(|call| call.timing.as_mut())
+        {
+            timing.fallback_at = (timing.dispatched_at + wait).max(timing.eligible_at);
+        }
+    }
+
     /// Retire only the operational background timer when a completed call's
     /// terminal awaits persistence. Foreground and running ownership still
     /// settle exclusively after canonical terminal admission.
     pub(crate) fn clear_background_deadline(&mut self, call_id: &ToolCallId) {
         if let Some(in_flight) = self.in_flight_tool_invocations.get_mut(call_id) {
-            in_flight.foreground_deadline = None;
+            in_flight.timing = None;
         }
     }
 
@@ -358,7 +380,7 @@ impl ToolTurnMachine {
             return false;
         }
         in_flight.backgrounding = true;
-        in_flight.foreground_deadline = None;
+        in_flight.timing = None;
         true
     }
 
@@ -374,7 +396,7 @@ impl ToolTurnMachine {
         in_flight.foreground_pending = false;
         in_flight.backgrounding = false;
         in_flight.backgrounded = true;
-        in_flight.foreground_deadline = None;
+        in_flight.timing = None;
         true
     }
 
@@ -389,8 +411,7 @@ impl ToolTurnMachine {
                 backgrounding: false,
                 backgrounded: true,
                 foreground_terminal: false,
-                foreground_deadline: None,
-                background_eligible_at: None,
+                timing: None,
             });
     }
 
@@ -420,7 +441,7 @@ impl ToolTurnMachine {
             return false;
         }
         invocation.foreground_terminal = true;
-        invocation.foreground_deadline = None;
+        invocation.timing = None;
         true
     }
 
@@ -444,8 +465,8 @@ impl ToolTurnMachine {
                 (in_flight.foreground_pending
                     && !in_flight.backgrounding
                     && in_flight
-                        .foreground_deadline
-                        .is_some_and(|deadline| deadline <= now))
+                        .timing
+                        .is_some_and(|timing| timing.fallback_at <= now))
                 .then_some(call_id.clone())
             })
             .collect()
@@ -457,7 +478,7 @@ impl ToolTurnMachine {
         self.in_flight_tool_invocations
             .values()
             .filter(|in_flight| in_flight.foreground_pending && !in_flight.backgrounding)
-            .filter_map(|in_flight| in_flight.foreground_deadline)
+            .filter_map(|in_flight| Some(in_flight.timing?.fallback_at))
             .min()
     }
 
@@ -486,8 +507,8 @@ impl ToolTurnMachine {
             if call.backgrounding || call.foreground_terminal {
                 return None;
             }
-            let call_eligible = call.background_eligible_at?;
-            let call_fallback = call.foreground_deadline?;
+            let call_eligible = call.timing?.eligible_at;
+            let call_fallback = call.timing?.fallback_at;
             eligible = Some(eligible.map_or(call_eligible, |at: Instant| at.max(call_eligible)));
             fallback = Some(fallback.map_or(call_fallback, |at: Instant| at.min(call_fallback)));
             calls.push(call_id.clone());
@@ -582,39 +603,32 @@ impl ToolTurnMachine {
         pending: &PendingToolInvocation,
         now: Instant,
     ) -> ForegroundAction {
-        let (foreground_pending, backgrounded, foreground_deadline, action) =
-            match pending.background_support {
-                BackgroundSupport::Instant => (
-                    true,
-                    false,
-                    None,
-                    ForegroundAction::Background {
-                        call_id: pending.invocation.id.clone(),
-                    },
-                ),
-                BackgroundSupport::MinForegroundSeconds(seconds) => (
-                    true,
-                    false,
-                    Some(now + path_std_time::Duration::from_secs(seconds.max(15))),
-                    ForegroundAction::None,
-                ),
-                BackgroundSupport::Never => (true, false, None, ForegroundAction::None),
-            };
+        let (timing, action) = match pending.background_support {
+            BackgroundSupport::Instant => (
+                None,
+                ForegroundAction::Background {
+                    call_id: pending.invocation.id.clone(),
+                },
+            ),
+            BackgroundSupport::MinForegroundSeconds(seconds) => (
+                Some(ForegroundTiming {
+                    dispatched_at: now,
+                    eligible_at: now + path_std_time::Duration::from_secs(seconds),
+                    fallback_at: now + path_std_time::Duration::from_secs(seconds.max(15)),
+                }),
+                ForegroundAction::None,
+            ),
+            BackgroundSupport::Never => (None, ForegroundAction::None),
+        };
         self.in_flight_tool_invocations.insert(
             pending.invocation.id.clone(),
             InFlightToolInvocation {
                 conversation_id: pending.conversation_id.clone(),
-                foreground_pending,
+                foreground_pending: true,
                 backgrounding: false,
-                backgrounded,
+                backgrounded: false,
                 foreground_terminal: false,
-                foreground_deadline,
-                background_eligible_at: match pending.background_support {
-                    BackgroundSupport::MinForegroundSeconds(seconds) => {
-                        Some(now + path_std_time::Duration::from_secs(seconds))
-                    }
-                    BackgroundSupport::Instant | BackgroundSupport::Never => None,
-                },
+                timing,
                 turn_categories: pending.turn_categories.normalized_call(),
             },
         );

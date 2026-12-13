@@ -31,6 +31,8 @@ Set `codemode` at the top level or in a profile:
 
 `exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 
+If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. If nothing else happens, Tau waits up to two minutes before asking the model what to do next. The default fallback is 15 seconds. Choose an integer from 2 to 1440. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds, and an earlier fallback deadline for a sibling call can move the whole round into the background once all calls are eligible. The snippet keeps running in the background. If the snippet finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Use Python `wait` inside the snippet to collect any child results you need.
+
 Globals, handles and queued snippets exist only in live runtime state. Replay reconstructs neither VMs nor side effects. If a worker fails hard, the harness retires its VM and fails the snippets queued for it. A later call can create a fresh VM.
 
 ```python

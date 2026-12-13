@@ -19,6 +19,9 @@ const THRESHOLDS: [Duration; 5] = [
 
 /// One invocation's monotonic, once-per-threshold reminder cursor.
 pub(super) struct ToolRuntimeReminder {
+    /// An explicit quiet wait must not wake itself. Keep the dispatch anchor
+    /// so a handoff can still deliver elapsed reminders.
+    pub(super) defer_until_background: bool,
     /// Exact runtime incarnation retained by every notice publication owner.
     generation: tau_proto::ObservationId,
     /// Loaded transcript owner receiving the advisory.
@@ -34,6 +37,9 @@ pub(super) struct ToolRuntimeReminder {
 impl ToolRuntimeReminder {
     /// Next elapsed threshold, absent once all five notices have been queued.
     fn deadline(&self) -> Option<Instant> {
+        if self.defer_until_background {
+            return None;
+        }
         THRESHOLDS
             .get(self.next)
             .map(|delay| self.started_at + *delay)
@@ -56,6 +62,7 @@ impl Harness {
         runtime.reminders.insert(
             call_id.clone(),
             ToolRuntimeReminder {
+                defer_until_background: false,
                 generation: tau_proto::ObservationId::random(),
                 owner: owner.clone(),
                 name: tool.name.clone(),

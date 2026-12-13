@@ -1505,18 +1505,208 @@ fn worker_exit_during_select_retires_vm_and_fails_queued_call_without_replay() {
 }
 
 #[test]
+fn exec_quiet_wait_keeps_native_result_unless_input_or_fallback_seals_the_round() {
+    enum Cut {
+        Quiet,
+        Interrupt,
+        Expire,
+    }
+    for (seconds, scenario) in [
+        (None, Cut::Expire),
+        (Some(120), Cut::Quiet),
+        (Some(120), Cut::Interrupt),
+        (Some(120), Cut::Expire),
+        (Some(2), Cut::Expire),
+        (Some(1440), Cut::Expire),
+    ] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, prompt) = setup(td.path(), true);
+        let cid = ensure_test_user_agent(&mut h);
+        let mut args = serde_json::json!({"code":"42"});
+        if let Some(seconds) = seconds {
+            args["wait_seconds"] = seconds.into();
+        }
+        let before = Instant::now();
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            "outer",
+            "exec",
+            tau_proto::json_to_cbor(&args),
+        ))
+        .expect("dispatch");
+        // Hold worker ingress until after the simulated clock cut.
+        let round = h.provisional_tool_round(&cid).expect("provisional");
+        let after = Instant::now();
+        if seconds.is_some() {
+            assert!(h.next_tool_runtime_reminder_deadline().is_none());
+        }
+        let start = round.eligible_at - Duration::from_secs(2);
+        assert!(before <= start && start <= after);
+        assert_eq!(
+            round.fallback_at,
+            start + Duration::from_secs(seconds.unwrap_or(15))
+        );
+        let cut = if matches!(scenario, Cut::Expire) {
+            round.fallback_at - Duration::from_nanos(1)
+        } else {
+            start + Duration::from_secs(16)
+        };
+        h.process_runtime_deadlines_at(cut);
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::ProviderToolResult(_))),
+            0
+        );
+        match scenario {
+            Cut::Interrupt => {
+                let target = durable_agent_id_for_conversation(&h, &cid);
+                h.publish_agent_delivery_with_advice(
+                    &cid,
+                    target.to_string(),
+                    "new input".into(),
+                    tau_proto::AgentMessageKind::Message,
+                    Some(Duration::ZERO),
+                )
+                .expect("input");
+                h.process_background_deadlines_at(start + Duration::from_secs(17));
+            }
+            Cut::Expire => {
+                h.process_background_deadlines_at(round.fallback_at);
+            }
+            Cut::Quiet => {
+                assert_snippet_result(&mut h, "42");
+                h.shutdown().expect("shutdown");
+                continue;
+            }
+        }
+        let reminder = h.next_tool_runtime_reminder_deadline().expect("armed");
+        let threshold = Duration::from_secs(60);
+        assert!(before + threshold <= reminder && reminder <= after + threshold);
+        drive(&mut h, 1);
+        h.process_background_deadlines_at(round.fallback_at);
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::ProviderToolResult(r)
+            if r.call_id.as_str()=="outer" && r.kind==tau_proto::ToolResultKind::BackgroundPlaceholder)),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::ToolBackgroundResult(r)
+            if r.call_id.as_str()=="outer")),
+            1
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn exec_quiet_wait_applies_before_intercepted_start_commits() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    connect_test_tool(&mut h, "start-interceptor");
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept starts");
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "outer",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"code":"42","wait_seconds":120})),
+    ))
+    .expect("dispatch");
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    h.process_background_deadlines_at(Instant::now() + Duration::from_secs(16));
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release start");
+    assert_snippet_result(&mut h, "42");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn default_sibling_can_background_an_extended_exec_wait() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let mut response = provider_tool_response(
+        &prompt,
+        "extended",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"code":"42","wait_seconds":120})),
+    );
+    response.output_items.extend(
+        provider_tool_response(
+            &prompt,
+            "default",
+            "exec",
+            tau_proto::json_to_cbor(&serde_json::json!({"code":"43"})),
+        )
+        .output_items,
+    );
+    let before = Instant::now();
+    h.handle_provider_response_finished(response)
+        .expect("dispatch");
+    let deadline = h.next_provisional_background_deadline().expect("fallback");
+    let delay = Duration::from_secs(15);
+    assert!(before + delay <= deadline && deadline <= Instant::now() + delay);
+    let placeholders = |h: &Harness| {
+        event_log_count(h, |e| {
+            matches!(e, Event::ProviderToolResult(r)
+        if r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder)
+        })
+    };
+    h.process_background_deadlines_at(deadline - Duration::from_nanos(1));
+    assert_eq!(placeholders(&h), 0);
+    h.process_background_deadlines_at(deadline);
+    assert_eq!(placeholders(&h), 2);
+    drive(&mut h, 2);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn invalid_exec_wait_rejects_the_snippet_before_dispatch_to_python() {
+    for value in [
+        serde_json::json!(1),
+        serde_json::json!(1441),
+        serde_json::json!(2.5),
+        serde_json::json!(false),
+    ] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, prompt) = setup(td.path(), true);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            "outer",
+            "exec",
+            tau_proto::json_to_cbor(&serde_json::json!({"code":"42","wait_seconds":value})),
+        ))
+        .expect("dispatch");
+        assert!(
+            event_log_contains_any_source(&h, |e| matches!(e,
+            Event::ProviderToolError(r) if r.call_id.as_str()=="outer")),
+            "accepted {value}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn background_exec_retains_nested_authority_and_returns_cancelled_cleanup_output() {
     let td = TempDir::new().expect("directory");
     let (mut h, prompt) = setup(td.path(), true);
-    batch(
-        &mut h,
+    let code = "tool=import_tool('functions','structured')\nh=tool()\ntry:\n select([h])\nfinally:\n print('cleanup ran')";
+    h.handle_provider_response_finished(provider_tool_response(
         &prompt,
-        &[(
-            "background",
-            "main",
-            "tool=import_tool('functions','structured')\nh=tool()\ntry:\n select([h])\nfinally:\n print('cleanup ran')",
-        )],
-    );
+        "background",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"code": code, "wait_seconds":120})),
+    ))
+    .expect("dispatch");
     h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
     assert!(event_log_contains_any_source(
         &h,
