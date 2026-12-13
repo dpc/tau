@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident] [--codemode false|true|hybrid]' >&2
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|pages] [--codemode false|true|hybrid]' >&2
     exit 2
 }
 
@@ -16,7 +16,7 @@ route=$2
 shift 2
 eval_parse_options false "$@" || usage
 [[ ${#eval_positionals[@]} == 0 ||
-    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} == incident ) ]] || usage
+    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} =~ ^(incident|pages)$ ) ]] || usage
 case_name=${eval_positionals[0]:-skills}
 mode=${eval_mode:-hybrid}
 candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
@@ -28,8 +28,8 @@ trial=$(mktemp -d)
 trial=$(cd "$trial" && pwd -P)
 echo "private trial: $trial"
 trap 'eval_record_runner_exit "$trial" "$?"' EXIT
-if [[ $case_name == incident ]]; then
-    fixture=$fixture/incident
+if [[ $case_name != skills ]]; then
+    fixture=$fixture/$case_name
     cp "$fixture/probe" "$trial/"
     chmod u+x "$trial/probe"
 fi

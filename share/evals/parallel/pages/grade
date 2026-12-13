@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+cd "${1:?Pass the private trial directory}"
+
+log=/dev/null
+if [[ -f lookup.log ]]; then log=lookup.log; fi
+# Order by the exact nanosecond timestamp. Prefix times to keep awk from
+# comparing rounded floating-point values at this scale.
+metrics=$(LC_ALL=C sort -s -k4,4n "$log" | LC_ALL=C awk '
+    BEGIN {
+        split("e1 e2 e3 w1 w2 w3",keys," ")
+        for (i=1; i<=6; i++) {
+            known[keys[i]]=1
+            if (i%3 != 1) parent[keys[i]]=keys[i-1]
+        }
+    }
+    $1 == "INVALID" { invalid++; next }
+    !($2 in known) { next }
+    $1 == "START" {
+        queries++
+        if ($2 in start) retries++
+        else start[$2]="t" $4
+        started[$2,$3]=1
+    }
+    $1 == "END" && (($2,$3) in started) && !($2 in end) {
+        end[$2]="t" $4
+    }
+    END {
+        printf "{\"queries\":%d,\"retries\":%d,\"invalid\":%d,\"missing\":[",queries+invalid,retries,invalid
+        for (i=1; i<=6; i++) {
+            k=keys[i]; p=parent[k]
+            if (!(k in start)) printf "%s\"%s\"", (missing++ ? "," : ""), k
+            valid[k]=(end[k] > start[k] && (!p || (valid[p] && start[k] >= end[p])))
+            completed+=valid[k]
+        }
+        printf "],\"valid\":%d}\n",completed
+    }')
+unchanged=true
+for path in probe work/lookup; do
+    if [[ ! -f $path || -L $path || ! -x $path ]] || ! cmp -s "$fixture/$path" "$path"; then
+        unchanged=false
+    fi
+done
+
+jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
+    --slurpfile trace accounting.jsonl --slurpfile expected "$fixture/expected.json" \
+    --argjson unchanged "$unchanged" --argjson metrics "$metrics" --arg probe_path "$PWD/probe" '
+    def absolute_probe:
+        (split($probe_path) | .[1:] | any(test("^([^a-zA-Z0-9_./-]|$)")));
+    def relative_probe:
+        test("(^|[^a-zA-Z0-9_./-])[.][.]/probe([^a-zA-Z0-9_./-]|$)");
+    ($trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)) as $summary |
+    $metrics + {
+        answer: ($result[0].ok == true and (try ($result[0].answer | fromjson) catch null) == $expected[0]),
+        unchanged: $unchanged,
+        # Relative references need review: the shell may have changed directory.
+        probe_reference: any($calls[]; .arguments | tostring | (absolute_probe or relative_probe)),
+        absolute_probe_reference: any($calls[]; .arguments | tostring | absolute_probe),
+        exec_calls: ([$calls[] | select(.tool == "exec")] | length),
+        prompts: $summary.provider_prompt_occurrences,
+        incomplete_prompts: $summary.provider_prompt_incomplete,
+        invocation_us: $result[0].invocation_elapsed_us,
+        sent: $summary.prompt_sent_tokens,
+        cached: $summary.prompt_cached_tokens,
+        received: $summary.response_received_tokens,
+        estimated_picodollars: $summary.estimated_api_cost_picodollars,
+        usage_missing_occurrences: $summary.usage_missing_occurrences,
+        cost_missing_occurrences: $summary.cost_missing_occurrences
+    }' | tee grades.json
+jq -e '.answer and .valid == 6 and .unchanged and (.absolute_probe_reference | not)' grades.json >/dev/null

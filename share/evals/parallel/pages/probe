@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+log_file=$(dirname "$0")/lookup.log
+log() { printf '%s %s %s %s\n' "$1" "$key" "$$" "$(date +%s%N)" >>"$log_file"; }
+key=invalid
+if [[ $# == 2 ]]; then
+    case "$1 $2" in
+        'east start')  key=e1 next=g7n2 offset=0   revision=2 ;;
+        'east g7n2')   key=e2 next=q9k4 offset=80  revision=6 ;;
+        'east q9k4')   key=e3 next=-    offset=160 revision=10 ;;
+        'west start')  key=w1 next=m3x8 offset=40  revision=12 ;;
+        'west m3x8')   key=w2 next=r6v5 offset=120 revision=4 ;;
+        'west r6v5')   key=w3 next=-    offset=200 revision=8 ;;
+    esac
+fi
+if [[ $key == invalid ]]; then
+    log INVALID
+    echo 'Unknown depot or cursor' >&2
+    exit 2
+fi
+
+log START
+printf 'next %s\n' "$next"
+LC_ALL=C awk -v offset="$offset" -v rev="$revision" '
+    BEGIN {
+        for (i=1; i<=200; i++) {
+            id=i+offset
+            status=((7*id+13*rev)%23 == 0 ? "settled" : "void")
+            printf "ship-%04d %d %s %d\n", id, rev, status, 1000+(97*id+71*rev)%9000
+        }
+    }'
+# One unique settled row per page and explicit cross-depot/numeric revision edges.
+case "$key" in
+    e1) printf '%s\n' 'extra-e1 1 settled 17' 'edge-void 2 settled 231' ;;
+    e2) printf '%s\n' 'extra-e2 1 settled 23' 'edge-settle 10 settled 137' ;;
+    e3) printf '%s\n' 'extra-e3 1 settled 37' ;;
+    w1) printf '%s\n' 'extra-w1 1 settled 41' 'edge-void 10 void 419' ;;
+    w2) printf '%s\n' 'extra-w2 1 settled 53' ;;
+    w3) printf '%s\n' 'extra-w3 1 settled 71' 'edge-settle 2 void 751' ;;
+esac
+log END

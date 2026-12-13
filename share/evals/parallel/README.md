@@ -18,7 +18,10 @@ diff, GNU coreutils, and GNU tar available. See [Compare tool modes](../README.m
 For the system-prompt comparison below, keep the route and build mode fixed
 across arms. Compare token counts and cache hits alongside elapsed time.
 
-The runner prints a private trial path. Isolated startup does not isolate the filesystem. Keep the directory private, especially `state`, `calls.jsonl` and logs, and delete it after analysis. Run `bash grade /absolute/path/to/trial` to inspect an existing trial. The grader fails the run for missing artifacts, invalid lookup pairs, incorrect skill names, a changed file tree or an incorrect answer. Review failures separately so you don't mistake skipped work for a speedup.
+To compare tool modes, use [incident](incident/README.md) for lookup overlap
+or [pages](pages/README.md) for bulk reduction.
+
+The runner prints a private trial path. Isolated startup does not isolate the filesystem. Keep the directory private, especially `state`, `calls.jsonl` and logs, and delete it after analysis. Run `bash grade /absolute/path/to/trial` to inspect an existing trial of the default skills case. The grader fails the run for missing artifacts, invalid lookup pairs, incorrect skill names, a changed file tree or an incorrect answer. Review failures separately so you don't mistake skipped work for a speedup.
 
 ## Interpret grades
 

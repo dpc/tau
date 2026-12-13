@@ -93,6 +93,12 @@ check_trial() {
     if [[ $suite == status && $case_name == hint ]]; then
         cat "$fixtures/status/task.txt" "$fixtures/status/hint.txt" | cmp -s - "$trial/task.txt"
     fi
+    if [[ $suite == parallel && $case_name == pages ]]; then
+        cmp -s "$fixtures/parallel/pages/task.txt" "$trial/task.txt"
+        cmp -s "$fixtures/parallel/pages/probe" "$trial/probe"
+        cmp -s "$fixtures/parallel/pages/work/lookup" "$trial/work/lookup"
+        [[ -x $trial/probe && -x $trial/work/lookup && ! -e $trial/expected.json && ! -e $trial/work/expected.json ]]
+    fi
     binary_hash=$(sha256sum <"$scratch/bin/tau")
     worker_hash=$(sha256sum <"$scratch/bin/tau-codemode-worker")
     prompt_hash=$(sha256sum <"$trial/task.txt")
@@ -121,6 +127,7 @@ for mode in false true hybrid; do
     if [[ $mode == hybrid ]]; then json_mode='"hybrid"'; fi
     check_trial coding repair "$json_mode" 0.5 120s false repair --codemode "$mode"
     check_trial parallel incident "$json_mode" 0.5 120s false --codemode "$mode" incident
+    check_trial parallel pages "$json_mode" 0.5 120s false --codemode "$mode" pages
     check_trial status hint "$json_mode" 0.5 60s true --scope hint --codemode "$mode"
 done
 TEST_UNWRITABLE_STATUS=1 check_trial parallel incident true 0.5 120s false incident --codemode true
@@ -157,8 +164,10 @@ reject status base --scope --codemode false --codemode true
 reject status base --codemode --scope
 reject coding repair --scope
 reject parallel incident extra
+reject parallel pages incident
 reject status base --scope --scope
 candidate=$scratch/wrapper reject status base --codemode false
 mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
 reject coding repair --codemode true
+bash "$fixtures/parallel/pages/check"
 echo 'Eval trial checks passed'

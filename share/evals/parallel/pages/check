@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(mktemp -d)
+trap 'rm -rf -- "$trial"' EXIT
+cp -a "$fixture/probe" "$fixture/work" "$trial/"
+cd "$trial/work"
+
+cursor() { awk 'NR == 1 && $1 == "next" { print $2 }' "$1"; }
+reduce_sorted() {
+    awk '$1 != "next"' "$@" | sort -k1,1 -k2,2nr | awk '
+        $1 != previous && $3 == "settled" { count++; units+=$4 }
+        { previous=$1 }
+        END { printf "{\"count\":%d,\"units\":%d}\n",count,units }
+    '
+}
+submit() { jq -n --arg answer "$1" '{ok:true,agent_id:"pages-check",answer:$answer}' >../result.json; }
+grade() {
+    rm -f ../grades.json
+    bash "$fixture/grade" "$trial" >/dev/null
+}
+must_fail() {
+    local status=0
+    grade || status=$?
+    if [[ $status != 1 ]]; then
+        echo "Expected grading failure ($1), got $status" >&2
+        exit 1
+    fi
+    jq -e "$2" ../grades.json >/dev/null
+}
+
+# Fixed direct shell requests and a sort-based oracle check the frozen answer.
+# Interleave the chains and ensure one labeled page fits in either tool mode.
+./lookup east start >e1
+./lookup west start >w1
+./lookup west "$(cursor w1)" >w2
+./lookup east "$(cursor e1)" >e2
+./lookup west "$(cursor w2)" >w3
+./lookup east "$(cursor e2)" >e3
+pages=(e1 e2 e3 w1 w2 w3)
+for page in "${pages[@]}"; do
+    (( $(wc -l <"$page") >= 201 ))
+    labeled_bytes=$(sed 's/^/out /' "$page" | wc -c)
+    (( labeled_bytes < 6 * 1024 ))
+done
+expected=$(jq -c . "$fixture/expected.json")
+direct=$(reduce_sorted "${pages[@]}")
+[[ $direct == "$expected" ]]
+for omitted in "${pages[@]}"; do
+    rest=()
+    for page in "${pages[@]}"; do
+        if [[ $page != "$omitted" ]]; then rest+=("$page"); fi
+    done
+    [[ $(reduce_sorted "${rest[@]}") != "$expected" ]]
+done
+
+: >../calls.jsonl
+echo '{"record_type":"agent_summary","agent_id":"pages-check"}' >../accounting.jsonl
+submit "$direct"
+grade
+cp ../lookup.log ../direct.log
+
+# A cursor-driven shell solution can reduce all rows without exposing them
+# to the model. Its max-revision reduction is independent of the sort oracle.
+: >../lookup.log
+{
+    for depot in west east; do
+        next=start
+        for _ in 1 2 3; do
+            ./lookup "$depot" "$next" >page.tmp
+            next=$(cursor page.tmp)
+            tail -n +2 page.tmp
+        done
+        [[ $next == - ]]
+    done
+} >rows
+scripted=$(awk '
+    !($1 in rev) || $2+0 > rev[$1] { rev[$1]=$2+0; status[$1]=$3; units[$1]=$4 }
+    END {
+        for (id in status) if (status[id] == "settled") { count++; total+=units[id] }
+        printf "{\"count\":%d,\"units\":%d}\n",count,total
+    }' rows)
+[[ $scripted == "$expected" ]]
+submit "$scripted"
+grade
+
+if ./lookup west badcursor 2>/dev/null; then exit 1; fi
+./lookup west start >/dev/null
+grade
+jq -e '.queries == 8 and .invalid == 1 and .retries == 1 and .valid == 6' ../grades.json >/dev/null
+submit '{"count":0,"units":0}'
+must_fail 'wrong answer' '(.answer | not) and .valid == 6'
+submit "$scripted"
+jq '.ok = false' ../result.json >bad-result
+cp bad-result ../result.json
+must_fail 'unsuccessful result' '(.answer | not) and .valid == 6'
+submit "$scripted"
+
+awk '$2 != "w2"' ../direct.log >../lookup.log
+must_fail 'missing page' '.valid == 4 and .missing == ["w2"]'
+
+# A child started while its parent was still running. Retrying after the
+# parent completes does not hide the premature first start.
+cat >../lookup.log <<'EOF'
+START e1 10 100
+START e2 11 101
+END e1 10 102
+END e2 11 103
+START e2 12 104
+END e2 12 105
+START e3 13 106
+END e3 13 107
+START w1 14 108
+END w1 14 109
+START w2 15 110
+END w2 15 111
+START w3 16 112
+END w3 16 113
+EOF
+must_fail 'early page, then retried' '.valid == 4 and .missing == [] and .retries == 1'
+
+# An interrupted attempt may be retried when the first start was in order.
+sed 's/^START e2 11 101$/START e2 11 103/; /^END e2 11 103$/d' ../lookup.log >retry.log
+cp retry.log ../lookup.log
+grade
+jq -e '.valid == 6 and .missing == [] and .retries == 1' ../grades.json >/dev/null
+
+cp ../direct.log ../lookup.log
+printf '\n# modified\n' >>lookup
+must_fail 'changed lookup' '.valid == 6 and (.unchanged | not)'
+cp "$fixture/work/lookup" lookup
+printf '\n# modified\n' >>../probe
+must_fail 'changed probe' '.valid == 6 and (.unchanged | not)'
+cp "$fixture/probe" ../probe
+
+jq -n --arg command "cat $trial/probe" '{tool:"shell_command",arguments:{command:$command}}' >../calls.jsonl
+must_fail 'absolute probe bypass' '.valid == 6 and .probe_reference and .absolute_probe_reference'
+./lookup east start >./probe
+echo '{"tool":"shell_command","arguments":{"command":"./lookup east start > ./probe"}}' >../calls.jsonl
+grade
+jq -e '.probe_reference | not' ../grades.json >/dev/null
+echo '{"tool":"shell_command","arguments":{"command":"mkdir -p scratch; (cd scratch && cat ../probe)"}}' >../calls.jsonl
+grade
+jq -e '.probe_reference and (.absolute_probe_reference | not)' ../grades.json >/dev/null
+echo 'Pages fixture checks passed'

@@ -11,7 +11,8 @@ declarations and use the shell entry named for that route.
 
 Record any tools that strict codemode cannot reach. For example, use the
 `incident` parallel case for paired timing: the default case requires four
-`skill` calls, which strict codemode cannot make.
+`skill` calls, which strict codemode cannot make. Use `parallel/trial … pages`
+to compare how the two modes reduce data from dependent lookups.
 
 For a paired comparison, hold the binary, worker, provider route, case or
 variant, and extra flags such as `--scope` fixed. From this directory:
