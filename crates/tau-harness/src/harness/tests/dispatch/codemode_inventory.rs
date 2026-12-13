@@ -16,7 +16,6 @@ const DIRECT_ONLY: &[&str] = &[
     "agent_trace_export",
     "agent_trace_summary",
     "agent_watch",
-    "apply_patch",
     "cancel",
     "channel_action",
     "compact",
@@ -160,6 +159,14 @@ fn exec_inventory_matches_granted_direct_backings() {
         let (definitions, _) = h
             .prepare_tool_surface_for_dispatch(&role, &cid, &model)
             .expect("direct");
+        let patch = definitions
+            .iter()
+            .find(|d| d.name.as_str() == "apply_patch");
+        assert_eq!(patch.is_some(), style == ShellToolStyle::Codex);
+        if let Some(patch) = patch {
+            assert_eq!(patch.tool_type, tau_proto::ToolType::Custom);
+            assert_eq!(patch.format, Some(tau_proto::ToolFormat::Text));
+        }
         let direct: HashMap<_, _> = definitions
             .into_iter()
             .map(|d| {

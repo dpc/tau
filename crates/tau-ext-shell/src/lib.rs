@@ -758,7 +758,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let apply_patch_tool = ToolSpec {
-        exec_signature: None,
+        exec_signature: Some("(*, patch: str) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(APPLY_PATCH_TOOL_NAME),

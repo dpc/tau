@@ -81,6 +81,8 @@ diff for changed UTF-8 files. Harness lifecycle coverage preserves visible
 and an `output` body of escaped `A`/`M`/`D` path records, grouped in that order.
 Lifecycle tests assert the exact canonical rendering for single-file, multi-file,
 and escaped-path patches, without the old prose preamble.
+Harness worker tests call the same patch handler through `tools.apply_patch(patch=...)`.
+They cover alias routing, partial changes, manual locks, and intercepted starts.
 `apply_patch` tests retain path-labelled UI-only diffs for every changed file,
 including single-file updates, add/modify/delete multi-file patches, moves,
 escaped paths, and partial failures. CLI rendering tests require exactly one

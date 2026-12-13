@@ -14,12 +14,24 @@ fn supports_internal_exec(name: &ToolName) -> bool {
     matches!(name.as_str(), MESSAGE_TOOL_NAME | SKILL_TOOL_NAME)
 }
 
+/// Only the shell's signed patch declaration has a custom text adapter.
+/// Match the backing tag rather than the visible name, which may be aliased.
+fn is_exec_patch(spec: &tau_proto::ToolSpec) -> bool {
+    spec.tool_type == ToolType::Custom
+        && spec.format == Some(tau_proto::ToolFormat::Text)
+        && spec
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == "shell:edit:apply_patch")
+}
+
 /// Private origin for one independently intercepted nested publication.
 pub(super) enum ExecPublication {
     Request(Arc<Intent>),
     Start {
         expected: Box<tau_proto::ToolStarted>,
         connection: ConnectionId,
+        tool_type: ToolType,
     },
 }
 
@@ -97,6 +109,7 @@ impl Harness {
         let Some(ExecPublication::Start {
             expected,
             connection,
+            ..
         }) = context.exec.as_deref()
         else {
             return true;
@@ -141,7 +154,12 @@ impl Harness {
         &mut self,
         context: &interception::PeerPublicationContext,
     ) {
-        let Some(ExecPublication::Start { expected, .. }) = context.exec.as_deref() else {
+        let Some(ExecPublication::Start {
+            expected,
+            tool_type,
+            ..
+        }) = context.exec.as_deref()
+        else {
             return;
         };
         if !self
@@ -160,7 +178,7 @@ impl Harness {
                 presentation: Default::default(),
                 call_id: expected.call_id.clone(),
                 tool_name: expected.tool_name.clone(),
-                tool_type: ToolType::Function,
+                tool_type: *tool_type,
                 message: "nested tool start was rejected".into(),
                 details: None,
                 display: None,
@@ -169,7 +187,7 @@ impl Harness {
         );
     }
 
-    /// Resolve only ordinary structured function tools. Image admission and
+    /// Resolve an authorized tool with a Python adapter. Image admission and
     /// ordered source streaming require a native provider declaration.
     pub(crate) fn exec_target(
         &self,
@@ -229,7 +247,7 @@ impl Harness {
     }
 
     /// Shared by prompt assembly and live dispatch. The flag selects shell
-    /// aggregation; all other eligible functions use the ordinary projection.
+    /// aggregation; other eligible tools use the ordinary projection.
     pub(super) fn exec_eligible(
         &self,
         spec: &tau_proto::ToolSpec,
@@ -271,7 +289,8 @@ impl Harness {
             && provider.tool == *spec
             && suffix.starts_with('(')
             && !suffix.contains(char::is_control)
-            && spec.tool_type == ToolType::Function
+            && (spec.tool_type == ToolType::Function
+                || provider.kind == tau_core::ToolProviderKind::Extension && is_exec_patch(spec))
             && !spec.tags.iter().any(|tag| {
                 tag.as_str() == "provider-content:image"
                     || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG
@@ -280,8 +299,7 @@ impl Harness {
         .then_some(shell)
     }
 
-    /// Convert the Python keyword map and validate it against the frozen
-    /// schema.
+    /// Lower the Python keyword map to the frozen provider's argument shape.
     pub(crate) fn prepare_exec_request(
         &self,
         cid: &AgentId,
@@ -289,7 +307,17 @@ impl Harness {
         args: serde_json::Value,
         target: &Target,
     ) -> Result<ToolRequest, &'static str> {
-        let arguments = tau_proto::json_to_cbor(&args);
+        let arguments = if is_exec_patch(&target.spec) {
+            let patch = args
+                .as_object()
+                .filter(|args| args.len() == 1)
+                .and_then(|args| args.get("patch"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or("apply_patch expects exactly one keyword argument: patch (str)")?;
+            CborValue::Text(patch.to_owned())
+        } else {
+            tau_proto::json_to_cbor(&args)
+        };
         validate_tool_arguments(&target.spec, &arguments).map_err(|_| "invalid tool arguments")?;
         if target.internal
             && target.spec.name.as_str() == MESSAGE_TOOL_NAME
@@ -301,7 +329,7 @@ impl Harness {
         Ok(ToolRequest {
             call_id: format!("exec-{:032x}", rand::random::<u128>()).into(),
             tool_name: visible.clone(),
-            tool_type: ToolType::Function,
+            tool_type: target.spec.tool_type,
             arguments,
             agent_id: self.tool_owner_agent_id(cid),
             originator: self.tool_owner_originator(cid),
@@ -371,7 +399,7 @@ impl Harness {
                 cancellable: target.spec.cancellable,
                 name: intent.visible.clone(),
                 internal_name: target.spec.name,
-                tool_type: ToolType::Function,
+                tool_type: target.spec.tool_type,
                 allows_provider_image: false,
                 image_storage: Default::default(),
             },
@@ -393,6 +421,7 @@ impl Harness {
             ExecPublication::Start {
                 expected: Box::new(route.invoke),
                 connection: target.connection,
+                tool_type: target.spec.tool_type,
             },
         );
         Ok(handle)

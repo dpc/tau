@@ -4,6 +4,8 @@ use tau_config::settings::Codemode;
 
 use super::*;
 
+mod apply_patch;
+
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(dir).expect("harness");
     enable_worker(&mut h, Codemode::Hybrid);

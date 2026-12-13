@@ -1,0 +1,260 @@
+//! Exercise the real custom tool through the worker and shell extension.
+
+use tau_proto::{ToolFormat, ToolType};
+
+use super::*;
+
+fn select_codex_patch(h: &mut Harness) {
+    h.config.tool_policy.default_shell_tool_style =
+        Some(tau_config::settings::ShellToolStyle::Codex);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("fixture model")
+        .supported_tool_types
+        .push(ToolType::Custom);
+}
+
+fn python_string(s: &str) -> String {
+    serde_json::to_string(s).expect("test string literal")
+}
+
+fn add_file(path: &Path) -> String {
+    format!(
+        "*** Begin Patch\n*** Add File: {}\n+patched\n*** End Patch",
+        path.display()
+    )
+}
+
+#[test]
+fn nested_patch_alias_applies_exact_text_and_reports_partial_changes() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
+    select_codex_patch(&mut h);
+    let registry = &mut h.tool_routing.registry;
+    let backing = registry
+        .resolve_provider("apply_patch")
+        .expect("patch")
+        .clone();
+    let mut aliased = backing.tool;
+    assert_eq!(aliased.tool_type, ToolType::Custom);
+    assert_eq!(aliased.format, Some(ToolFormat::Text));
+    aliased.model_visible_name = Some(ToolName::new("patch_files"));
+    assert!(
+        registry
+            .register(&backing.connection_id, aliased)
+            .errors
+            .is_empty()
+    );
+    let prompt = start_exec_prompt(&mut h, true);
+    assert_eq!(prompt.tools.len(), 1);
+    assert_eq!(prompt.tools[0].name.as_str(), "exec");
+    assert!(
+        prompt
+            .system_prompt
+            .contains("patch_files(*, patch: str) -> str")
+    );
+
+    let first = state.path().join("first.txt");
+    let partial = state.path().join("partial.txt");
+    let patch = add_file(&first);
+    let partial_patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+kept\n*** Add File: {}\n+must not overwrite\n*** End Patch",
+        partial.display(),
+        first.display()
+    );
+    let code = format!(
+        r#"p = import_tool("functions", "patch_files")
+try:
+    import_tool("functions", "apply_patch")
+    assert False
+except RuntimeError:
+    pass
+for args in [{{}}, {{"patch": 1}}, {{"patch": {patch}, "extra": True}}]:
+    try:
+        p(**args)
+        assert False
+    except RuntimeError as e:
+        assert "exactly one keyword argument" in str(e), str(e)
+assert wait(p(patch={patch})) == "A " + {first}
+bad = wait(p(patch="not a patch"))
+assert isinstance(bad, ToolError), bad
+r = wait(p(patch={partial_patch}))
+assert r.message == "patch-target-exists", r
+assert r.details["partial_changes"] == [{{"status": "A", "path": {partial}}}], r.details
+"patched"
+"#,
+        patch = python_string(&patch),
+        first = python_string(first.to_str().expect("path")),
+        partial_patch = python_string(&partial_patch),
+        partial = python_string(partial.to_str().expect("path")),
+    );
+    assert_snippet(&mut h, &prompt, &code, "patched");
+    assert_eq!(std::fs::read_to_string(&first).expect("added"), "patched\n");
+    assert_eq!(
+        std::fs::read_to_string(&partial).expect("partial"),
+        "kept\n"
+    );
+    let calls = nested_calls(&h, "outer", "apply_patch");
+    assert_eq!(
+        calls.len(),
+        3,
+        "invalid keyword maps must not reach the shell"
+    );
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolStarted(s) if s.call_id == calls[0]
+            && s.model_visible_name.as_ref().is_some_and(|name| name.as_str() == "patch_files")
+            && s.arguments.as_text() == Some(patch.as_str())
+    )));
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(r) if r.call_id == calls[0]
+            && r.tool_type == ToolType::Custom && r.tool_name.as_str() == "patch_files"
+    )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_patch_respects_manual_lock_coverage() {
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    enable_worker(&mut h, Codemode::ExecOnly);
+    select_codex_patch(&mut h);
+    let covered = state.path().join("covered");
+    std::fs::create_dir(&covered).expect("lock directory");
+    let covered_file = covered.join("file.txt");
+    let uncovered = state.path().join("outside.txt");
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+inside\n*** Add File: {}\n+outside\n*** End Patch",
+        covered_file.display(),
+        uncovered.display()
+    );
+    let code = format!(
+        r#"assert wait(tools.dir_lock(command="update", directory={covered})) == {{}}
+r = wait(tools.apply_patch(patch={patch}))
+assert isinstance(r, ToolError), r
+assert r.message == "dir-lock-outside-coverage", r
+assert wait(tools.dir_lock(command="unlock", directory={covered})) == {{}}
+"blocked"
+"#,
+        covered = python_string(covered.to_str().expect("path")),
+        patch = python_string(&patch),
+    );
+    let prompt = start_exec_prompt(&mut h, true);
+    assert_snippet(&mut h, &prompt, &code, "blocked");
+    assert!(!covered_file.exists());
+    assert!(!uncovered.exists());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    enable_worker(&mut h, Codemode::ExecOnly);
+    select_codex_patch(&mut h);
+    let lock_dir = python_string(state.path().to_str().expect("path"));
+    let holder = start_exec_prompt(&mut h, true);
+    assert_snippet(
+        &mut h,
+        &holder,
+        &format!(
+            "assert wait(tools.dir_lock(command='update', directory={lock_dir})) == {{}}\n'held'"
+        ),
+        "held",
+    );
+    let holder_next = read_nth_prompt_created(&h, 1);
+    let waiter = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    finish_test_agent_context_wait(&mut h, &waiter);
+    h.dispatch_prompt_for_agent(&waiter, PendingPrompt::user("patch a file".into()))
+        .expect("dispatch waiter");
+    let waiter_prompt = read_nth_prompt_created(&h, 2);
+    let file = state.path().join("queued.txt");
+    let code = format!(
+        "pending = tools.apply_patch(patch={})\n_, event = select([pending])\nassert 'waiting for directory lock' in event['update']['message']\nwait(pending)",
+        python_string(&add_file(&file))
+    );
+    batch(&mut h, &waiter_prompt, &[("wait-patch", "main", &code)]);
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let [child]: [ToolCallId; 1] = nested_calls(&h, "wait-patch", "apply_patch")
+        .try_into()
+        .expect("queued patch");
+    assert!(!file.exists());
+    h.publish_tool_cancel_request_for(&waiter, None, "wait-patch".into())
+        .expect("cancel snippet");
+    h.process_tool_cancellation_deadlines(Instant::now());
+    lock_loss::pump_until(&mut h, |h| {
+        event_log_contains_any_source(
+            h,
+            |event| matches!(event, Event::ToolCancelled(r) if r.call_id.as_str() == "wait-patch"),
+        )
+    });
+    let waiter_next = read_nth_prompt_created(&h, 3);
+    let release =
+        format!("assert wait(tools.dir_lock(command='unlock', directory={lock_dir})) == {{}}");
+    batch(&mut h, &holder_next, &[("release", "main", &release)]);
+    snippet_result_for(&mut h, "release");
+    batch(
+        &mut h,
+        &waiter_next,
+        &[("recover", "main", "wait(pending)")],
+    );
+    assert_eq!(
+        snippet_result_for(&mut h, "recover").as_text(),
+        Some(format!("A {}", file.display()).as_str())
+    );
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(r) if r.call_id == child && r.tool_type == ToolType::Custom
+    )));
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("patched"),
+        "patched\n"
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn intercepted_patch_start_keeps_custom_terminal_and_does_not_edit() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
+    select_codex_patch(&mut h);
+    let prompt = start_exec_prompt(&mut h, true);
+    let path = state.path().join("intercepted.txt");
+    let code = format!(
+        "p = import_tool('functions', 'apply_patch')\nwait(p(patch={})).message",
+        python_string(&add_file(&path))
+    );
+    batch(&mut h, &prompt, &[("outer", "main", &code)]);
+    callback(&mut h);
+    connect_test_tool(&mut h, "start-interceptor");
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept starts");
+    callback(&mut h);
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Drop,
+        })),
+    )
+    .expect("reject start");
+    assert_snippet_result(&mut h, "nested tool start was rejected");
+    assert!(h.tool_routing.tool_runtime.exec_inner_calls.is_empty());
+    assert!(nested_calls(&h, "outer", "apply_patch").is_empty());
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolError(e) if e.tool_name.as_str() == "apply_patch"
+            && e.tool_type == ToolType::Custom && e.message.contains("start was rejected")
+    )));
+    assert!(!path.exists());
+    h.shutdown().expect("shutdown");
+}

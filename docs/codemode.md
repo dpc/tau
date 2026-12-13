@@ -25,9 +25,8 @@ Set `codemode` at the top level or in a profile:
   using Python to combine calls and automate repeated sequences. If you used
   `true` to get both, switch to `hybrid` to keep that behavior.
 - `true`: Offer only codemode `exec`. A role that disables `exec` gets no
-  callable tools. Inside the sandbox, you can call only tools eligible for
-  the Python catalog. Tools such as `apply_patch`, `read_image`, and
-  provider-hosted search are unavailable.
+  callable tools. In `exec`, you can call the tools in your Python catalog.
+  That catalog excludes `read_image` and provider-hosted search.
 
 `exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 
@@ -48,7 +47,9 @@ Call an enabled tool with `tools.lookup(query='item')`, or bind an alias with `l
 
 The Python catalog in the `exec` prompt pairs each tool's visible name with the signature from its registration. The signature describes keyword arguments, the value returned by a successful `wait` call, and any semantic updates. For a bound tool, `signature(lookup)` returns its catalog line, including any alias. The harness checks the current grant against the original prompt when you bind, inspect, or call a tool. The old binding stops working if the grant is revoked or the backing provider changes.
 
-The catalog lists supported extension functions, plus the built-in `skill` and `message` tools when authorized. Shell supports ordered source updates; other functions can report structured progress. Other harness-internal tools, custom tools, provider-native tools, and provider-content images remain direct-only.
+The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `skill` and `message` tools, subject to your grants. Shell supports ordered source updates; other tools can report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
+
+If you have an `apply_patch` grant, pass the Codex patch text as a keyword argument: `wait(tools.apply_patch(patch=patch_text))`. Direct calls still take the same Freeform input. Both forms follow the same authorization, file mutation, and locking rules. On success, `wait` returns the changed-file summary as text. If a hunk fails after earlier changes, look for the partial changes in `ToolError.details`.
 
 Use `wait(tools.skill(query="project-guide"))` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The 64 KiB result limit counts metadata and JSON escaping, so a valid skill can still produce a `ToolError`. If `wait` returns a large result successfully, print slices sized to fit in the VM.
 
