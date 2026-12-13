@@ -166,8 +166,45 @@ reject coding repair --scope
 reject parallel incident extra
 reject parallel pages incident
 reject status base --scope --scope
+reject parallel/wait surprise --codemode hybrid
+reject parallel/wait unknown
 candidate=$scratch/wrapper reject status base --codemode false
+
+# Signal only the runner PID while the stub CLI is active. The suite must
+# forward it, join the child and stop before launching another trial.
+cat >"$scratch/wait-tau" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == --harness-runtime-dir ]]
+trap 'touch ../mock-stopped; exit 143' TERM
+exec 9<>"$WAIT_GATE"
+kill -s "$WAIT_SIGNAL" "$WAIT_RUNNER_PID"
+read -r -t 5 -u 9 unused
+EOF
+mkfifo "$scratch/wait-gate"
+check_wait_cancel() {
+    local signal=$1 expected=$2 rc=0 trial
+    shift 2
+    TAU_EVAL_TEST_SCRIPT="$scratch/wait-tau" TAU_FORWARDED_CONFIG_DIR="$scratch/config" \
+        WAIT_GATE="$scratch/wait-gate" WAIT_SIGNAL="$signal" \
+        timeout --foreground 10s bash -c 'export WAIT_RUNNER_PID=$$; exec bash "$@"' _ \
+        "$fixtures/parallel/wait/trial" "$candidate" "$route" "$@" >"$scratch/output" 2>&1 || rc=$?
+    trial=$(sed -n 's/^private trial ([^)]*): //p' "$scratch/output")
+    if [[ $rc != "$expected" || ! $trial =~ ^/tmp/w\.[[:alnum:]]{6}$ ||
+        ! -f $trial/mock-stopped || $(<"$trial/runner-exit-status") != 143 ||
+        $(<"$trial/tau-exit-status") != 143 ]]; then
+        cat "$scratch/output" >&2
+        echo "Wait trial cancellation failed (status $rc)" >&2
+        exit 1
+    fi
+    if [[ ${1:-} == interrupt ]]; then [[ -f $trial/stop-alert ]]; fi
+    rm -rf -- "$trial"
+}
+check_wait_cancel INT 130
+check_wait_cancel TERM 143 interrupt
+
 mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
 reject coding repair --codemode true
 bash "$fixtures/parallel/pages/check"
+bash "$fixtures/parallel/wait/check"
 echo 'Eval trial checks passed'

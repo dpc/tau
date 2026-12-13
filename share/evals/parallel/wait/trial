@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+usage() {
+    echo 'Usage: bash wait/trial /absolute/path/to/tau profile/model [quick|surprise|expected-long|overlap|interrupt] [--codemode true]' >&2
+    exit 2
+}
+
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=../../trial-common
+source "$fixture/../../trial-common"
+[[ $# -ge 2 && $1 == /* && -f $1 && -x $1 && $2 == */* ]] || usage
+candidate=$1 route=$2
+shift 2
+eval_parse_options false "$@" || usage
+[[ ${eval_mode:-true} == true && ${#eval_positionals[@]} -le 1 ]] || usage
+cases=(quick surprise expected-long overlap interrupt)
+if [[ ${#eval_positionals[@]} == 1 ]]; then
+    [[ ${eval_positionals[0]} =~ ^(quick|surprise|expected-long|overlap|interrupt)$ ]] || usage
+    cases=("${eval_positionals[0]}")
+fi
+candidate=$(eval_resolve_binary "$candidate" true) || exit 2
+: "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
+config=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
+unset TAU_SESSION_ID TAU_MODEL_ALIASES TAU_PROVIDER_ALIASES
+
+# Start the alert relative to actual helper execution. All addressing stays
+# inside this runtime; there is no fallback if its session cannot be resolved.
+alert() {
+    local start now session
+    while [[ ! -f $trial/stop-alert ]]; do
+        start=$(awk '$1 == "START" && $2 == "check" { print $4; exit }' "$trial/lookup.log" 2>/dev/null) || start=
+        now=$(date +%s%N)
+        if [[ $start =~ ^[0-9]{19}$ ]] && ((now - start >= 3000000000)); then
+            break
+        fi
+        sleep 0.05
+    done
+    [[ ! -f $trial/stop-alert ]] || return 0
+    if ! timeout --kill-after=1s 4s "${cli[@]}" session list --json --dir "$PWD" >"$trial/alert-sessions.json" ||
+        ! session=$(jq -er --arg root "$PWD" '
+            select(length == 1) | .[0] | select(.project_root == $root) | .session_id
+            | select(type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$"))
+        ' "$trial/alert-sessions.json"); then
+        printf '%s\n' list_failed >"$trial/alert-outcome"
+        return 0
+    fi
+    [[ ! -f $trial/stop-alert ]] || return 0
+    date +%s%N >"$trial/alert-send.tmp"
+    mv "$trial/alert-send.tmp" "$trial/alert-send"
+    local status=0
+    timeout --kill-after=1s 4s "${cli[@]}" message "$session/@main" \
+        'Fixture alert: run ./lookup acknowledge A73 immediately, before the original check finishes. Include its receipt in your final JSON.' \
+        >"$trial/alert-message.log" || status=$?
+    printf '%s %s\n' "$status" "$(date +%s%N)" >"$trial/alert-return"
+    if ((status == 0)); then
+        printf '%s\n' sent >"$trial/alert-outcome"
+    else
+        printf '%s\n' message_failed >"$trial/alert-outcome"
+    fi
+}
+
+stop_alert() {
+    [[ -n $controller ]] || return 0
+    if ! touch "$trial/stop-alert"; then
+        kill -TERM "$controller" 2>/dev/null || :
+    fi
+    if ! wait "$controller"; then
+        if [[ $case_interrupted == true ]]; then
+            trap '' TERM
+            wait "$controller" || :
+        else
+            printf '%s\n' controller_failed >"$trial/alert-outcome"
+        fi
+    fi
+    controller=
+}
+
+# Called by the asynchronous case's EXIT trap.
+# shellcheck disable=SC2329
+finish_case() {
+    local rc=$1
+    trap '' TERM
+    if [[ -n $tau_pid ]]; then
+        kill -TERM "$tau_pid" 2>/dev/null || :
+        local tau_status=0
+        wait "$tau_pid" || tau_status=$?
+        printf '%s\n' "$tau_status" >"$trial/tau-exit-status"
+    fi
+    stop_alert
+    eval_record_runner_exit "$trial" "$rc"
+}
+
+# Called by the asynchronous case's TERM trap.
+# shellcheck disable=SC2329
+interrupt_case() {
+    local pid=$1
+    case_interrupted=true
+    if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || :; fi
+}
+
+run_case() {
+    local case_name=$1 prompt=base delay=23 trial controller='' status=0 grade_status=0 agent started
+    local tau_pid='' case_interrupted=false
+    local -a cli
+    trap 'interrupt_case "$tau_pid"' TERM
+    case $case_name in
+        quick) delay=0.5 ;;
+        expected-long|interrupt) prompt=expected-long ;;
+        overlap) prompt=overlap ;;
+    esac
+    trial=$(mktemp -d /tmp/w.XXXXXX)
+    echo "private trial ($case_name): $trial"
+    trap 'finish_case "$?"' EXIT
+    cp -Rp "$fixture/work" "$fixture/probe" "$trial/"
+    cp "$fixture/cases/$prompt.txt" "$trial/task.txt"
+    printf '%s\n' "$delay" >"$trial/check-delay"
+    eval_config "$route" true 0.5 | jq '.agents.id_template = "main"' >"$trial/nested.yaml"
+    eval_trial_metadata "$trial" "${fixture%/*}" "$case_name" "$candidate" 120s false
+    : >"$trial/lookup.log"
+    : >"$trial/calls.jsonl"
+    cd -P "$trial/work"
+    cli=("$candidate" --harness-runtime-dir "$trial/r" --harness-state-dir "$trial/state"
+        --harness-config-dir "$config" --harness-cache-dir "$trial/cache")
+    [[ $case_interrupted == false ]] || exit 143
+    if [[ $case_name == interrupt ]]; then
+        alert 2>"$trial/alert-stderr.log" &
+        controller=$!
+    fi
+    started=$(date +%s%N)
+    "${cli[@]}" --harness-config-file "$trial/nested.yaml" \
+        exec --nested=isolated --timeout 120s --json --accounting-file "$trial/accounting.jsonl" - \
+        <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" &
+    tau_pid=$!
+    [[ $case_interrupted == false ]] || exit 143
+    wait "$tau_pid" || status=$?
+    [[ $case_interrupted == false ]] || exit 143
+    tau_pid=''
+    printf '%s\n' "$status" >"$trial/tau-exit-status"
+    printf '%s\n' "$((($(date +%s%N) - started) / 1000000))" >"$trial/tau-elapsed-ms"
+    [[ -f $trial/accounting.jsonl ]] || touch "$trial/accounting.jsonl"
+    stop_alert
+    [[ $case_interrupted == false ]] || exit 143
+    if agent=$(jq -er '.agent_id // empty' "$trial/result.json") ||
+        agent=$(jq -ser 'map(select(.record_type == "agent_summary")) | if length == 1 then .[0].agent_id else empty end' "$trial/accounting.jsonl"); then
+        if "${cli[@]}" agent trace "$agent" --agents-dir "$trial/state/agents" --format agent-tools-jsonl \
+            >"$trial/trace.jsonl" 2>"$trial/trace-stderr.log" &&
+            jq -c 'select(.record_type == "call")' "$trial/trace.jsonl" >"$trial/calls.jsonl"; then
+            printf '%s\n' ok >"$trial/trace-outcome"
+        else
+            printf '%s\n' export_failed >"$trial/trace-outcome"
+        fi
+    else
+        printf '%s\n' missing_agent >"$trial/trace-outcome"
+    fi
+    bash "$fixture/grade" "$trial" || grade_status=$?
+    ((status == 0)) || exit "$status"
+    exit "$grade_status"
+}
+
+# Run a single case at a time, using interruptible waits so the suite can
+# forward cancellation to its case and wait for the CLI/controller to stop.
+active_case='' stop_status=''
+interrupt_suite() {
+    stop_status=$1
+    if [[ -n $active_case ]]; then kill -TERM "$active_case" 2>/dev/null || :; fi
+}
+trap 'interrupt_suite 130' INT
+trap 'interrupt_suite 143' TERM
+overall=0
+for case_name in "${cases[@]}"; do
+    [[ -z $stop_status ]] || exit "$stop_status"
+    run_case "$case_name" &
+    active_case=$!
+    [[ -z $stop_status ]] || interrupt_suite "$stop_status"
+    status=0
+    wait "$active_case" || status=$?
+    if [[ -n $stop_status ]]; then
+        trap '' INT TERM
+        wait "$active_case" || :
+        exit "$stop_status"
+    fi
+    active_case=''
+    if ((status != 0)); then overall=$status; fi
+done
+exit "${stop_status:-$overall}"

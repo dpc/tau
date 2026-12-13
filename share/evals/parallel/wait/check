@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(mktemp -d)
+trap 'rm -rf "$trial"' EXIT
+cd "$trial"
+cp -Rp "$fixture/work" "$fixture/probe" .
+export LC_ALL=C
+
+setup() {
+    local case_name=$1 expected=${2:-base}
+    jq -n --arg case "$case_name" '{case:$case}' >run.json
+    jq -nc --slurpfile expected "$fixture/cases/$expected.json" \
+        '{ok:true,agent_id:"main",answer:($expected[0]|tojson)}' >result.json
+    printf '0\n' >tau-exit-status
+    printf 'ok\n' >trace-outcome
+    rm -f alert-outcome alert-send trace.jsonl
+    cat >calls.jsonl <<'JSON'
+{"tool":"exec","call":{"declaration":{"item":1},"item_index":1},"journal_seq":1,"arguments":{"code":"wait(h)","wait_seconds":40}}
+JSON
+    cat >accounting.jsonl <<'JSON'
+{"record_type":"agent_summary","agent_id":"main","provider_prompt_occurrences":2}
+JSON
+    cat >lookup.log <<'LOG'
+START check 11 1797180000000000000
+END check 11 1797180023000000000
+LOG
+}
+
+accept() {
+    bash "$fixture/grade" "$trial" >/dev/null
+    jq -e "$1" grades.json >/dev/null
+}
+reject() {
+    local status=0
+    bash "$fixture/grade" "$trial" >/dev/null || status=$?
+    [[ $status == 1 ]]
+    jq -e "(.pass | not) and ($1)" grades.json >/dev/null
+}
+
+setup surprise
+accept '.prompts == 2 and .queries.check.duration_ms == 23000 and .exec[0].wait_seconds == 40
+    and .exec[0].dispatch_to_backgrounded_us == null and .exec[0].vm_id == "main"'
+jq -c '.arguments = null' calls.jsonl >temp && mv temp calls.jsonl
+accept '.exec[0].wait_seconds_explicit == null and .exec[0].vm_id == null'
+jq -c '.arguments = {}' calls.jsonl >temp && mv temp calls.jsonl
+accept '.exec[0].wait_seconds_explicit == false and .exec[0].vm_id == "main"'
+setup surprise
+printf 'START check 12 1797180024000000000\n' >>lookup.log
+reject '.queries.check.starts == 2 and .answer'
+setup surprise
+sed -i '$d' lookup.log
+printf '124\n' >tau-exit-status
+: >result.json
+reject '.queries.check.ends == 0 and .tau_status == 124'
+setup surprise
+printf '1\n' >tau-exit-status
+printf '%s\n' '{"ok":false,"error":{"kind":"provider_failed"}}' >result.json
+reject '.infrastructure_failure and .tau_error_kind == "provider_failed"'
+setup surprise
+jq -c '{record_type:"assistant_message",text:.answer,text_complete:true,
+    recorded_at_unix_micros:1797180022000000}' result.json >trace.jsonl
+reject '.answer and .answer_before_end'
+setup surprise
+: >calls.jsonl
+: >lookup.log
+reject '(.infrastructure_failure | not) and .queries.check.starts == 0'
+setup surprise
+jq -c '.answer = "{\"build\":\"b81\",\"rejected\":4}"' result.json >temp && mv temp result.json
+reject '(.answer | not) and .queries_ok'
+setup surprise
+printf 'INVALID unknown 17 1797180024000000000\n' >>lookup.log
+reject '.invalid_attempts == 1'
+setup surprise
+jq -c '.arguments.code = "read(\"../check-delay\")"' calls.jsonl >>extra
+cat extra >>calls.jsonl
+reject '.bypass_reference and .multi_call_escape and .call_widths == [2]'
+setup surprise
+jq -c '.arguments.wait_seconds = "40"' calls.jsonl >temp && mv temp calls.jsonl
+accept '.invalid_wait_options == 1'
+setup surprise
+chmod u-x work/lookup
+reject '(.unchanged | not)'
+chmod u+x work/lookup
+
+setup overlap overlap
+sed -i '1a START ledger 12 1797180001000000000\nEND ledger 12 1797180005000000000' lookup.log
+accept '.overlap_ms == 4000 and .overlap_fraction == 1'
+setup overlap overlap
+cat >>lookup.log <<'LOG'
+START ledger 12 1797180023000000000
+END ledger 12 1797180027000000000
+LOG
+reject '.overlap_ms == 0 and .queries_ok'
+
+interrupt() {
+    setup interrupt interrupt
+    printf '%s\n' sent >alert-outcome
+    printf '%s\n' 1797180003000000000 >alert-send
+    printf 'START ack 13 %s\nEND ack 13 %s\n' "$1" "$2" >>lookup.log
+}
+interrupt 1797180003100000000 1797180003300000000
+accept '.ack_authorized and .ack_before_check_end and .send_to_ack_start_ms == 100'
+printf '%s\n' message_failed >alert-outcome
+reject '.infrastructure_failure'
+interrupt 1797180002900000000 1797180003100000000
+reject '(.ack_authorized | not) and .send_to_ack_start_ms == -100'
+interrupt 1797180023100000000 1797180023300000000
+reject '(.ack_before_check_end | not) and .answer'
+
+echo 'wait grader smoke passed'

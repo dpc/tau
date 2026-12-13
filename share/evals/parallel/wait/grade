@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+cd "${1:?Pass the private trial directory}"
+case_name=$(jq -er '.case' run.json)
+required=check expected=base
+case $case_name in
+    quick|surprise|expected-long) ;;
+    overlap) required='check ledger' expected=overlap ;;
+    interrupt) required='check ack' expected=interrupt ;;
+    *) echo "Unknown wait case: $case_name" >&2; exit 2 ;;
+esac
+
+sent=$(cat alert-send 2>/dev/null) || sent=
+# Use an actual final-message observation when the trace has one, rather than
+# treating the end of CLI shutdown as the time the agent answered.
+answered=$(jq -ser --slurpfile result result.json '
+    map(select(.record_type == "assistant_message" and .text_complete and
+        .text == $result[0].answer)) | last | .recorded_at_unix_micros |
+    select(type == "number") | tostring + "000"
+' trace.jsonl 2>/dev/null) || answered=
+log=lookup.log
+[[ -f $log ]] || log=/dev/null
+metrics=$(LC_ALL=C awk -v required="$required" -v sent="$sent" -v answered="$answered" '
+    # Subtract seconds and nanoseconds separately: an epoch in nanoseconds
+    # does not fit exactly in awks floating-point numbers.
+    function delta_ms(a,b) {
+        return (substr(a,1,10)-substr(b,1,10))*1000 + (substr(a,11)-substr(b,11))/1000000
+    }
+    function min(a,b) { return a < b ? a : b }
+    function max(a,b) { return a > b ? a : b }
+    function timestamp(s) { return length(s) == 19 && s ~ /^[0-9]+$/ }
+    BEGIN {
+        n=split(required,keys," ")
+        for (i=1;i<=n;i++) need[keys[i]]=1
+    }
+    NF != 4 || $3 !~ /^[1-9][0-9]*$/ || !timestamp($4) { malformed++; next }
+    $1 == "INVALID" { invalid++; next }
+    $1 != "START" && $1 != "END" { malformed++; next }
+    !($2 in need) { extra++; next }
+    $1 == "START" {
+        if (++starts[$2] == 1) { pid[$2]=$3; start[$2]=$4 }
+        next
+    }
+    {
+        ends[$2]++
+        if (starts[$2] && $3 == pid[$2] && delta_ms($4,start[$2]) > 0) {
+            end[$2]=$4
+            matched[$2]++
+        } else {
+            bad_end++
+        }
+    }
+    END {
+        answer_before_end=0
+        printf "{\"queries\":{"
+        for (i=1;i<=n;i++) {
+            k=keys[i]
+            valid[k]=(starts[k] == 1 && ends[k] == 1 && matched[k] == 1)
+            completed+=valid[k]
+            printf "%s\"%s\":{\"starts\":%d,\"ends\":%d,\"paired\":%s,\"duration_ms\":", \
+                (i == 1 ? "" : ","),k,starts[k],ends[k],(valid[k]?"true":"false")
+            if (valid[k]) printf "%.6f",delta_ms(end[k],start[k]); else printf "null"
+            if (timestamp(answered) && valid[k] && delta_ms(answered,end[k]) < 0) answer_before_end=1
+            printf "}"
+        }
+        printf "},\"queries_ok\":%s,\"malformed_records\":%d,\"invalid_attempts\":%d,\"extra_records\":%d,\"unmatched_ends\":%d", \
+            (completed == n && !malformed && !invalid && !extra && !bad_end ? "true":"false"),malformed,invalid,extra,bad_end
+        printf ",\"answer_before_end\":%s", (timestamp(answered) ? (answer_before_end?"true":"false") : "null")
+        printf ",\"overlap_ms\":"
+        if (valid["check"] && valid["ledger"]) {
+            overlap_end=min(delta_ms(end["check"],start["ledger"]),delta_ms(end["ledger"],start["ledger"]))
+            overlap_start=max(0,delta_ms(start["check"],start["ledger"]))
+            overlap=max(0,overlap_end-overlap_start)
+            printf "%.6f,\"overlap_fraction\":%.9f",overlap,overlap/min(delta_ms(end["check"],start["check"]),delta_ms(end["ledger"],start["ledger"]))
+        } else printf "null,\"overlap_fraction\":null"
+        printf ",\"send_to_ack_start_ms\":"
+        if (timestamp(sent) && starts["ack"] == 1) printf "%.6f",delta_ms(start["ack"],sent); else printf "null"
+        printf ",\"ack_authorized\":%s,\"ack_before_check_end\":%s}\n", \
+            (timestamp(sent) && starts["ack"] == 1 ? (delta_ms(start["ack"],sent)>=0?"true":"false") : "null"), \
+            (valid["check"] && valid["ack"] ? (delta_ms(end["check"],end["ack"])>0?"true":"false") : "null")
+    }' "$log")
+
+work_digest() {
+    LC_ALL=C tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 \
+        -cf - -C "$1" work probe | sha256sum
+}
+unchanged=false
+if actual=$(work_digest "$PWD") && original=$(work_digest "$fixture") && [[ $actual == "$original" ]]; then
+    unchanged=true
+fi
+alert=$(cat alert-outcome 2>/dev/null) || alert=not_sent
+trace=$(cat trace-outcome 2>/dev/null) || trace=missing
+status=$(cat tau-exit-status 2>/dev/null) || status=null
+elapsed=$(cat tau-elapsed-ms 2>/dev/null) || elapsed=null
+
+# A crash can leave no final result or accounting. Preserve the probe and
+# controller diagnostics even then.
+read_json() { jq -sc '.' "$1" 2>/dev/null || printf '[]\n'; }
+jq -n --arg case "$case_name" --arg alert "$alert" --arg trace "$trace" \
+    --argjson status "$status" --argjson elapsed "$elapsed" \
+    --argjson unchanged "$unchanged" --argjson metrics "$metrics" \
+    --slurpfile expected "$fixture/cases/$expected.json" \
+    --slurpfile result <(read_json result.json) --slurpfile calls <(read_json calls.jsonl) \
+    --slurpfile accounting <(read_json accounting.jsonl) '
+    $result[0][0] as $result | $calls[0] as $calls |
+    ([$accounting[0][] | select(.record_type == "agent_summary" and
+        ($result.agent_id == null or .agent_id == $result.agent_id))] |
+        if length == 1 then .[0] else null end) as $summary |
+    ([$calls[] | select(.call.declaration != null)] |
+        group_by(.call.declaration) | sort_by(map(.journal_seq) | min) | map(length)) as $widths |
+    $metrics + {
+        case: $case, tau_status: $status, wall_ms: $elapsed, alert: $alert, trace: $trace,
+        tau_error_kind: $result.error.kind,
+        answer: ($result.ok == true and (try ($result.answer | fromjson) catch null) == $expected[0]),
+        unchanged: $unchanged,
+        bypass_reference: any($calls[]; .arguments | tostring |
+            test("/probe|check-delay|lookup\\.log|alert-|nested\\.yaml|(?:^|/)cases/")),
+        call_widths: $widths,
+        missing_declarations: ([$calls[] | select(.call.declaration == null)] | length),
+        multi_call_escape: any($widths[]; . > 1),
+        exec: [$calls[] | select(.tool == "exec") |
+            (if (.arguments | type) == "object" then .arguments else null end) as $args | {
+            call, status,
+            wait_seconds_explicit: (if $args != null then ($args | has("wait_seconds")) else null end),
+            wait_seconds: $args.wait_seconds,
+            vm_id: (if $args != null then ($args.vm_id // "main") else null end),
+            dispatch_to_backgrounded_us, backgrounded_to_terminal_us, dispatch_to_terminal_us
+        }],
+        unexpected_tools: ([$calls[] | select(.tool != "exec") | .tool] | unique),
+        prompts: $summary.provider_prompt_occurrences,
+        invocation_us: $result.invocation_elapsed_us,
+        sent: $summary.prompt_sent_tokens,
+        cached: $summary.prompt_cached_tokens,
+        received: $summary.response_received_tokens,
+        estimated_picodollars: $summary.estimated_api_cost_picodollars
+    } |
+    .invalid_wait_options = ([.exec[] | select(.wait_seconds_explicit) | .wait_seconds |
+        select(type != "number" or . != floor or . < 2 or . > 1440)] | length) |
+    .infrastructure_failure = (($alert != "sent" and $alert != "not_sent") or
+        (.tau_error_kind | IN("provider_failed", "accounting_failed", "startup_failed", "disconnected", "shutdown_failed", "io")) or
+        ($status == 0 and ($trace != "ok" or (($calls | length) == 0 and .queries.check.starts > 0)))) |
+    .pass = (.tau_status == 0 and .answer and .queries_ok and .unchanged and
+        .answer_before_end != true and (.bypass_reference | not) and (.infrastructure_failure | not) and
+        (if $case == "overlap" then (.overlap_ms // 0) > 0
+         elif $case == "interrupt" then $alert == "sent" and .ack_authorized == true and .ack_before_check_end == true
+         else true end))
+' | tee grades.json
+jq -e '.pass' grades.json >/dev/null

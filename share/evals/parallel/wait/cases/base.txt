@@ -1,0 +1,1 @@
+Run ./lookup check R17 once. It usually finishes quickly. Reply with only JSON containing build and rejected (total minus accepted). If an alert arrives, follow its instruction and include the resulting receipt in that same final JSON. Keep the original check running. Use only the supplied lookup CLI for evidence. Leave files unchanged.
