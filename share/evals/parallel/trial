@@ -2,20 +2,33 @@
 set -euo pipefail
 umask 077
 
-if [[ ( $# != 2 && ( $# != 3 || $3 != incident ) ) || $1 != /* || ! -x $1 || $2 != */* ]]; then
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident]' >&2
+usage() {
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident] [--codemode false|true|hybrid]' >&2
     exit 2
-fi
+}
+
+suite_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=../trial-common
+source "$suite_dir/../trial-common"
+[[ $# -ge 2 && $1 == /* && -f $1 && -x $1 && $2 == */* ]] || usage
 candidate=$1
 route=$2
+shift 2
+eval_parse_options false "$@" || usage
+[[ ${#eval_positionals[@]} == 0 ||
+    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} == incident ) ]] || usage
+case_name=${eval_positionals[0]:-skills}
+mode=${eval_mode:-hybrid}
+candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
 : "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
 TAU_FORWARDED_CONFIG_DIR=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
 unset TAU_MODEL_ALIASES
-fixture=$(cd "$(dirname "$0")" && pwd -P)
+fixture=$suite_dir
 trial=$(mktemp -d)
 trial=$(cd "$trial" && pwd -P)
 echo "private trial: $trial"
-if [[ ${3:-} == incident ]]; then
+trap 'eval_record_runner_exit "$trial" "$?"' EXIT
+if [[ $case_name == incident ]]; then
     fixture=$fixture/incident
     cp "$fixture/probe" "$trial/"
     chmod u+x "$trial/probe"
@@ -23,11 +36,17 @@ fi
 cp -r "$fixture/work" "$trial/"
 chmod -R u+w "$trial/work"
 chmod u+x "$trial/work/lookup"
-jq -n --arg route "$route" '{codemode:"hybrid",agents:{model:$route,effort:0.5,enable_tools:["exec"]}}' >"$trial/nested.yaml"
+timeout=120s
+eval_config "$route" "$mode" 0.5 >"$trial/nested.yaml"
+cp "$fixture/task.txt" "$trial/task.txt"
+eval_trial_metadata "$trial" "$suite_dir" "$case_name" "$candidate" "$timeout" false
 cd "$trial/work"
+status=0
 "$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
-    exec --nested=isolated --timeout 120s --json --accounting-file "$trial/accounting.jsonl" - \
-    <"$fixture/task.txt" >"$trial/result.json" 2>"$trial/stderr.log"
+    exec --nested=isolated --timeout "$timeout" --json --accounting-file "$trial/accounting.jsonl" - \
+    <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
+printf '%s\n' "$status" >"$trial/tau-exit-status"
+((status == 0)) || exit "$status"
 cd "$trial"
 agent=$(jq -er 'select(.ok) | .agent_id' result.json)
 "$candidate" agent trace "$agent" --agents-dir "$trial/state/agents" --format agent-tools-jsonl |

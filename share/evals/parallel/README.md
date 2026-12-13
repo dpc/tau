@@ -10,7 +10,13 @@ With a forwarded provider, run this from `share/evals/parallel` (or `share/tau/e
 bash trial /absolute/path/to/tau profile/model
 ```
 
-The runner makes live requests and selects hybrid codemode with `exec` enabled and effort 0.5. Put `tau-codemode-worker` beside the binary and have Bash, jq, awk, diff and GNU coreutils available. Keep the route and build mode fixed across arms. Run stock first. Run at least three trials per cell, one at a time, with a fresh directory for each trial. Record the binaries' revisions and prompt edits. Compare token counts and cache hits alongside elapsed time.
+The runner makes live requests, sets effort to 0.5, and defaults to hybrid
+codemode. Put `tau-codemode-worker` beside the binary and make Bash, jq, awk,
+diff, GNU coreutils, and GNU tar available. See [Compare tool modes](../README.md) for
+`--codemode` and the run metadata.
+
+For the system-prompt comparison below, keep the route and build mode fixed
+across arms. Compare token counts and cache hits alongside elapsed time.
 
 The runner prints a private trial path. Isolated startup does not isolate the filesystem. Keep the directory private, especially `state`, `calls.jsonl` and logs, and delete it after analysis. Run `bash grade /absolute/path/to/trial` to inspect an existing trial. The grader fails the run for missing artifacts, invalid lookup pairs, incorrect skill names, a changed file tree or an incorrect answer. Review failures separately so you don't mistake skipped work for a speedup.
 

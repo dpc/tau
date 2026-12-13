@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+fixtures=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+scratch=$(mktemp -d)
+scratch=$(cd "$scratch" && pwd -P)
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR=$scratch/trials
+export TAU_FORWARDED_CONFIG_DIR=$scratch/config
+export TAU_MODEL_ALIASES=not-an-exact-route
+export SCOPE_LOG=$scratch/scope.log
+export TAU_EVAL_TEST_SCRIPT=$scratch/mock-tau
+mkdir -p "$TMPDIR" "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin" "$scratch/bin" "$scratch/mock"
+printf '%s\n' '{"unix_socket":"/unused.sock"}' >"$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/mock.json"
+route='mock/a "quoted" model'
+
+cat >"$TAU_EVAL_TEST_SCRIPT" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == --harness-config-file && ! -v TAU_MODEL_ALIASES ]]
+trial=${2%/*}
+[[ -s $trial/run.json && -s $trial/nested.yaml ]]
+[[ ! -e $trial/tau-exit-status && ! -e $trial/runner-exit-status ]]
+if jq -e .scope "$trial/run.json" >/dev/null; then
+    jq -e '.base_url == "http://mock/scoped"' \
+        "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/mock.json" >/dev/null
+fi
+timeout=$(jq -er .timeout "$trial/run.json")
+[[ " $* " == *" --timeout $timeout "* ]]
+cmp -s - "$trial/task.txt"
+touch "$trial/launched"
+if [[ ${TEST_UNWRITABLE_STATUS:-} == 1 ]]; then
+    mkdir "$trial/runner-exit-status"
+fi
+exit 23
+EOF
+"${CC:-cc}" -x c -o "$scratch/bin/tau" - <<'EOF'
+#include <stdlib.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    char **args = calloc((size_t)argc + 2, sizeof(char *));
+    if (!args) return 99;
+    args[0] = "bash";
+    args[1] = getenv("TAU_EVAL_TEST_SCRIPT");
+    if (!args[1]) return 99;
+    for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
+    execvp(args[0], args);
+    return 99;
+}
+EOF
+ln -s bin/tau "$scratch/tau"
+echo worker >"$scratch/bin/tau-codemode-worker"
+chmod +x "$scratch/bin/tau-codemode-worker"
+printf '#!/usr/bin/env bash\nexit 99\n' >"$scratch/wrapper"
+chmod +x "$scratch/wrapper"
+
+cat >"$scratch/mock/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$SCOPE_LOG"
+case ${*: -2} in
+    'POST http://localhost/tau/v1/scopes') echo '{"id":"mock","base_url":"http://mock/scoped"}' ;;
+    'POST http://localhost/tau/v1/scopes/mock/usage/snapshot') echo '{"snapshot":"mock"}' ;;
+    'GET http://localhost/tau/v1/scopes/mock/usage?since=mock') echo '{"baseline_in_flight":0,"in_flight":0}' ;;
+    'DELETE http://localhost/tau/v1/scopes/mock') : ;;
+    *) exit 99 ;;
+esac
+EOF
+chmod +x "$scratch/mock/curl"
+export PATH=$scratch/mock:$PATH
+
+check_trial() {
+    local suite=$1 case_name=$2 mode=$3 effort=$4 timeout=$5 scope=$6
+    shift 6
+    local rc=0 trial expected_rc=1 binary_hash worker_hash prompt_hash config_mode=$mode
+    if [[ $suite == parallel ]]; then expected_rc=23; fi
+    if [[ $suite == status && $effort == null ]]; then config_mode=null; fi
+    bash "$fixtures/$suite/trial" "$scratch/tau" "$route" "$@" >"$scratch/output" 2>&1 || rc=$?
+    trial=$(sed -n 's/^private trial: //p' "$scratch/output")
+    if [[ $rc != "$expected_rc" || ! -f $trial/launched ]]; then
+        cat "$scratch/output" >&2
+        echo "Failed stub trial: $suite / $case_name / $mode (rc=$rc)" >&2
+        exit 1
+    fi
+    [[ $(<"$trial/tau-exit-status") == 23 ]]
+    if [[ ${TEST_UNWRITABLE_STATUS:-} == 1 ]]; then
+        grep -q 'Could not save runner exit status' "$scratch/output"
+    else
+        [[ $(<"$trial/runner-exit-status") == "$rc" ]]
+    fi
+    if [[ $suite == status && $case_name == hint ]]; then
+        cat "$fixtures/status/task.txt" "$fixtures/status/hint.txt" | cmp -s - "$trial/task.txt"
+    fi
+    binary_hash=$(sha256sum <"$scratch/bin/tau")
+    worker_hash=$(sha256sum <"$scratch/bin/tau-codemode-worker")
+    prompt_hash=$(sha256sum <"$trial/task.txt")
+    jq -e --argjson mode "$mode" --argjson config_mode "$config_mode" \
+        --argjson effort "$effort" --argjson scope "$scope" --arg timeout "$timeout" \
+        --arg route "$route" --arg suite "$suite" --arg case "$case_name" \
+        --arg binary "${binary_hash%% *}" --arg worker "${worker_hash%% *}" --arg prompt "${prompt_hash%% *}" \
+        --slurpfile config "$trial/nested.yaml" '
+        ($config[0] == ({agents: {model: $route}}
+            | if $effort != null then .agents.effort = $effort else . end
+            | if $config_mode != null then .codemode = $config_mode else . end
+            | if $mode == "hybrid" or $mode == true then .agents.enable_tools = ["exec"] else . end))
+        and .suite == $suite and .case == $case and .scope == $scope
+        and .codemode == $mode and .route == $route and .effort == $effort and .timeout == $timeout
+        and .binary_sha256 == $binary and .worker_sha256 == $worker and .prompt_sha256 == $prompt
+        and (.fixture_sha256 | test("^[0-9a-f]{64}$"))
+    ' "$trial/run.json" >/dev/null
+    last_fixture_hash=$(jq -er .fixture_sha256 "$trial/run.json")
+}
+
+check_trial coding repair '"hybrid"' 0.5 120s false repair
+check_trial parallel skills '"hybrid"' 0.5 120s false
+check_trial status base false null 60s false base
+for mode in false true hybrid; do
+    json_mode=$mode
+    if [[ $mode == hybrid ]]; then json_mode='"hybrid"'; fi
+    check_trial coding repair "$json_mode" 0.5 120s false repair --codemode "$mode"
+    check_trial parallel incident "$json_mode" 0.5 120s false --codemode "$mode" incident
+    check_trial status hint "$json_mode" 0.5 60s true --scope hint --codemode "$mode"
+done
+TEST_UNWRITABLE_STATUS=1 check_trial parallel incident true 0.5 120s false incident --codemode true
+TEST_UNWRITABLE_STATUS=1 check_trial status hint true 0.5 60s true hint --codemode true --scope
+[[ $(grep -c -- '-X DELETE http://localhost/tau/v1/scopes/mock$' "$SCOPE_LOG") == 4 ]]
+
+# A local edit to the shared driver matters even outside a checkout.
+before=$last_fixture_hash
+cp -a "$fixtures" "$scratch/copied-evals"
+fixtures=$scratch/copied-evals
+check_trial status hint true 0.5 60s false hint --codemode true
+[[ $last_fixture_hash == "$before" ]]
+printf '\n# local test edit\n' >>"$fixtures/trial-common"
+check_trial status hint true 0.5 60s false hint --codemode true
+[[ $last_fixture_hash != "$before" ]]
+
+mkdir "$scratch/invalid"
+export TMPDIR=$scratch/invalid
+unset TAU_FORWARDED_CONFIG_DIR
+candidate=$scratch/tau
+reject() {
+    local suite=$1 rc=0
+    shift
+    bash "$fixtures/$suite/trial" "$candidate" "$route" "$@" >"$scratch/output" 2>&1 || rc=$?
+    [[ $rc == 2 && -z $(find "$TMPDIR" -mindepth 1 -print -quit) ]] || {
+        cat "$scratch/output" >&2
+        echo "Invalid arguments were not rejected before setup: $suite $*" >&2
+        exit 1
+    }
+}
+reject coding repair --codemode TRUE
+reject parallel incident --codemode
+reject status base --scope --codemode false --codemode true
+reject status base --codemode --scope
+reject coding repair --scope
+reject parallel incident extra
+reject status base --scope --scope
+candidate=$scratch/wrapper reject status base --codemode false
+mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
+reject coding repair --codemode true
+echo 'Eval trial checks passed'

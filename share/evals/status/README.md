@@ -7,7 +7,7 @@ winning name alone. The input has no ties.
 
 ## Run a trial
 
-You'll need Bash, `jq`, standard Unix utilities, a shell with a forwarded Tau
+You'll need Bash, `jq`, GNU coreutils, GNU tar, a shell with a forwarded Tau
 provider, and a candidate Tau that supports `exec --nested` and
 `--accounting-file`. Record the candidate revision and `tau --version`. Keep
 the model and provider route fixed when comparing builds or variants.
@@ -25,10 +25,13 @@ bash "$fixture/trial" "$candidate" "$route" base
 ```
 
 Each trial sends **live model requests** and prints the path to a new private
-artifact directory. The runner changes only the model selection in the harness
-config and leaves normal tools, status, and pacing enabled. Isolated startup is
-not a filesystem sandbox. Keep the artifacts private and delete them after
-analysis.
+artifact directory. By default, the runner changes only the model selection in the
+harness config and leaves normal tools, status, pacing, and effort policy
+enabled. To compare tool modes at the same effort (0.5), set `--codemode` in
+both arms. See [Compare tool modes](../README.md).
+
+Isolated startup is not a filesystem sandbox. Keep the artifacts private and
+delete them after analysis.
 
 For a small comparison, run `base hint hint base base hint` in order, one
 variant per trial, or choose your own schedule. `base` leaves the task prompt

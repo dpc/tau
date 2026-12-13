@@ -3,19 +3,26 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo "Usage: bash trial /absolute/path/to/tau profile/model {base|hint|adjacent} [--scope]" >&2
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model {base|hint|adjacent} [--scope] [--codemode false|true|hybrid]' >&2
     exit 2
 }
 
-[[ $# == 3 || ( $# == 4 && $4 == --scope ) ]] || usage
+fixture=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=../trial-common
+source "$fixture/../trial-common"
+[[ $# -ge 2 ]] || usage
 candidate=$1
 route=$2
-variant=$3
+shift 2
 [[ $candidate == /* && -f $candidate && -x $candidate ]] || usage
 [[ $route =~ ^[[:alnum:]_.-]+/.+$ ]] || usage
+eval_parse_options true "$@" || usage
+[[ ${#eval_positionals[@]} == 1 ]] || usage
+variant=${eval_positionals[0]}
 case "$variant" in base|hint|adjacent) ;; *) usage ;; esac
+candidate=$(eval_resolve_binary "$candidate" "$eval_mode") || exit 2
 
-fixture=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+unset TAU_MODEL_ALIASES
 forwarded=$(CDPATH='' cd -- "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}" && pwd -P)
 profile="providers/provider-builtin/${route%%/*}.json"
 if [[ ! -r $forwarded/$profile ]]; then
@@ -27,24 +34,35 @@ command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 trial=$(mktemp -d)
 trial=$(CDPATH='' cd -- "$trial" && pwd -P)
 printf 'private trial: %s\n' "$trial"
+path=
+finish() {
+    eval_record_runner_exit "$trial" "$1"
+    if [[ -n $path ]]; then
+        api DELETE "$path" >/dev/null || echo "scope cleanup failed" >&2
+    fi
+}
+trap 'finish "$?"' EXIT
 mkdir "$trial/work"
 cp "$fixture/input.tsv" "$trial/work/input.tsv"
 cp "$fixture/task.txt" "$trial/task.txt"
 if [[ $variant != base ]]; then
     cat "$fixture/$variant.txt" >>"$trial/task.txt"
 fi
-# JSON strings are also valid in YAML; quote the route without interpreting it.
-jq -n --arg route "$route" '{agents: {model: $route}}' >"$trial/nested.yaml"
+timeout=60s
+effort=null
+# The default status trial keeps the candidate's effort policy. Explicit arms match effort.
+if [[ -n $eval_mode ]]; then effort=0.5; fi
+eval_config "$route" "$eval_mode" "$effort" >"$trial/nested.yaml"
+eval_trial_metadata "$trial" "$fixture" "$variant" "$candidate" "$timeout" "$eval_scope"
 
 api() {
     curl -fsS --max-time 5 --unix-socket "$sock" -X "$1" "http://localhost/tau/v1/$2"
 }
 
-if [[ $# == 4 ]]; then
+if [[ $eval_scope == true ]]; then
     sock=$(jq -er '.unix_socket | strings | select(length > 0)' "$forwarded/$profile")
     scope=$(api POST scopes)
     path=scopes/$(jq -er '.id | strings | select(length > 0)' <<<"$scope")
-    trap 'api DELETE "$path" >/dev/null || echo "scope cleanup failed" >&2' EXIT
     url=$(jq -er '.base_url | strings | select(length > 0)' <<<"$scope")
     mkdir -p "$trial/cfg/$(dirname -- "$profile")"
     jq --arg url "$url" '.base_url = $url' "$forwarded/$profile" >"$trial/cfg/$profile"
@@ -57,10 +75,11 @@ rc=0
 TIMEFORMAT=%3R
 { time TAU_FORWARDED_CONFIG_DIR="$forwarded" "$candidate" \
     --harness-config-file "$trial/nested.yaml" \
-    exec --nested=isolated --ephemeral --timeout 60s --json \
+    exec --nested=isolated --ephemeral --timeout "$timeout" --json \
     --accounting-file "$trial/accounting.jsonl" - \
     <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log"; } \
     2>"$trial/elapsed" || rc=$?
+printf '%s\n' "$rc" >"$trial/tau-exit-status"
 printf '%s rc=%s elapsed_s=%s\n' "$variant" "$rc" "$(<"$trial/elapsed")" | tee "$trial/timing"
 
 exec_grade=FAIL answer_grade=FAIL file_grade=FAIL
@@ -76,7 +95,7 @@ if cmp -s "$fixture/expected.tsv" ranked.tsv; then
 fi
 printf 'exec=%s answer=%s file=%s\n' "$exec_grade" "$answer_grade" "$file_grade" | tee "$trial/grades"
 
-if [[ $# == 4 ]]; then
+if [[ $eval_scope == true ]]; then
     for (( n=0; n<20; n++ )); do
         api GET "$path/usage?since=$snap" >"$trial/usage.json"
         if jq -e '.in_flight == 0' "$trial/usage.json" >/dev/null; then

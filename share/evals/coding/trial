@@ -2,21 +2,34 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 3 || $1 != /* || ! -x $1 || $2 != */* ]]; then
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model CASE' >&2
+usage() {
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model CASE [--codemode false|true|hybrid]' >&2
     exit 2
-fi
+}
+
+fixture=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=../trial-common
+source "$fixture/../trial-common"
+[[ $# -ge 2 && $1 == /* && -f $1 && -x $1 && $2 == */* ]] || usage
 candidate=$1
 route=$2
-case_name=$3
+shift 2
+eval_parse_options false "$@" || usage
+[[ ${#eval_positionals[@]} == 1 ]] || usage
+case_name=${eval_positionals[0]}
+mode=${eval_mode:-hybrid}
+candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
 : "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
 TAU_FORWARDED_CONFIG_DIR=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
 unset TAU_MODEL_ALIASES
 export PYTHONDONTWRITEBYTECODE=1
-fixture=$(cd "$(dirname "$0")" && pwd -P)
 trial=$(bash "$fixture/prepare" "$case_name")
 echo "private trial: $trial"
-jq -n --arg route "$route" '{codemode:"hybrid",agents:{model:$route,effort:0.5,enable_tools:["exec"]}}' >"$trial/nested.yaml"
+trap 'eval_record_runner_exit "$trial" "$?"' EXIT
+timeout=120s
+eval_config "$route" "$mode" 0.5 >"$trial/nested.yaml"
+cp "$fixture/$case_name/task.txt" "$trial/task.txt"
+eval_trial_metadata "$trial" "$fixture" "$case_name" "$candidate" "$timeout" false
 if [[ $case_name == rebase ]]; then
     # shellcheck source=git-env
     source "$fixture/git-env"
@@ -24,7 +37,8 @@ fi
 cd "$trial/work"
 status=0
 "$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
-    exec --nested=isolated --timeout 120s --json --accounting-file "$trial/accounting.jsonl" - \
-    <"$fixture/$case_name/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
+    exec --nested=isolated --timeout "$timeout" --json --accounting-file "$trial/accounting.jsonl" - \
+    <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
+printf '%s\n' "$status" >"$trial/tau-exit-status"
 bash "$fixture/grade" "$trial" || exit 1
 exit "$status"

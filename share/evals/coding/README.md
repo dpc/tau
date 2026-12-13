@@ -31,7 +31,7 @@ graph with cycles. For these repairs, the grader checks code and tests.
 
 Run from this directory (`share/evals/coding` in a checkout or
 `share/tau/evals/coding` in an installed package). You need Bash, jq, Git,
-Python 3 and GNU coreutils. Live trials also need a forwarded Tau provider and
+Python 3, GNU coreutils, and GNU tar. Live trials also need a forwarded Tau provider and
 `tau-codemode-worker` beside the Tau binary.
 
 ```bash
@@ -39,14 +39,15 @@ bash trial /absolute/path/to/tau profile/model repair
 bash grade /absolute/path/to/trial
 ```
 
-The runner makes a live request, sets effort to 0.5, and uses hybrid codemode
-with `exec` enabled. It prints the path to the private trial directory, which
-contains the worktree and Tau's result, state, accounting, and logs. The grader
+The runner makes a live request, sets effort to 0.5, and defaults to hybrid
+codemode. See [Compare tool modes](../README.md) for `--codemode` and the run
+metadata. Look in the private trial directory printed by the runner for the
+worktree and Tau's result, state, accounting, and logs. The grader
 writes `grades.json` and `grade.log` and exits nonzero if the agent did not
 complete or a check fails.
 
-Use the same route and build mode across arms. Compare repeated fresh trials
-and keep failed trials in the denominator.
+Keep the route and build mode fixed across arms. Run multiple fresh trials and
+count failures in the denominator.
 
 Treat trial contents as private and remove them after analysis. Isolated Tau
 startup separates session state, not filesystems. The oracle files stay out of

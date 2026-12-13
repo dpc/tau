@@ -1,0 +1,58 @@
+# Compare tool modes
+
+The [coding](coding/README.md), [parallel](parallel/README.md), and
+[status](status/README.md) trial runners accept `--codemode false|true|hybrid`.
+Use `false` for traditional tools only, `true` for codemode `exec` only, and
+`hybrid` for both. Pass the native Tau binary from the build or package, not
+a shell launcher. Symlinks to the binary work. For `true` or `hybrid`, the
+runner checks for an executable `tau-codemode-worker` beside that binary.
+Use Bash, jq, GNU coreutils, and GNU tar. If tools differ by route, check the tool
+declarations and use the shell entry named for that route.
+
+Record any tools that strict codemode cannot reach. For example, use the
+`incident` parallel case for paired timing: the default case requires four
+`skill` calls, which strict codemode cannot make.
+
+For a paired comparison, hold the binary, worker, provider route, case or
+variant, and extra flags such as `--scope` fixed. From this directory:
+
+```bash
+candidate=/absolute/path/to/tau
+route=profile/model
+bash coding/trial "$candidate" "$route" digest --codemode false # A
+bash coding/trial "$candidate" "$route" digest --codemode true  # B
+```
+
+These commands send live requests. Run one private trial at a time, alternating
+the order by pair (AB, BA, AB, BA). Report results separately for each model and
+case, and keep failed attempts in the denominator.
+
+Without `--codemode`, coding and parallel use `hybrid`, and status uses the
+candidate default (`false` on stock Tau). Set the mode in both status arms to
+fix effort at 0.5. Coding and parallel set effort to 0.5 in both arms.
+
+Before comparing results, check `run.json` beside `nested.yaml`. Look there for
+the runner's mode, route, effort setting (`null` uses the candidate default),
+timeout, scope flag, and case or variant. The file also records hashes of the
+binary, the sibling worker if present, the suite and shared runner files, and
+the exact task input (`task.txt`). `fixture_base_revision` records Git `HEAD`
+for a tracked checkout. Use `fixture_sha256` to identify the actual files,
+including local edits, or to compare installed or copied fixtures.
+
+Check `tau-exit-status` for Tau's return code if Tau ran, and
+`runner-exit-status` for the runner's return code, which also covers setup and
+grading failures. Keep the status files with the grader and accounting outputs.
+
+Example report layout (placeholders, not results):
+
+| Route | Case | Mode | Pass / trials | Median elapsed s | Input tokens (cached) | Output tokens | Cost / pass |
+|---|---|---|---:|---:|---:|---:|---:|
+| `profile/model` | `digest` | `false` | — | — | — | — | — |
+| `profile/model` | `digest` | `true` | — | — | — | — | — |
+
+Keep cached input separate from uncached input when reporting costs. For
+unpriced local routes, report time and tokens instead of nominal dollar
+estimates. Note failures and missing capabilities alongside the aggregates.
+
+Run `bash check-trial` with a C compiler (`${CC:-cc}`) in this directory to
+verify runner options and artifacts without a provider.
