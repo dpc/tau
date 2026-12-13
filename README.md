@@ -109,36 +109,39 @@ These extensions ship in the Tau workspace:
 
 ### External Tau projects
 
-Tau maintains these extensions in separate repositories. Published projects are
-pinned and re-exported by the Tau flake.
-
-The standalone [Rhai extension](docs/extensions.md#rhai-local-scripting)
-provides opt-in trusted local scripting. Public hosting and a Tau flake
-re-export are pending manual setup.
+Tau maintains these extensions in separate repositories. The Tau flake pins
+each project and re-exports the packages listed below.
 
 | Integration | What it provides | Flake package | Source |
 |---|---|---|---|
+| ACP | Connect a Tau coordinator to operator-launched ACP coding agents (Linux) | `tau-ext-acp` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3AzLDqgMNJNvBEGoQmABDxBSqjQ6h5) |
+| Avatar | Desktop character display, speech, and media tools (Linux) | `tau-ext-avatar` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4Mnx3hDDiEui2NQSqPAMMeuGoYqU) |
+| Discord | Bot-account messaging bridge | `tau-ext-discord` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3xEMWxFEWv7fKYLRhYVCpytsrcSd) |
+| GCCP | Agent messaging between harnesses | `tau-ext-gccp` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Azwf4UgifFChk7DEJ1s8m6ZVKcZKK) |
+| GitHub Standalone | Inbox bridge for a bot account | `tau-ext-github-standalone` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3AzeY514sMfgDNMC8czs3C1V1MFsaH) |
+| GitHub Watch | Personal-account issue and pull-request watches | `tau-ext-github-watch` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3PEvMYoZ9swP7NuzfrErK9eQUdsR) |
+| Notion | Page and data-source tools, read-only by default | `tau-ext-notion` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4WRqfLq3TPUGZYC67SG3Rh1CQHoL) |
 | PIM | Email and calendar tools with approval-gated writes | `tau-ext-pim` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4FCuiVzFns5iTquhsYCntZyVWCqi) |
-| Swarm | Live session projection and task coordination with a Tau Swarm peer | `tau-ext-swarm` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az38my9x3Rmn6VYtDMiLKgjK3tRv8o) |
-| Zulip | Bot message bridge with long polling and scoped send/reaction tools | `tau-ext-zulip` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az2LFTBWK7VpAwC3Bpxohkh91aqXd) |
+| [Rhai](docs/extensions.md#rhai-local-scripting) | Opt-in trusted local scripting | `tau-ext-rhai` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az5RLeoLpNH8Wuba64rZ63u61RkQp) |
 | Rostra | Relay-only social client with local state, signed writes, and opt-in notifications | `tau-ext-rostra` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4LrrRivcgNjJii5wzbjTvA8ttt6o) |
 | Slack | Socket Mode text bridge with scoped send/reaction tools and multiple-instance prefixes | `tau-ext-slack` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3NJhEtKWCbHPa28wDQSYJ8eEfBjg) |
+| Swarm | Live session projection and task coordination with a Tau Swarm peer | `tau-ext-swarm` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az38my9x3Rmn6VYtDMiLKgjK3tRv8o) |
 | Telegram | Bot API text bridge, plus an optional separately supervised gateway | `tau-ext-telegram`, `tau-telegram-gateway` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3sPdSePnxtBvP9pTLwUwVgpMU68r) |
+| VM | A headless guest with a matching patched `crosvm` (Linux) | `tau-ext-vm`, `tau-ext-vm-crosvm` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az21pH5E9Bbop8mL6DURfd22YNLJ75) |
 | XMPP | Disabled-by-default XMPP messaging integration | `tau-ext-xmpp` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3AzpN6uwkd6ok9qRAX5yZaF7w8xzDd) |
+| Zulip | Bot message bridge with long polling and scoped send/reaction tools | `tau-ext-zulip` | [Radicle](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az2LFTBWK7VpAwC3Bpxohkh91aqXd) |
 
-For example:
+To install the Slack extension, for example:
 
 ```sh
 nix profile install github:dpc/tau#tau-ext-slack
 ```
 
-Installing a package only puts its executable on `PATH`. Each integration
-remains disabled until you enable its `std-*` instance in `harness.yaml`,
-provide the service account or identity and Tau-managed secrets, and configure
-the allowed senders, routes, and role tool policy. Installation does not create
-an account, add credentials, enable an extension, or authorize any route or
-tool. See [Configuring extensions](docs/extensions.md) and each standalone
-project's README for the full setup.
+Installing an extension makes its executable available on `PATH`. Enable and
+configure it in `harness.yaml`, and grant its tools to the roles that need
+them. For VM, set `config.crosvm` to the executable in `tau-ext-vm-crosvm`.
+See [Configuring extensions](docs/extensions.md) and each project's README
+for the full setup.
 
 ### Third-party extensions
 
