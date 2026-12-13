@@ -1099,7 +1099,13 @@ fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
         .map(|_| runtime.acquire_slots(&agent).expect("valid slot fixture"))
         .collect();
     runtime.retire_agent(&agent);
-    assert!(runtime.acquire_slots(&agent).is_err());
+    let agent_limit = "exec VM limit reached (4 per agent); reuse an existing vm_id";
+    assert_eq!(
+        runtime
+            .acquire_slots(&agent)
+            .expect_err("agent at capacity"),
+        agent_limit
+    );
     let extra: Vec<_> = (0..12)
         .map(|i| {
             runtime
@@ -1108,10 +1114,69 @@ fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
         })
         .collect();
     runtime.clear();
-    assert!(runtime.acquire_slots(&other).is_err());
+    assert_eq!(
+        runtime
+            .acquire_slots(&agent)
+            .expect_err("both caps reached"),
+        agent_limit
+    );
+    assert_eq!(
+        runtime
+            .acquire_slots(&other)
+            .expect_err("session at capacity"),
+        "exec VM limit reached (16 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
+    );
     drop(slots);
     assert!(runtime.acquire_slots(&agent).is_ok());
     drop(extra);
+}
+
+#[test]
+fn exclusive_exec_retries_default_vm_after_session_saturation() {
+    let td = TempDir::new().expect("test directory");
+    let mut h = real_shell_harness(td.path(), Codemode::ExecOnly);
+    let prompt = start_exec_prompt(&mut h, true);
+    assert_eq!(prompt.tools.len(), 1);
+    let mut slots: Vec<_> = (0..16)
+        .map(|i| {
+            h.runtime_io
+                .codemode
+                .acquire_slots(&AgentId::parse(format!("slot-owner-{i}")).expect("slot owner"))
+                .expect("session slot")
+        })
+        .collect();
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "first",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"code": "state = 0"})),
+    ))
+    .expect("dispatch first call");
+    assert!(h.runtime_io.codemode.is_empty());
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+            Event::ProviderToolError(r) if r.call_id.as_str() == "first"
+                && r.message == "exec VM limit reached (16 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
+        )),
+        1
+    );
+
+    drop(slots.pop().expect("one freed slot"));
+    let continuation = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(provider_tool_response(
+        &continuation,
+        "retry",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"code": "state = 42"})),
+    ))
+    .expect("retry first call");
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(&h, |e| matches!(e,
+        Event::ProviderToolResult(r) if r.call_id.as_str() == "retry"
+    )));
+    let continuation = read_nth_prompt_created(&h, 2);
+    assert_snippet(&mut h, &continuation, "state", "42");
+    h.shutdown().expect("shutdown");
 }
 
 #[test]

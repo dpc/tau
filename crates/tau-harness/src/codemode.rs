@@ -157,10 +157,13 @@ impl Runtime {
         let slot = self.agent_slots.entry(agent.clone()).or_default();
         let agent_slot = slot.upgrade().unwrap_or_default();
         *slot = Arc::downgrade(&agent_slot);
-        if Arc::strong_count(&self.supervisors) > MAX_VMS
-            || Arc::strong_count(&agent_slot) > MAX_AGENT_VMS
-        {
-            return Err("exec VM limit reached");
+        if Arc::strong_count(&agent_slot) > MAX_AGENT_VMS {
+            return Err("exec VM limit reached (4 per agent); reuse an existing vm_id");
+        }
+        if Arc::strong_count(&self.supervisors) > MAX_VMS {
+            return Err(
+                "exec VM limit reached (16 per session); reuse an existing VM or ask the operator to unload an idle VM owner",
+            );
         }
         Ok((self.supervisors.clone(), agent_slot))
     }

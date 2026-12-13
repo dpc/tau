@@ -64,6 +64,12 @@ Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subse
 
 Limits are 4 VMs per agent, 16 per session, 8 queued snippets per VM and 32 KiB per snippet. The harness admits at most 1,024 live nested calls per VM and per session. Each VM keeps separate budgets for updates and terminals: up to 1,024 entries and 4 MiB of compact JSON for each. To stay within the terminal limits, the VM evicts the oldest unread completion first. For a missing handle outside the retention window, `wait` returns `ToolError` and `select` raises `RuntimeError`.
 
+The harness checks the VM caps only when admitting a new VM. Reuse an existing
+`vm_id` to keep its globals. If the session is at its VM cap and you have no VM,
+ask the operator to unload an idle agent that owns one. The supervisor frees
+the slot when it reaps the worker. In `hybrid` mode, you can still call standard
+tools directly while the session is at its VM cap.
+
 The harness caps ordinary producer values at 64 KiB of compact JSON before projection. For shell, the harness replaces the stream tail with the aggregate before applying a 128 KiB cap to the projected record. The higher cap gives JSON escaping room to preserve control bytes. Exceeding the applicable cap yields a terminal error. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.
 
 ## Tests
