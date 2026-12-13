@@ -3002,6 +3002,7 @@ mod cancellation_and_background;
 mod cancellation_scheduling;
 #[cfg(feature = "codemode-integration-tests")]
 mod codemode;
+mod codemode_inventory;
 mod codemode_policy;
 mod compaction;
 mod compaction_agent_scope;

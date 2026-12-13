@@ -4,6 +4,7 @@
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 
@@ -236,6 +237,19 @@ def main() -> None:
             dependency_name = dependency["name"]
             if dependency_name not in packages:
                 continue
+            # Cargo drops path-only dev dependencies when publishing. Metadata
+            # also reports "*" for an explicit wildcard, which Cargo retains.
+            if (
+                dependency["kind"] == "dev"
+                and dependency.get("path")
+                and dependency["req"] == "*"
+                and not dependency["target"]
+            ):
+                manifest = tomllib.loads(Path(package["manifest_path"]).read_text())
+                key = dependency["rename"] or dependency_name
+                declaration = manifest["dev-dependencies"][key]
+                if "path" in declaration and "version" not in declaration:
+                    continue
             if dependency_name in EXCLUDED_PACKAGES:
                 raise SystemExit(
                     f"{package_name} requires excluded package {dependency_name}"

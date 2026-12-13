@@ -81,6 +81,8 @@ image.workspace = true
 proptest.workspace = true
 tau-core = { workspace = true, features = ["test-persistence"] }
 tau-ext-shell = { workspace = true, features = ["echo-agent"] }
+# Path only: harness-tools depends on this crate and publishes after it.
+tau-harness-tools = { package = "dpc-tau-harness-tools", path = "../tau-harness-tools" }
 tau-provider-codex = { workspace = true, features = ["test-support"] }
 tau-provider-responses.workspace = true
 tracing-subscriber.workspace = true

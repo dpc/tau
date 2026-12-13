@@ -1,0 +1,271 @@
+//! Compare provider definitions with the catalog and binding of a frozen
+//! exec-only prompt. No Python worker is needed to resolve a call.
+
+use std::collections::HashMap;
+
+use tau_config::settings::{Codemode, ShellToolStyle};
+
+use super::*;
+
+// Remove each exception when its adapter lands. Keep this independent of
+// exec_signature and the routing allowlist so omissions fail the test.
+const DIRECT_ONLY: &[&str] = &[
+    "agent_compact",
+    "agent_list",
+    "agent_start",
+    "agent_trace_export",
+    "agent_trace_summary",
+    "agent_watch",
+    "apply_patch",
+    "cancel",
+    "channel_action",
+    "compact",
+    "route",
+    "self_info",
+    "session_connect",
+    "session_list",
+    "shutdown",
+    "wait",
+];
+
+fn install_inventory(h: &mut Harness, mode: Codemode) {
+    h.config.accepted_harness_settings.startup.codemode = mode;
+    h.install_internal_tool_handlers(Vec::new());
+    // The downstream crate links the non-test harness. Import its real
+    // registrations across that boundary via the shared protocol types.
+    for handler in tau_harness_tools::builtin_handlers() {
+        for spec in handler.tool_specs() {
+            if handler.hide_from_model(&spec.name) {
+                h.tool_routing
+                    .hidden_internal_tools
+                    .insert(spec.name.clone());
+            }
+            h.tool_routing.registry.register_internal_with_metadata(
+                crate::harness::harness_connection_id(),
+                tau_core::ToolRegistration {
+                    tool_group: handler.tool_group(&spec.name),
+                    prompt_fragment: handler.tool_prompt_fragment(&spec.name),
+                    tool: spec,
+                },
+            );
+        }
+    }
+}
+
+fn inventory_agent(h: &mut Harness, style: ShellToolStyle, main: bool) -> tau_proto::AgentId {
+    // A scoped alternative pins the chosen generic fallback to its connection.
+    let mut scoped = shared_test_tool_spec("other_workdir");
+    scoped.model_visible_name = Some(ToolName::new("workdir"));
+    scoped.provider_scope = Some(tau_proto::ProviderName::new("other"));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("other"), scoped);
+    h.config.tool_policy.default_shell_tool_style = Some(style);
+    h.config.tool_policy.canonical_main_only = vec![ToolName::new("gpt_shell")];
+    let role = h.config.selected_role.clone();
+    let policy = h.config.available_roles.get_mut(&role).expect("role");
+    // Let the model style select editing. Skip the test-only echo tool.
+    policy.enable_tools.extend(
+        h.tool_routing
+            .registry
+            .all_tools()
+            .into_iter()
+            .filter(|s| !matches!(s.name.as_str(), "edit" | "replace" | "apply_patch" | "echo"))
+            .map(|s| s.model_visible_name.as_ref().unwrap_or(&s.name).clone()),
+    );
+    if !main {
+        let denied = ["skill", "agent_start", "dir_lock"].map(ToolName::new);
+        policy.enable_tools.retain(|name| !denied.contains(name));
+        policy.disable_tools.extend(denied);
+    }
+    configure_main_role(h, &role);
+    let parent = h.ensure_main_agent().expect("ensure").expect("main");
+    let cid = if main {
+        parent
+    } else {
+        // A non-tool extension query deliberately suppresses the catalog.
+        let call = tau_proto::ToolCallId::new("child-start");
+        h.tool_routing
+            .tool_runtime
+            .tool_agents
+            .insert(call.clone(), parent.clone());
+        let pending = h
+            .prepare_start_agent_request(
+                crate::harness::harness_connection_id(),
+                tau_proto::StartAgentRequest {
+                    query_id: "inventory".into(),
+                    instruction: String::new(),
+                    role: Some(role.clone()),
+                    tool_call_id: Some(call),
+                    trusted_internal_spans: vec![],
+                    input_stats: Default::default(),
+                    task_name: None,
+                    parent_agent: Some(parent),
+                },
+            )
+            .expect("prepare")
+            .expect("child");
+        let child = pending.cid.clone();
+        h.start_agent_request_inner(pending, false, None, false, None)
+            .expect("start");
+        child
+    };
+    lock_loss::pump_until(h, |h| h.agent_context_ready_for(&cid));
+    cid
+}
+
+fn assert_live_authority(h: &mut Harness, cid: &tau_proto::AgentId, outer: &tau_proto::ToolCallId) {
+    let read = ToolName::new("read");
+    let policy = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role");
+    policy.required_tools.clear();
+    policy.enable_tools.retain(|name| name != &read);
+    policy.disable_tools.push(read.clone());
+    assert!(h.exec_target(cid, outer, &read).is_err());
+    let registry = &mut h.tool_routing.registry;
+    let provider = registry.resolve_provider("workdir").expect("shell").clone();
+    assert!(registry.unregister(&provider.connection_id, "workdir"));
+    registry.register(&crate::test_connection_id("replacement"), provider.tool);
+    assert_eq!(
+        h.exec_target(cid, outer, &ToolName::new("workdir")).err(),
+        Some("tool backing changed")
+    );
+}
+
+#[test]
+fn exec_inventory_matches_granted_direct_backings() {
+    let mut gaps = std::collections::BTreeSet::new();
+    for (style, main) in [
+        (ShellToolStyle::Codex, true),
+        (ShellToolStyle::Replace, true),
+        (ShellToolStyle::Replace, false),
+    ] {
+        let state = TempDir::new().expect("test state");
+        let mut h =
+            lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+        install_inventory(&mut h, Codemode::Disabled);
+        enable_remote_compaction_for_test_model(&mut h);
+        let model = tau_proto::ModelId::from("test/model");
+        h.provider_runtime
+            .model_info
+            .get_mut(&model)
+            .expect("model")
+            .supported_tool_types
+            .push(tau_proto::ToolType::Custom);
+        let role = h.config.selected_role.clone();
+        let cid = inventory_agent(&mut h, style, main);
+        let (definitions, _) = h
+            .prepare_tool_surface_for_dispatch(&role, &cid, &model)
+            .expect("direct");
+        let direct: HashMap<_, _> = definitions
+            .into_iter()
+            .map(|d| {
+                (
+                    d.model_visible_name.unwrap_or_else(|| d.name.clone()),
+                    d.name,
+                )
+            })
+            .collect();
+        assert_eq!(direct.contains_key("shell_command"), main, "{direct:?}");
+        assert_eq!(direct.contains_key("skill"), main, "{direct:?}");
+        assert_eq!(direct.contains_key("dir_lock"), main);
+        assert!(direct.contains_key("message"));
+        assert!(direct.contains_key("read"));
+        assert_eq!(direct["workdir"].as_str(), "workdir");
+        assert!(!direct.contains_key("status") && !direct.contains_key("request_attention"));
+        assert_eq!(
+            direct.get("edit").map(ToolName::as_str),
+            (style == ShellToolStyle::Replace).then_some("replace"),
+            "{direct:?}"
+        );
+        install_inventory(&mut h, Codemode::ExecOnly);
+        h.config
+            .available_roles
+            .get_mut(&role)
+            .expect("role")
+            .enable_tools
+            .push(ToolName::new("exec"));
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert_eq!(prompt.tools.len(), 1);
+        assert_eq!(prompt.tools[0].name.as_str(), "exec");
+        assert!(
+            prompt
+                .system_prompt
+                .contains("The only tool you can call directly is `exec`.")
+        );
+        let outer = tau_proto::ToolCallId::from("inventory");
+        h.prompt_coordination
+            .prompt_runtime
+            .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
+        for name in [
+            "exec",
+            "status",
+            "request_attention",
+            "message_release",
+            "message_reject",
+        ] {
+            assert!(
+                h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
+                "{name}"
+            );
+        }
+        if !main {
+            for name in [
+                "skill",
+                "agent_start",
+                "dir_lock",
+                "shell_command",
+                "gpt_shell",
+            ] {
+                assert!(
+                    h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
+                    "{name}"
+                );
+            }
+        }
+        let mut expected = Vec::new();
+        for (visible, backing) in direct {
+            let supported = !DIRECT_ONLY.contains(&backing.as_str());
+            h.config
+                .available_roles
+                .get_mut(&role)
+                .expect("role")
+                .required_tools = vec![visible.clone()];
+            assert_eq!(
+                h.validate_required_tools_for_role_model(&role, Some(&model))
+                    .is_ok(),
+                supported,
+                "{visible}"
+            );
+            let target = h.exec_target(&cid, &outer, &visible);
+            assert_eq!(target.is_ok(), supported, "{visible}");
+            if let Ok(target) = target {
+                let spec = h
+                    .frozen_tool_spec_for_prompt(&visible, &prompt.agent_prompt_id)
+                    .expect("frozen");
+                assert_eq!(spec.name, backing);
+                expected.push(target.signature(&visible));
+                if visible != backing {
+                    assert!(h.exec_target(&cid, &outer, &backing).is_err());
+                }
+            } else {
+                gaps.insert(backing.to_string());
+            }
+        }
+        expected.sort();
+        assert!(
+            prompt
+                .system_prompt
+                .contains(&format!("```\n{}\n```", expected.join("\n"))),
+            "catalog mismatch: {main} {style:?}: {expected:?}"
+        );
+        assert_live_authority(&mut h, &cid, &outer);
+        h.shutdown().expect("shutdown");
+    }
+    assert_eq!(gaps, DIRECT_ONLY.iter().map(|s| s.to_string()).collect());
+}
