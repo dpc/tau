@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -91,7 +91,7 @@ fn editing_mode_command_switches_live_and_persists_valid_values() {
         assert_eq!(CliState::load(&dirs).editing_mode_override, Some(mode));
     }
 
-    let feedback = std::cell::RefCell::new(String::new());
+    let feedback = RefCell::new(String::new());
     handle_set_command(":set editing-mode helix", &handle, &local, &|message| {
         feedback.replace(message.to_owned());
     });

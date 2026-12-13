@@ -4,6 +4,7 @@ use tau_client::{ChannelRouteClient, ManualRuntimeInput, TauExtensionRunner};
 use tau_proto::{HarnessInputReader, HarnessOutputWriter, MessageAcceptanceOutcome as Outcome};
 
 use super::*;
+use crate::extension::ExtensionState;
 
 struct Bridge;
 impl tau_client::TauExtension for Bridge {
@@ -97,8 +98,7 @@ fn sdk_admits_unseen_input_once_across_reassignment() {
     let source = crate::test_connection_id("bridge");
     let sink =
         connect_ready_configured_extension(&mut h, "bridge", "bridge", tau_proto::ClientKind::Tool);
-    h.extensions.entries.get_mut(&source).expect("bridge").state =
-        crate::extension::ExtensionState::Spawning;
+    h.extensions.entries.get_mut(&source).expect("bridge").state = ExtensionState::Spawning;
     let (client, server) = UnixStream::pair().expect("pair");
     let timeout = Duration::from_secs(5);
     server.set_read_timeout(Some(timeout)).expect("timeout");

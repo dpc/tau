@@ -6,7 +6,9 @@ use tau_config::settings::{
     CompactionPolicy, CompactionPolicyThreshold, ContextPolicyPoint, ContextPolicyWhen,
 };
 
+use super::super::lifecycle::connect_socket_ui;
 use super::*;
+use crate::agent::PendingMessageWakeSource;
 
 fn idle_policy(seconds: u64, threshold: u64) -> CompactionPolicy {
     CompactionPolicy {
@@ -168,7 +170,7 @@ fn idle_compaction_rechecks_authority_and_queued_work() {
                     .pending_message_wakes
                     .push_back(crate::agent::PendingMessageWake {
                         ui_context_item: None,
-                        source: crate::agent::PendingMessageWakeSource::MessageFact {
+                        source: PendingMessageWakeSource::MessageFact {
                             durable_event_seq: tau_core::PersistedAgentEventSeq::new(0),
                             identity: None,
                         },
@@ -435,7 +437,7 @@ fn idle_compaction_yields_to_received_follow_up() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let cid = setup(&mut h);
-    let (connection_id, _reader) = super::super::lifecycle::connect_socket_ui(&mut h);
+    let (connection_id, _reader) = connect_socket_ui(&mut h);
     establish_exact_provider_usage(&mut h, &cid, 200);
     let deadline = h.next_idle_compaction_deadline().expect("armed");
     let message =
