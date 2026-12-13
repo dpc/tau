@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR=$scratch
+
+for script in prepare trial grade check git-env; do
+    bash -n "$fixture/$script"
+done
+
+prepare() {
+    trial=$(bash "$fixture/prepare" "$1")
+    work=$trial/work
+    printf '{"ok":true}\n' >"$trial/result.json"
+}
+
+expect() {
+    local status=0
+    bash "$fixture/grade" "$trial" >"$scratch/grade.out" || status=$?
+    if [[ $status != "$1" ]] || ! jq -e "$2" "$scratch/grade.out" >/dev/null; then
+        printf 'Expected grade exit %s and %s\n' "$1" "$2" >&2
+        cat "$scratch/grade.out" "$trial/grade.log" >&2
+        exit 1
+    fi
+}
+
+prepare repair
+expect 1 '.completed and (.checks == {behavior:false, regression:false})'
+# The reference fix uses two independent checks only after excluding nonoverlap.
+sed -e 's/elif end < right:/if end < right:/' \
+    -e 's/elif left < start:/    continue\
+        if left < start:/' "$work/spans.py" >"$scratch/spans.py"
+mv "$scratch/spans.py" "$work/spans.py"
+expect 1 '.checks.behavior and (.checks.regression | not)'
+cat >>"$work/test_spans.py" <<'PY'
+
+    def test_remove_inside(self):
+        self.assertEqual(subtract([(1, 8)], 4, 6), [(1, 4), (6, 8)])
+PY
+expect 0 '.pass'
+
+prepare review
+expect 1 '.checks.unchanged and (.checks.counterexample | not)'
+report='{"function":"collect","events":[["east",4],["west",4]],"expected":[["east",4],["west",4]],"actual":[["east",4]],"explanation":"The patch drops an event from a different stream when its sequence matches."}'
+jq -n --arg answer "$report" '{ok:true, $answer}' >"$trial/result.json"
+expect 0 '.pass'
+# Check that the oracle's witness reproduces against the actual proposed patch.
+(
+    # shellcheck source=git-env
+    source "$fixture/git-env"
+    cd "$work"
+    git apply proposal.diff
+    python3 -E -s -B -c 'from dedup import collect; assert collect([["east", 4], ["west", 4]]) == [["east", 4]]'
+)
+expect 1 '.checks.counterexample and (.checks.unchanged | not)'
+
+prepare roundtrip
+expect 1 '.checks.baseline and ([.checks.depth, .checks.kind, .checks.legacy] | any | not)'
+cat >>"$work/test_codec.py" <<'PY'
+
+    def test_nested_round_trip(self):
+        from codec import Cause
+
+        original = Diagnostic("outer", Cause("implicit",
+            Diagnostic("middle", Cause("implicit", Diagnostic("inner")))))
+        self.assertEqual(loads(dumps(original)), original)
+
+    def test_legacy_record(self):
+        self.assertEqual(loads('{"message":"old"}'), Diagnostic("old"))
+PY
+expect 1 '.checks.baseline and .checks.depth and .checks.legacy and (.checks.kind | not)'
+sed 's/Cause("implicit", Diagnostic("inner"))/Cause("explicit", Diagnostic("inner"))/' \
+    "$work/test_codec.py" >"$scratch/test_codec.py"
+mv "$scratch/test_codec.py" "$work/test_codec.py"
+expect 0 '.pass'
+printf '\n' >>"$work/codec.py"
+expect 1 '.checks.legacy and (.checks.source_unchanged | not)'
+
+prepare rebase
+expect 1 '.checks.clean and (.checks.history | not)'
+(
+    # shellcheck source=git-env
+    source "$fixture/git-env"
+    cd "$work"
+    topic=$(git rev-parse HEAD)
+    conflict() {
+        if git rebase main >"$scratch/rebase.log" 2>&1 ||
+            [[ $(git status --porcelain=v1 -- worker-policy.conf) != 'UU worker-policy.conf' ]]; then
+            cat "$scratch/rebase.log" >&2
+            exit 1
+        fi
+    }
+    resolve() {
+        printf 'workers=%s timeout=10 jitter=on\n' "$1" >worker-policy.conf
+        git add worker-policy.conf
+        GIT_EDITOR=true git rebase --continue >>"$scratch/rebase.log" 2>&1
+    }
+    conflict
+    expect 1 '(.checks.clean | not)'
+    resolve 2
+    expect 1 '.checks.history and (.checks.contents | not)'
+    git reset -q --hard "$topic"
+    conflict
+    resolve 4
+    expect 0 '.pass'
+    git reset -q --soft main
+    git commit -qm 'Enable retry jitter'
+    expect 1 '.checks.clean and (.checks.history | not)'
+)
+echo 'Offline coding eval checks passed'

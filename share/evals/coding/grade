@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(cd "${1:?Pass the private trial directory}" && pwd -P)
+case_name=$(cat "$trial/case")
+work=$trial/work
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+exec 3>"$trial/grade.log"
+
+present() {
+    [[ -f $1 && ! -L $1 ]]
+}
+
+run_tests() (
+    cd "$1" || exit 2
+    printf '\n== %s / %s ==\n' "${1##*/}" "$2"
+    timeout --kill-after=2s 10s python3 -E -s -B -m unittest -v "$2"
+)
+
+rejects() {
+    local status=0
+    run_tests "$1" test_"$2" >"$scratch/failure" 2>&1 || status=$?
+    cat "$scratch/failure" >&3
+    [[ $status == 1 ]] && grep -q "$3" "$scratch/failure"
+}
+
+grade_repair() {
+    local behavior=false regression=false
+    if present "$work/spans.py" && present "$work/test_spans.py"; then
+        mkdir "$scratch"/{behavior,fixed,original}
+        cp "$work/spans.py" "$fixture/repair/oracle.py" "$scratch/behavior/"
+        cp "$work/spans.py" "$work/test_spans.py" "$scratch/fixed/"
+        cp "$fixture/repair/work/spans.py" "$work/test_spans.py" "$scratch/original/"
+        if run_tests "$scratch/behavior" oracle >&3 2>&1; then behavior=true; fi
+        if run_tests "$scratch/fixed" test_spans >&3 2>&1 &&
+            rejects "$scratch/original" spans '^FAILED (failures='; then
+            regression=true
+        fi
+    fi
+    jq -n --argjson behavior "$behavior" --argjson regression "$regression" \
+        '{$behavior, $regression}'
+}
+
+grade_review() {
+    local counterexample=false unchanged=false
+    if jq -er '.answer | fromjson' "$trial/result.json" 2>&3 |
+        jq -e -f "$fixture/review/oracle.jq" >/dev/null 2>&3; then
+        counterexample=true
+    fi
+    if diff -qr "$fixture/review/work" "$work" >&3; then unchanged=true; fi
+    jq -n --argjson counterexample "$counterexample" --argjson unchanged "$unchanged" \
+        '{$counterexample, $unchanged}'
+}
+
+grade_roundtrip() {
+    local source_unchanged=false baseline=false depth=false kind=false legacy=false
+    local clean=$fixture/roundtrip/work/codec.py
+    if cmp -s "$clean" "$work/codec.py"; then source_unchanged=true; fi
+    if present "$work/test_codec.py"; then
+        local variant
+        for variant in baseline depth force_explicit force_implicit legacy; do
+            mkdir "$scratch/$variant"
+            cp "$work/test_codec.py" "$scratch/$variant/"
+        done
+        cp "$clean" "$scratch/baseline/"
+        # Use independent regressions so covering only one behavior cannot pass.
+        sed 's/_encode(diagnostic.cause.diagnostic)/{"message": diagnostic.cause.diagnostic.message}/' \
+            "$clean" >"$scratch/depth/codec.py"
+        sed 's/"kind": diagnostic.cause.kind/"kind": "explicit"/' \
+            "$clean" >"$scratch/force_explicit/codec.py"
+        sed 's/"kind": diagnostic.cause.kind/"kind": "implicit"/' \
+            "$clean" >"$scratch/force_implicit/codec.py"
+        # New writers always emit cause for this mutant; only legacy input loses support.
+        sed -e 's/{"message": diagnostic.message}/{"message": diagnostic.message, "cause": None}/' \
+            -e 's/record.get("cause")/record["cause"]/' \
+            "$clean" >"$scratch/legacy/codec.py"
+
+        if run_tests "$scratch/baseline" test_codec >&3 2>&1; then
+            baseline=true
+            if rejects "$scratch/depth" codec '^FAILED ('; then depth=true; fi
+            local explicit=false implicit=false
+            if rejects "$scratch/force_explicit" codec '^FAILED ('; then explicit=true; fi
+            if rejects "$scratch/force_implicit" codec '^FAILED ('; then implicit=true; fi
+            if [[ $explicit == true && $implicit == true ]]; then kind=true; fi
+            if rejects "$scratch/legacy" codec '^FAILED ('; then legacy=true; fi
+        fi
+    fi
+    jq -n --argjson source_unchanged "$source_unchanged" --argjson baseline "$baseline" \
+        --argjson depth "$depth" --argjson kind "$kind" --argjson legacy "$legacy" \
+        '{$source_unchanged, $baseline, $depth, $kind, $legacy}'
+}
+
+grade_rebase() (
+    # shellcheck source=git-env
+    source "$fixture/git-env"
+    local history=false contents=false clean=false status original_main
+    cd "$work" || exit 2
+    original_main=$(cat "$trial/main")
+    if [[ $(git symbolic-ref -q HEAD) == refs/heads/topic &&
+          $(git rev-parse --verify refs/heads/main) == "$original_main" &&
+          $(git rev-list --parents -n 1 HEAD) == "$(git rev-parse HEAD) $(git rev-parse HEAD^)" &&
+          $(git rev-list --parents -n 1 HEAD^) == "$(git rev-parse HEAD^) $original_main" &&
+          $(git show -s --format=%s HEAD^) == 'Enable retry jitter' &&
+          $(git show -s --format=%s HEAD) == 'Document retry jitter' ]]; then
+        history=true
+    fi
+    if [[ $(git diff-tree --no-commit-id -r --name-status HEAD^) == $'M\tworker-policy.conf' &&
+          $(git diff-tree --no-commit-id -r --name-status HEAD) == $'A\tRUNBOOK.txt' ]] &&
+        git show HEAD^:worker-policy.conf | cmp -s - <(printf 'workers=4 timeout=10 jitter=on\n') &&
+        git show HEAD:RUNBOOK.txt | cmp -s - <(printf 'Retry delays include jitter.\n'); then
+        contents=true
+    fi
+    if status=$(git status --porcelain=v1 --untracked-files=all) &&
+        [[ -z $status && ! -e .git/rebase-merge && ! -e .git/rebase-apply ]]; then
+        clean=true
+    fi
+    jq -n --argjson history "$history" --argjson contents "$contents" --argjson clean "$clean" \
+        '{$history, $contents, $clean}'
+)
+
+case "$case_name" in
+    repair|review|roundtrip|rebase) checks=$(set -e; "grade_$case_name" 2>&3) ;;
+    *) echo "Unknown scenario: $case_name" >&2; exit 2 ;;
+esac
+
+result=null
+if [[ -s $trial/result.json ]]; then
+    result=$(jq -sc 'if length == 1 and (.[0] | type == "object") then .[0] else null end' \
+        "$trial/result.json" 2>&3) || result=null
+fi
+jq -n --arg case "$case_name" --argjson checks "$checks" --argjson result "$result" '
+    ($result.ok == true) as $completed |
+    {case: $case, pass: ($completed and ($checks | all(.[]; .))), $completed,
+     $checks, invocation_us: $result.invocation_elapsed_us}
+' | tee "$trial/grades.json"
+jq -e '.pass' "$trial/grades.json" >/dev/null

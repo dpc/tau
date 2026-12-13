@@ -1,0 +1,16 @@
+Use the sequence number directly instead of allocating a lookup tuple.
+
+--- a/dedup.py
++++ b/dedup.py
+@@ -2,9 +2,8 @@
+     result = []
+     seen = set()
+     for stream, sequence in events:
+-        key = (stream, sequence)
+-        if key in seen:
++        if sequence in seen:
+             continue
+-        seen.add(key)
++        seen.add(sequence)
+         result.append([stream, sequence])
+     return result

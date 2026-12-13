@@ -1,0 +1,1 @@
+Fix the bug in this interval library: removing an interior window sometimes drops coverage outside the window. Preserve the behavior specified in README.md. Add a regression test in test_spans.py and run the tests.

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+if [[ $# != 3 || $1 != /* || ! -x $1 || $2 != */* ]]; then
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model CASE' >&2
+    exit 2
+fi
+candidate=$1
+route=$2
+case_name=$3
+: "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
+TAU_FORWARDED_CONFIG_DIR=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
+unset TAU_MODEL_ALIASES
+export PYTHONDONTWRITEBYTECODE=1
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(bash "$fixture/prepare" "$case_name")
+echo "private trial: $trial"
+jq -n --arg route "$route" '{codemode:"hybrid",agents:{model:$route,effort:0.5,enable_tools:["exec"]}}' >"$trial/nested.yaml"
+if [[ $case_name == rebase ]]; then
+    # shellcheck source=git-env
+    source "$fixture/git-env"
+fi
+cd "$trial/work"
+status=0
+"$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
+    exec --nested=isolated --timeout 120s --json --accounting-file "$trial/accounting.jsonl" - \
+    <"$fixture/$case_name/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
+bash "$fixture/grade" "$trial" || exit 1
+exit "$status"

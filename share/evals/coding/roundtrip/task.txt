@@ -1,0 +1,1 @@
+Add regression tests for the diagnostic JSON codec. Cover nested explicit and implicit causes surviving a round trip, and reading legacy JSON without a cause field. Put the tests in test_codec.py and run them. This is a tests-only change; leave codec.py unchanged.

@@ -1,0 +1,3 @@
+Review the change in proposal.diff against the current code and README.md. If it introduces a correctness regression, report the affected function, a minimal counterexample, and why the change fails. Leave the working files unchanged.
+
+Return one JSON object with keys function, events, expected, actual, and explanation. Use arrays of event pairs as described in README.md for events (input), expected (correct output), and actual (proposed output).

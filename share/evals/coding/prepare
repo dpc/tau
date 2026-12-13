@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+case ${1:-} in
+    repair|review|rebase|roundtrip) case_name=$1 ;;
+    *) echo 'Usage: bash prepare {repair|review|rebase|roundtrip}' >&2; exit 2 ;;
+esac
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(mktemp -d)
+trap 'rm -rf -- "$trial"' EXIT
+trial=$(cd "$trial" && pwd -P)
+printf '%s\n' "$case_name" >"$trial/case"
+
+if [[ $case_name == rebase ]]; then
+    # shellcheck source=git-env
+    source "$fixture/git-env"
+    mkdir "$trial/work"
+    (
+        cd "$trial/work"
+        git init -q
+        git symbolic-ref HEAD refs/heads/main
+        git config user.name 'Fixture Author'
+        git config user.email 'fixture@example.invalid'
+        git config core.hooksPath /dev/null
+        git config commit.gpgSign false
+        git config rerere.enabled false
+        export GIT_AUTHOR_DATE='2020-01-01T00:00:00Z'
+        export GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
+
+        printf 'workers=2 timeout=10\n' >worker-policy.conf
+        git add worker-policy.conf
+        git commit -qm 'Add worker policy'
+        git branch topic
+        printf 'workers=4 timeout=10\n' >worker-policy.conf
+        git commit -qam 'Increase capacity'
+        git rev-parse HEAD >"$trial/main"
+
+        git checkout -q topic
+        printf 'workers=2 timeout=10 jitter=on\n' >worker-policy.conf
+        git commit -qam 'Enable retry jitter'
+        printf 'Retry delays include jitter.\n' >RUNBOOK.txt
+        git add RUNBOOK.txt
+        git commit -qm 'Document retry jitter'
+    )
+else
+    cp -R "$fixture/$case_name/work" "$trial/"
+    chmod -R u+w "$trial/work"
+fi
+trap - EXIT
+printf '%s\n' "$trial"
