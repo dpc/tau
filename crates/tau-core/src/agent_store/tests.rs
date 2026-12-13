@@ -21,6 +21,7 @@ fn history_response(agent_id: &AgentId, prompt: &str) -> Event {
     let mut other = call.clone();
     other.call_id = tau_proto::ToolCallId::new("other-call");
     Event::ProviderResponseFinished(tau_proto::ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         agent_prompt_id: prompt.parse().expect("prompt id"),
@@ -833,6 +834,7 @@ fn managed_history_prompt_cursor_covers_all_id_families() {
         length,
         Event::AgentStandaloneCompactionFailed(failed),
         Event::ProviderAttemptFailed(tau_proto::ProviderAttemptFailed {
+            dispatch_to_first_semantic_us: None,
             agent_id: agent_id.clone(),
             agent_prompt_id: "attempt-65".parse().expect("prompt"),
             retry: tau_proto::ProviderRetryPlan {

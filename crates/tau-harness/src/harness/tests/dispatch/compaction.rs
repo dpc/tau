@@ -571,6 +571,7 @@ fn ordinary_inference_rejects_private_compaction_output_before_persistence() {
         .count();
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -719,6 +720,7 @@ fn reactive_context_overflow_after_tool_round_uses_closed_prefix() {
     h.publish_for_agent(
         &cid,
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -2112,6 +2114,7 @@ fn scheduler_compact_publishes_one_placeholder_and_keeps_publication_live() {
         .insert(prompt_id.clone(), cid.clone());
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -2246,6 +2249,7 @@ fn scheduler_agent_compact_publishes_one_placeholder_and_keeps_publication_live(
         .insert(prompt_id.clone(), caller_cid.clone());
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -3493,6 +3497,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
             None,
             tau_core::AgentEventParent::InheritHead,
             Event::ProviderResponseFinished(ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -4242,6 +4247,7 @@ fn manual_cross_compaction_started_prefix_is_interrupted_once_without_redispatch
             None,
             tau_core::AgentEventParent::InheritHead,
             Event::ProviderResponseFinished(ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -7468,6 +7474,7 @@ fn reactive_context_overflow_replay_claims_and_dispatches_once() {
         }),
     );
     let planned = ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -7635,6 +7642,7 @@ fn reactive_context_overflow_replay_drift_allows_manual_compact() {
     append_seed_agent_event(
         &mut store,
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -8356,6 +8364,7 @@ fn standalone_compaction_failure_does_not_retry_automatically() {
     );
     let compact = read_nth_prompt_created(&h, 0);
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -8493,6 +8502,7 @@ fn standalone_compaction_failure_does_not_retry_automatically() {
     assert_ne!(starts[1].transaction_id, starts[0].transaction_id);
     let successor = read_nth_prompt_created(&h, 1);
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -8558,6 +8568,7 @@ fn failed_ui_compaction_replay_restores_inference_pause() {
         );
         let compact = read_nth_prompt_created(&h, 0);
         h.handle_provider_response_finished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -9183,6 +9194,7 @@ fn standalone_interrupted_inference_recovers_after_restart() {
             .expect("test model")
             .standalone_compaction_threshold = Some(tau_proto::TokenCount::new(u64::MAX));
         h.handle_provider_response_finished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -9450,6 +9462,7 @@ fn standalone_auto_compaction_includes_complete_mixed_tool_round() {
     h.publish_for_agent(
         &cid,
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -9694,6 +9707,7 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
     append_seed_agent_event(
         &mut store,
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

@@ -14,6 +14,10 @@ use crate::{
 /// evidence; absent accounting stays unknown.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderAttemptFailed {
+    /// Provider monotonic microseconds from first dispatch to first semantic
+    /// output for this inference attempt, when observed. Accounting only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_to_first_semantic_us: Option<u64>,
     /// Agent owning the attempt and successor.
     pub agent_id: AgentId,
     /// Exact failed materialized attempt.

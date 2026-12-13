@@ -4,6 +4,9 @@ use super::*;
 
 /// Direct typed report destination for one finite prompt attempt.
 pub(super) struct WorkerReportSink<W = ManualRuntimeWaker> {
+    /// First semantic observation for this finite attempt, independent of
+    /// updates.
+    pub(super) dispatch_to_first_semantic_us: Option<u64>,
     /// Channel carrying admitted reports to the provider main loop.
     pub(super) tx: Sender<WorkerMessage>,
     /// Wake handle signaled after the report is queued.
@@ -31,6 +34,11 @@ impl WorkerReportWaker for ManualRuntimeWaker {
 }
 
 impl<W: WorkerReportWaker> ProviderReportSink for WorkerReportSink<W> {
+    fn observe_first_semantic(&mut self, elapsed: Duration) {
+        self.dispatch_to_first_semantic_us
+            .get_or_insert(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX));
+    }
+
     fn send_report(&mut self, message: HarnessInputMessage) -> ClientResult<()> {
         self.send_report_inner(message, None)
     }
@@ -57,6 +65,7 @@ impl<W: WorkerReportWaker> WorkerReportSink<W> {
             && finished.agent_prompt_id == self.agent_prompt_id
         {
             finished.provider_attempt = self.attempt;
+            finished.dispatch_to_first_semantic_us = self.dispatch_to_first_semantic_us;
         }
         let observation_started =
             output_cost_observation::worker_measurement_start(self.worker_output_depth.as_ref());

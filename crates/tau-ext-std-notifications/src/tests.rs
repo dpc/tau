@@ -639,6 +639,7 @@ fn assistant_finished_response_for_agent(
     originator: tau_proto::PromptOriginator,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -684,6 +685,7 @@ fn tool_call_finished_response(
     originator: tau_proto::PromptOriginator,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

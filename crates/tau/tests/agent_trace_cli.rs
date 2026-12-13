@@ -46,6 +46,7 @@ fn trace(root: &std::path::Path, agents_dir: &std::path::Path, agent_id: &AgentI
             "agent",
             "trace",
             agent_id.as_str(),
+            "--include-descendants",
             "--agents-dir",
             agents_dir.to_str().expect("UTF-8 fixture path"),
             "--format",
@@ -117,6 +118,27 @@ fn cli_traces_completed_loaded_descendant_without_disrupting_parent() {
             }),
         )
         .expect("completed worker's final durable fact");
+
+    let performance = String::from_utf8(trace(temp.path(), &agents_dir, &parent)).expect("JSONL");
+    assert!(!performance.contains("completed delegated worker"));
+    let summaries = performance
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("row"))
+        .collect::<Vec<_>>();
+    assert_eq!(summaries.len(), 2);
+    for id in [&parent, &child] {
+        let summary = summaries
+            .iter()
+            .find(|row| row["agent_id"] == id.as_str())
+            .expect("agent summary");
+        assert_eq!(summary["tool_dispatch"]["occurrences"], 0);
+        assert!(
+            summary["tool_dispatch"]
+                .get("recorded_at_wall_elapsed_sum_us")
+                .is_none()
+        );
+    }
 
     let output = Command::new(tau_bin())
         .args([

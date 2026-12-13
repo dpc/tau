@@ -89,6 +89,26 @@ works in ephemeral mode. Give the accounting file a new path outside
 disposable state. Tau writes the performance trace after shutdown, even on
 timeout if it has an agent ID.
 
+Read `invocation_elapsed_us` for monotonic elapsed time from before input
+through teardown and export, `ephemeral` for session mode, and `state_dir`
+for the retained state root when known. For offline inspection, create a
+private directory with `mktemp -d`, pass it to the global `--harness-state-dir`
+flag, and omit `--ephemeral`. After shutdown, use `state_dir`, `session_id`,
+and `agent_id` as `dir`, `sid`, and `aid`, respectively:
+
+```sh
+tau session stats --session "$sid" --sessions-dir "$dir/sessions"
+tau agent trace "$aid" --agents-dir "$dir/agents" --include-descendants --format agent-performance-jsonl
+```
+
+Stats cover session members. The trace includes creator descendants; filter
+by `agent_id` to inspect one agent. Check reported coverage when comparing
+`provider_prompt_recorded_at_wall_elapsed_sum_us` with
+`tool_dispatch.recorded_at_wall_elapsed_sum_us`. Waits and background time can
+overlap calls. `dispatch_to_first_semantic_us` measures time to first accepted
+semantic output per attempt, which can be reasoning or a tool call. Keep
+journals private and remove the trial directory when done.
+
 Measure process wall time separately. For candidate totals, sum each
 `agent_summary` once, then add standalone compaction attempts separately.
 Sent tokens include cached input. Preserve missing usage or cost and incomplete

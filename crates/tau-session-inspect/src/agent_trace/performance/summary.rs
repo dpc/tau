@@ -10,9 +10,43 @@ use super::projection_error;
 use super::usage::Usage;
 use crate::InspectError;
 
+/// Coverage and measured subtotal for one class of journal intervals.
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(super) struct Intervals {
+    /// Starts, including incomplete intervals.
+    occurrences: u64,
+    /// Intervals with both endpoints on a usable clock.
+    elapsed_reported: u64,
+    /// Absent when no valid interval was observed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_at_wall_elapsed_sum_us: Option<u64>,
+}
+
+impl Intervals {
+    /// Count a start and any qualified interval exactly once.
+    pub(super) fn add(&mut self, elapsed: Option<u64>) -> Result<(), InspectError> {
+        self.occurrences = checked_add(self.occurrences, 1, "interval count")?;
+        if let Some(us) = elapsed {
+            self.elapsed_reported = checked_add(self.elapsed_reported, 1, "elapsed count")?;
+            add_optional(
+                &mut self.recorded_at_wall_elapsed_sum_us,
+                us,
+                "elapsed interval sum",
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Mutable checked accounting totals for one agent.
 #[derive(Default)]
 pub(super) struct Summary {
+    /// Full dispatched lifetimes, including any background phase.
+    pub(super) tool_dispatch: Intervals,
+    /// Active registrations, separate from dispatched lifetimes.
+    pub(super) active_wait: Intervals,
+    /// Standalone transactions, independent of ordinary provider prompts.
+    pub(super) standalone_compaction: Intervals,
     /// Discovered materialized prompt count.
     occurrences: u64,
     /// Durable terminal count.
@@ -82,6 +116,9 @@ impl Summary {
         AgentSummary {
             record_type: "agent_summary",
             agent_id,
+            tool_dispatch: self.tool_dispatch,
+            active_wait: self.active_wait,
+            standalone_compaction: self.standalone_compaction,
             provider_prompt_occurrences: self.occurrences,
             provider_prompt_complete: self.complete,
             provider_prompt_incomplete: self.occurrences - self.complete,

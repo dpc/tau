@@ -53,6 +53,7 @@ fn enabled_provider_output_cost_observations_are_content_free_and_correlated() {
         let state = WorkerQueueState::enabled().expect("enabled queue state");
         let (tx, rx) = mpsc::channel();
         let mut sink = crate::WorkerReportSink {
+            dispatch_to_first_semantic_us: None,
             tx,
             waker: SweepWaker,
             worker_output_depth: Some(Arc::clone(&state)),
@@ -147,6 +148,7 @@ fn queue_closed_observation_marks_queue_fields_not_applicable() {
         let (tx, rx) = mpsc::channel();
         drop(rx);
         let mut sink = crate::WorkerReportSink {
+            dispatch_to_first_semantic_us: None,
             tx,
             waker: SweepWaker,
             worker_output_depth: WorkerQueueState::enabled(),
@@ -215,6 +217,7 @@ fn release_worker_and_cancellation_sweep() {
                     let state = Arc::clone(&state);
                     scope.spawn(move || {
                         let mut sink = crate::WorkerReportSink {
+                            dispatch_to_first_semantic_us: None,
                             tx,
                             waker: SweepWaker,
                             worker_output_depth: Some(state),

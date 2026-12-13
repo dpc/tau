@@ -578,6 +578,7 @@ and snapshot as every other format.
 ```text
 header: schema, schema_version, record_type, root_agent_id,
         included_agent_ids, time_unit, timing_fidelity, content_included,
+        dispatch_to_first_semantic_fidelity,
         optional origin_recorded_at_unix_micros
 provider_prompt: record_type, agent_id, agent_prompt_id, model, journal_seq,
                  optional outer_turn_id, optional final_status_disposition,
@@ -585,6 +586,7 @@ provider_prompt: record_type, agent_id, agent_prompt_id, model, journal_seq,
                  optional terminal_journal_seq,
                  optional at_us, optional terminal_at_us,
                  optional recorded_at_wall_elapsed_us, terminal_present,
+                 optional dispatch_to_first_semantic_us,
                  optional prompt_sent_tokens,
                  optional prompt_cached_tokens,
                  optional response_received_tokens,
@@ -629,6 +631,7 @@ standalone attempt: agent_prompt_id, logical_attempt, model,
                              response_received_tokens/
                              estimated_api_cost_picodollars
 agent_summary: record_type, agent_id, provider_prompt_occurrences,
+               tool_dispatch, active_wait, standalone_compaction,
                provider_prompt_complete, provider_prompt_incomplete,
                provider_prompt_elapsed_reported,
                provider_prompt_recorded_at_wall_elapsed_sum_us,
@@ -640,6 +643,26 @@ agent_summary: record_type, agent_id, provider_prompt_occurrences,
                usage_reported_occurrences, usage_missing_occurrences,
                cost_reported_occurrences, cost_missing_occurrences
 ```
+
+To inspect a [retained exec run](cli-exec.md#inspect-a-retained-run-offline),
+trace its root agent and filter rows by `agent_id`. Trace scope follows who
+created each agent, while session stats follow membership. The summary's
+`tool_dispatch`, `active_wait`, and
+`standalone_compaction` objects report `occurrences`, `elapsed_reported` and,
+when measured, `recorded_at_wall_elapsed_sum_us`. Count each dispatched call
+once through its terminal, including background time. An active wait spans
+registration through its terminal and can overlap that work. Standalone
+compaction measures transactions. These journal intervals can overlap one
+another and ordinary inference, within or across agents. The sums therefore
+don't estimate invocation time or support inferring overhead by subtraction.
+Check `provider_prompt_elapsed_reported` for the number of observations behind
+the provider wall sum; zero means there were none.
+
+For each attempt, `dispatch_to_first_semantic_us` measures the interval from
+first backend dispatch to first accepted semantic output on a separate
+`provider_monotonic` clock. Reasoning or a tool call can qualify before visible
+text. A missing value means the duration is unknown, including on failed or
+canceled attempts. Keep this duration separate from journal timestamps.
 
 A provider-prompt row contains `agent_id`, `agent_prompt_id`, the stable
 provider-qualified `model`, terminal presence,

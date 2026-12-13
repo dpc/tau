@@ -152,7 +152,7 @@ impl ResponseSampler {
         writer: &mut S,
     ) {
         let now = path_std_time::Instant::now();
-        self.observe_progress(now, progress.has_timed_semantic_output());
+        self.observe_sample(now, prompt, progress, writer);
         let bytes = progress.response_bytes_received();
         if !self.is_due(now, bytes, false) {
             return;
@@ -191,6 +191,25 @@ impl ResponseSampler {
         self.emit_if_due_from(apid, prompt, &progress, writer);
     }
 
+    /// Share the first observation with terminal accounting even when no update
+    /// is due.
+    fn observe_sample(
+        &mut self,
+        now: std::time::Instant,
+        prompt: &tau_proto::AgentPromptCreated,
+        progress: &impl SamplingProgress,
+        writer: &mut impl ProviderReportSink,
+    ) {
+        if self.first_semantic_output_elapsed.is_none() {
+            self.observe_progress(now, progress.has_timed_semantic_output());
+            if prompt.operation == tau_proto::PromptOperation::Inference
+                && let Some(elapsed) = self.first_semantic_output_elapsed
+            {
+                writer.observe_first_semantic(elapsed);
+            }
+        }
+    }
+
     /// Capture the first qualifying synchronous state observation before
     /// publication cadence filtering.
     fn observe_progress(&mut self, now: std::time::Instant, has_timed_semantic_output: bool) {
@@ -209,7 +228,7 @@ impl ResponseSampler {
         writer: &mut S,
     ) {
         let now = path_std_time::Instant::now();
-        self.observe_progress(now, progress.has_timed_semantic_output());
+        self.observe_sample(now, prompt, progress, writer);
         self.latest_bytes = progress.response_bytes_received();
         if prompt.operation != tau_proto::PromptOperation::StandaloneCompaction {
             progress.visit_display_output(&mut |output_index, kind, text, generation| {

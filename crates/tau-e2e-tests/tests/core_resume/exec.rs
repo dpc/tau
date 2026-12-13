@@ -9,6 +9,30 @@ use nix::unistd::{Pid, mkfifo};
 
 use super::*;
 
+/// Input failures precede path resolution; plain success remains answer-only.
+#[test]
+fn exec_input_error_and_plain_answer() -> Result<(), Box<dyn std::error::Error>> {
+    let scenario = scenario(vec![ScenarioActionV2::Text {
+        user_text: "<user source=\"ui\">\nplain\n</user>".to_owned(),
+        response: "done".to_owned(),
+    }]);
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let output = fixture
+        .command(None)
+        .args(["exec", "--json", "-"])
+        .output()?;
+    assert!(!output.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(error["error"]["kind"], "invalid_input");
+    assert!(error["invocation_elapsed_us"].is_u64());
+    assert!(error.get("state_dir").is_none());
+    let output = fixture.command(None).args(["exec", "plain"]).output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"done\n");
+    fixture.complete();
+    Ok(())
+}
+
 /// The argument is literal, stdin is untouched, and the tool continuation and
 /// correlated settlement survive a cold read after one JSON result.
 #[test]
@@ -28,9 +52,12 @@ fn exec_json_reports_the_settled_tool_turn() -> Result<(), Box<dyn std::error::E
         },
     ]);
     let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let export = fixture.tau_state().join("exec.jsonl");
     let mut child = fixture
         .command(None)
-        .args(["exec", "-r", DUMMY_ROLE, "--json", "--timeout", "15s", TASK])
+        .args(["exec", "--accounting-file"])
+        .arg(&export)
+        .args(["-r", DUMMY_ROLE, "--json", "--timeout", "15s", TASK])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -39,12 +66,43 @@ fn exec_json_reports_the_settled_tool_turn() -> Result<(), Box<dyn std::error::E
     let output = child.wait_with_output()?;
     assert!(output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["ok"], true);
+    assert_eq!(result["ephemeral"], false);
+    let dir = Path::new(result["state_dir"].as_str().expect("state root"));
+    assert_eq!(dir, fixture.tau_state());
     assert_eq!(result["answer"], ANSWER);
     assert!(result.get("error").is_none());
     let session_id: SessionId = result["session_id"].as_str().expect("session id").parse()?;
     let durable = DurableSnapshot::load(&fixture.tau_state(), &session_id)?;
     assert_eq!(result["agent_id"], durable.agent_id.as_str());
+    let stats = fixture
+        .command(None)
+        .args([
+            "session",
+            "stats",
+            "--session",
+            session_id.as_str(),
+            "--sessions-dir",
+        ])
+        .arg(dir.join("sessions"))
+        .output()?;
+    assert!(stats.status.success(), "{stats:?}");
+    let trace = fixture
+        .command(None)
+        .args([
+            "agent",
+            "trace",
+            durable.agent_id.as_str(),
+            "--include-descendants",
+            "--format",
+            "agent-performance-jsonl",
+            "--agents-dir",
+        ])
+        .arg(dir.join("agents"))
+        .output()?;
+    assert!(trace.status.success(), "{trace:?}");
+    assert_eq!(trace.stdout, std::fs::read(export)?);
     let chain = durable
         .agent_events
         .iter()
@@ -88,7 +146,10 @@ fn exec_exports_private_accounting() -> Result<(), Box<dyn std::error::Error>> {
         .output()?;
     assert!(output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["answer"], "private answer");
+    assert_eq!(result["ephemeral"], true);
+    assert!(result.get("state_dir").is_none());
     assert_eq!(path.metadata()?.permissions().mode() & 0o077, 0);
     let trace = std::fs::read_to_string(path)?;
     assert!(!trace.contains("private task") && !trace.contains("private answer"));
@@ -105,6 +166,45 @@ fn exec_exports_private_accounting() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(prompt["final_status_disposition"], "accepted");
     assert!(prompt["prompt_sent_tokens"].as_u64().expect("sent tokens") > 0);
     assert!(prompt.get("retry_successor_agent_prompt_id").is_none());
+    fixture.complete();
+    Ok(())
+}
+
+/// Global ephemeral mode leaves explicit agent state available without session
+/// membership.
+#[test]
+fn exec_retains_relative_agent_root_when_ephemeral() -> Result<(), Box<dyn std::error::Error>> {
+    let scenario = scenario(vec![ScenarioActionV2::Text {
+        user_text: "<user source=\"ui\">\ntrial\n</user>".to_owned(),
+        response: "done".to_owned(),
+    }]);
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let mut command = fixture.command(None);
+    let expected = command
+        .get_current_dir()
+        .expect("fixture cwd")
+        .join("trial-state");
+    let output = command
+        .args([
+            "--ephemeral",
+            "--harness-state-dir",
+            "trial-state",
+            "--harness-config-dir",
+        ])
+        .arg(fixture.harness_config_dir())
+        .args(["exec", "--nested=isolated", "--json", "trial"])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["ephemeral"], true);
+    assert_eq!(result["state_dir"], expected.to_str().expect("UTF-8 root"));
+    assert!(
+        expected
+            .join("agents")
+            .join(result["agent_id"].as_str().expect("agent id"))
+            .join("events.cbor")
+            .exists()
+    );
     fixture.complete();
     Ok(())
 }
@@ -133,6 +233,7 @@ fn exec_accounting_refuses_existing_file() -> Result<(), Box<dyn std::error::Err
         .output()?;
     assert!(!output.status.success());
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["error"]["kind"], "accounting_failed", "{result}");
     assert_eq!(std::fs::read_to_string(path)?, "previous");
     fixture.complete();
@@ -174,6 +275,7 @@ fn exec_json_stdin_reports_provider_failure() -> Result<(), Box<dyn std::error::
     let output = child.wait_with_output()?;
     assert!(!output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["ok"], false);
     assert_eq!(result["error"]["kind"], "provider_failed");
     assert!(result.get("answer").is_none());
@@ -212,6 +314,7 @@ fn exec_timeout_reaps_its_active_harness() -> Result<(), Box<dyn std::error::Err
         .output()?;
     assert!(!output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["ok"], false);
     assert_eq!(result["error"]["kind"], "timeout");
     assert!(result.get("answer").is_none());
@@ -259,6 +362,7 @@ fn exec_interrupt_reaps_its_active_harness() -> Result<(), Box<dyn std::error::E
     let output = child.wait_with_output()?;
     assert!(!output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["error"]["kind"], "interrupted", "{result}");
     assert!(result["agent_id"].is_string(), "{result}");
     assert_reaped(
@@ -294,8 +398,16 @@ fn exec_timeout_bounds_stdin_before_startup() -> Result<(), Box<dyn std::error::
     let output = child.wait_with_output()?;
     assert!(!output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["error"]["kind"], "timeout");
     assert!(result.get("session_id").is_none());
+    assert!(result.get("state_dir").is_none());
+    assert!(
+        result["invocation_elapsed_us"]
+            .as_u64()
+            .expect("elapsed micros")
+            >= 100_000
+    );
     assert!(!path.exists());
     Ok(())
 }
@@ -328,6 +440,7 @@ fn exec_timeout_bounds_settings_io() -> Result<(), Box<dyn std::error::Error>> {
     let output = child.wait_with_output()?;
     assert!(!output.status.success(), "{output:?}");
     let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["invocation_elapsed_us"].is_u64());
     assert_eq!(result["error"]["kind"], "timeout", "{result}");
     assert!(result.get("session_id").is_none(), "{result}");
     Ok(())

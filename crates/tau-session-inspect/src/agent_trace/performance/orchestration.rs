@@ -14,6 +14,7 @@ use tau_proto::{
 };
 
 use super::super::wait_outcome::wait_mode_allows_outcome;
+use super::summary::Intervals;
 use super::{observe_clock, projection_error};
 use crate::InspectError;
 use crate::agent_trace::source::TraceSource;
@@ -164,14 +165,32 @@ pub(super) fn collect(
     snapshot: &impl TraceSource,
     agent_id: &AgentId,
     origin: Option<UnixMicros>,
+    summary: &mut super::Summary,
 ) -> Result<Vec<OrderedRow>, InspectError> {
     let facts = read_facts(snapshot, agent_id)?;
     let by_id = observation_index(agent_id, &facts)?;
     let mut rows = Vec::new();
-    rows.extend(tool_rows(agent_id, origin, &facts, &by_id)?);
-    rows.extend(wait_rows(agent_id, origin, &facts, &by_id)?);
+    rows.extend(tool_rows(
+        agent_id,
+        origin,
+        &facts,
+        &by_id,
+        &mut summary.tool_dispatch,
+    )?);
+    rows.extend(wait_rows(
+        agent_id,
+        origin,
+        &facts,
+        &by_id,
+        &mut summary.active_wait,
+    )?);
     rows.extend(outer_turn_rows(agent_id, origin, &facts)?);
-    rows.extend(standalone_rows(agent_id, origin, &facts)?);
+    rows.extend(standalone_rows(
+        agent_id,
+        origin,
+        &facts,
+        &mut summary.standalone_compaction,
+    )?);
     Ok(rows)
 }
 
@@ -313,6 +332,7 @@ fn tool_rows(
     origin: Option<UnixMicros>,
     facts: &[Fact],
     by_id: &HashMap<ObservationId, &Fact>,
+    intervals: &mut Intervals,
 ) -> Result<Vec<OrderedRow>, InspectError> {
     let mut dispatches = HashMap::<ToolCallRef, &Fact>::new();
     let mut backgrounded = HashMap::<ToolCallRef, &Fact>::new();
@@ -390,12 +410,12 @@ fn tool_rows(
             background,
             terminal,
         );
-        add_interval(
+        intervals.add(add_interval(
             &mut row,
             "dispatch_to_terminal_us",
             Some(dispatch),
-            terminal,
-        );
+            terminal.filter(|_| classification_resolved),
+        ))?;
         rows.push(OrderedRow {
             journal_seq: dispatch.seq.get(),
             family: 1,
@@ -633,6 +653,7 @@ fn wait_rows(
     origin: Option<UnixMicros>,
     facts: &[Fact],
     by_id: &HashMap<ObservationId, &Fact>,
+    intervals: &mut Intervals,
 ) -> Result<Vec<OrderedRow>, InspectError> {
     let calls = declared_calls(facts)?;
     let mut observed = HashMap::<ToolCallRef, (&Fact, &tau_proto::AgentToolWaitObserved)>::new();
@@ -698,10 +719,11 @@ fn wait_rows(
         add_wait_mode(&mut row, &observation.mode);
         row.insert("registration".into(), json!(registration_status));
         add_fact_endpoint(&mut row, "terminal", terminal, origin);
+        let mut elapsed = None;
         if let Some((_, value)) = settlement {
             add_wait_outcome(&mut row, value, by_id)?;
             if let Some(registration_id) = value.registration {
-                add_interval(
+                elapsed = add_interval(
                     &mut row,
                     "active_wait_us",
                     by_id.get(&registration_id).copied(),
@@ -724,10 +746,15 @@ fn wait_rows(
                     by_id.get(activation).copied(),
                     terminal,
                 ),
-                _ => {}
-            }
+                _ => None,
+            };
         } else {
             row.insert("outcome".into(), json!("incomplete"));
+        }
+        if registration.is_some()
+            || settlement.is_some_and(|(_, value)| value.registration.is_some())
+        {
+            intervals.add(elapsed)?;
         }
         rows.push(OrderedRow {
             journal_seq: start.seq.get(),
@@ -833,6 +860,7 @@ fn standalone_rows(
     agent_id: &AgentId,
     origin: Option<UnixMicros>,
     facts: &[Fact],
+    intervals: &mut Intervals,
 ) -> Result<Vec<OrderedRow>, InspectError> {
     let mut starts =
         BTreeMap::<CompactionTransactionId, (&Fact, &AgentPromptId, &'static str)>::new();
@@ -956,12 +984,12 @@ fn standalone_rows(
             );
         }
         add_fact_endpoint(&mut row, "terminal", terminal.map(|(fact, _)| fact), origin);
-        add_interval(
+        intervals.add(add_interval(
             &mut row,
             "recorded_at_wall_elapsed_us",
             Some(start),
             terminal.map(|(fact, _)| fact),
-        );
+        ))?;
         row.insert("attempt_count".into(), json!(transaction_attempts.len()));
         row.insert(
             "attempts".into(),
@@ -1071,15 +1099,16 @@ fn add_interval(
     field: &str,
     start: Option<&Fact>,
     terminal: Option<&Fact>,
-) {
-    let Some((start, terminal)) = start.zip(terminal) else {
-        return;
-    };
+) -> Option<u64> {
+    let (start, terminal) = start.zip(terminal)?;
     if start.clock_regressions == terminal.clock_regressions
         && start.at.get() != 0
         && let Some(elapsed) = terminal.at.get().checked_sub(start.at.get())
     {
         row.insert(field.into(), json!(elapsed));
+        Some(elapsed)
+    } else {
+        None
     }
 }
 

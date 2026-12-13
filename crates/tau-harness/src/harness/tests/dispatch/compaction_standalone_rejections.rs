@@ -334,6 +334,7 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
         };
 
         h.handle_provider_response_finished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: (label == "provider error")
                 .then_some(tau_proto::ProviderErrorCategory::Transport),

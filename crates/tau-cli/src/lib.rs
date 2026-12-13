@@ -827,6 +827,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     profile_was_explicitly_selected = true;
                 }
                 run.ephemeral |= args.ephemeral;
+                args.ephemeral = run.ephemeral;
                 let invocation = exec.insert(exec::ExecRun::new(args));
                 if version || run.prompt_stdin {
                     return Err(CliError::Exec(exec::ExecError::Input(
@@ -970,6 +971,9 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             },
             config_file,
         )?;
+        if let Some(exec) = exec.as_mut() {
+            exec.capture_state_dir();
+        }
         let harness_config_file = supports_file
             .then(tau_config::paths::harness_config_file)
             .flatten();

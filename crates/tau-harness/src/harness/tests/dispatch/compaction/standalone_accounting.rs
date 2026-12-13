@@ -92,6 +92,7 @@ fn standalone_failure_terminalizes_warm_provider_watch_status() {
         ));
 
         h.handle_provider_response_finished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -448,6 +449,7 @@ fn manual_standalone_compact_installs_one_boundary() {
             })
     );
     let response = ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -691,6 +693,7 @@ fn production_scheduler_seventy_retries_account_and_replay_once() {
         h.handle_extension_event_inner(
             &provider,
             Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+                dispatch_to_first_semantic_us: None,
                 agent_prompt_id: prompt.agent_prompt_id.clone(),
                 agent_id: prompt.agent_id.clone(),
                 category: tau_proto::ProviderRetryCategory::Transport,

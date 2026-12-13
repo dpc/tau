@@ -525,6 +525,9 @@ impl Harness {
         {
             return;
         }
+        if started.operation == tau_proto::PromptOperation::StandaloneCompaction {
+            report.dispatch_to_first_semantic_us = None;
+        }
         let previous = tree.provider_retry_state(&report.agent_prompt_id);
         let episode_id = tree.provider_episode_id(&report.agent_prompt_id).clone();
         let mut cadence =
@@ -627,6 +630,7 @@ impl Harness {
             .zip(rates)
             .map(|(usage, rates)| tau_proto::EstimatedApiCost::for_usage(usage, rates));
         let failed = tau_proto::ProviderAttemptFailed {
+            dispatch_to_first_semantic_us: report.dispatch_to_first_semantic_us,
             agent_id: started.agent_id,
             agent_prompt_id: report.agent_prompt_id.clone(),
             retry: tau_proto::ProviderRetryPlan {
@@ -680,6 +684,7 @@ impl Harness {
         attempt: tau_proto::ProviderAttempt,
     ) -> ProviderResponseFinished {
         tau_proto::ProviderResponseFinishedReport {
+            dispatch_to_first_semantic_us: report.dispatch_to_first_semantic_us,
             compaction_input_bytes: None,
             agent_prompt_id: report.agent_prompt_id,
             agent_id: report.agent_id,

@@ -5189,6 +5189,7 @@ fn watched_agent_terminal_event_wins_over_delayed_prompt_start() {
         },
     ));
     renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

@@ -818,6 +818,7 @@ fn finished_response(
         ProviderStopReason::EndTurn
     };
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

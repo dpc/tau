@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.41 adds the optional `dispatch_to_first_semantic_us` field to
+reports and canonical events for ordinary response completion and attempt
+failure. Older writers omit the field; older readers ignore it. See
+[SPEC-provider-response-streaming](SPEC-provider-response-streaming.md).
+
 Protocol 29.40 adds session prefixes to `session.peer_lane_changed`.
 Subscribers below 29.40 skip those changes. Tau selects prefixes locally and
 keeps the peer selection, callback, and receipt formats unchanged.

@@ -3859,6 +3859,7 @@ where
             "(cancelled by harness)",
         );
         finished.backend = job.observed_backend.clone();
+        finished.dispatch_to_first_semantic_us = job.dispatch_to_first_semantic_us;
         finished.provider_attempt = job.attempt;
         if let Some(accounting) = &job.terminal_accounting {
             finished.usage = accounting.usage.clone();
@@ -5329,6 +5330,7 @@ fn validate_worker_output_for_commit(
     );
     canceled.backend = finished.backend.clone();
     canceled.usage = finished.usage.clone();
+    canceled.dispatch_to_first_semantic_us = finished.dispatch_to_first_semantic_us;
     canceled.provider_attempt = finished.provider_attempt;
     let canceled = tau_client::PeerOutput::prepare(HarnessInputMessage::emit_transient(
         Event::ProviderResponseFinishedReported(canceled),
@@ -5417,6 +5419,8 @@ type PrewarmExecutor =
     Arc<dyn Fn(PrewarmExecution) -> tau_proto::ProviderCacheRefreshStatus + Send + Sync + 'static>;
 
 struct PromptJob {
+    /// Sampler observation carried back on retry-safe failure.
+    dispatch_to_first_semantic_us: Option<u64>,
     agent_prompt_id: tau_proto::AgentPromptId,
     debug_provider_requests: bool,
     prompt: tau_proto::AgentPromptCreated,
@@ -5777,6 +5781,7 @@ struct PromptWorkerContext {
 impl PromptExecution {
     fn frame_writer(&self) -> WorkerReportSink {
         WorkerReportSink {
+            dispatch_to_first_semantic_us: None,
             tx: self.output_tx.clone(),
             waker: self.output_waker.clone(),
             worker_output_depth: self.worker_output_depth.clone(),
@@ -6169,7 +6174,7 @@ fn production_prompt_executor() -> PromptExecutor {
                     );
                 },
             };
-            handle_prompt_backend(
+            let result = handle_prompt_backend(
                 &agent_prompt_id,
                 &execution.job.backend,
                 &execution.job.prompt,
@@ -6177,7 +6182,9 @@ fn production_prompt_executor() -> PromptExecutor {
                 &mut retry_ctx,
                 prompt_context,
                 &mut on_quota,
-            )
+            );
+            execution.job.dispatch_to_first_semantic_us = writer.dispatch_to_first_semantic_us;
+            result
         };
         match result {
             Ok(Some(retry)) => {
@@ -6348,6 +6355,7 @@ fn simple_finished(
     text: impl Into<String>,
 ) -> ProviderResponseFinishedReport {
     ProviderResponseFinishedReport {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -7416,6 +7424,7 @@ fn compact_finished_response(
     provider_attempt: tau_proto::ProviderAttempt,
 ) -> ProviderResponseFinishedReport {
     ProviderResponseFinishedReport {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -7778,8 +7787,9 @@ impl RateLimitedResponseUpdateEmitter {
         terminal_flush: bool,
     ) {
         if self.first_semantic_output_elapsed.is_none() && state.has_timed_semantic_output() {
-            self.first_semantic_output_elapsed =
-                Some(now.saturating_duration_since(self.started_at));
+            let elapsed = now.saturating_duration_since(self.started_at);
+            self.first_semantic_output_elapsed = Some(elapsed);
+            writer.observe_first_semantic(elapsed);
         }
         let response_stats = self.response_stats_at(state, now);
         let first_non_empty_sample =
@@ -7971,6 +7981,7 @@ fn finish_stream<S: ProviderReportSink>(
         stop_reason => stop_reason,
     };
     let finished = ProviderResponseFinishedReport {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -8064,6 +8075,7 @@ fn finish_error<S: ProviderReportSink>(
 ) -> Result<(), Box<dyn Error>> {
     let accounting = error.response_accounting().cloned().unwrap_or_default();
     let finished = ProviderResponseFinishedReport {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         automatic_compaction_decision: None,
         estimated_api_cost_rates: None,

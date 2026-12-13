@@ -849,6 +849,7 @@ fn reactive_replay_terminalizes_plan_suppressed_by_prior_failure_once() {
                 None,
                 tau_core::AgentEventParent::InheritHead,
                 Event::ProviderResponseFinished(ProviderResponseFinished {
+                    dispatch_to_first_semantic_us: None,
                     compaction_input_bytes: None,
                     error_category: None,
                     automatic_compaction_decision: None,

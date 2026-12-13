@@ -1,5 +1,11 @@
 # Extension SDK releases
 
+Protocol 29.41 adds optional `dispatch_to_first_semantic_us` to
+`ProviderResponseFinished`, `ProviderAttemptFailed` and their `Report` types.
+Use `None` in Rust literals unless the provider measured the ordinary
+inference attempt's [first semantic output](../specs/SPEC-provider-response-streaming.md).
+Older wire readers ignore the field.
+
 Protocol 29.40 adds `PeerLaneAuthority::Session` for session defaults.
 `PeerLane::actor()` returns `None` for a session rule and `Some` for an exact
 actor rule. Older subscribers skip session default changes.

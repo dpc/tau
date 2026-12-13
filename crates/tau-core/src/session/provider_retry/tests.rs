@@ -70,6 +70,7 @@ fn interrupted_provider_retry_preserves_failure_state_live_and_cold() {
             );
         }
         let interrupted = tau_proto::ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             agent_id: agent_id.clone(),
             agent_prompt_id: successor.agent_prompt_id.clone(),
             interrupted_retry: true,
@@ -202,6 +203,7 @@ fn retry_fixture() -> (
     })
     .collect();
     let failed = tau_proto::ProviderAttemptFailed {
+        dispatch_to_first_semantic_us: None,
         agent_id: agent_id.clone(),
         agent_prompt_id: prompt_id.clone(),
         retry: tau_proto::ProviderRetryPlan {

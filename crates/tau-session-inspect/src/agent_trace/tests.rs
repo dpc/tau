@@ -245,6 +245,7 @@ fn public_compact_exports_project_persisted_explicit_observations() {
         &mut store,
         declaration,
         Event::ProviderResponseFinished(tau_proto::ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

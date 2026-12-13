@@ -240,6 +240,7 @@ fn finite_failure_preserves_normalized_accounting_and_unknown_absence() {
         let request = f.request(&cid);
         f.admit(&request);
         let report = tau_proto::ProviderAttemptFailedReport {
+            dispatch_to_first_semantic_us: None,
             agent_prompt_id: request.agent_prompt_id.clone(),
             agent_id: request.agent_id.clone(),
             category: tau_proto::ProviderRetryCategory::Transport,
@@ -347,6 +348,7 @@ fn admitted_failure_after_canonical_terminal_cannot_recreate_retry_debt() {
         f.h.process_provider_attempt_failure(
             &f.source,
             tau_proto::ProviderAttemptFailedReport {
+                dispatch_to_first_semantic_us: None,
                 agent_prompt_id: prompt.agent_prompt_id.clone(),
                 agent_id: prompt.agent_id,
                 category: tau_proto::ProviderRetryCategory::Throttle,
@@ -494,6 +496,7 @@ impl PolicyHarness {
             .handle_extension_event_inner(
                 &self.source,
                 Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+                    dispatch_to_first_semantic_us: None,
                     agent_prompt_id: request.agent_prompt_id.clone(),
                     agent_id: request.agent_id.clone(),
                     category,

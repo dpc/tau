@@ -19,8 +19,11 @@ assistant-authored. Live byte/duration stats are provider-owned content-free met
 The optional `first_semantic_output_elapsed_micros` member is the provider's
 finite-attempt duration from first backend dispatch to its first synchronously
 accepted semantic output. Providers repeat an observed value on later live
-samples; absence means unsupported or not observed. The field remains transient
-and is not part of the finished response or replay contract.
+samples; absence means unsupported or not observed. Live updates remain transient.
+For ordinary response completion or attempt failure, providers can include the
+measurement as `dispatch_to_first_semantic_us` in the terminal report, even if
+no live sample carried it. The matching canonical fact can retain the
+measurement for accounting.
 Fresh transport setup may emit a fixed content-free status with no retry facts;
 it must not expose endpoints, credentials, accounts, or raw transport errors.
 Status may also carry one typed provider-native tool lifecycle snapshot with

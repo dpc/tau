@@ -276,6 +276,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
     );
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -350,6 +351,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
     assert!(serialized.contains("please include this"));
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -775,6 +777,7 @@ fn agent_prompt_created_uses_refs_for_linear_extension() {
     let prompt1 = read_prompt_created(&h, &spid1);
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -1314,6 +1317,7 @@ fn exact_text_edit_alias_preserves_canonical_and_extension_lifecycle_names() {
     let dispatch_response =
         |h: &mut Harness, prompt_id: AgentPromptId, call_id: &str, arguments: CborValue| {
             h.handle_provider_response_finished(ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,

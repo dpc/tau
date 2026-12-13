@@ -95,7 +95,19 @@ fn wait_projection_is_content_free_and_exact() {
         tau_proto::ActivationKind::WatchNotification,
     ));
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let rows = wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+    let mut waits = Intervals::default();
+    let rows = wait_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut waits,
+    )
+    .expect("wait rows");
+    assert_eq!(
+        serde_json::to_value(waits).expect("coverage"),
+        json!({"occurrences":1,"elapsed_reported":1,"recorded_at_wall_elapsed_sum_us":2})
+    );
     let row = rows[0].value.as_object().expect("wait row");
     assert_eq!(row["mode"], "activating_input");
     assert_eq!(row["effective_timeout_minutes"], 5);
@@ -139,7 +151,14 @@ fn wait_projection_marks_missing_activation_source_not_selected() {
     ));
     facts.retain(|fact| fact.observation_id != id(4));
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let rows = wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+    let rows = wait_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut Intervals::default(),
+    )
+    .expect("wait rows");
     let row = rows[0].value.as_object().expect("wait row");
     assert_eq!(row["outcome"], "input_available");
     assert_eq!(row["activation"], json!(id(4)));
@@ -154,7 +173,13 @@ fn wait_projection_rejects_wrong_activation_event_type() {
     let agent_id = AgentId::parse("agent-wait").expect("agent id");
     let facts = wait_facts(FactKind::Other);
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let error = match wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id) {
+    let error = match wait_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut Intervals::default(),
+    ) {
         Err(error) => error,
         Ok(_) => panic!("wrong activation type must fail"),
     };
@@ -351,8 +376,14 @@ fn next_background_wait_projects_completion_with_either_envelope() {
             ),
         ];
         let by_id = observation_index(&agent_id, &facts).expect("observation index");
-        let rows =
-            wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+        let rows = wait_rows(
+            &agent_id,
+            Some(UnixMicros::new(10)),
+            &facts,
+            &by_id,
+            &mut Intervals::default(),
+        )
+        .expect("wait rows");
         assert_eq!(rows.len(), 1);
         let row = &rows[0].value;
         assert_eq!(row["mode"], "next_background");
@@ -438,7 +469,14 @@ fn plural_wait_performance_fields_preserve_request_order() {
         ),
     ];
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let rows = wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+    let rows = wait_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut Intervals::default(),
+    )
+    .expect("wait rows");
     let row = rows[0].value.as_object().expect("wait row");
     assert_eq!(row["mode"], json!("exact_all"));
     assert_eq!(
@@ -518,7 +556,14 @@ fn wait_projection_marks_missing_completion_source_not_selected() {
         ),
     ];
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let rows = wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+    let rows = wait_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut Intervals::default(),
+    )
+    .expect("wait rows");
     let row = rows[0].value.as_object().expect("wait row");
     assert_eq!(row["outcome"], "completion_delivered");
     assert_eq!(row["source_call"], json!(source_call));
@@ -589,7 +634,14 @@ fn wait_projection_resolves_source_without_qualified_timing() {
         ),
     ];
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let rows = wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+    let rows = wait_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut Intervals::default(),
+    )
+    .expect("wait rows");
     let row = rows[0].value.as_object().expect("wait row");
     assert_eq!(row["outcome"], "completion_delivered");
     assert_eq!(row["source_resolution"], "resolved");
@@ -644,6 +696,78 @@ fn outer_turn_projection_has_exact_content_free_keys() {
     );
 }
 
+/// Count overlapping dispatches independently; neither the background phase
+/// nor an active wait adds a second charge. A clock cut invalidates only the
+/// intervals crossing it.
+#[test]
+fn overlapping_tool_and_wait_coverage() {
+    let agent = AgentId::parse("agent-overlap").expect("agent");
+    let mut facts = wait_facts(FactKind::Activation(
+        tau_proto::ActivationKind::WatchNotification,
+    ));
+    for (base, start, end) in [(10, 1, 5), (20, 2, 4)] {
+        let call = call(base);
+        let call_id = ToolCallId::from(format!("tool-{base}"));
+        facts.extend([
+            fact(
+                base,
+                0,
+                FactKind::Declaration(vec![(call, call_id.clone())]),
+            ),
+            fact(
+                base + 1,
+                start,
+                FactKind::Dispatch(tau_proto::AgentToolDispatchObserved { call }),
+            ),
+            fact(
+                base + 2,
+                3,
+                FactKind::Backgrounded(tau_proto::AgentToolBackgroundedObserved { call }),
+            ),
+            fact(
+                base + 3,
+                end,
+                FactKind::CanonicalTerminal {
+                    call_id,
+                    phase: None,
+                },
+            ),
+            fact(
+                base + 4,
+                6,
+                FactKind::TerminalClassified(tau_proto::AgentToolTerminalClassified {
+                    call,
+                    terminal: id(base + 3),
+                    cause: tau_proto::ToolTerminalCause::Completed,
+                }),
+            ),
+        ]);
+    }
+    facts.sort_by_key(|fact| fact.seq.get());
+    for (cut, expected, measured) in [(false, 6, 2), (true, 2, 1)] {
+        if cut {
+            for fact in &mut facts {
+                if fact.seq.get() >= 5 {
+                    fact.clock_regressions = 1;
+                }
+            }
+        }
+        let index = observation_index(&agent, &facts).expect("index");
+        let mut tools = Intervals::default();
+        let mut waits = Intervals::default();
+        tool_rows(&agent, None, &facts, &index, &mut tools).expect("tools");
+        wait_rows(&agent, None, &facts, &index, &mut waits).expect("waits");
+        assert_eq!(
+            serde_json::to_value(tools).expect("tool summary"),
+            json!({"occurrences":2,"elapsed_reported":measured,"recorded_at_wall_elapsed_sum_us":expected})
+        );
+        assert_eq!(
+            serde_json::to_value(waits).expect("wait summary")["recorded_at_wall_elapsed_sum_us"],
+            2
+        );
+    }
+}
+
 /// Open dispatch and outer-turn boundaries remain explicit incomplete rows
 /// without inventing a terminal, cause, or timing endpoint.
 #[test]
@@ -672,11 +796,22 @@ fn incomplete_tool_and_outer_turn_rows_are_exact() {
         ),
     ];
     let by_id = observation_index(&agent_id, &facts).expect("observation index");
-    let tool = tool_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id)
-        .expect("tool rows")
-        .remove(0)
-        .value;
+    let mut tools = Intervals::default();
+    let tool = tool_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &by_id,
+        &mut tools,
+    )
+    .expect("tool rows")
+    .remove(0)
+    .value;
     assert_eq!(tool["status"], "incomplete");
+    assert_eq!(
+        serde_json::to_value(tools).expect("coverage"),
+        json!({"occurrences":1,"elapsed_reported":0})
+    );
     assert!(tool.get("cause").is_none());
     assert!(tool.get("terminal_journal_seq").is_none());
     assert_eq!(
@@ -734,10 +869,15 @@ fn standalone_success_preserves_multi_attempt_accounting_without_backend() {
         fact(3, 2, FactKind::StandaloneAccounted(attempt(2))),
         fact(4, 3, FactKind::StandaloneSucceeded(transaction_id.clone())),
     ];
-    let row = standalone_rows(&agent_id, Some(UnixMicros::new(10)), &facts)
-        .expect("standalone rows")
-        .remove(0)
-        .value;
+    let row = standalone_rows(
+        &agent_id,
+        Some(UnixMicros::new(10)),
+        &facts,
+        &mut Intervals::default(),
+    )
+    .expect("standalone rows")
+    .remove(0)
+    .value;
     assert_eq!(row["status"], "succeeded");
     assert_eq!(row["attempt_count"], 2);
     assert_eq!(row["attempts"][0]["logical_attempt"], 1);

@@ -14,6 +14,10 @@ use crate::{
 /// not report this after accepting semantic standalone-compaction output.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderAttemptFailedReport {
+    /// Provider monotonic microseconds from first dispatch to first semantic
+    /// output for this inference attempt, when observed. Accounting only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_to_first_semantic_us: Option<u64>,
     /// Immutable materialized attempt that stopped.
     pub agent_prompt_id: AgentPromptId,
     /// Agent named by the submitted request; revalidated by the harness.

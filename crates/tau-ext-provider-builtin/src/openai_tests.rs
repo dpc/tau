@@ -977,6 +977,7 @@ pub(crate) fn targeted_cancel_between_output_enqueue_and_main_drain_is_terminal_
     );
     let target_waker = TestReportWaker::default();
     WorkerReportSink {
+        dispatch_to_first_semantic_us: None,
         tx: tx.clone(),
         waker: target_waker.clone(),
         worker_output_depth: WorkerQueueState::enabled(),
@@ -1005,6 +1006,7 @@ pub(crate) fn targeted_cancel_between_output_enqueue_and_main_drain_is_terminal_
                 .expect("measure decoder-limit fixture")
     );
     WorkerReportSink {
+        dispatch_to_first_semantic_us: None,
         tx: tx.clone(),
         waker: target_waker.clone(),
         worker_output_depth: WorkerQueueState::enabled(),

@@ -9,10 +9,14 @@ use tau_proto::{AgentId, AgentOuterTurnId, AgentPromptId, FinalStatusDisposition
 pub(super) enum TerminalKind {
     /// A response with a final-status decision.
     Response {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dispatch_to_first_semantic_us: Option<u64>,
         final_status_disposition: FinalStatusDisposition,
     },
     /// A failed attempt with a planned, possibly unstarted retry.
     Failure {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dispatch_to_first_semantic_us: Option<u64>,
         retry_successor_agent_prompt_id: AgentPromptId,
     },
 }

@@ -240,6 +240,7 @@ fn accepted_streamed_source_survives_compaction_archive_import() {
         let mut fixture = Fixture::new();
         fixture.append(Event::ProviderResponseFinished(
             tau_proto::ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 agent_id: fixture.agent.clone(),
                 agent_prompt_id: "archive-stream".parse().expect("prompt id"),
                 output_items: vec![ContextItem::ToolCall(tau_proto::ToolCallItem {

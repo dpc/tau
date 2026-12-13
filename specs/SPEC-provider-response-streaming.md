@@ -103,8 +103,10 @@ transparent pre-semantic repair within one finite attempt does not.
 
 Capture precedes publication batching, and later samples repeat the immutable
 value without changing cadence. Absence means unsupported or not observed.
-Neither the harness nor durable finished output, journals, replay, snapshots, or
-final turn stats derive or retain it.
+For ordinary inference, the provider may include the duration in its terminal
+report whether or not it published a live sample. The harness retains the
+duration on the matching canonical terminal for offline accounting. Live samples
+remain transient. The duration does not affect replay or final turn stats.
 
 Stats preserve each backend's response-byte accounting before semantic parsing.
 HTTP backends count decoded response chunks exposed by the shared network

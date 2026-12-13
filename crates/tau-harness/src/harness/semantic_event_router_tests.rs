@@ -308,6 +308,7 @@ fn provider_execution_reports_never_enter_semantic_history() {
             originator: PromptOriginator::User,
         }),
         Event::ProviderResponseFinishedReported(tau_proto::ProviderResponseFinishedReport {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

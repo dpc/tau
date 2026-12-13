@@ -274,6 +274,7 @@ fn live_lifecycle_after_terminal_during_attach_is_discarded() {
 /// Builds one provider response containing the transcript-owned tool call.
 fn tool_call_response(call_id: &str) -> Event {
     Event::ProviderResponseFinished(tau_proto::ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

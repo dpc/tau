@@ -2463,6 +2463,7 @@ fn accepted_provider_usage_updates_creator_cost_stats() {
         response_received_tokens: 0,
     };
     let mut response = provider_text_response(&prompt_id, child_id.clone(), "charged");
+    response.dispatch_to_first_semantic_us = Some(0);
     response.usage = Some(usage.clone());
     h.handle_provider_response_finished(response)
         .expect("accept provider response");
@@ -2484,6 +2485,7 @@ fn accepted_provider_usage_updates_creator_cost_stats() {
             _ => None,
         })
         .expect("canonical accepted response");
+    assert_eq!(canonical.dispatch_to_first_semantic_us, Some(0));
     let canonical_usage = canonical.usage.as_ref().expect("canonical response usage");
     assert_eq!(canonical_usage.prompt_sent_tokens, usage.prompt_sent_tokens);
     assert_eq!(
@@ -3515,6 +3517,7 @@ fn chained_sub_chunk_cacheable_tokens_does_not_emit_diagnostic() {
     let prompt1 = read_nth_prompt_created(&h, 0);
     let spid1 = prompt1.agent_prompt_id.clone();
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -3570,6 +3573,7 @@ fn chained_sub_chunk_cacheable_tokens_does_not_emit_diagnostic() {
     let prompt2 = read_nth_prompt_created(&h, 1);
     let spid2 = prompt2.agent_prompt_id.clone();
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -3707,6 +3711,7 @@ fn finish_materialized_turn(
     responses_metadata: bool,
 ) {
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

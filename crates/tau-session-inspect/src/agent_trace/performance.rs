@@ -42,6 +42,8 @@ struct Header<'a> {
     time_unit: &'static str,
     /// Clock and boundary represented by elapsed intervals.
     timing_fidelity: &'static str,
+    /// Separate monotonic clock for the optional provider duration.
+    dispatch_to_first_semantic_fidelity: &'static str,
     /// Earliest available journal append timestamp in the selected snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     origin_recorded_at_unix_micros: Option<u64>,
@@ -66,6 +68,7 @@ pub(super) fn write_jsonl(
             included_agent_ids: snapshot.agent_ids().collect(),
             time_unit: "microseconds",
             timing_fidelity: "recorded_at_wall_clock_append_invocation_interval",
+            dispatch_to_first_semantic_fidelity: "provider_monotonic",
             origin_recorded_at_unix_micros: origin.map(UnixMicros::get),
             content_included: false,
         },
@@ -88,7 +91,12 @@ pub(super) fn write_jsonl(
                 value,
             });
         }
-        rows.extend(orchestration::collect(snapshot, agent_id, origin)?);
+        rows.extend(orchestration::collect(
+            snapshot,
+            agent_id,
+            origin,
+            &mut summary,
+        )?);
         rows.sort_by(|left, right| {
             left.journal_seq
                 .cmp(&right.journal_seq)
@@ -157,6 +165,7 @@ fn collect_agent(
                     value.usage,
                     value.estimated_api_cost_increment,
                     TerminalKind::Response {
+                        dispatch_to_first_semantic_us: value.dispatch_to_first_semantic_us,
                         final_status_disposition: value.final_status_disposition,
                     },
                 );
@@ -177,6 +186,7 @@ fn collect_agent(
                     value.usage,
                     value.estimated_api_cost_increment,
                     TerminalKind::Failure {
+                        dispatch_to_first_semantic_us: value.dispatch_to_first_semantic_us,
                         retry_successor_agent_prompt_id: value.retry.successor_agent_prompt_id,
                     },
                 );

@@ -253,6 +253,7 @@ fn provider_owner_validation_rejects_provider_event_message_emit() {
         "conn-wrong",
         TestProtocolItem::Message(TestMessage::Emit(tau_proto::Emit {
             event: Box::new(Event::ProviderResponseFinished(ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -308,6 +309,7 @@ fn linear_agent_prompts_strictly_extend_previous_messages() {
     let prompt1 = read_prompt_created(&h, &spid1);
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -4617,6 +4619,7 @@ fn agent_watch_provider_terminal_ordering_attempt_and_success_cleanup() {
         },
     );
     let terminal = ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -6441,6 +6444,7 @@ fn side_agent_error_response_propagates_error_result() {
         .find_map(|(spid, prompt_cid)| (prompt_cid.as_str() != "default").then_some(spid.clone()))
         .expect("side prompt id");
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -6559,6 +6563,7 @@ fn side_agent_output_length_never_completes_successfully() {
             })
             .expect("side prompt id");
         h.handle_provider_response_finished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

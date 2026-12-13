@@ -214,6 +214,7 @@ where
         write_prompt_submitted(&prompt.agent_prompt_id, &prompt.originator, &mut writer)
             .map_err(|error| ClientError::handler(error.to_string()))?;
         let job = PromptJob {
+            dispatch_to_first_semantic_us: None,
             agent_prompt_id: prompt.agent_prompt_id.clone(),
             debug_provider_requests: debug_provider_requests_for(
                 &prompt.session_id,
@@ -280,6 +281,7 @@ where
         });
         handle.emit_transient(Event::ProviderAttemptFailedReported(
             tau_proto::ProviderAttemptFailedReport {
+                dispatch_to_first_semantic_us: job.dispatch_to_first_semantic_us,
                 agent_prompt_id: job.agent_prompt_id.clone(),
                 agent_id: job.prompt.agent_id.clone(),
                 category: retry_status::retry_class_provider_category(decision.class),

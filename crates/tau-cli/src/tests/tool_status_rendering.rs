@@ -1446,6 +1446,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     // tool progress. Quota remains final, while side-conversation calls stay
     // rolled up under their delegate.
     renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -2077,6 +2078,7 @@ fn watched_agent_response_finished_keeps_status_row() {
     ));
 
     renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -2355,6 +2357,7 @@ fn watched_agent_provider_response_update_hides_unreported_row_after_terminal() 
     assert!(eventually_screen_contains(&vt, 100, "❓✨ @engineer_1",));
 
     renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -3573,6 +3576,7 @@ fn watched_agent_provider_prompt_terminal_hides_unreported_row() {
     assert!(eventually_screen_contains(&vt, 100, "❓✨ @engineer_1",));
 
     renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

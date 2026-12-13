@@ -5433,6 +5433,7 @@ fn typed_worker_reports_match_wire_roundtrip_for_every_converted_variant() {
     let (tx, rx) = mpsc::channel();
     let waker = RecordingWaker::default();
     let mut sink = WorkerReportSink {
+        dispatch_to_first_semantic_us: None,
         tx,
         waker: waker.clone(),
         worker_output_depth: None,
@@ -6466,6 +6467,79 @@ fn chatgpt_response_update_emitter_preserves_overlapping_native_searches() {
             ),
         ]
     );
+}
+
+/// A suppressed observation survives an error terminal and cancellation
+/// arbitration.
+#[test]
+fn first_semantic_accounting_precedes_publication_and_survives_cancel() {
+    struct NoWake;
+    impl WorkerReportWaker for NoWake {
+        fn wake_provider_loop(&self) {}
+    }
+    let prompt = minimal_prompt();
+    let target = ResponseUpdateTarget {
+        agent_prompt_id: &prompt.agent_prompt_id,
+        agent_id: &prompt.agent_id,
+        originator: &prompt.originator,
+    };
+    let (tx, rx) = mpsc::channel();
+    let mut writer = WorkerReportSink {
+        dispatch_to_first_semantic_us: None,
+        tx,
+        waker: NoWake,
+        worker_output_depth: None,
+        cancel_generation: 0,
+        agent_prompt_id: prompt.agent_prompt_id.clone(),
+        attempt: tau_proto::ProviderAttempt::ONE,
+    };
+    let start = Instant::now();
+    let mut emitter = RateLimitedResponseUpdateEmitter::new_at(start);
+    let mut state = tau_provider_codex::test_stream_state();
+    tau_provider_codex::test_record_transport_response_bytes(&mut state, 1);
+    emitter.emit_at(&target, &state, &mut writer, start, false);
+    rx.try_recv().expect("initial byte update");
+    tau_provider_codex::test_append_message_delta(&mut state, 0, "partial");
+    emitter.emit_at(
+        &target,
+        &state,
+        &mut writer,
+        start + Duration::from_micros(7),
+        false,
+    );
+    assert!(rx.try_recv().is_err());
+    let failed = simple_finished(
+        prompt.agent_prompt_id.clone(),
+        prompt.agent_id.clone(),
+        prompt.originator.clone(),
+        "failed",
+    );
+    writer
+        .send_report(HarnessInputMessage::emit_transient(
+            Event::ProviderResponseFinishedReported(failed),
+        ))
+        .expect("send terminal");
+    let WorkerMessage::Output { output, .. } = rx.try_recv().expect("terminal output") else {
+        panic!("terminal")
+    };
+    let committed = validate_worker_output_for_commit(
+        output,
+        0,
+        1,
+        false,
+        &prompt.agent_prompt_id,
+        &CancellationState::default(),
+    )
+    .expect("validate canceled output")
+    .expect("canceled report");
+    let HarnessInputMessage::Emit(emit) = committed.message() else {
+        panic!("emit")
+    };
+    let Event::ProviderResponseFinishedReported(terminal) = emit.event.as_ref() else {
+        panic!("terminal")
+    };
+    assert_eq!(terminal.dispatch_to_first_semantic_us, Some(7));
+    assert!(terminal.output_items.is_empty());
 }
 
 /// Codex captures semantic onset even when its callback is cadence-suppressed,

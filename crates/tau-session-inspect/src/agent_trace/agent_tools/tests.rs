@@ -215,6 +215,7 @@ fn declaration(agent: &str, byte: u8, seq: u64, call_id: &str) -> Fact {
         seq,
         seq + 1,
         Event::ProviderResponseFinished(tau_proto::ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

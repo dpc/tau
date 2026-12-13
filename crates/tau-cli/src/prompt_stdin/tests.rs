@@ -378,6 +378,7 @@ fn exec_timeout_distinguishes_pending_inference_from_failed_attempts() {
         .parse::<tau_proto::AgentPromptId>()
         .expect("successor");
     let failed = tau_proto::ProviderAttemptFailed {
+        dispatch_to_first_semantic_us: None,
         agent_id: started.agent_id.clone(),
         agent_prompt_id: started.agent_prompt_id.clone(),
         retry: tau_proto::ProviderRetryPlan {
@@ -607,6 +608,7 @@ fn assistant_finished(
     stop_reason: ProviderStopReason,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -690,6 +692,7 @@ fn one_shot_output_waits_through_tool_calls_and_keeps_final_snapshots() {
 
     assert!(
         !output.capture_finished(&ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -922,6 +925,7 @@ fn one_shot_output_falls_back_to_latest_streaming_text() {
 
     assert!(
         output.capture_finished(&ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -968,6 +972,7 @@ fn one_shot_output_status_clear_resets_streaming_fallback() {
 
     assert!(
         output.capture_finished(&ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

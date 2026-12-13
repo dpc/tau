@@ -138,6 +138,7 @@ fn check_cold_reserved_successor(site: FailureSite, cancel: bool) {
     );
     let state = &restored.prompt_coordination.provider_admission;
     let debt = &state.retries[&cid];
+    assert_eq!(failed.dispatch_to_first_semantic_us, Some(1234));
     assert_eq!(debt.failed, failed);
     assert!(state.deadlines.contains(&(debt.due, cid.clone())));
     if cancel {
@@ -485,6 +486,7 @@ pub(in crate::harness::tests) fn fail_transport(
     h.handle_extension_event_inner(
         &provider,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            dispatch_to_first_semantic_us: Some(1234),
             agent_prompt_id: prompt.clone(),
             agent_id,
             category: tau_proto::ProviderRetryCategory::Transport,
@@ -644,6 +646,7 @@ fn provider_retry_rematerializes_new_context_without_failed_assistant() {
     h.handle_extension_event_inner(
         &source,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            dispatch_to_first_semantic_us: None,
             agent_prompt_id: prompt.clone(),
             agent_id: agent_id.clone(),
             category: tau_proto::ProviderRetryCategory::Transport,
@@ -784,6 +787,7 @@ fn standalone_provider_retry_preserves_transaction_and_installs_one_boundary() {
     h.handle_extension_event_inner(
         &crate::test_connection_id("retry-provider"),
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            dispatch_to_first_semantic_us: Some(12),
             agent_prompt_id: first.agent_prompt_id.clone(),
             agent_id: first.agent_id.clone(),
             category: tau_proto::ProviderRetryCategory::Transport,
@@ -796,6 +800,12 @@ fn standalone_provider_retry_preserves_transaction_and_installs_one_boundary() {
         }),
     )
     .expect("failure");
+    assert_eq!(
+        h.prompt_coordination.provider_admission.retries[&cid]
+            .failed
+            .dispatch_to_first_semantic_us,
+        None
+    );
     make_retry_due(&mut h, &cid);
     let second = read_nth_prompt_created(&h, 1);
     assert_ne!(first.agent_prompt_id, second.agent_prompt_id);
@@ -1182,6 +1192,7 @@ fn shared_cooldown_parks_queued_first_attempt_and_profile_rotation_releases_it()
     h.handle_extension_event_inner(
         &source,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            dispatch_to_first_semantic_us: None,
             agent_prompt_id: first.agent_prompt_id.clone(),
             agent_id: first.agent_id.clone(),
             category: tau_proto::ProviderRetryCategory::Throttle,

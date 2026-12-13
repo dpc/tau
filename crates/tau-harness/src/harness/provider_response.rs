@@ -353,6 +353,9 @@ impl Harness {
                 .is_some_and(|operation| {
                     operation.0 == tau_proto::PromptOperation::StandaloneCompaction
                 });
+        if standalone_compaction {
+            response.dispatch_to_first_semantic_us = None;
+        }
         let contains_private_compaction_output = projection.contains_private_compaction_output;
         if contains_private_compaction_output && !active_compaction_response {
             self.emit_harness_failure(

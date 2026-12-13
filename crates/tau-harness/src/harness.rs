@@ -2276,6 +2276,7 @@ where
                 writer.write_message(&HarnessInputMessage::emit_transient(
                     Event::ProviderResponseFinishedReported(
                         tau_proto::ProviderResponseFinishedReport {
+                            dispatch_to_first_semantic_us: None,
                             compaction_input_bytes: None,
                             error_category: None,
                             automatic_compaction_decision: None,
@@ -2383,6 +2384,7 @@ where
                 writer.write_message(&HarnessInputMessage::emit_transient(
                     Event::ProviderResponseFinishedReported(
                         tau_proto::ProviderResponseFinishedReport {
+                            dispatch_to_first_semantic_us: None,
                             compaction_input_bytes: None,
                             error_category: None,
                             automatic_compaction_decision: None,

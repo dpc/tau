@@ -144,6 +144,7 @@ fn compacted_json_bytes(value: serde_json::Value) -> Vec<u8> {
 
 fn debug_provider_finished(output_items: Vec<tau_proto::ContextItem>) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -601,6 +602,7 @@ fn published_line_preserves_enriched_token_usage() {
     let mut log = DebugEventLog::open(td.path()).expect("open");
     let model: ModelId = "openai/gpt-5".parse().expect("model id");
     let event = Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -1293,6 +1295,7 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
 #[test]
 fn finite_failure_debug_projection_omits_provider_payload_in_every_path() {
     let failed = tau_proto::ProviderAttemptFailedReport {
+        dispatch_to_first_semantic_us: None,
         agent_id: "main".parse().expect("agent"),
         agent_prompt_id: "failed-prompt".parse().expect("prompt"),
         category: tau_proto::ProviderRetryCategory::Transport,
@@ -1312,6 +1315,7 @@ fn finite_failure_debug_projection_omits_provider_payload_in_every_path() {
         ws_pool_delta: None,
     };
     let canonical = tau_proto::ProviderAttemptFailed {
+        dispatch_to_first_semantic_us: None,
         agent_id: failed.agent_id.clone(),
         agent_prompt_id: failed.agent_prompt_id.clone(),
         retry: tau_proto::ProviderRetryPlan {
@@ -1618,6 +1622,7 @@ fn provider_debug_captures_are_not_logged() {
 fn provider_finished_report_clears_image_bytes_before_debug_serialization() {
     let event =
         Event::ProviderResponseFinishedReported(tau_proto::ProviderResponseFinishedReport {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,

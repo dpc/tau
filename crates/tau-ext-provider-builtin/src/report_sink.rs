@@ -8,6 +8,10 @@ use std::io::Write;
 /// main-loop [`tau_client::ClientHandle`] still owns final frame-size admission
 /// after cancellation arbitration.
 pub(crate) trait ProviderReportSink {
+    /// Record the sampler's first semantic observation before cadence
+    /// filtering.
+    fn observe_first_semantic(&mut self, _elapsed: std::time::Duration) {}
+
     /// Submit and flush one complete provider report.
     ///
     /// # Errors

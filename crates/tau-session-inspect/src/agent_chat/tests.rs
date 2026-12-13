@@ -95,6 +95,7 @@ fn response_with_originator(
     originator: PromptOriginator,
 ) -> Event {
     Event::ProviderResponseFinished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         agent_prompt_id: prompt_id.parse().expect("prompt id"),

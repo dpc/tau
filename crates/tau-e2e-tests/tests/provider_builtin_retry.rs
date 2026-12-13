@@ -446,6 +446,7 @@ fn wait_for_qwen_finished(
         let Event::ProviderResponseFinished(finished) = event else {
             continue;
         };
+        assert!(finished.dispatch_to_first_semantic_us.is_some());
         terminals += 1;
         terminal_ids.push(finished.agent_prompt_id.clone());
         match terminals {

@@ -1,5 +1,18 @@
 use super::*;
 
+/// A partial subtotal preserves measured zero and cannot silently saturate.
+#[test]
+fn interval_coverage_and_overflow() {
+    let mut intervals = Intervals::default();
+    intervals.add(None).expect("missing");
+    assert!(intervals.recorded_at_wall_elapsed_sum_us.is_none());
+    intervals.add(Some(0)).expect("zero");
+    assert_eq!(intervals.recorded_at_wall_elapsed_sum_us, Some(0));
+    assert_eq!((intervals.elapsed_reported, intervals.occurrences), (1, 2));
+    intervals.add(Some(u64::MAX)).expect("maximum");
+    assert!(intervals.add(Some(1)).is_err());
+}
+
 /// Present zero usage remains covered evidence while its undefined
 /// zero-denominator cache ratio stays absent.
 #[test]

@@ -2357,6 +2357,7 @@ fn representative_events() -> Vec<Event> {
             originator: PromptOriginator::User,
         }),
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -5639,6 +5640,7 @@ fn execution_events_use_provider_wire_family() {
         ),
         (
             Event::ProviderResponseFinished(ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -5706,6 +5708,7 @@ fn provider_execution_reports_use_distinct_transient_wires() {
         ),
         (
             Event::ProviderResponseFinishedReported(ProviderResponseFinishedReport {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -5797,6 +5800,37 @@ fn provider_response_updated_requires_delta_routing_fields() {
         error.to_string().contains("text"),
         "unexpected error: {error}"
     );
+}
+
+/// A provider can terminalize before the first live sample, including with zero
+/// elapsed.
+#[test]
+fn first_semantic_accounting_survives_terminal_conversion_and_absent_writers() {
+    let mut report = representative_events()
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ProviderResponseFinished(response) => {
+                Some(ProviderResponseFinishedReport::from(response))
+            }
+            _ => None,
+        })
+        .expect("canonical fixture");
+    for elapsed in [None, Some(0), Some(17000)] {
+        report.dispatch_to_first_semantic_us = elapsed;
+        let json = serde_json::to_value(&report).expect("report JSON");
+        assert_eq!(
+            json.get("dispatch_to_first_semantic_us").is_some(),
+            elapsed.is_some()
+        );
+        let decoded: ProviderResponseFinishedReport =
+            serde_json::from_value(json).expect("decode report");
+        let canonical = decoded.into_canonical(FinalStatusDisposition::Accepted);
+        let mut cbor = Vec::new();
+        ciborium::into_writer(&canonical, &mut cbor).expect("encode canonical");
+        let restored: ProviderResponseFinished =
+            ciborium::from_reader(cbor.as_slice()).expect("decode canonical");
+        assert_eq!(restored.dispatch_to_first_semantic_us, elapsed);
+    }
 }
 
 /// Provider response stats preserve zero-valued first-output timing, omit and
@@ -7916,6 +7950,7 @@ fn provider_failure_kind_wire_contract_is_backward_compatible() {
     );
 
     let mut value = serde_json::to_value(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -8590,6 +8625,7 @@ fn standalone_compaction_and_context_recovery_wire_contract() {
     }
 
     let mut response = ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

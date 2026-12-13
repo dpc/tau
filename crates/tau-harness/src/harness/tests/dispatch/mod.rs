@@ -200,6 +200,7 @@ fn publish_test_tool_declaration(harness: &mut Harness, cid: &AgentId, call_id: 
     harness.publish_for_agent(
         cid,
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -399,6 +400,7 @@ pub(super) fn provider_text_response(
     text: &str,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -441,6 +443,7 @@ fn provider_repetition_response(
     agent_id: tau_proto::AgentId,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -755,6 +758,7 @@ fn seed_background_placeholder_for_agent(
             agent_id,
             None,
             Event::ProviderResponseFinished(ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -1056,6 +1060,7 @@ pub(super) fn setup_routed_test_tool_calls_with_background(
         .insert(spid.clone(), cid);
 
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -1202,6 +1207,7 @@ pub(super) fn provider_tool_response(
     arguments: CborValue,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -1484,6 +1490,7 @@ pub(super) fn context_overflow_response(
     prompt: &tau_proto::AgentPromptCreated,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -1542,6 +1549,7 @@ pub(super) fn standalone_compaction_success_response(
     summary: &str,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -1763,6 +1771,7 @@ fn seed_historical_open_prefix_failure(
     h.publish_for_agent(
         cid,
         Event::ProviderResponseFinished(ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -1939,6 +1948,7 @@ fn provider_compact_call(
     call_id: &ToolCallId,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,
@@ -2524,6 +2534,7 @@ fn start_background_tool_and_finish_placeholder_turn(
         .agents
         .insert(spid.clone(), cid.clone());
     h.handle_provider_response_finished(ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

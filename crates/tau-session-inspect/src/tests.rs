@@ -457,6 +457,7 @@ fn try_append_trace_provider_terminal(
         None,
         tau_core::AgentEventParent::InheritHead,
         Event::ProviderResponseFinished(tau_proto::ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -515,6 +516,7 @@ fn append_background_tool_calls(
             agent_id.as_str(),
             None,
             Event::ProviderResponseFinished(tau_proto::ProviderResponseFinished {
+                dispatch_to_first_semantic_us: None,
                 compaction_input_bytes: None,
                 error_category: None,
                 automatic_compaction_decision: None,
@@ -1316,6 +1318,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
     let mut journal = path_std_fs::read(&journal_path).expect("journal with terminal");
     let mut legacy: serde_json::Value =
         ciborium::from_reader(&journal[terminal_offset + 8..]).expect("terminal CBOR");
+    legacy["event"]["payload"]["dispatch_to_first_semantic_us"] = serde_json::json!(0);
     legacy["event"]["payload"]["final_status_disposition"] = serde_json::json!("challenged");
     let usage = &mut legacy["event"]["payload"]["usage"];
     assert!(usage.get("stats").is_none());
@@ -1408,6 +1411,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
             "included_agent_ids",
             "time_unit",
             "timing_fidelity",
+            "dispatch_to_first_semantic_fidelity",
             "content_included",
             "origin_recorded_at_unix_micros",
         ])
@@ -1418,6 +1422,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         .find(|row| row["agent_prompt_id"] == "prompt-accounted")
         .expect("accounted provider prompt");
     assert_eq!(accounted["final_status_disposition"], "challenged");
+    assert_eq!(accounted["dispatch_to_first_semantic_us"], 0);
     assert_eq!(accounted["at_us"], 9);
     assert_eq!(accounted["terminal_at_us"], 29);
     assert_eq!(
@@ -1437,6 +1442,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         "agent_id",
         "agent_prompt_id",
         "final_status_disposition",
+        "dispatch_to_first_semantic_us",
         "model",
         "journal_seq",
         "terminal_journal_seq",
@@ -1464,6 +1470,7 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         .find(|row| row["agent_prompt_id"] == "prompt-missing")
         .expect("missing-accounting provider prompt");
     assert!(missing.get("prompt_sent_tokens").is_none());
+    assert!(missing.get("dispatch_to_first_semantic_us").is_none());
     assert!(missing.get("estimated_api_cost_picodollars").is_none());
     let zero = rows
         .iter()
@@ -1586,6 +1593,9 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
     let summary_allowed = path_std_collections::BTreeSet::from([
         "record_type",
         "agent_id",
+        "tool_dispatch",
+        "active_wait",
+        "standalone_compaction",
         "provider_prompt_occurrences",
         "provider_prompt_complete",
         "provider_prompt_incomplete",
@@ -1618,6 +1628,12 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         })
         .expect("child summary");
     assert_eq!(child_summary["provider_prompt_incomplete"], 1);
+    assert_eq!(root_summary["standalone_compaction"]["occurrences"], 1);
+    assert_eq!(root_summary["tool_dispatch"]["occurrences"], 0);
+    assert_eq!(
+        child_summary["tool_dispatch"],
+        serde_json::json!({"occurrences":1,"elapsed_reported":1,"recorded_at_wall_elapsed_sum_us":tool["dispatch_to_terminal_us"]})
+    );
     assert!(child_summary.get("prompt_sent_tokens").is_none());
 }
 

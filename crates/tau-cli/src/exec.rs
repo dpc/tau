@@ -103,6 +103,8 @@ impl fmt::Display for ExecError {
 /// worker.
 #[derive(Clone)]
 pub(crate) struct ExecControl {
+    /// Monotonic invocation origin, including input and startup.
+    started: Instant,
     /// Absolute cutoff across input, startup, admission, and execution.
     deadline: Instant,
     /// Signal handlers set this flag without running cleanup in signal context.
@@ -114,8 +116,10 @@ pub(crate) struct ExecControl {
 impl ExecControl {
     /// Start the invocation deadline before any blocking work.
     pub(crate) fn new(timeout: Duration) -> Self {
+        let started = Instant::now();
         Self {
-            deadline: Instant::now() + timeout,
+            started,
+            deadline: started + timeout,
             interrupted: Arc::new(AtomicBool::new(false)),
             progress: Arc::default(),
         }
@@ -200,6 +204,8 @@ pub(crate) struct ExecRun {
     signal_handlers: Vec<signal_hook::SigId>,
     /// Fresh session, once named.
     session_id: Option<SessionId>,
+    /// Effective retained root, when resolved and representable in JSON.
+    state_dir: Option<String>,
     /// Agent authenticated by the correlated admission result.
     agent_id: Arc<OnceLock<AgentId>>,
     /// Captured final answer after a successful turn.
@@ -215,6 +221,7 @@ impl ExecRun {
             scratch: None,
             signal_handlers: Vec::new(),
             session_id: None,
+            state_dir: None,
             agent_id: Arc::new(OnceLock::new()),
             answer: None,
         }
@@ -318,6 +325,21 @@ impl ExecRun {
         let result = self.control.receive(&rx)?;
         self.control.remaining()?;
         result
+    }
+
+    /// Capture the effective root after path initialization, even if startup
+    /// fails.
+    pub(crate) fn capture_state_dir(&mut self) {
+        if self.args.json
+            && !self
+                .scratch
+                .as_ref()
+                .is_some_and(|scratch| scratch.owns_state)
+        {
+            self.state_dir = std::path::absolute(tau_session_inspect::default_state_dir())
+                .ok()
+                .and_then(|path| path.into_os_string().into_string().ok());
+        }
     }
 
     /// Spawn, drive, and reap exactly one owned harness.
@@ -428,12 +450,16 @@ impl ExecRun {
             .control
             .finish_with_accounting(result, || self.export_accounting());
         if self.args.json {
+            let invocation_elapsed_us = self.control.started.elapsed().as_micros();
             let mut stdout = io::stdout().lock();
             let error = result.as_ref().err().map(|error| ExecResultError {
                 kind: error_kind(error),
                 message: error.to_string(),
             });
             let report = ExecResult {
+                invocation_elapsed_us,
+                state_dir: self.state_dir.as_deref(),
+                ephemeral: self.args.ephemeral,
                 ok: result.is_ok(),
                 session_id: self.session_id.as_ref(),
                 agent_id: self.agent_id.get(),
@@ -496,6 +522,13 @@ impl Drop for ExecRun {
 /// Single stdout object, with only the IDs established before the result.
 #[derive(Serialize)]
 struct ExecResult<'a> {
+    /// Elapsed through shutdown and optional accounting export.
+    invocation_elapsed_us: u128,
+    /// Retained storage root, not a guarantee of journal creation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_dir: Option<&'a str>,
+    /// Whether the invocation skips persistent session membership.
+    ephemeral: bool,
     /// Whether the owned turn produced a successful terminal response and
     /// settled.
     ok: bool,

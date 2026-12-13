@@ -585,6 +585,10 @@ their selected models.
   harness validates prompt ownership and routing, then
   broadcasts these updates unchanged; UI clients render stats directly from this
   event. Stats-only updates are valid and transient.
+  For ordinary inference, the harness copies `dispatch_to_first_semantic_us`,
+  when present, from the matching terminal report to `provider.response_finished`
+  or `provider.attempt_failed`. It uses the duration only for accounting,
+  whether or not a live update carried it.
 
 - **`provider.response_finished_reported`** — Transient Provider-authored terminal
   observation. The committed report enters prompt correlation and the existing

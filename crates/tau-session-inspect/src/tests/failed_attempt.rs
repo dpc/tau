@@ -23,6 +23,7 @@ fn failed_attempt_is_accounted_without_context_or_private_payload() {
             None,
             tau_core::AgentEventParent::Root,
             Event::ProviderAttemptFailed(tau_proto::ProviderAttemptFailed {
+                dispatch_to_first_semantic_us: Some(1234),
                 agent_id: agent_id.clone(),
                 agent_prompt_id: prompt_id.clone(),
                 retry: tau_proto::ProviderRetryPlan {
@@ -98,6 +99,7 @@ fn failed_attempt_is_accounted_without_context_or_private_payload() {
         .find(|row| row["record_type"] == "provider_prompt")
         .expect("attempt");
     let planned = &row["retry_successor_agent_prompt_id"];
+    assert_eq!(row["dispatch_to_first_semantic_us"], 1234);
     assert_eq!(planned, "retry-successor");
     assert!(row.get("final_status_disposition").is_none());
     assert_eq!(
@@ -216,6 +218,7 @@ fn failed_attempt_is_accounted_without_context_or_private_payload() {
         .iter()
         .find(|candidate| &candidate["agent_prompt_id"] == planned)
         .expect("materialized retry");
+    assert!(successor.get("dispatch_to_first_semantic_us").is_none());
     assert_eq!(successor["terminal_present"], false);
     assert!(successor.get("prompt_sent_tokens").is_none());
     assert!(successor.get("retry_successor_agent_prompt_id").is_none());

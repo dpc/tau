@@ -20,7 +20,7 @@ By default, Tau writes only the final answer to stdout and sends diagnostics
 to stderr. With `--json`, Tau writes one JSON object followed by a newline:
 
 ```json
-{"ok":true,"session_id":"project-abc123","agent_id":"main","answer":"The patch is ready."}
+{"ok":true,"invocation_elapsed_us":2300512,"ephemeral":false,"state_dir":"/tmp/trial","session_id":"project-abc123","agent_id":"main","answer":"The patch is ready."}
 ```
 
 On execution failure, Tau exits with a nonzero status. In JSON output, an
@@ -28,6 +28,14 @@ On execution failure, Tau exits with a nonzero status. In JSON output, an
 Tau includes the session and agent IDs when it knows them. In scripts, check
 `ok` or `error.kind` instead of parsing diagnostic text. Command-line syntax
 errors still produce the usual usage diagnostics.
+
+`invocation_elapsed_us` measures monotonic time from before Tau reads input
+through harness shutdown and any requested accounting export. It excludes
+argument parsing, result output, and final cleanup. `ephemeral` indicates whether
+Tau skipped session persistence; agent storage is independent. Tau reports the
+absolute retained root in `state_dir` when it knows the path and can represent
+it in JSON. Tau omits the field for disposable state. On error, the path alone
+doesn't tell you whether a journal exists.
 
 The five-minute default deadline covers reading stdin, startup, and the turn.
 To change it, pass a positive duration to `--timeout`. Use seconds without a
@@ -103,3 +111,25 @@ For evaluation, measure process wall time separately. Sum each
 `agent_summary` once and add standalone compaction attempts separately. Preserve
 missing values and incomplete counts. Sent tokens include cached input. Keep
 forwarded upstream usage separate from these candidate totals.
+
+## Inspect a retained run offline
+
+Use a private state root and omit `--ephemeral` to retain both journals.
+After shutdown, read the identifiers from the JSON result:
+
+```sh
+trial=$(mktemp -d)
+tau --harness-state-dir "$trial/state" exec --json 'Run the tests' > "$trial/result.json"
+dir=$(jq -er .state_dir "$trial/result.json")
+sid=$(jq -er .session_id "$trial/result.json")
+aid=$(jq -er .agent_id "$trial/result.json")
+tau session stats --session "$sid" --sessions-dir "$dir/sessions"
+tau agent trace "$aid" --agents-dir "$dir/agents" --include-descendants \
+  --format agent-performance-jsonl > "$trial/trace.jsonl"
+jq -c --arg aid "$aid" 'select(.agent_id == $aid)' "$trial/trace.jsonl"
+```
+
+Session stats cover session members. With `--include-descendants`, the trace
+covers the root agent and its creator descendants. Filter by `agent_id` to
+inspect one agent. Keep results, journals, and traces
+private and remove the trial directory when finished.

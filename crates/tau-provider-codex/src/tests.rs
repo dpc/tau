@@ -510,6 +510,7 @@ fn compact_admission_abandoned_probe_is_reclaimed_once() {
 #[test]
 fn debug_response_producer_submits_typed_compressed_capture_job() {
     let response = tau_proto::ProviderResponseFinishedReport {
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         error_category: None,
         automatic_compaction_decision: None,

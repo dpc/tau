@@ -26,6 +26,7 @@ pub(super) fn undelivered_response(
     kind: tau_proto::ProviderFailureKind,
 ) -> ProviderResponseFinished {
     ProviderResponseFinished {
+        dispatch_to_first_semantic_us: None,
         agent_prompt_id,
         agent_id,
         originator,
@@ -862,6 +863,7 @@ impl Harness {
             ctx_id: None,
         };
         let response = ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             error_category: None,
             automatic_compaction_decision: None,
@@ -1138,6 +1140,7 @@ impl Harness {
                     .local_route_failures
                     .insert(agent_prompt_id.clone());
                 Event::ProviderResponseFinished(ProviderResponseFinished {
+                    dispatch_to_first_semantic_us: None,
                     compaction_input_bytes: None,
                     error_category: None,
                     automatic_compaction_decision: None,

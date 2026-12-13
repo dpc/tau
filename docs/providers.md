@@ -955,8 +955,10 @@ semantic output. Follow the exact qualifying and excluded categories in
 in particular, function arguments and custom-tool input must be non-empty, and
 opaque reasoning qualifies only when a material completed item is accepted.
 Capture the value before update batching and repeat it unchanged on later
-samples. Omit it when unsupported or not observed. The field is live-only and
-must not be copied to finished output or replay state.
+samples. Omit it when unsupported or not observed. For ordinary inference,
+include the measurement as `dispatch_to_first_semantic_us` in the terminal
+report, even if batching suppressed the live update. Tau retains the terminal
+measurement for offline accounting.
 
 The harness first commits the report, then validates provider prompt ownership, fixes
 routing identity, and publishes canonical `provider.response_updated`. It must not

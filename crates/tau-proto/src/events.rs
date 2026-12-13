@@ -6997,6 +6997,10 @@ pub struct ProviderStandaloneExecutionAccountingCorrected {
 /// final-status decision: only the canonical response can carry that authority.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderResponseFinishedReport {
+    /// Provider monotonic microseconds from first dispatch to first semantic
+    /// output for this inference attempt, when observed. Accounting only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_to_first_semantic_us: Option<u64>,
     /// Optional provider-owned measurement of an accepted compact replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_input_bytes: Option<CompactionInputBytes>,
@@ -7098,6 +7102,7 @@ impl ProviderResponseFinishedReport {
         final_status_disposition: FinalStatusDisposition,
     ) -> ProviderResponseFinished {
         ProviderResponseFinished {
+            dispatch_to_first_semantic_us: self.dispatch_to_first_semantic_us,
             interrupted_retry: false,
             accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
@@ -7153,6 +7158,7 @@ impl From<ProviderResponseFinished> for ProviderResponseFinishedReport {
             backend: response.backend,
             provider_response_id: response.provider_response_id,
             ws_pool_delta: response.ws_pool_delta,
+            dispatch_to_first_semantic_us: response.dispatch_to_first_semantic_us,
         }
     }
 }
@@ -7193,6 +7199,10 @@ pub enum FinalStatusDisposition {
 /// Harness-canonical `provider.response_finished` fact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderResponseFinished {
+    /// Provider monotonic microseconds from first dispatch to first semantic
+    /// output for this inference attempt, when observed. Accounting only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_to_first_semantic_us: Option<u64>,
     /// Harness-owned text omitted from the human transcript. Restore these
     /// fragments when materializing provider history, never as live actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -285,6 +285,7 @@ impl Harness {
             return false;
         }
         let response = ProviderResponseFinished {
+            dispatch_to_first_semantic_us: None,
             compaction_input_bytes: None,
             interrupted_retry: true,
             accepted_trailer_text: Vec::new(),
