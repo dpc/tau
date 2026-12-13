@@ -25,7 +25,9 @@ impl ContextMessage {
             }
         }
         if let Some(sender) = &metadata.sender {
-            attributes.push(("sender_ref", sender.stable_id.clone()));
+            if !sender.stable_id.is_empty() {
+                attributes.push(("sender_ref", sender.stable_id.clone()));
+            }
             if let Some(display) = &sender.display_name {
                 attributes.push(("sender_display", display.clone()));
             }

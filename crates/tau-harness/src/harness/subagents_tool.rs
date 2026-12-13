@@ -224,7 +224,7 @@ const MAX_INBOUND_PEER_AUTH_JOBS_PER_CONNECTION: usize = 2;
 const MAX_EXTERNAL_AGENT_MESSAGE_BYTES: usize = 64 * 1024;
 // Admission contract: SPEC-tau-harness-peer-routing.
 const MAX_QUEUED_PEER_INPUTS_PER_AGENT: usize = 32;
-const MAX_QUEUED_PEER_BYTES_PER_AGENT: usize = 256 * 1024;
+pub(super) const MAX_QUEUED_PEER_BYTES_PER_AGENT: usize = 256 * 1024;
 const MAX_ACCEPTED_PEER_INPUTS_PER_MINUTE: usize = 60;
 
 /// Durable non-inheritable metadata key identifying peer-created endpoints.

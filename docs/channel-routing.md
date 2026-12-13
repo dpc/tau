@@ -80,7 +80,7 @@ not sent. Alice's call fails. A's main can grant the route by calling `route`:
 {"operation":"forward","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}
 ```
 
-`forward` and `assign` mean the same thing for peer routes. Use `deny` with
+For peer routes, `forward` without `current` works like `assign`. Use `deny` with
 the same arguments to stop Alice from contacting Bob instead. Denial stands
 until cleared, without sending repeated attempts to main. Use `route list` to
 find the generation for `clear` before switching between these two rules.
@@ -94,8 +94,36 @@ After B's main acknowledges receipt, Alice's tool reports both the committed
 delivery to main and the failed delivery to Bob. **Do not resend automatically.**
 B's main can reply under its own identity or take no action. To reject future
 messages, use `deny` with source `&A/@alice`, a purpose and no target. To send
-future messages to Bob, forward that source to `bob`. No rule replays this copy.
+future messages to Bob, forward that source to `bob`.
 Stale or conflicting assignments fail without fallback.
+
+To route future messages to Bob and hand off the peer message that reached
+main in the same call, pass `current` from the inbound peer envelope:
+
+```json
+{"operation":"forward","source":"&A/@alice","target":"bob","purpose":"Handle build reports","current":"42"}
+```
+
+Omit `source` to route messages from the exact sender. For a native bridge
+message, pass `route.current` as `current`. To route a broader native scope,
+set `source` to an advertised resource that covers the sender, without the
+`!route:` prefix. If the encoded local copy alone exceeds 256 KiB, Tau rejects
+the operation before changing policy. You can still assign a route for future
+messages in a separate call. Otherwise, Tau commits the route
+before delivering the ordinary route notice and a separate copy of the message
+to the worker. Under the current grant, the worker replies to the peer sender or
+the original native `!route:` address. The sender need not retry.
+
+If the tool reports “assigned, not forwarded”, retry just the copy:
+
+```json
+{"operation":"forward","generation":"<generation>","current":"42"}
+```
+
+Use `notify` to retry a missing change notice. Neither retry reapplies policy.
+Tau accepts a copy retry only for a matching active generation. A retained
+worker receipt prevents duplicate delivery. Tau does not initiate a copy on
+restart.
 
 With both routes live, Alice and Bob can message each other directly on 29.22
 or later, without `session_connect`. Each sending worker and its main need the

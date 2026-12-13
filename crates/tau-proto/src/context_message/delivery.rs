@@ -33,3 +33,41 @@ impl ContextMessage {
         Ok(report)
     }
 }
+
+impl ContextMessage {
+    /// Copy participant content for a local handoff, without transporting the
+    /// bridge's private extension data, acceptance binding or delivery advice.
+    pub fn routed_delivery(fact: &crate::MessageDelivered) -> Option<Self> {
+        let source = fact.source_locator.clone()?;
+        let mut sender = fact.sender.clone();
+        let mut attributes = fact.attributes.clone();
+        if let Some(connection) = fact.connection_id.filter(|_| fact.presentation.is_none()) {
+            attributes
+                .insert("connection_id", connection.to_string())
+                .ok()?;
+        }
+        if fact.presentation.is_some() || fact.connection_id.is_some() {
+            sender.stable_id.clear();
+        }
+        if fact.presentation.is_some() {
+            sender.display_name = None;
+        }
+        Some(Self {
+            body: fact.text.clone(),
+            metadata: Some(Box::new(MessageMetadata {
+                source_locator: Some(source),
+                sender: Some(sender),
+                conversation: fact.conversation.clone(),
+                links: fact.links.clone().unwrap_or_default(),
+                reply_context: fact.reply_context.clone(),
+                mentions: fact.mention_evidence.clone(),
+                attributes,
+            })),
+        })
+    }
+
+    /// Exact native address carried by participant content, not a grant.
+    pub fn route_locator(&self) -> Option<&crate::channel_route::RouteLocator> {
+        self.metadata().source_locator.as_ref()
+    }
+}

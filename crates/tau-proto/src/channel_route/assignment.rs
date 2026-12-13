@@ -38,6 +38,10 @@ pub struct RouteMember {
 /// A main's complete delegation on one authenticated resource.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RouteAssignment {
+    /// Optional occurrence in the issuer's journal selected for explicit local
+    /// forwarding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<u64>,
     /// Explanation recorded by the issuer, absent when none was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<RoutePurpose>,

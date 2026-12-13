@@ -183,8 +183,8 @@ authenticated sending session and agent to choose its local recipient. Without
 an assignment for that sender, B delivers an authorized `&B/@bob` message once
 to its loaded canonical main. The message header records bob as authenticated
 `intended_recipient` metadata, and the sender's receipt names B's main as the
-actual recipient. Tau neither delivers the message to bob nor queues it for
-later delivery to bob. A live assignment to bob delivers directly
+actual recipient. Main can [forward that message](channel-routing.md#connecting-two-known-peers)
+and route future messages to bob in one call. A live assignment to bob delivers directly
 to bob; a stale assignment or one that selects another worker fails without
 falling back to main. A bare session address leaves recipient selection open.
 With 29.36 or later on both hosts, an authorized exact worker send can fall

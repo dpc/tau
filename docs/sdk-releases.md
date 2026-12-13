@@ -1,5 +1,16 @@
 # Extension SDK releases
 
+Protocol 29.37 adds the optional `RouteAssignment.current` field. It identifies
+the inbound message to hand off to a local worker when assigning a route. Set it
+to `None` to route future messages only. Older wire readers ignore it.
+
+On 29.37, keep the `RouteEndpoint` that `SelectFresh` or `Reconcile` returns
+when you submit a pinned report. Its optional `route_origin` identifies the
+original resource for local forwarding. Set `route_origin` to `None` in
+`MessageDelivered` reports and synthetic endpoint literals. Older clients can
+still deliver messages. Without the fingerprint, main cannot hand off the
+current message.
+
 In 29.36 Rust literals, move `PeerLane.source` into the `Connected` or
 `Independent` authority. The wire fields stay flat. Denials need only the
 remote actor name, so main can deny even when the peer is offline.

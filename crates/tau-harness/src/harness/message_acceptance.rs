@@ -53,7 +53,7 @@ impl Harness {
     pub(super) fn handle_pinned_acceptance(
         &mut self,
         source: &tau_proto::ConnectionId,
-        pinned: tau_proto::channel_route::PinnedMessageAcceptance,
+        mut pinned: tau_proto::channel_route::PinnedMessageAcceptance,
         admission: ExtensionFrameAdmission,
     ) {
         if !self
@@ -77,6 +77,9 @@ impl Harness {
             );
             return;
         }
+        // Separate resource evidence from endpoint identity. Old bridges
+        // may omit it; ordinary delivery still follows the original pin.
+        let origin = pinned.endpoint.route_origin.take();
         let binding = if let Some(pin) = &pinned.reconciliation {
             let binding = self
                 .runtime_io
@@ -120,6 +123,7 @@ impl Harness {
                 pin,
             )
         });
+        pinned.endpoint.route_origin = origin;
         self.accept_bridge_message(
             source,
             pinned.request,
@@ -172,6 +176,8 @@ impl Harness {
                 ));
         message.idempotent_acceptance = true;
         message.native_binding = binding;
+        let mut endpoint = endpoint;
+        message.route_origin = endpoint.as_mut().and_then(|e| e.route_origin.take());
         let event = Event::MessageDelivered(message);
         let pending = PendingMessageAcceptance {
             original: Box::new(event.clone()),

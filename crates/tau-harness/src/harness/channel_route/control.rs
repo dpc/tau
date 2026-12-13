@@ -17,6 +17,8 @@ pub(super) struct PendingMutation {
     target: Option<RouteEndpoint>,
     /// Exact current catalog binding; only assignment requires it.
     resource: Option<(ConnectionId, RouteResource)>,
+    /// Exact original sender, which may be narrower than the assignment.
+    current_resource: Option<RouteResource>,
     /// Original live tool call to settle after the control journal admits the
     /// change.
     call: (ToolCallId, ToolName, tau_proto::ToolType),
@@ -78,7 +80,11 @@ impl Harness {
     ) -> Result<Option<CborValue>, &'static str> {
         let args = &call.arguments;
         let op = tau_proto::cbor_text_field(args, "operation").ok_or("operation required")?;
-        let purpose = match (op.as_str(), tau_proto::cbor_field(args, "purpose")) {
+        let retry = op == "forward" && tau_proto::cbor_field(args, "generation").is_some();
+        let purpose = match (
+            if retry { "retry" } else { op.as_str() },
+            tau_proto::cbor_field(args, "purpose"),
+        ) {
             ("assign" | "forward" | "deny", Some(CborValue::Text(text))) => {
                 Some(RoutePurpose::try_from(text.clone())?)
             }
@@ -101,6 +107,58 @@ impl Harness {
         let mut source = tau_proto::cbor_text_field(args, "source");
         let mut target = tau_proto::cbor_text_field(args, "target");
         let generation = tau_proto::cbor_text_field(args, "generation");
+        let current = match tau_proto::cbor_field(args, "current") {
+            Some(CborValue::Text(value)) if op == "forward" => Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| "invalid current message")?,
+            ),
+            Some(_) => return Err("only forward accepts a current message reference"),
+            None => None,
+        };
+        if retry {
+            if source.is_some()
+                || target.is_some()
+                || current.is_none()
+                || tau_proto::cbor_field(args, "request").is_some()
+            {
+                return Err("retry with only forward, current and generation");
+            }
+            let route = self
+                .forwardings()
+                .find(|f| {
+                    let a = &f.assignment;
+                    !f.denied
+                        && a.issuer == owner.member
+                        && a.current == current
+                        && Some(a.generation.to_string()) == generation
+                })
+                .ok_or("current message and generation must match an active assignment")?;
+            let result = tau_proto::json_to_cbor(&route.row());
+            self.publish_route_notes(
+                vec![transition::Note {
+                    route,
+                    action: transition::Action::Forward,
+                    live: false,
+                }],
+                (call.id.clone(), visible, call.tool_type),
+                result,
+            );
+            return Ok(None);
+        }
+        let current_resource = if let Some(seq) = current {
+            if self
+                .forwardings()
+                .any(|f| f.assignment.issuer == owner.member && f.assignment.current == current)
+            {
+                return Err(
+                    "already assigned; use route list and retry only the copy with generation and current",
+                );
+            }
+            self.prepare_current(&owner.member, seq, &mut source)?
+        } else {
+            None
+        };
         let request = if let Some(value) = tau_proto::cbor_field(args, "request") {
             if source.is_some()
                 || target.is_some()
@@ -171,7 +229,14 @@ impl Harness {
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
             return Ok(Some(self.list_channel_routes()));
         }
-        if let Some(result) = self.peer_route_control(caller, call, &visible, purpose.as_ref()) {
+        if let Some(result) = self.peer_route_control(
+            caller,
+            call,
+            &visible,
+            purpose.as_ref(),
+            current,
+            source.as_deref(),
+        ) {
             return result;
         }
         if request.is_none()
@@ -192,7 +257,7 @@ impl Harness {
             return Err("another stable route mutation is pending");
         }
         let (change, target, resource) = match (op.as_str(), source, target, generation) {
-            ("assign", Some(source), Some(target), None) => {
+            ("assign" | "forward", Some(source), Some(target), None) => {
                 let locator: RouteLocator = source.parse()?;
                 let (connection, resource) = self
                     .extensions
@@ -224,6 +289,15 @@ impl Harness {
                         return Err("original offer replaced");
                     }
                 }
+                if let Some(exact) = &current_resource
+                    && (!resource.scope.covers_in_same_bridge(&exact.scope)
+                        || self.extensions.channel_routes.catalogs[&connection]
+                            .resources
+                            .get(&exact.locator)
+                            != Some(exact))
+                {
+                    return Err("assigned resource does not cover current sender");
+                }
                 if resource.ordinary != *caller {
                     return Err("main is not the ordinary receiver");
                 }
@@ -233,6 +307,7 @@ impl Harness {
                     .filter(|e| e.member != owner.member)
                     .ok_or("exact worker is unavailable")?;
                 let assignment = RouteAssignment {
+                    current,
                     request: request.as_ref().map(|r| r.id),
                     purpose: Some(purpose.expect("validated assign")),
                     issuer: owner.member.clone(),
@@ -321,6 +396,7 @@ impl Harness {
             owner,
             target,
             resource,
+            current_resource,
             call: (call.id.clone(), visible, call.tool_type),
         });
         self.publish_event(
@@ -368,6 +444,11 @@ impl Harness {
                                 .channel_routes
                                 .catalogs
                                 .get(source)
+                                .filter(|cat| {
+                                    p.current_resource.as_ref().is_none_or(|exact| {
+                                        cat.resources.get(&exact.locator) == Some(exact)
+                                    })
+                                })
                                 .and_then(|cat| cat.resources.get(&r.locator))
                                 == Some(r)
                         })

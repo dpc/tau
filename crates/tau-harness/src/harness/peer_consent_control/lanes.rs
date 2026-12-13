@@ -16,10 +16,12 @@ impl Harness {
         call: &AgentToolCall,
         name: &ToolName,
         purpose: Option<&RoutePurpose>,
+        current: Option<u64>,
+        source: Option<&str>,
     ) -> Option<Result<Option<CborValue>, &'static str>> {
         let args = &call.arguments;
         let operation = tau_proto::cbor_text_field(args, "operation")?;
-        let source = tau_proto::cbor_text_field(args, "source");
+
         let target = tau_proto::cbor_text_field(args, "target");
         let generation = tau_proto::cbor_text_field(args, "generation");
         let old = generation
@@ -30,7 +32,7 @@ impl Harness {
                     .find(|l| l.assignment.generation.to_string() == *id)
             })
             .cloned();
-        if !source.as_deref().is_some_and(|s| s.starts_with('&')) && old.is_none() {
+        if !source.is_some_and(|s| s.starts_with('&')) && old.is_none() {
             return None;
         }
         Some((|| {
@@ -41,6 +43,7 @@ impl Harness {
                 return Err("another peer control is in progress");
             }
             let controller = |peer| Controller {
+                current,
                 displaced: Vec::new(),
                 owner,
                 peer,
@@ -156,6 +159,7 @@ impl Harness {
             peer: p.peer.clone(),
             authority,
             assignment: RouteAssignment {
+                current: p.current,
                 request: None,
                 purpose: Some(purpose),
                 issuer: p.owner.member.clone(),

@@ -4970,7 +4970,7 @@ fn external_agent_message_request_publishes_received_projection() {
     assert!(context.iter().any(|item| {
         text_part(item).is_some_and(|text| {
             without_context_time(text).contains(
-                "<peer_message sender_session=\"other-session\" sender_agent=\"sender_agent\">",
+                "<peer_message sender_session=\"other-session\" sender_agent=\"sender_agent\" current=\"",
             ) && text.contains("hello from outside")
         })
     }));

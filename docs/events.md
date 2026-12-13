@@ -30,6 +30,11 @@ identifies the notice by assignment generation for a grant or edit and by a
 distinct ID for a removal. Replay preserves historical pull-only receipts without
 publishing new notices.
 
+When main assigns a route and forwards an inbound message in the same call,
+`current` records the message's sequence in the issuer's journal. The worker
+copy is a separate activating
+`agent.message_received`, not another native acceptance or remote send.
+
 ## External-message reports and canonical facts
 
 Delivered reports and facts may include a positive integer `connection_id` for

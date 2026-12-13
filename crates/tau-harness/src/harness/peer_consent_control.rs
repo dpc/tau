@@ -32,6 +32,8 @@ pub(super) enum Pending {
 
 /// One tool continuation, independent of which asynchronous step owns it.
 pub(super) struct Controller {
+    /// Local inbound occurrence, never sent to the peer.
+    current: Option<u64>,
     /// Actual initiating canonical main.
     owner: Owner,
     /// Fresh session binding captured before I/O.
@@ -175,6 +177,7 @@ impl Harness {
             return Err("another peer consent operation is in progress");
         }
         let pending = Controller {
+            current: None,
             displaced: Vec::new(),
             owner,
             generation: self.session_runtime.current_session_generation,

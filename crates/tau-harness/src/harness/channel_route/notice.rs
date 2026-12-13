@@ -31,7 +31,18 @@ pub(crate) struct NoticeCompletion {
 impl NoticeCompletion {
     /// Check the original worker creation again after interception.
     pub(in crate::harness) fn recipient_is_current(&self, h: &Harness) -> bool {
-        let target = &self.note.route.assignment.target;
+        let a = &self.note.route.assignment;
+        if self.note.action == Action::Forward
+            && (h.main_agent_id() != Some(&a.issuer.agent)
+                || !h
+                    .peer_member(&a.issuer.agent)
+                    .is_some_and(|(m, _)| m == a.issuer)
+                || !h.copy_source_is_current(a)
+                || !h.forwardings().any(|f| f.assignment == *a && !f.denied))
+        {
+            return false;
+        }
+        let target = &a.target;
         h.peer_member(&target.agent)
             .is_some_and(|(m, _)| &m == target)
     }
@@ -67,6 +78,15 @@ impl Harness {
                     Action::Added
                 },
                 live,
+            });
+        }
+        if let Some(n) = notes
+            .last()
+            .filter(|n| n.action != Action::Removed && n.route.assignment.current.is_some())
+        {
+            notes.push(Note {
+                action: Action::Forward,
+                ..n.clone()
             });
         }
         self.publish_route_notes(notes, call, result);
@@ -125,8 +145,28 @@ impl Harness {
         let id = n.note.id();
         let a = &n.note.route.assignment;
         if !n.recipient_is_current(self) {
-            self.finish_route_notice(n, Some("original worker unavailable"));
+            let reason = if n.note.action == Action::Forward {
+                "original worker, rule or source unavailable"
+            } else {
+                "original worker unavailable"
+            };
+            self.finish_route_notice(n, Some(reason));
             return;
+        }
+        if n.note.action == Action::Forward {
+            let received = match self.current_copy(&n.note.route) {
+                Ok(m) => m,
+                Err(e) => return self.finish_route_notice(n, Some(e)),
+            };
+            if self
+                .session_runtime
+                .agent_store
+                .agent(a.target.agent.as_str())
+                .is_some_and(|t| t.has_inbound_message(&received.message_id))
+            {
+                return self.finish_route_notice(n, None);
+            }
+            return self.publish_route_receive(n, received);
         }
         if self
             .session_runtime
@@ -153,6 +193,7 @@ impl Harness {
             _ if n.note.route.denied => {
                 format!("I denied you permission to send to {source}. Do not retry")
             }
+            Action::Forward => unreachable!("handled above"),
             Action::Added => format!("I assigned {source} to you"),
             Action::Changed => format!("I changed your assignment for {source}"),
             Action::Removed => format!("I removed your assignment for {source}"),
@@ -193,6 +234,21 @@ impl Harness {
             route_request: decision,
             peer_review: None,
         };
+        self.publish_route_receive(n, received);
+    }
+
+    fn publish_route_receive(
+        &mut self,
+        n: NoticeCompletion,
+        received: tau_proto::AgentMessageReceived,
+    ) {
+        let a = &n.note.route.assignment;
+        let pending = &self.peer_messaging.pending_external_receive_acks;
+        if pending.len() >= subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS
+            || pending.contains_key(&received.message_id)
+        {
+            return self.finish_route_notice(n, Some("worker receipt queue busy"));
+        }
         let rate_admitted_at = match self.admit_peer_input(
             &a.target.agent,
             subagents_tool::external_agent_message_admission_bytes(&received),
@@ -228,6 +284,11 @@ impl Harness {
         let id = n.note.id();
         let worker = &n.note.route.assignment.target.agent;
         let outcome = match error {
+            None if n.note.action == Action::Forward => format!("@{worker}: forwarded"),
+            Some(reason) if n.note.action == Action::Forward => format!(
+                "@{worker}: assigned, not forwarded ({reason}). Retry route forward with current {} and generation {id}.",
+                n.note.route.assignment.current.expect("copy occurrence")
+            ),
             None => format!("@{worker}: delivered"),
             Some(reason) => format!(
                 "@{worker}: notice pending ({reason}). Retry route notify with generation {id}."
@@ -238,7 +299,7 @@ impl Harness {
             .lock()
             .expect("notice outcomes")
             .push((error.is_some(), outcome));
-        if n.note.live {
+        if n.note.live && n.note.action != Action::Forward {
             let pending = &mut self.extensions.channel_routes.failed_live_notes;
             pending.retain(|p| p.id() != id);
             if error.is_some() {

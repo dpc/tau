@@ -27,7 +27,8 @@ pub(super) fn tool_spec() -> ToolSpec {
         "type": "object",
         "properties": {
             "operation": {"type":"string", "enum":["list", "assign", "forward", "deny", "clear", "notify", "reject"]},
-            "purpose": {"type":"string", "description":"Required for assign, forward or deny. Explain this rule (up to 4096 bytes)."},
+            "purpose": {"type":"string", "description":"Required for new assignments, forwards and denials. Explain this rule (up to 4096 bytes)."},
+            "current":{"type":"string","description":"With forward: copy this inbound current (native: route.current) to the worker too. Omit source to assign the exact sender, or specify a covering bridge resource. Retry the copy only with forward, generation and current."},
             "source": {"type":"string"},
             "target": {"type":"string"},
             "request": {"type":"string","description":"Assign or reject a native bridge request delivered to your main."},
@@ -40,7 +41,7 @@ pub(super) fn tool_spec() -> ToolSpec {
         exec_signature: None,
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List routes, assign the main's whole capability on one bridge resource or exact peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; forward (alias assign) to a worker for two-way access. Peer deny with target blocks that worker sending to the source; without target blocks inbound messages. Clear conflicting rules first.".into()),
+        description: Some("List routes, assign the main's whole capability on one bridge resource or exact peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; forward with source, target and purpose for two-way access. Add current to hand off that message. Use bare bridge locators without !route:. Peer deny with target blocks that worker sending to the source; without target blocks inbound messages. Clear conflicting rules first.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

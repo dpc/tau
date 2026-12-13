@@ -1827,6 +1827,7 @@ fn representative_events() -> Vec<Event> {
             display_text: None,
             incoming_notice: None,
             native_binding: None,
+            route_origin: None,
             idempotent_acceptance: false,
             links: None,
             reply_context: None,
@@ -2060,6 +2061,7 @@ fn representative_events() -> Vec<Event> {
                     },
                 },
                 assignment: crate::channel_route::RouteAssignment {
+                    current: None,
                     request: None,
                     purpose: None,
                     issuer: crate::channel_route::RouteMember {

@@ -275,6 +275,10 @@ pub enum AgentEntry {
     },
     /// Escaped ordinary context message derived from a committed message fact.
     MessageFact {
+        /// Only admitted, addressed deliveries retain typed handoff content
+        /// independently of raw journal cache residency.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routed: Option<Box<([u8; 32], tau_proto::ContextMessage)>>,
         /// Canonical publisher and immutable local endpoint guidance. Prompt
         /// assembly selects its visibility without changing the remote body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3083,6 +3087,14 @@ impl AgentTree {
             .any(|e| matches!(e, AgentEntry::AgentMessage { kind: AgentMessageKind::RouteAssignment(g), direction: AgentMessageDirection::Inbound, .. } if *g == generation))
     }
 
+    /// Check the generation-specific local copy before retrying a handoff.
+    pub fn has_inbound_message(&self, id: &tau_proto::AgentMessageId) -> bool {
+        self.all_entries()
+            .chain(self.pending_context_inputs.iter().filter_map(|p| p.entry.context()))
+            .chain(self.pending_inference_inputs.iter().map(|p| p.entry.as_ref()))
+            .any(|e| matches!(e, AgentEntry::AgentMessage { message_id, direction: AgentMessageDirection::Inbound, .. } if message_id == id))
+    }
+
     /// Whether to expose the legacy decision tools for this journal.
     #[must_use]
     pub fn has_legacy_peer_reviews(&self) -> bool {
@@ -3106,7 +3118,11 @@ impl AgentTree {
         if source.main_agent_id != self.agent_id {
             return None;
         }
-        let seq = PersistedAgentEventSeq(source.durable_event_seq);
+        self.retained_entry(PersistedAgentEventSeq(source.durable_event_seq))
+    }
+
+    /// Resolve an accepted occurrence even behind an open tool or inference.
+    pub fn retained_entry(&self, seq: PersistedAgentEventSeq) -> Option<&AgentEntry> {
         self.node_for_durable_event_seq(seq)
             .and_then(|node| self.node(node))
             .map(|node| &node.entry)
@@ -3702,22 +3718,40 @@ impl AgentTree {
         let node_id = if record.event.name().category() == &tau_proto::EventCategory::Message {
             // Message facts are canonical raw journal records. Their transcript
             // projection is a post-commit consumer and cannot veto the fact.
-            tau_proto::project_message_fact_at(&record.event, record.recorded_at)
-                .and_then(Result::ok)
-                .and_then(|projection| {
-                    if let Event::MessageDelivered(message) = &record.event {
-                        self.record_message_acceptance(message, record.seq);
-                    }
-                    let item = projection.item?;
-                    let incoming_notice = match &record.event {
-                        Event::MessageDelivered(message) => message
-                            .incoming_notice
-                            .clone()
-                            .map(|notice| (message.publisher_extension_id.clone(), notice)),
-                        _ => None,
-                    };
-                    self.record_message_fact(self.head, Box::new(item), incoming_notice, record.seq)
-                })
+            tau_proto::project_message_fact_occurrence(
+                &record.event,
+                record.recorded_at,
+                matches!(&record.event,Event::MessageDelivered(m) if m.route_origin.is_some())
+                    .then_some(record.seq.get()),
+            )
+            .and_then(Result::ok)
+            .and_then(|projection| {
+                if let Event::MessageDelivered(message) = &record.event {
+                    self.record_message_acceptance(message, record.seq);
+                }
+                let item = projection.item?;
+                let incoming_notice = match &record.event {
+                    Event::MessageDelivered(message) => message
+                        .incoming_notice
+                        .clone()
+                        .map(|notice| (message.publisher_extension_id.clone(), notice)),
+                    _ => None,
+                };
+                let routed = match &record.event {
+                    Event::MessageDelivered(m) => m.route_origin.as_deref().and_then(|origin| {
+                        tau_proto::ContextMessage::routed_delivery(m)
+                            .map(|content| Box::new((*origin, content)))
+                    }),
+                    _ => None,
+                };
+                self.record_message_fact(
+                    self.head,
+                    Box::new(item),
+                    incoming_notice,
+                    routed,
+                    record.seq,
+                )
+            })
         } else {
             self.apply_persisted_event_at(
                 record.parent,
@@ -5010,11 +5044,13 @@ impl AgentTree {
             tau_proto::MessagePublisherId,
             tau_proto::MessageIncomingNotice,
         )>,
+        routed: Option<Box<([u8; 32], tau_proto::ContextMessage)>>,
         durable_event_seq: PersistedAgentEventSeq,
     ) -> Option<NodeId> {
         self.record_context_entry(
             parent,
             AgentEntry::MessageFact {
+                routed,
                 item,
                 incoming_notice,
                 durable_event_seq,

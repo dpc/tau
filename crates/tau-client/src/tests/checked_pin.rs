@@ -31,6 +31,7 @@ fn pin(id: &str) -> PinnedMessageAcceptance {
             report,
         },
         endpoint: RouteEndpoint {
+            route_origin: None,
             binding: ObservationId::from_bytes([1; 16]),
             member: RouteMember {
                 agent: "agent".parse().expect("valid identifier"),

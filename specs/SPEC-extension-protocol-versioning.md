@@ -8,6 +8,15 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.37 lets a route assignment identify an optional message occurrence
+in the issuer's journal. Older readers may ignore the field. Copying the message
+to a local worker requires no new peer exchange or native delivery.
+
+The endpoint and delivered fact carry optional `route_origin` fields that
+preserve the native sender binding for handoff. If the fields are missing,
+Tau cannot forward that occurrence. Ordinary acceptance and deduplication
+stay the same.
+
 Protocol 29.36 allows an authorized exact worker send to fall back to the peer
 main when the receiver has no matching rule. Both hosts check the revision
 before using this fallback. Direct and

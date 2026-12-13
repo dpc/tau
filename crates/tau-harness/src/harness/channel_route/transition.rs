@@ -1,4 +1,4 @@
-//! Identify the two possible receipts independently of their delivery order.
+//! Track route changes and explicit copies independently of delivery order.
 use tau_proto::ObservationId;
 use tau_proto::peer_consent::PeerDecision;
 use tau_proto::peer_lane::SessionPeerLaneChanged;
@@ -7,6 +7,7 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
+    Forward,
     Added,
     Changed,
     Removed,

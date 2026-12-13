@@ -1442,6 +1442,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
         mentions_self: Some(false),
         people: Vec::new(),
     });
+    delivered.source_locator = Some("bridge-main/infra".parse().expect("locator"));
     delivered.connection_id = NonZeroU64::new(7);
     delivered.reply_context = Some(crate::MessageReplyContext {
         relation: crate::MessageReplyRelation::Reply,
@@ -1508,9 +1509,10 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
     let mut rendered = Vec::new();
     let mut rendered_attributes = BTreeSet::new();
     for fact in &facts {
-        let projection = project_message_fact(fact)
-            .expect("message fact")
-            .expect("valid projection");
+        let projection =
+            project_message_fact_occurrence(fact, crate::UnixMicros::default(), Some(39))
+                .expect("message fact")
+                .expect("valid projection");
         let (expected_role, expected_activation) = match fact {
             Event::MessageSent(_) => (ContextRole::Assistant, false),
             Event::MessageDelivered(_)
@@ -1588,7 +1590,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
     assert_eq!(
         rendered,
         vec![
-            "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\">\n<hello>\n</message>",
+            "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" source=\"!route:bridge-main/infra\" route.current=\"39\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\">\n<hello>\n</message>",
             "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">\nPrevious text unavailable.\nNew text: edited\n</message>",
             "<message event=\"deleted\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\"/>",
             "<message event=\"moved\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" source=\"&lt;old&gt;\" target=\"new&amp;topic\"/>",
@@ -2015,6 +2017,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
             display_text: None,
             incoming_notice: None,
             native_binding: None,
+            route_origin: None,
             idempotent_acceptance: false,
             links: None,
             reply_context: None,
@@ -2046,6 +2049,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
             display_text: None,
             incoming_notice: None,
             native_binding: None,
+            route_origin: None,
             idempotent_acceptance: false,
             links: None,
             reply_context: None,

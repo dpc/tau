@@ -1640,6 +1640,7 @@ fn render_peer_agent_message(
     sender_session_id: &tau_proto::SessionId,
     sender_id: &tau_proto::AgentId,
     intended_recipient: Option<&tau_proto::AgentId>,
+    current: Option<u64>,
     sender_notice: Option<&tau_proto::ContextNotice>,
     recipient_notice: Option<&tau_proto::ContextNotice>,
     review_annotation: &str,
@@ -1653,6 +1654,9 @@ fn render_peer_agent_message(
     ];
     if let Some(intended) = intended_recipient {
         headers.push(("intended_recipient", intended.to_string()));
+    }
+    if let Some(seq) = current {
+        headers.push(("current", seq.to_string()));
     }
     let frame = |body: &str| {
         tau_proto::SemanticEnvelope::PeerMessage.render_fields_at(time, &headers, body)
@@ -2029,6 +2033,7 @@ fn assemble_prompt_context_window(
                                 sender_session_id,
                                 sender_id,
                                 intended_recipient.as_ref(),
+                                peer_review.is_none().then_some(durable_event_seq.get()),
                                 sender_notice
                                     .as_ref()
                                     .map(tau_proto::InterSessionNotice::notice),

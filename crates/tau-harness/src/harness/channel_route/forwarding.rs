@@ -35,6 +35,7 @@ impl Forwarding {
         Self {
             source: b.slot.resource.locator.to_string(),
             assignment: RouteAssignment {
+                current: None,
                 request: None,
                 generation: b.generation,
                 issuer: b.issuer.member.clone(),
@@ -57,6 +58,9 @@ impl Forwarding {
     pub(in crate::harness) fn row(&self) -> serde_json::Value {
         let a = &self.assignment;
         let mut row = serde_json::json!({"source":self.source,"target":a.target.agent,"generation":a.generation,"purpose":a.purpose});
+        if let Some(seq) = a.current {
+            row["current"] = seq.to_string().into();
+        }
         if self.denied {
             row["operation"] = "deny".into();
             if a.issuer == a.target {

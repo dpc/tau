@@ -21,6 +21,8 @@ enum Candidate {
 }
 
 struct Selection {
+    /// Scope frozen for a possible local handoff of the first delivery.
+    route_origin: Option<[u8; 32]>,
     /// Bridge connection, endpoint and selection ID are never restored.
     connection: ConnectionId,
     endpoint: RouteEndpoint,
@@ -237,6 +239,7 @@ impl Harness {
             other => return other,
         };
         let s = Selection {
+            route_origin: self.route_origin(source, resource, &endpoint.member),
             delegation,
             connection: source.clone(),
             binding: NativeAcceptanceBinding {
@@ -364,9 +367,11 @@ impl Harness {
 }
 
 fn selected(s: &Selection) -> ChannelRouteOutcome {
+    let mut endpoint = s.endpoint.clone();
+    endpoint.route_origin = s.route_origin.map(Box::new);
     ChannelRouteOutcome::Reconciled {
         connection: s.connection.clone(),
-        endpoint: s.endpoint.clone(),
+        endpoint,
         owner: ReconciledOwner::Selected {
             delegation: s.delegation.clone(),
             selection: s.selection,

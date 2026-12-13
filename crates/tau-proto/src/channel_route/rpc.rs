@@ -94,6 +94,10 @@ pub enum ChannelRouteOperation {
 /// worker.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RouteEndpoint {
+    /// Echo this optional resource fingerprint on ordinary pinned delivery.
+    /// Only local handoff uses it; it grants no endpoint or send authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_origin: Option<Box<[u8; 32]>>,
     /// Unique to one harness session binding; run-local generation numbers
     /// cannot cross restarts.
     pub binding: ObservationId,

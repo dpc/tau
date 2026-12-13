@@ -148,6 +148,17 @@ fn publish_receipt(
     );
     report.source_locator = Some(resource.locator.clone());
     report.delivery_delay = Some(Duration::MAX);
+    submit_report(h, sink, connection, endpoint, reconciliation, report)
+}
+
+fn submit_report(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    connection: &tau_proto::ConnectionId,
+    endpoint: &RouteEndpoint,
+    reconciliation: Option<ReconciliationPin>,
+    report: tau_proto::MessageDelivered<tau_proto::RawMessagePublisherId>,
+) -> tau_proto::MessageAcceptanceResult {
     let request = tau_proto::MessageAcceptanceRequest {
         request_id: "pin".into(),
         session_id: h.session_runtime.current_session_id.clone(),
@@ -692,4 +703,355 @@ fn changed_reassigned_and_removed_routes_wake_each_affected_worker_once() {
             && after[1].contains(&generation.to_string())
     );
     h.shutdown().expect("shutdown");
+}
+
+/// A dropped handoff neither rolls policy back nor makes the bridge redeliver.
+#[test]
+fn forward_current_native_retries_only_the_copy_after_restart() {
+    use tau_proto::AgentMessageKind;
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    let topic = resource(&main, &["infra", "builds"], RouteLifetime::Stable);
+    let sibling = resource(&main, &["infrastructure"], RouteLifetime::Stable);
+    for r in [&topic, &sibling] {
+        assert_eq!(
+            rpc(
+                &mut h,
+                &sink,
+                ChannelRouteOperation::Advertise {
+                    resource: r.clone()
+                }
+            ),
+            ChannelRouteOutcome::Updated
+        );
+    }
+    let select = |h: &mut Harness| {
+        rpc(
+            h,
+            &sink,
+            ChannelRouteOperation::SelectFresh {
+                resource: topic.clone(),
+            },
+        )
+    };
+    assert_eq!(
+        rpc(
+            &mut h,
+            &sink,
+            ChannelRouteOperation::Advertise {
+                resource: channel.clone()
+            }
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    let ChannelRouteOutcome::Ordinary {
+        connection,
+        endpoint,
+    } = select(&mut h)
+    else {
+        panic!("main")
+    };
+    assert!(matches!(
+        accept(&mut h, &sink, &topic, &connection, &endpoint),
+        tau_proto::MessageAcceptanceOutcome::Accepted { .. }
+    ));
+    let current = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(main.as_str())
+        .expect("main history")
+        .into_iter()
+        .find(|r| matches!(r.event, Event::MessageDelivered(_)))
+        .expect("input")
+        .seq
+        .get()
+        .to_string();
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(main.as_str())
+        .expect("main");
+    let prompt = crate::prompt::assemble_prompt_context_from(tree, tree.head())
+        .context
+        .flatten();
+    assert!(prompt.iter().any(|item| matches!(item,tau_proto::ContextItem::Message(m) if m.content.iter().any(|part| matches!(part, tau_proto::ContentPart::Text{text} if text.contains(&format!("route.current=\"{current}\"")))))));
+    let assign = |h: &mut Harness, id: &str| {
+        control(
+            h,
+            &main,
+            serde_json::json!({"operation":"forward","source":channel.locator,"current":id,"target":worker,"purpose":"Triage incoming reports"}),
+        )
+    };
+    let wrong = control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"forward","source":sibling.locator,"target":worker,"purpose":"unrelated","current":current}),
+    );
+    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(err) if err.call_id==wrong && err.message.contains("does not cover"))));
+    assign(&mut h, "0");
+    assert!(matches!(
+        select(&mut h),
+        ChannelRouteOutcome::Ordinary { .. }
+    ));
+    let observer = connect_ready_configured_extension(
+        &mut h,
+        "route-observer",
+        "route-observer",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "route-observer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    let call = assign(&mut h, &current);
+    assert!(
+        matches!(intercepted_payload(&observer).0,Event::AgentMessageReceived(m) if matches!(m.kind,AgentMessageKind::RouteAssignment(_)))
+    );
+    for action in [InterceptAction::Pass(None), InterceptAction::Drop] {
+        h.handle_extension_event(
+            "route-observer",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("reply");
+    }
+    let ChannelRouteOutcome::Assigned {
+        generation, target, ..
+    } = select(&mut h)
+    else {
+        panic!("assigned")
+    };
+    assert_eq!(target.member.agent, worker);
+    assign(&mut h, &current);
+    assert!(
+        matches!(select(&mut h),ChannelRouteOutcome::Assigned{generation:id,..} if id==generation)
+    );
+    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(err) if err.call_id==call && err.message.contains("assigned, not forwarded") && err.message.contains(&generation.to_string()))));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let copies = |h: &Harness| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(worker.as_str())
+            .expect("history")
+            .into_iter()
+            .filter_map(|r| match r.event {
+                Event::AgentMessageReceived(m) if m.kind == AgentMessageKind::Message => Some(m),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let retry = |h: &mut Harness, id: &str| {
+        control(
+            h,
+            &main,
+            serde_json::json!({"operation":"forward","current":id,"generation":generation}),
+        )
+    };
+    retry(&mut h, "0");
+    assert!(copies(&h).is_empty());
+    for _ in 0..2 {
+        retry(&mut h, &current);
+    }
+    let copy = copies(&h);
+    assert_eq!(copy.len(), 1);
+    assert_eq!(copy[0].delivery_delay, None);
+    assert_eq!(copy[0].message.body(), "payload for the worker only");
+    let rendered = copy[0].message.render();
+    assert!(
+        rendered.contains("sender_ref=\"sender-9\"")
+            && rendered.contains("source=\"!route:bridge/infra/builds\""),
+        "{rendered}"
+    );
+    assert_worker_receipt(&h, &worker, &main, generation, channel.locator.as_str());
+    h.shutdown().expect("shutdown");
+}
+
+/// Native admission is based on raw bytes. A local rich copy may be too
+/// large even when no other input is pending. Leave policy unchanged then.
+#[test]
+fn forward_current_rejects_intrinsically_oversized_copy_before_assignment() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::Advertise {
+            resource: channel.clone(),
+        },
+    );
+    let select = |h: &mut Harness| {
+        rpc(
+            h,
+            &sink,
+            ChannelRouteOperation::SelectFresh {
+                resource: channel.clone(),
+            },
+        )
+    };
+    let ChannelRouteOutcome::Ordinary {
+        connection,
+        endpoint,
+    } = select(&mut h)
+    else {
+        panic!("ordinary")
+    };
+    let mut message = tau_proto::MessageDelivered::new(
+        tau_proto::RawMessagePublisherId::new("ignored"),
+        tau_proto::MessageAgentTarget::new(main.as_str()),
+        tau_proto::MessageFactId::new("large"),
+        tau_proto::MessageParty {
+            stable_id: "sender".into(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "\\".repeat(128 * 1024),
+    );
+    message.source_locator = Some(channel.locator.clone());
+    message.delivery_delay = Some(Duration::MAX);
+    assert!(matches!(
+        submit_report(&mut h, &sink, &connection, &endpoint, None, message).outcome,
+        tau_proto::MessageAcceptanceOutcome::Accepted { .. }
+    ));
+    let current = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(main.as_str())
+        .expect("history")
+        .into_iter()
+        .find(|r| matches!(r.event, Event::MessageDelivered(_)))
+        .expect("input")
+        .seq
+        .get()
+        .to_string();
+    let call = control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"forward","current":current,"target":worker,"purpose":"Take over"}),
+    );
+    assert!(event_log_events(&h).iter().any(|e|matches!(e,Event::ToolError(err) if err.call_id==call && err.message.contains("too large for local forwarding"))));
+    assert!(matches!(
+        select(&mut h),
+        ChannelRouteOutcome::Ordinary { .. }
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+/// A bridge can reuse a human-readable locator under another installation.
+/// Neither a late pinned report nor a retained fact may follow it there.
+#[test]
+fn forward_current_fences_native_installation_from_selection_onward() {
+    for late in [false, true] {
+        let dir = TempDir::new().expect("dir");
+        let mut h = quiet_provider_harness(dir.path()).expect("launch");
+        configure_main_role(&mut h, "engineer");
+        let main = h.ensure_main_agent().expect("main").expect("available");
+        let worker =
+            h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+        let sink = connect(&mut h);
+        let original = resource(&main, &["infra"], RouteLifetime::Stable);
+        let replacement = RouteResource {
+            scope: NativeScope::new(
+                vec!["different".into()],
+                vec!["infra".into()],
+                RouteLifetime::Stable,
+            )
+            .expect("scope"),
+            ..original.clone()
+        };
+        let advertise = |h: &mut Harness, resource: &RouteResource| {
+            assert_eq!(
+                rpc(
+                    h,
+                    &sink,
+                    ChannelRouteOperation::Advertise {
+                        resource: resource.clone()
+                    }
+                ),
+                ChannelRouteOutcome::Updated
+            )
+        };
+        advertise(&mut h, &original);
+        let ChannelRouteOutcome::Ordinary {
+            connection,
+            endpoint,
+        } = rpc(
+            &mut h,
+            &sink,
+            ChannelRouteOperation::SelectFresh {
+                resource: original.clone(),
+            },
+        )
+        else {
+            panic!("ordinary")
+        };
+        if late {
+            advertise(&mut h, &replacement);
+        }
+        assert!(matches!(
+            accept(&mut h, &sink, &original, &connection, &endpoint),
+            tau_proto::MessageAcceptanceOutcome::Accepted { .. }
+        ));
+        if !late {
+            advertise(&mut h, &replacement);
+        }
+        let current = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(main.as_str())
+            .expect("history")
+            .into_iter()
+            .find(|r| matches!(r.event, Event::MessageDelivered(_)))
+            .expect("input")
+            .seq
+            .get()
+            .to_string();
+        let call = control(
+            &mut h,
+            &main,
+            serde_json::json!({"operation":"forward","current":current,"target":worker,"purpose":"Handle infra"}),
+        );
+        assert!(event_log_events(&h).iter().any(|e|matches!(e,Event::ToolError(err) if err.call_id==call && err.message.contains("replaced"))));
+        assert!(matches!(
+            rpc(
+                &mut h,
+                &sink,
+                ChannelRouteOperation::SelectFresh {
+                    resource: replacement
+                }
+            ),
+            ChannelRouteOutcome::Ordinary { .. }
+        ));
+        assert!(
+            !h.session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(worker.as_str())
+                .expect("history")
+                .iter()
+                .any(|r| matches!(r.event, Event::AgentMessageReceived(_)))
+        );
+        h.shutdown().expect("shutdown");
+    }
 }

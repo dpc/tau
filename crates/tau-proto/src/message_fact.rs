@@ -262,6 +262,10 @@ pub struct MessageDelivered<Publisher = MessagePublisherId> {
     /// Native identity stamped by the harness only on reconciled acceptance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_binding: Option<crate::channel_route::NativeAcceptanceBinding>,
+    /// Original resource fingerprint from a pinned selection. Cleared on
+    /// ordinary reports and excluded from native acceptance equivalence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_origin: Option<Box<[u8; 32]>>,
     /// Raw report claim or harness-stamped canonical publisher identity.
     pub publisher_extension_id: Publisher,
     /// Raw claimed Tau transcript target.
@@ -320,6 +324,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             connection_id: None,
             incoming_notice: None,
             native_binding: None,
+            route_origin: None,
             idempotent_acceptance: false,
             publisher_extension_id,
             agent_id,
@@ -358,6 +363,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             connection_id: self.connection_id,
             incoming_notice: self.incoming_notice,
             native_binding: None,
+            route_origin: None,
             idempotent_acceptance: false,
             publisher_extension_id,
             agent_id: self.agent_id,
@@ -842,6 +848,16 @@ pub fn project_message_fact_at(
     event: &Event,
     time: crate::UnixMicros,
 ) -> Option<Result<MessageFactProjection, MessageProjectionFailure>> {
+    project_message_fact_occurrence(event, time, None)
+}
+
+/// Project with an optional journal position for local forwarding. The dotted
+/// field cannot collide with producer-defined attributes, even in old journals.
+pub fn project_message_fact_occurrence(
+    event: &Event,
+    time: crate::UnixMicros,
+    current: Option<u64>,
+) -> Option<Result<MessageFactProjection, MessageProjectionFailure>> {
     let view = MessageFactView::from_event(event)?;
     if let MessageFactView::Delivered(fact) = &view {
         if fact
@@ -924,7 +940,7 @@ pub fn project_message_fact_at(
     }
     let reply = view.reply_context();
     let reply_attributes = reply.map(render_reply_attributes);
-    let rendered = render_message_fact(&view, reply_attributes.as_deref(), time);
+    let rendered = render_message_fact(&view, reply_attributes.as_deref(), time, current);
     let quote = reply
         .and_then(|reply| render_quoted_message_at(reply, time))
         .filter(|quote| quote.len() + reply_attributes.as_ref().map_or(0, String::len) <= 4_096)
@@ -1181,6 +1197,7 @@ fn render_message_fact(
     view: &MessageFactView<'_>,
     reply_attributes: Option<&str>,
     time: crate::UnixMicros,
+    current: Option<u64>,
 ) -> String {
     // Keep this common transport-neutral projection aligned with
     // SPEC-external-message-reports-and-facts.
@@ -1254,6 +1271,9 @@ fn render_message_fact(
         && let Some(source) = &fact.source_locator
     {
         push_attribute(&mut output, "source", &source.message_address());
+        if let Some(seq) = current {
+            push_attribute(&mut output, "route.current", &seq.to_string());
+        }
     }
     if let MessageFactView::Moved(fact) = view {
         for (key, label) in fact.labels() {

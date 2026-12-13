@@ -71,6 +71,14 @@ impl AgentTree {
                     .saturating_add(owned_value(&message.message_id))
                     .saturating_add(message.native_binding.as_ref().map_or(0, owned_value));
             }
+            if let Event::MessageDelivered(m) = event
+                && m.route_origin.is_some()
+                && m.source_locator.is_some()
+            {
+                // Typed participant content retained for a possible handoff,
+                // including the boxed message, metadata and compact handle.
+                charge = charge.saturating_add(owned_value(m)).saturating_add(2048);
+            }
             charge = charge.saturating_add(message_projection_charge(event));
             charge = charge.saturating_add(self.context_allocation_charge(
                 self.head,

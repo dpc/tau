@@ -4278,6 +4278,9 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
             tau_proto::ContentPart::Text { text } if text.starts_with("<peer_message ") => {
                 let outer = without_context_time(text);
                 let (opening, body) = outer.split_once(">\n").expect("peer opening");
+                let (opening, reference) = opening.rsplit_once(" current=\"").expect("inbound occurrence");
+                let seq = reference.strip_suffix('"').expect("attribute").parse().expect("sequence");
+                assert!(matches!(tree.retained_entry(tau_core::PersistedAgentEventSeq::new(seq)), Some(tau_core::AgentEntry::AgentMessage {message, ..}) if body.contains(message.body()) || body.starts_with("<notice ")));
                 Some(format!("{opening}>\n{}", without_context_time(body)))
             }
             _ => None,

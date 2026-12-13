@@ -10,6 +10,7 @@ use super::*;
 mod request;
 pub(super) use request::RequestCompletion;
 mod control;
+mod current;
 mod forwarding;
 pub(super) use forwarding::Forwarding;
 mod notice;
@@ -109,6 +110,7 @@ impl Harness {
             .identity
             .runtime_incarnation;
         Some(RouteEndpoint {
+            route_origin: None,
             binding: self.extensions.channel_routes.binding?,
             member: RouteMember {
                 agent: id.clone(),
@@ -260,7 +262,13 @@ impl Harness {
             return Out::Unknown;
         }
         if matches!(req.operation, Op::SelectFresh { .. }) {
-            return self.select_fresh_channel(source, &instance, resource);
+            let mut selection = self.select_fresh_channel(source, &instance, resource);
+            if let Out::Ordinary { endpoint, .. } = &mut selection {
+                endpoint.route_origin = self
+                    .route_origin(source, resource, &endpoint.member)
+                    .map(Box::new);
+            }
+            return selection;
         }
         if let Op::Reconcile {
             occurrence, intent, ..

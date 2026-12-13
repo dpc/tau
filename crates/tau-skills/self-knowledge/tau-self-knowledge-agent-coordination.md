@@ -56,14 +56,19 @@ survive shutdown/unload; rewatch after reload.
 - If you lack a local grant for an exact peer send, Tau sends the attempted
   text only to your main. Tau wakes you with an ordinary note each time main
   adds, removes, or changes a route directed to you. After a grant, send again.
-  As main, use `forward` (same as `assign` for peers) or `deny` with the same
-  source, target, and purpose. A targeted denial stands until cleared.
+  As main, use `forward` or `deny` with the same source, target, and purpose.
+  A targeted denial stands until cleared.
 - With 29.36 or later on both hosts, if an authorized worker-to-worker send
   falls back to the peer main, the tool confirms the committed delivery to main
   and reports failed worker delivery. Do not resend automatically. As receiving
   main, you can reply as yourself, take no action, or forward future messages
-  to your worker. To block future messages, `deny` the source with a purpose
-  and no target.
+  to your worker. To hand off the message in the same call, pass `current` from
+  the inbound peer envelope:
+  `route {"operation":"forward","source":"&A/@alice","target":"bob","purpose":"Handle reports","current":"42"}`.
+  For native messages, pass `route.current` as `current` and omit `!route:` from
+  `source`. If the route was assigned but the copy failed, retry just the copy
+  with `forward`, `generation`, and `current`. To block future peer messages,
+  `deny` the source with a purpose and no target.
 - For an eligible native `message` locator, send again after your main approves.
   As main, use `route {"operation":"assign","request":"<id>","purpose":"…"}`
   or `route {"operation":"reject","request":"<id>"}` for these native requests.

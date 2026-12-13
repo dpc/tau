@@ -87,6 +87,7 @@ fn seed_test_peer(
                         remote_grant,
                     },
                     assignment: RouteAssignment {
+                        current: None,
                         request: None,
                         purpose: None,
                         issuer: local.main,
@@ -365,6 +366,7 @@ fn direct_main_selection_cannot_survive_route_changes() {
             remote_main: origin.main.clone(),
         },
         assignment: RouteAssignment {
+            current: None,
             request: None,
             purpose: Some("Handle reports".to_owned().try_into().expect("purpose")),
             issuer: destination.main.clone(),
@@ -436,7 +438,24 @@ fn connected_route_assign_resolves_remote_main_on_29_18() {
         td.path().to_owned(),
     );
     let source = remote.local.owner.main.clone();
-    let address = format!("&{session}/@{}", source.agent);
+    let mut input = review_request(&h, tau_proto::ExternalAgentMessageRecipient::BareEntrypoint);
+    input.sender_session_id = session.clone();
+    input.sender_id = source.agent.clone();
+    let delivered = h.handle_external_agent_message_request_without_auth_for_test(input.clone());
+    assert_eq!(delivered.recipient_id, Some(main.clone()));
+    let current = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(main.as_str())
+        .expect("history")
+        .into_iter()
+        .find(
+            |r| matches!(&r.event,Event::AgentMessageReceived(m) if m.message_id==input.message_id),
+        )
+        .expect("peer input")
+        .seq
+        .get()
+        .to_string();
     let server = std::thread::spawn(move || {
         let (mut reader, mut writer) =
             admit_test_peer(&listener, &session, tau_proto::ProtocolVersion::new(29, 18));
@@ -469,7 +488,7 @@ fn connected_route_assign_resolves_remote_main_on_29_18() {
     super::channel_route::control(
         &mut h,
         &main,
-        serde_json::json!({"operation":"assign","source":address,"target":worker,"purpose":"Review escalations"}),
+        serde_json::json!({"operation":"forward","target":worker,"purpose":"Review escalations","current":current}),
     );
     server.join().expect("lookup finished");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -484,6 +503,14 @@ fn connected_route_assign_resolves_remote_main_on_29_18() {
         }
     }
     assert_eq!(h.peer_lanes()[0].assignment.target.agent, worker);
+    let generation = h.peer_lanes()[0].assignment.generation;
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(worker.as_str())
+        .expect("history");
+    assert!(history.iter().any(|r|matches!(&r.event,Event::AgentMessageReceived(m) if m.kind==tau_proto::AgentMessageKind::RouteAssignment(generation))));
+    assert_eq!(history.iter().filter(|r|matches!(&r.event,Event::AgentMessageReceived(m) if m.sender_session_id.as_ref()==Some(&input.sender_session_id) && m.sender_id==input.sender_id && m.message==input.message && m.delivery_delay.is_none())).count(),1);
     h.shutdown().expect("shutdown");
 }
 

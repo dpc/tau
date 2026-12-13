@@ -45,6 +45,25 @@ worker. The sending worker should not retry automatically.
 Selection and authorization follow
 [SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).
 
+Native handoff requires the original resource fingerprint from a pinned
+selection. The fingerprint binds the configured locator, scope, session, and
+recipient. For live resources, it also binds the connection incarnation. Reusing
+a locator for a different resource cannot transfer an older message to that
+resource.
+
+Canonical main can hand off one retained inbound peer message or addressed
+native delivery when assigning a route. If main omits the source, Tau uses the
+exact sender. A broader native route must cover the sender within the same
+authenticated bridge catalog, installation, and lifetime. The assignment
+binds the issuer's journal and the occurrence sequence. Tau commits the policy
+before the independent activating change note and local receive. A peer copy
+preserves the authenticated sender and notices. For native deliveries, main
+forwards the participant content and source under its own local identity,
+without duplicating native acceptance or extending reply authority. Neither
+path updates the sender receipt or schedules replay. Tau accepts a copy retry
+only for the matching active generation. A retained worker receive for that
+generation suppresses duplicate retries, even before placement.
+
 New sends do not create inbound or outbound review holds. Historical
 `accepted_for_review` receipts still identify the actual main and the intended
 worker's pending state; they are not worker delivery receipts. An outbound
