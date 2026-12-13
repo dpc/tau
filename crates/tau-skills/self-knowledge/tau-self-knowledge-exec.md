@@ -61,9 +61,10 @@ containing `agents: {model: <profile>/<model>}` is enough.
 
 ## Run and score
 
-To save wall-clock time, run independent eval trials in two or three parallel
-lanes. You can usually do this without contention causing problems. Run trials
-one at a time when measuring latency without contention.
+Use two or three parallel lanes by default to finish independent eval trials
+sooner. If local model trials share a GPU, start with one lane and add lanes
+only if they improve throughput. To measure uncontended latency, run one
+trial at a time.
 
 In the trial's project directory, set `candidate` to the absolute binary
 path and `trial` to a fresh private artifact directory containing `nested.yaml`
