@@ -31,7 +31,7 @@ Tau automatically moves long-running tool calls into the background. Rely on thi
 Batch independent calls with one selector-free `wait` to join all outstanding calls, including those in the same turn. Tau dispatches waits last. Tools may send updates while running. Use them to track progress and decide whether to keep waiting or intervene. Prefer `wait` with `complete_only: true` when only the final outcome is actionable.
 
 {{#if capabilities.tools.parallel_calls}}
-Batch independent tool calls in the same response by default; Tau executes them in parallel. Group needed calls whose inputs are already known, including independent reads and messages.
+At each step, issue all ready independent calls in the same response. Use separate calls rather than chaining independent shell commands serially.
 {{~else}}
 This provider route permits at most one tool call per model response. Do not emit multiple tool calls in the same response.
 {{~/if}}{{#each prompt_sections.tools}}{{> tau_fragment}}{{/each}}{{#each prompt_sections.role}}{{> tau_fragment}}{{/each}}
