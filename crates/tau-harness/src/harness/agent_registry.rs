@@ -1811,7 +1811,7 @@ impl Harness {
             .peer_internal_tool_agents
             .iter()
             .filter_map(|(call_id, owner)| {
-                (owner == cid && !runtime.exec_inner_calls.contains(call_id))
+                (owner == cid && !runtime.exec_inner_calls.contains_key(call_id))
                     .then_some(call_id.clone())
             })
             .collect::<Vec<_>>();

@@ -11,7 +11,7 @@ use tau_core::{AgentJournalSnapshot, AgentStoreError, PersistedAgentEvent};
 use tau_proto::{AgentId, AgentPromptId, Event, SessionId};
 
 use super::jsonl_prefix::JsonlPrefix;
-use super::source::TraceSource;
+use super::source::{CallVisibility, TraceSource};
 use super::{AgentTraceMode, agent_tools, performance};
 use crate::{AgentTraceError, InspectError};
 
@@ -52,8 +52,20 @@ struct Selection<'a> {
 }
 
 impl TraceSource for Selection<'_> {
-    fn render_call(&self, reference: tau_proto::ToolCallRef) -> bool {
-        !self.oversized_calls.contains(&reference)
+    fn call_visibility(
+        &self,
+        reference: tau_proto::ToolCallRef,
+        tool: &tau_proto::ToolName,
+    ) -> CallVisibility {
+        if self.oversized_calls.contains(&reference) {
+            CallVisibility::Omit
+        } else if tool.as_str() == "exec" {
+            // Even a later snippet can return a saved trace receipt without
+            // naming the trace tool. Retain outcome and timing, not output.
+            CallVisibility::WithoutOutput
+        } else {
+            CallVisibility::Include
+        }
     }
     fn agent_ids(&self) -> impl Iterator<Item = &AgentId> {
         std::iter::once(self.id)

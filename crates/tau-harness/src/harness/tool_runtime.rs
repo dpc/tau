@@ -197,9 +197,9 @@ pub(crate) struct ToolRuntimeState {
     pub(super) pending_cancellation_observations: HashMap<ToolCallId, tau_proto::ObservationId>,
     /// Ownerless calls admitted from committed configured-peer requests.
     pub(super) peer_tool_requests: HashSet<ToolCallId>,
-    /// Ownerless extension calls whose scheduling and output belong only to
-    /// Python.
-    pub(super) exec_inner_calls: HashSet<ToolCallId>,
+    /// Runtime-only Python calls and their authenticated outer prompt. Keep
+    /// this identity through settlement, even after the outer call retires.
+    pub(super) exec_inner_calls: HashMap<ToolCallId, tau_proto::AgentPromptId>,
     /// Loaded-agent correlation for peer requests routed to internal tools.
     ///
     /// These requests do not own transcript branches, so they must remain

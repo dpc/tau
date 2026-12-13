@@ -6,6 +6,8 @@ use std::sync::Arc;
 use super::*;
 use crate::codemode::{Admission, Intent};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
+use crate::self_info_tool::SELF_INFO_TOOL_NAME;
+use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
 
 const SKILL_TOOL_NAME: &str = "skill";
 const AGENT_START: &str = "agent_start";
@@ -14,7 +16,15 @@ const AGENT_START: &str = "agent_start";
 fn supports_internal_exec(name: &ToolName) -> bool {
     matches!(
         name.as_str(),
-        MESSAGE_TOOL_NAME | SKILL_TOOL_NAME | AGENT_START | "agent_list" | "agent_watch"
+        MESSAGE_TOOL_NAME
+            | SKILL_TOOL_NAME
+            | AGENT_START
+            | "agent_list"
+            | "agent_watch"
+            | "session_list"
+            | SELF_INFO_TOOL_NAME
+            | TRACE_EXPORT
+            | TRACE_SUMMARY
     )
 }
 
@@ -40,6 +50,8 @@ pub(super) enum ExecPublication {
 }
 
 pub(crate) struct Target {
+    /// Prompt whose grant admitted this call.
+    prompt: tau_proto::AgentPromptId,
     /// Declaration captured for the calling snippet's provider prompt.
     spec: tau_proto::ToolSpec,
     /// Exact registered backing, including the harness for internal tools.
@@ -108,9 +120,31 @@ impl Harness {
                     .is_some_and(|p| p.cancellable)
     }
 
-    fn live_exec_internal_owner(&self, call: &ToolCallId, expected: &str) -> Option<&AgentId> {
+    /// Only these intrinsic reads accept Python's runtime-only proof in
+    /// place of a provider declaration. Never infer it from a peer's agent.
+    pub(crate) fn exec_info_prompt(
+        &self,
+        call: &ToolCallId,
+        name: &ToolName,
+        cid: &AgentId,
+    ) -> Option<&tau_proto::AgentPromptId> {
+        if !matches!(
+            name.as_str(),
+            SELF_INFO_TOOL_NAME | TRACE_EXPORT | TRACE_SUMMARY
+        ) || self.live_exec_internal_owner(call, name.as_str()) != Some(cid)
+        {
+            return None;
+        }
+        self.tool_routing.tool_runtime.exec_inner_calls.get(call)
+    }
+
+    pub(super) fn live_exec_internal_owner(
+        &self,
+        call: &ToolCallId,
+        expected: &str,
+    ) -> Option<&AgentId> {
         let runtime = &self.tool_routing.tool_runtime;
-        if !runtime.exec_inner_calls.contains(call)
+        if !runtime.exec_inner_calls.contains_key(call)
             || runtime.peer_tool_requests.contains(call)
             || runtime.pending_tools.get(call)?.internal_name.as_str() != expected
         {
@@ -167,7 +201,7 @@ impl Harness {
                 .tool_routing
                 .tool_runtime
                 .exec_inner_calls
-                .contains(&expected.call_id)
+                .contains_key(&expected.call_id)
         {
             return true;
         }
@@ -194,7 +228,7 @@ impl Harness {
             .tool_routing
             .tool_runtime
             .exec_inner_calls
-            .contains(&expected.call_id)
+            .contains_key(&expected.call_id)
         {
             return;
         }
@@ -266,6 +300,7 @@ impl Harness {
             .cloned()
             .unwrap_or_default();
         Ok(Target {
+            prompt: prompt.clone(),
             spec: spec.clone(),
             connection: provider.connection_id.clone(),
             internal: provider.kind == tau_core::ToolProviderKind::Internal,
@@ -435,7 +470,9 @@ impl Harness {
         runtime
             .peer_internal_tool_agents
             .insert(request.call_id.clone(), intent.owner().clone());
-        runtime.exec_inner_calls.insert(request.call_id.clone());
+        runtime
+            .exec_inner_calls
+            .insert(request.call_id.clone(), target.prompt);
         if let ToolRouteTarget::Extension(connection) = route.target {
             runtime.peer_tool_requests.insert(request.call_id.clone());
             runtime

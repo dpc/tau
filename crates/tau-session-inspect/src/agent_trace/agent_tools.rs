@@ -18,7 +18,7 @@ use self::semantic::SemanticRecord;
 use self::shell_outcome::ShellOutcome;
 use super::wait_outcome::wait_mode_allows_outcome;
 use crate::InspectError;
-use crate::agent_trace::source::TraceSource;
+use crate::agent_trace::source::{CallVisibility, TraceSource};
 
 const SCHEMA: &str = "tau.agent_trace_compact";
 const LITE_OUTPUT_BYTES: usize = 4 * 1024;
@@ -686,7 +686,9 @@ fn collect(
         }
     }
     facts.sort_by(|a, b| (&a.agent_id, a.seq.get()).cmp(&(&b.agent_id, b.seq.get())));
-    project_selected_facts(facts, mode, |reference| snapshot.render_call(reference))
+    project_selected_facts(facts, mode, |reference, tool| {
+        snapshot.call_visibility(reference, tool)
+    })
 }
 
 #[cfg(test)]
@@ -694,20 +696,20 @@ fn project_facts(
     facts: Vec<Fact>,
     mode: super::AgentTraceMode,
 ) -> Result<Vec<TimedRecord>, InspectError> {
-    project_selected_facts(facts, mode, |_| true)
+    project_selected_facts(facts, mode, |_, _| CallVisibility::Include)
 }
 
 fn project_selected_facts(
     facts: Vec<Fact>,
     mode: super::AgentTraceMode,
-    render_call: impl Fn(ToolCallRef) -> bool,
+    visibility: impl Fn(ToolCallRef, &tau_proto::ToolName) -> CallVisibility,
 ) -> Result<Vec<TimedRecord>, InspectError> {
     let origin = facts
         .iter()
         .map(|fact| fact.at)
         .min()
         .unwrap_or_else(|| UnixMicros::new(0));
-    let mut records = project_keyed_facts(facts, mode, render_call)?;
+    let mut records = project_keyed_facts(facts, mode, visibility)?;
     records.sort_by(|a, b| {
         (
             a.recorded_at,
@@ -743,7 +745,7 @@ fn project_selected_facts(
 fn project_keyed_facts(
     facts: Vec<Fact>,
     mode: super::AgentTraceMode,
-    render_call: impl Fn(ToolCallRef) -> bool,
+    visibility: impl Fn(ToolCallRef, &tau_proto::ToolName) -> CallVisibility,
 ) -> Result<Vec<KeyedRecord>, InspectError> {
     let by_id: HashMap<_, _> = facts.iter().map(|f| (f.id, f)).collect();
     let mut calls = HashMap::<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>::new();
@@ -762,8 +764,9 @@ fn project_keyed_facts(
                         item_index,
                     };
                     calls.insert(call_ref, (fact, index, call));
-                    if render_call(call_ref) {
-                        call_order.push(call_ref);
+                    let selection = visibility(call_ref, &call.name);
+                    if selection != CallVisibility::Omit {
+                        call_order.push((call_ref, selection));
                     }
                 }
             }
@@ -861,7 +864,7 @@ fn project_keyed_facts(
         }
         _ => None,
     }));
-    for call_ref in call_order {
+    for (call_ref, selection) in call_order {
         let Some((declaration, _, call)) = calls.get(&call_ref) else {
             return projection_error("declared call disappeared".to_owned());
         };
@@ -939,6 +942,8 @@ fn project_keyed_facts(
                     {
                         interval(&mut value.backgrounded_to_terminal_us, backgrounded, owner);
                     }
+                    let show_output =
+                        selection == CallVisibility::Include && resolved_terminal.is_some();
                     let wait_owns_output =
                         wait_settlements.get(&call_ref).is_some_and(|settlement| {
                             !matches!(
@@ -947,14 +952,10 @@ fn project_keyed_facts(
                                     | tau_proto::ToolWaitOutcome::CompletionsDelivered { .. }
                             )
                         });
-                    if classification_fully_local
-                        && owner.agent_id == declaration.agent_id
-                        && (!wait_calls.contains(&call_ref) || wait_owns_output)
-                    {
+                    if show_output && (!wait_calls.contains(&call_ref) || wait_owns_output) {
                         add_owned_output(&mut value, &owner.event, mode);
                     }
-                    if classification_fully_local
-                        && owner.agent_id == declaration.agent_id
+                    if show_output
                         && is_shell_tool(&call.name)
                         && matches!(
                             terminal_event.cause,

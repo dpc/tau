@@ -6,6 +6,7 @@ use super::*;
 
 mod apply_patch;
 mod delegation;
+mod information;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(dir).expect("harness");
@@ -1083,20 +1084,30 @@ fn unloading_vm_keeps_started_extension_charged_until_its_late_result() {
         .tool_routing
         .tool_runtime
         .exec_inner_calls
-        .iter()
+        .keys()
         .next()
         .expect("started nested call")
         .clone();
     h.remove_agent_after_prompt_closure(&prompt.agent_id);
     assert!(h.runtime_io.codemode.is_empty());
-    assert!(h.tool_routing.tool_runtime.exec_inner_calls.contains(&id));
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .contains_key(&id)
+    );
     let result = final_tool_result(id.as_str(), "structured", "late");
     h.handle_extension_event_inner(
         &crate::test_connection_id("nested-owner"),
         Event::ToolResultReported(result),
     )
     .expect("settle orphaned nested call");
-    assert!(!h.tool_routing.tool_runtime.exec_inner_calls.contains(&id));
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .contains_key(&id)
+    );
     assert!(
         !h.tool_routing
             .tool_runtime

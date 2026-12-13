@@ -2294,7 +2294,10 @@ fn agent_watch_tool_spec() -> ToolSpec {
 
 fn session_list_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: None,
+        exec_signature: Some(concat!(
+            "(*, query: str = ..., limit: int = ...) -> {sessions: list[{session_id: str, current: bool, project?: str}], ",
+            "truncated: bool, scan_truncated: bool}; up to 50 live sessions matching id or project"
+        ).into()),
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(SESSION_LIST_TOOL_NAME),

@@ -216,7 +216,7 @@ fn intercepted_delegation(accept_after_vm_exit: bool) {
     assert_eq!(calls.len(), 1);
     let id = &calls[0];
     let runtime = &h.tool_routing.tool_runtime;
-    assert!(runtime.exec_inner_calls.contains(id) && !runtime.tool_agents.contains_key(id));
+    assert!(runtime.exec_inner_calls.contains_key(id) && !runtime.tool_agents.contains_key(id));
     assert!(
         h.delegate_call_owner(&crate::test_connection_id("interceptor"), id)
             .is_none()
@@ -242,7 +242,7 @@ fn intercepted_delegation(accept_after_vm_exit: bool) {
         )));
     }
     let runtime = &h.tool_routing.tool_runtime;
-    assert!(!runtime.exec_inner_calls.contains(id));
+    assert!(!runtime.exec_inner_calls.contains_key(id));
     assert!(!runtime.pending_tools.contains_key(id));
     assert!(!runtime.peer_internal_tool_agents.contains_key(id));
     h.shutdown().expect("shutdown");

@@ -32,7 +32,10 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
         h.ensure_loaded_agent_for_agent(&cid, &agent);
         let call: ToolCallId = "exec-guide".into();
         let runtime = &mut h.tool_routing.tool_runtime;
-        runtime.exec_inner_calls.insert(call.clone());
+        runtime.exec_inner_calls.insert(
+            call.clone(),
+            tau_proto::AgentPromptId::parse("skill-outer")?,
+        );
         runtime
             .peer_internal_tool_agents
             .insert(call.clone(), cid.clone());
@@ -94,7 +97,12 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
             }),
             "{change}: {error}"
         );
-        assert!(!h.tool_routing.tool_runtime.exec_inner_calls.contains(&call));
+        assert!(
+            !h.tool_routing
+                .tool_runtime
+                .exec_inner_calls
+                .contains_key(&call)
+        );
         assert!(!h.is_running_tool_call(&call));
     }
     Ok(())

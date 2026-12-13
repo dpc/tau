@@ -220,6 +220,8 @@ pub struct InternalToolHost<'a> {
 /// Opaque proof that one committed internal-tool start belongs to its calling
 /// model agent rather than a configured extension.
 pub struct AgentOwnedInternalToolCall {
+    /// Authenticated origin of an admitted Python information read, if nested.
+    exec_prompt: Option<tau_proto::AgentPromptId>,
     /// Calling conversation selected from harness-owned routing.
     conversation_id: AgentId,
     /// Materialized internal call.
@@ -331,6 +333,20 @@ pub(crate) struct InternalSelfProviderQuotaWindow {
 }
 
 impl AgentOwnedInternalToolCall {
+    /// Check the same occurrence that submitted the off-loop trace read.
+    pub(crate) fn live_trace_call(&self, h: &Harness) -> bool {
+        let cid = self.conversation_id();
+        let call = self.call();
+        if let Some(prompt) = &self.exec_prompt {
+            h.exec_info_prompt(&call.id, &call.name, cid) == Some(prompt)
+        } else {
+            call.call_ref.is_some()
+                && h.wait_tool_call_ref(cid, &call.id) == call.call_ref
+                && h.tool_routing.tool_runtime.tool_agents.get(&call.id) == Some(cid)
+                && h.is_running_tool_call(&call.id)
+        }
+    }
+
     /// Return the calling conversation.
     pub fn conversation_id(&self) -> &AgentId {
         &self.conversation_id
@@ -999,32 +1015,20 @@ impl<'a> InternalToolHost<'a> {
         &mut self,
         started: &tau_proto::ToolStarted,
     ) -> Option<AgentOwnedInternalToolCall> {
-        let cid = self
-            .harness
-            .tool_routing
-            .tool_runtime
-            .tool_agents
-            .get(&started.call_id)?
-            .clone();
-        let pending = self
-            .harness
-            .tool_routing
-            .tool_runtime
-            .pending_tools
-            .get(&started.call_id)?;
-        let internal_name = pending.internal_name.clone();
-        let tool_type = pending.tool_type;
-        let visible_name = pending.name.clone();
-        #[cfg(test)]
-        record_internal_tool_dispatch_work(|work| work.argument_clones += 1);
-        let call = AgentToolCall {
-            call_ref: self.harness.wait_tool_call_ref(&cid, &started.call_id),
-            id: started.call_id.clone(),
-            name: internal_name,
-            tool_type,
-            arguments: started.arguments.clone(),
+        let runtime = &self.harness.tool_routing.tool_runtime;
+        let exec_prompt = if runtime.tool_agents.contains_key(&started.call_id) {
+            None
+        } else {
+            let cid = runtime.peer_internal_tool_agents.get(&started.call_id)?;
+            Some(
+                self.harness
+                    .exec_info_prompt(&started.call_id, &started.tool_name, cid)?
+                    .clone(),
+            )
         };
+        let (cid, call, visible_name) = self.internal_started_call(started)?;
         Some(AgentOwnedInternalToolCall {
+            exec_prompt,
             conversation_id: cid,
             call,
             visible_tool_name: visible_name,
@@ -1148,7 +1152,7 @@ impl<'a> InternalToolHost<'a> {
         args: crate::trace_export::Arguments,
     ) -> Result<(), tau_proto::BlobError> {
         let h = &mut self.harness;
-        if h.session_runtime.storage_mode.is_memory_only() || owner.call().call_ref.is_none() {
+        if h.session_runtime.storage_mode.is_memory_only() || !owner.live_trace_call(h) {
             return Err(tau_proto::BlobError::Unavailable);
         }
         use crate::trace_export::Arguments;
@@ -1197,11 +1201,12 @@ impl<'a> InternalToolHost<'a> {
             .agents
             .get(owner.conversation_id())?;
         let agent_id = agent.identity.agent_id.clone()?;
-        let prompt_id = self
-            .harness
-            .prompt_coordination
-            .prompt_runtime
-            .tool_call_prompt(&owner.call().id)?;
+        let prompt_id = owner.exec_prompt.as_ref().or_else(|| {
+            self.harness
+                .prompt_coordination
+                .prompt_runtime
+                .tool_call_prompt(&owner.call().id)
+        })?;
         let started = self
             .harness
             .session_runtime

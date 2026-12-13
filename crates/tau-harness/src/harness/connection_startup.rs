@@ -600,10 +600,7 @@ impl Harness {
                 let owner = &completed.owner;
                 let cid = owner.conversation_id();
                 let call = owner.call();
-                if self.wait_tool_call_ref(cid, &call.id) == call.call_ref
-                    && self.tool_routing.tool_runtime.tool_agents.get(&call.id) == Some(cid)
-                    && self.is_running_tool_call(&call.id)
-                {
+                if owner.live_trace_call(self) {
                     let mut host = crate::InternalToolHost::new(self);
                     match completed.result {
                         Ok(value) => host.finish_tool_with_cbor_result(
@@ -858,18 +855,24 @@ impl Harness {
                 }
             }
             HarnessCommand::SessionDiscoveryCompleted(command) => {
-                if command.session_generation != self.session_runtime.current_session_generation
-                    || self
-                        .tool_routing
-                        .tool_runtime
-                        .tool_agents
-                        .get(&command.call_id)
-                        != Some(&command.conversation_id)
-                    || !self
+                // Started Python work settles even after unload: its route
+                // remains charged until this terminal, with no VM to receive
+                // it.
+                let nested = self.live_exec_internal_owner(&command.call_id, "session_list")
+                    == Some(&command.conversation_id);
+                let direct = self
+                    .tool_routing
+                    .tool_runtime
+                    .tool_agents
+                    .get(&command.call_id)
+                    == Some(&command.conversation_id)
+                    && self
                         .agent_runtime
                         .agent_registry
                         .agents
-                        .contains_key(&command.conversation_id)
+                        .contains_key(&command.conversation_id);
+                if command.session_generation != self.session_runtime.current_session_generation
+                    || !(nested || direct)
                 {
                     tracing::debug!(
                         target: "tau_harness::session_discovery",

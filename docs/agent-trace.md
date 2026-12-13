@@ -118,7 +118,7 @@ a complete row within 4 MiB or the configured blob limit, whichever is smaller.
 The existing lite text and output measurements still apply to the rows in the
 export.
 
-Scoped tools traces omit `agent_trace_export` receipts so an export does not automatically pass its blob key to another trace reader. Participants can still share a known key explicitly. Calls with more than 32 KiB of CBOR arguments are omitted before JSON conversion.
+Scoped tools traces omit `agent_trace_export` receipts, `agent_trace_summary` results and `exec` results (even a later snippet can return a saved receipt) so an export does not automatically pass its blob key to another trace reader. Participants can still share a known key explicitly. Calls with more than 32 KiB of CBOR arguments are omitted before JSON conversion.
 
 ## Snapshot and failure behavior
 

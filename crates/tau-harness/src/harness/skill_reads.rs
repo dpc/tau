@@ -338,7 +338,7 @@ impl Harness {
                 !read
                     .tool
                     .as_ref()
-                    .is_some_and(|(agent, call)| agent == cid && !nested.contains(call))
+                    .is_some_and(|(agent, call)| agent == cid && !nested.contains_key(call))
             });
     }
 

@@ -2760,7 +2760,7 @@ impl Harness {
             .tool_routing
             .tool_runtime
             .exec_inner_calls
-            .contains(call_id);
+            .contains_key(call_id);
         let runtime_only_cid = self.take_post_commit_runtime_only_tool_cid(call_id);
         self.retire_skill_tool(call_id);
         if append_outcome.is_some() {

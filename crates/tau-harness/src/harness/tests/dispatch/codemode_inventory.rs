@@ -11,15 +11,11 @@ use super::*;
 // exec_signature and the routing allowlist so omissions fail the test.
 const DIRECT_ONLY: &[&str] = &[
     "agent_compact",
-    "agent_trace_export",
-    "agent_trace_summary",
     "cancel",
     "channel_action",
     "compact",
     "route",
-    "self_info",
     "session_connect",
-    "session_list",
     "shutdown",
     "wait",
 ];
@@ -57,7 +53,10 @@ fn inventory_agent(h: &mut Harness, style: ShellToolStyle, main: bool) -> tau_pr
         .registry
         .register(&crate::test_connection_id("other"), scoped);
     h.config.tool_policy.default_shell_tool_style = Some(style);
-    h.config.tool_policy.canonical_main_only = vec![ToolName::new("gpt_shell")];
+    h.config.tool_policy.canonical_main_only = vec![
+        ToolName::new("gpt_shell"),
+        ToolName::new("agent_trace_export"),
+    ];
     let role = h.config.selected_role.clone();
     let policy = h.config.available_roles.get_mut(&role).expect("role");
     // Let the model style select editing. Skip the test-only echo tool.
@@ -227,6 +226,8 @@ fn exec_inventory_matches_granted_direct_backings() {
                 "dir_lock",
                 "shell_command",
                 "gpt_shell",
+                "agent_trace_export",
+                "agent_trace_summary",
             ] {
                 assert!(
                     h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
