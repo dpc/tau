@@ -383,39 +383,87 @@ fn deterministic_text_stream_and_final_response() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+fn owner_skill_fixture(content: bool) -> Result<DeterministicFixture, Box<dyn std::error::Error>> {
+    use tau_e2e_tests::ScenarioTurnV1;
+    let scenario = ScenarioV1 {
+        version: 0,
+        name: "owner-skills".into(),
+        turns: vec![
+            ScenarioTurnV1::OwnerSkill { content },
+            ScenarioTurnV1::ToolResult {
+                call_id: "owner-skill".into(),
+                response: "read completed".into(),
+            },
+        ],
+    };
+    let fixture = DeterministicFixture::new("owner-skills", &scenario, FAKE_PROVIDER, None)?;
+    let dir = fixture.shell_base().join(".agents/skills/project-guide");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\ndescription: Project documentation\n---\nThe cormorant nests here.\n",
+    )?;
+    if content {
+        let alternative = fixture.shell_base().join(".agents/skills/another-guide");
+        std::fs::create_dir_all(&alternative)?;
+        std::fs::write(
+            alternative.join("SKILL.md"),
+            "---\ndescription: Alternate guide\n---\nA cormorant swims here.\n",
+        )?;
+    }
+    Ok(fixture)
+}
+
+#[cfg(feature = "codemode-integration-tests")]
+#[test]
+fn exec_only_loads_and_searches_owned_project_skills() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = owner_skill_fixture(true)?;
+    let path = fixture.config_dir().join("harness.yaml");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    config["codemode"] = true.into();
+    let role = &mut config["agents"]["role_groups"]["e2e"]["roles"]["deterministic-e2e"];
+    role["tools"] = serde_json::json!(["exec", "skill"]);
+    role["required_tools"] = serde_json::json!(["skill"]);
+    std::fs::write(path, serde_json::to_vec(&config)?)?;
+    for (name, filter, size) in [
+        ("quasaralpha", "disable-model-invocation: true", 1),
+        ("quasarbeta", "only-roles: []", 1),
+        ("vastguide", "", 65536),
+    ] {
+        let dir = fixture.shell_base().join(".agents/skills").join(name);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\ndescription: Extra\n{filter}\n---\n{}",
+                "x".repeat(size)
+            ),
+        )?;
+    }
+    let socket = fixture.socket_path("exec-skills");
+    let server = spawn_daemon(&fixture, &socket, tau_harness::SessionLaunchStatus::New);
+    let mut peer = connect_ui(&socket)?;
+    create_agent(&mut peer, "exec-skills", "inspect project skill")?;
+    let first = recv_until_finished(&mut peer)?;
+    assert_eq!(first.stop_reason, tau_proto::ProviderStopReason::ToolCalls);
+    assert!(
+        matches!(first.output_items.as_slice(), [ContextItem::ToolCall(call)] if call.name.as_str() == "exec")
+    );
+    let second = recv_until_finished(&mut peer)?;
+    assert_assistant(&second.output_items, "read completed");
+    disconnect_ui(&mut peer)?;
+    server.finish()?;
+    fixture.assert_consumed()?;
+    Ok(())
+}
+
 /// The production model tool can load a shell-owned skill by name or return
 /// the best content match and its ranked alternatives in one result.
 #[test]
 fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn std::error::Error>>
 {
-    use tau_e2e_tests::ScenarioTurnV1;
     for content in [false, true] {
-        let scenario = ScenarioV1 {
-            version: 0,
-            name: "owner-skills".into(),
-            turns: vec![
-                ScenarioTurnV1::OwnerSkill { content },
-                ScenarioTurnV1::ToolResult {
-                    call_id: "owner-skill".into(),
-                    response: "read completed".into(),
-                },
-            ],
-        };
-        let fixture = DeterministicFixture::new("owner-skills", &scenario, FAKE_PROVIDER, None)?;
-        let dir = fixture.shell_base().join(".agents/skills/project-guide");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(
-            dir.join("SKILL.md"),
-            "---\ndescription: Project documentation\n---\nThe cormorant nests here.\n",
-        )?;
-        if content {
-            let alternative = fixture.shell_base().join(".agents/skills/another-guide");
-            std::fs::create_dir_all(&alternative)?;
-            std::fs::write(
-                alternative.join("SKILL.md"),
-                "---\ndescription: Alternate guide\n---\nA cormorant swims here.\n",
-            )?;
-        }
+        let fixture = owner_skill_fixture(content)?;
         let outcome = fixture.run_turn("inspect project skill")?;
         let [result] = outcome.tool_results.as_slice() else {
             panic!("expected exactly one skill result")

@@ -10,6 +10,97 @@ use super::*;
 struct GuideProducer;
 
 #[test]
+fn nested_skill_read_settles_once_after_owner_or_agent_changes()
+-> Result<(), Box<dyn std::error::Error>> {
+    for change in ["refresh", "disconnect", "unload"] {
+        let tmp = TempDir::new()?;
+        let mut h = quiet_provider_harness(tmp.path())?;
+        let source = crate::test_connection_id("guide-owner");
+        connect_ready_configured_extension(
+            &mut h,
+            source.as_str(),
+            "packaged",
+            tau_proto::ClientKind::Tool,
+        );
+        let candidate = skill(&tmp.path().join("guide.md"), "guide", None);
+        h.apply_fixture_session(&source, snapshot(vec![candidate], vec![]));
+        let cid = h.create_durable_user_agent(
+            h.session_runtime.current_session_id.clone(),
+            &h.config.selected_role.clone(),
+        );
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        h.ensure_loaded_agent_for_agent(&cid, &agent);
+        let call: ToolCallId = "exec-guide".into();
+        let runtime = &mut h.tool_routing.tool_runtime;
+        runtime.exec_inner_calls.insert(call.clone());
+        runtime
+            .peer_internal_tool_agents
+            .insert(call.clone(), cid.clone());
+        runtime.pending_tools.insert(
+            call.clone(),
+            PendingTool {
+                cancellable: true,
+                name: ToolName::new("skill"),
+                internal_name: ToolName::new("skill"),
+                tool_type: tau_proto::ToolType::Function,
+                allows_provider_image: false,
+                image_storage: Default::default(),
+            },
+        );
+        h.bump_tools_started_for(&cid);
+        let mut host = InternalToolHost::new(&mut h);
+        let guide = host
+            .discovered_skills(&cid)
+            .into_iter()
+            .find(|s| s.name == "guide")
+            .expect("guide");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = cid.clone();
+        let child = call.clone();
+        host.read_owner_skill(cid.clone(), call.clone(), &guide, move |host, result| {
+            let error = result.expect_err("stale guide must not load");
+            tx.send(error.clone()).expect("record completion");
+            host.finish_tool_with_display_error(
+                &owner,
+                child,
+                ToolName::new("skill"),
+                tau_proto::ToolType::Function,
+                error,
+                None,
+                None,
+            );
+        });
+        assert!(rx.try_recv().is_err());
+        match change {
+            "refresh" => {
+                h.prompt_coordination
+                    .context_discovery
+                    .frozen_agents
+                    .get_mut(&agent)
+                    .expect("installed agent discovery")
+                    .inputs
+                    .revision += 1
+            }
+            "disconnect" => h.handle_disconnect(&source),
+            _ => h.remove_agent_expected(&cid),
+        }
+        skill_fixture::serve(&mut h);
+        let error = rx.try_recv().expect("child settled");
+        assert!(
+            error.contains(if change == "disconnect" {
+                "unavailable"
+            } else {
+                "selection changed"
+            }),
+            "{change}: {error}"
+        );
+        assert!(!h.tool_routing.tool_runtime.exec_inner_calls.contains(&call));
+        assert!(!h.is_running_tool_call(&call));
+    }
+    Ok(())
+}
+
+#[test]
 fn replacement_packaged_skill_requires_new_owner_bytes_and_install()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;

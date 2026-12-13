@@ -655,10 +655,7 @@ impl<'a> InternalToolHost<'a> {
             requested,
             Box::new(move |harness, result| {
                 let mut host = InternalToolHost::new(harness);
-                if !host
-                    .harness
-                    .is_running_cancellable_tool_call_for(&cid, &call_id)
-                {
+                if !host.harness.live_skill_read(&cid, &call_id) {
                     return;
                 }
                 let result = if host.skill_revision(&cid) == revision

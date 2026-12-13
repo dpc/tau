@@ -2210,7 +2210,13 @@ fn parse_cancel_args(arguments: &CborValue) -> Result<ToolCallId, String> {
 
 fn skill_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: None,
+        exec_signature: Some(concat!(
+            "(*, query: str, search_content: bool = ...) -> dict | str; ",
+            "one match returns {name, description, content, truncated, total_bytes}; ",
+            "multiple matches return {queries, search_content, matches, total_matches, truncated} ",
+            "plus loaded_skill for an exact name or unique winner, otherwise guidance; ",
+            "no match returns guidance text. Set search_content=True to search bodies."
+        ).into()),
         cancellable: true,
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),

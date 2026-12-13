@@ -1239,19 +1239,36 @@ impl FakeState {
             }
             ScenarioTurnV1::OwnerSkill { content } => {
                 self.require_human_ui_user_text(index, prompt, "inspect project skill")?;
-                if !prompt
-                    .tools
-                    .iter()
-                    .any(|tool| tool.name.as_str() == "skill")
-                {
-                    return Err(self.mismatch(index, "missing skill tool"));
-                }
-                let args = serde_json::json!({"query": if content {"cormorant nests"} else {"project-guide"}, "search_content": content});
+                let (name, args) = match prompt.tools.as_slice() {
+                    [tool] if tool.name.as_str() == "skill" => (
+                        "skill",
+                        serde_json::json!({"query": if content {"cormorant nests"} else {"project-guide"}, "search_content": content}),
+                    ),
+                    #[cfg(feature = "codemode-integration-tests")]
+                    [tool]
+                        if tool.name.as_str() == "exec"
+                            && prompt.system_prompt.contains("skill(*, query: str") =>
+                    {
+                        let code = r#"
+exact, search = wait(tools.skill(query='project-guide'), tools.skill(query='cormorant nests', search_content=True))
+assert 'The cormorant nests here.' in exact['content'], exact
+assert search['loaded_skill'] == exact and search['total_matches'] == 2, search
+assert [hit['name'] for hit in search['matches']] == ['project-guide', 'another-guide']
+for name in ['quasaralpha', 'quasarbeta', 'quasargamma']:
+    assert isinstance(wait(tools.skill(query=name)), str)
+failure = wait(tools.skill(query='vastguide'))
+assert isinstance(failure, ToolError) and 'retention limit' in failure.message
+exact['name']
+"#;
+                        ("exec", serde_json::json!({"code":code}))
+                    }
+                    _ => return Err(self.mismatch(index, "unexpected skill tool surface")),
+                };
                 Event::ProviderResponseFinishedReported(finished(
                     prompt,
                     vec![ContextItem::ToolCall(ToolCallItem {
                         call_id: "owner-skill".into(),
-                        name: ToolName::new("skill"),
+                        name: ToolName::new(name),
                         tool_type: ToolType::Function,
                         raw_arguments_json: Some(args.to_string()),
                         arguments: tau_proto::json_to_cbor(&args),

@@ -326,11 +326,20 @@ impl Harness {
 
     pub(super) fn retire_agent_skill_reads(&mut self, cid: &AgentId) {
         self.retire_prompt_reads(cid, None);
+        // Started exec children retain their runtime route and capacity charge
+        // after VM teardown. Keep their completion until reply or expiry; the
+        // revision check rejects delivery to an unloaded or replaced agent.
+        let nested = &self.tool_routing.tool_runtime.exec_inner_calls;
         self.prompt_coordination
             .context_discovery
             .skill_reads
             .pending
-            .retain(|_, read| !read.tool.as_ref().is_some_and(|(agent, _)| agent == cid));
+            .retain(|_, read| {
+                !read
+                    .tool
+                    .as_ref()
+                    .is_some_and(|(agent, call)| agent == cid && !nested.contains(call))
+            });
     }
 
     pub(super) fn finish_skill_read(

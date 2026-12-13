@@ -7,6 +7,13 @@ use super::*;
 use crate::codemode::{Admission, Intent};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
 
+const SKILL_TOOL_NAME: &str = "skill";
+
+/// Only audited handlers may run with runtime-only child ownership.
+fn supports_internal_exec(name: &ToolName) -> bool {
+    matches!(name.as_str(), MESSAGE_TOOL_NAME | SKILL_TOOL_NAME)
+}
+
 /// Private origin for one independently intercepted nested publication.
 pub(super) enum ExecPublication {
     Request(Arc<Intent>),
@@ -19,10 +26,10 @@ pub(super) enum ExecPublication {
 pub(crate) struct Target {
     /// Declaration captured for the calling snippet's provider prompt.
     spec: tau_proto::ToolSpec,
-    /// Exact registered backing, including the harness for internal messages.
+    /// Exact registered backing, including the harness for internal tools.
     pub(crate) connection: ConnectionId,
-    /// Whether the registered backing is the built-in agent message handler.
-    internal_message: bool,
+    /// Whether the harness handles this tool itself.
+    internal: bool,
     /// Hidden provider restrictions frozen with that declaration.
     policy: tau_proto::ToolInvocationPolicy,
     /// Shell tools expose bounded source updates and an aggregate result.
@@ -41,19 +48,35 @@ impl Harness {
     /// admitted internal message may use the sender's agent authority here.
     /// Once started, the child can settle even if its Python worker exits.
     pub(super) fn live_message_call_owner(&self, call: &ToolCallId) -> Option<&AgentId> {
-        let runtime = &self.tool_routing.tool_runtime;
-        runtime.tool_agents.get(call).or_else(|| {
-            if !runtime.exec_inner_calls.contains(call)
-                || runtime.peer_tool_requests.contains(call)
-                || runtime
+        self.tool_routing
+            .tool_runtime
+            .tool_agents
+            .get(call)
+            .or_else(|| self.live_exec_internal_owner(call, MESSAGE_TOOL_NAME))
+    }
+
+    /// Check owner-read continuations without making nested calls targets of
+    /// the model's direct cancellation tool.
+    pub(crate) fn live_skill_read(&self, cid: &AgentId, call: &ToolCallId) -> bool {
+        self.is_running_cancellable_tool_call_for(cid, call)
+            || self.live_exec_internal_owner(call, SKILL_TOOL_NAME) == Some(cid)
+                && self
+                    .tool_routing
+                    .tool_runtime
                     .pending_tools
                     .get(call)
-                    .is_none_or(|p| p.internal_name.as_str() != MESSAGE_TOOL_NAME)
-            {
-                return None;
-            }
-            runtime.peer_internal_tool_agents.get(call)
-        })
+                    .is_some_and(|p| p.cancellable)
+    }
+
+    fn live_exec_internal_owner(&self, call: &ToolCallId, expected: &str) -> Option<&AgentId> {
+        let runtime = &self.tool_routing.tool_runtime;
+        if !runtime.exec_inner_calls.contains(call)
+            || runtime.peer_tool_requests.contains(call)
+            || runtime.pending_tools.get(call)?.internal_name.as_str() != expected
+        {
+            return None;
+        }
+        runtime.peer_internal_tool_agents.get(call)
     }
 
     pub(crate) fn enqueue_exec_request(&mut self, request: ToolRequest, intent: Arc<Intent>) {
@@ -88,7 +111,7 @@ impl Harness {
                     &p.connection_id == connection
                         && match p.kind {
                             tau_core::ToolProviderKind::Internal => {
-                                expected.tool_name.as_str() == MESSAGE_TOOL_NAME
+                                supports_internal_exec(&expected.tool_name)
                             }
                             tau_core::ToolProviderKind::Extension => {
                                 self.tool_routing
@@ -199,7 +222,7 @@ impl Harness {
         Ok(Target {
             spec: spec.clone(),
             connection: provider.connection_id.clone(),
-            internal_message: provider.kind == tau_core::ToolProviderKind::Internal,
+            internal: provider.kind == tau_core::ToolProviderKind::Internal,
             policy,
             shell,
         })
@@ -244,7 +267,7 @@ impl Harness {
         let projects_streamed_tool =
             shell || spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
         ((provider.kind == tau_core::ToolProviderKind::Extension
-            || spec.name.as_str() == MESSAGE_TOOL_NAME)
+            || supports_internal_exec(&spec.name))
             && provider.tool == *spec
             && suffix.starts_with('(')
             && !suffix.contains(char::is_control)
@@ -268,7 +291,8 @@ impl Harness {
     ) -> Result<ToolRequest, &'static str> {
         let arguments = tau_proto::json_to_cbor(&args);
         validate_tool_arguments(&target.spec, &arguments).map_err(|_| "invalid tool arguments")?;
-        if target.internal_message
+        if target.internal
+            && target.spec.name.as_str() == MESSAGE_TOOL_NAME
             && tau_proto::cbor_text_field(&arguments, "recipient_id")
                 .is_some_and(|id| id.starts_with("!cli-") || Self::native_message_address(&id))
         {
@@ -317,7 +341,7 @@ impl Harness {
             .registry
             .route_tool_request(inner)
             .map_err(|_| "exec tool unavailable")?;
-        let expected_route = if target.internal_message {
+        let expected_route = if target.internal {
             ToolRouteTarget::Internal
         } else {
             ToolRouteTarget::Extension(target.connection.clone())

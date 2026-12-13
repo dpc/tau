@@ -46,7 +46,11 @@ Call an enabled tool with `tools.lookup(query='item')`, or bind an alias with `l
 
 The Python catalog in the `exec` prompt pairs each tool's visible name with the signature from its registration. The signature describes keyword arguments, the value returned by a successful `wait` call, and any semantic updates. For a bound tool, `signature(lookup)` returns its catalog line, including any alias. The harness checks the current grant against the original prompt when you bind, inspect, or call a tool. The old binding stops working if the grant is revoked or the backing provider changes.
 
-The catalog lists supported extension functions and the built-in `message` tool for authorized sends to agents and peer sessions. Use `wait(tools.message(recipient_id="@worker", attachments=[{"blob": key}]))` to send a Tau blob reference without uploading its bytes. Call `message` directly for native bridge sends and CLI replies. Shell supports ordered source updates; other functions can report structured progress. Other harness-internal tools, custom tools, provider-native tools, and provider-content images remain direct-only.
+The catalog lists supported extension functions, plus the built-in `skill` and `message` tools when authorized. Shell supports ordered source updates; other functions can report structured progress. Other harness-internal tools, custom tools, provider-native tools, and provider-content images remain direct-only.
+
+Use `wait(tools.skill(query="project-guide"))` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The 64 KiB result limit counts metadata and JSON escaping, so a valid skill can still produce a `ToolError`. If `wait` returns a large result successfully, print slices sized to fit in the VM.
+
+To send a Tau blob reference without uploading its bytes, use `wait(tools.message(recipient_id="@worker", attachments=[{"blob": key}]))`. Call `message` directly for native bridge sends and CLI replies.
 
 Calls return VM-local handles immediately. `wait(h)` consumes the terminal outcome and returns its JSON value or a `ToolError` with `.message`, `.details`, and `.cancelled`. Successful `None` values and dictionaries with an `error` key are ordinary data. `wait(a,b,...)` and `wait([a,b,...])` return a list of outcomes in input order. `wait([])` returns `[]`. Invalid arguments and other admission errors raise. At the live-call limit, the call returns a failed handle without launching the tool.
 
@@ -89,6 +93,7 @@ Look for `codemode` when searching for the `exec` implementation and tests. For 
 ```sh
 cargo build -p dpc-tau-codemode-worker --features monty-worker
 cargo nextest run -p dpc-tau-harness --features codemode-integration-tests -E 'test(/::codemode::/)'
+cargo nextest run -p dpc-tau-e2e-tests --features codemode-integration-tests --test deterministic_provider -E 'test(owned_project_skill) | test(nested_message_receipts)'
 ```
 
 For worker protocol and interpreter tests, see [`crates/tau-codemode-worker/tests/session.rs`](../crates/tau-codemode-worker/tests/session.rs) and [`crates/tau-codemode-worker/src/tests.rs`](../crates/tau-codemode-worker/src/tests.rs). Run both with `cargo nextest run -p dpc-tau-codemode-worker --features monty-worker`.
