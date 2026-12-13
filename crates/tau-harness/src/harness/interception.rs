@@ -4301,6 +4301,12 @@ impl Harness {
                     } else {
                         Some(original_event)
                     }
+                } else if let Err(reason) = self.select_tool_report(&mut new_event) {
+                    tracing::warn!(
+                        reason,
+                        "invalid replacement tool report; retaining original"
+                    );
+                    Some(original_event)
                 } else if mandatory_harness_notice_was_modified(&original_event, &new_event) {
                     tracing::warn!(
                         target: "tau_harness::interception",

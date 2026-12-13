@@ -755,8 +755,10 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   event.
   See [SPEC-streamed-tool-output](../specs/SPEC-streamed-tool-output.md).
 - **`tool.result_reported`** *(Tool/Core/Provider extension)* — Transient peer
-  observation of successful completion. It commits through ordinary
-  interception before the harness validates the captured configured generation,
+  report of successful completion. The harness selects the call's
+  [terminal view](../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views)
+  before interception. The report goes through ordinary interception and
+  commit before the harness validates the captured configured generation,
   exact routed-call owner, tool-call state, media safety, and foreground or
   background policy. Reports may submit optional typed provider content. Only an
   explicitly image-capable tool on an image-capable selected provider route may

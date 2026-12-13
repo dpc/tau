@@ -164,6 +164,30 @@ impl ShellWorld {
         Vec::new()
     }
 
+    /// Keep the cassette's existing terminal representation independent of
+    /// the connected harness revision. Never store report-only fields.
+    pub(crate) fn finish_shell(self, invoke: &tau_proto::ToolStarted) -> Result<(), ToolFailure> {
+        if self.is_recording() {
+            return self.finish_recording(tau_proto::ToolReportView::for_legacy_call(invoke));
+        }
+        self.finish()
+    }
+
+    /// Project only the recorded copy, leaving the live report intact.
+    pub(crate) fn finish_recording(
+        mut self,
+        view: tau_proto::ToolReportView,
+    ) -> Result<(), ToolFailure> {
+        if let WorldMode::Recording { cassette, .. } = &mut self.mode
+            && let Some(WorldOp::Shell {
+                outcome: WorldShellOutcome::Finished { result, .. },
+            }) = cassette.ops.last_mut()
+        {
+            view.select(result).map_err(ToolFailure::new)?;
+        }
+        self.finish()
+    }
+
     pub(crate) fn finish(self) -> Result<(), ToolFailure> {
         match self.mode {
             WorldMode::Real => Ok(()),
@@ -688,6 +712,13 @@ impl WorldShellOutcome {
         else {
             return;
         };
+        // Restore the two views if this cassette recorded both. The harness
+        // can then select afresh without exposing a nested capture directly.
+        let capture = tau_proto::cbor_field(result, "data")
+            .and_then(|data| tau_proto::cbor_text_field(data, "captured_output"));
+        if capture.is_some() {
+            remove_field(result, "data");
+        }
         if let Ok(mut output) = tau_proto::ToolOutput::from_cbor(result) {
             let mut retention = output.retention().cloned().unwrap_or_default();
             let required =
@@ -721,6 +752,10 @@ impl WorldShellOutcome {
             } else {
                 required.then_some(tau_proto::SavedArtifact::Unavailable)
             };
+            if let Some(capture) = capture {
+                let tail = output.body_text().to_owned();
+                output = output.body(capture).stream_tail(tail);
+            }
             *result = output
                 .output_retention(retention)
                 .into_cbor()

@@ -1,5 +1,13 @@
 # Extension SDK releases
 
+With protocol 29.44, return the same result and error details regardless of
+call mode. The harness selects the terminal view before interception. Use
+`ToolOutput::body` for complete text and `data` for an independent machine
+value. When streaming text, use `.body(bounded_capture).stream_tail(unreported_text)`.
+For older or unknown harness versions, use `ToolReportView::for_legacy_call`
+and `select_event` before sending the report. See
+[terminal views](../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views).
+
 With protocol 29.43 on both sides, the harness derives an `exec` signature
 from `parameters` when you register an ordinary extension function without
 a usable one-line `exec_signature` override. Supply an override to describe

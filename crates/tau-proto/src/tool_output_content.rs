@@ -9,6 +9,11 @@ use crate::{
 /// Explicit producer presentation, separate from terminal outcome and image
 /// content.
 ///
+/// Always supply both terminal views. A complete body doubles as the
+/// machine text unless `data` supplies a structured value. For process
+/// records, the machine view shares the headers and facts and uses the
+/// complete bounded capture in place of any differential body.
+///
 /// Machine data and semantic process/retention blocks never become implicit
 /// body text. Use `into_cbor` at existing terminal carriers; `ToolResponse`
 /// owns all model-visible escaping and framing.
@@ -18,6 +23,8 @@ pub struct ToolOutput {
     headers: Vec<ToolResponseHeader>,
     /// Replacement model-visible body.
     body: String,
+    /// Complete bounded text when the presentation body is only a tail.
+    aggregate_body: Option<String>,
     /// Independent tool-specific data, never implicitly rendered.
     data: Option<CborValue>,
     /// Process observations, without terminal source authority.
@@ -40,7 +47,70 @@ pub(crate) fn is_explicit_output(entries: &[(CborValue, CborValue)]) -> bool {
     })
 }
 
+/// Select a terminal report for the existing publication or recording lanes.
+/// Single-shot values already carry both views in their ordinary payload.
+#[derive(Clone, Copy, Debug)]
+pub enum ToolReportView {
+    /// Direct consumers retain only the last unreported source.
+    Differential,
+    /// Nested consumers also need a self-contained machine value.
+    Aggregate,
+}
+
+impl ToolReportView {
+    /// Choose the historical report shape for a cassette or older harness.
+    pub fn for_legacy_call(invoke: &crate::ToolStarted) -> Self {
+        if invoke.parent_call_id.is_some() {
+            Self::Aggregate
+        } else {
+            Self::Differential
+        }
+    }
+
+    /// Select the successful result or available error details, leaving
+    /// cancellation and all harness-owned fields unchanged.
+    pub fn select_event(self, event: &mut crate::Event) -> Result<(), &'static str> {
+        match event {
+            crate::Event::ToolResultReported(result) => self.select(&mut result.result),
+            crate::Event::ToolErrorReported(error) => error
+                .details
+                .as_mut()
+                .map_or(Ok(()), |details| self.select(details)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Lower a dual report to the corresponding pre-29.44 payload in place.
+    /// This consumes report-only text before ordinary observation; the
+    /// selected payload remains subject to normal validation and rendering.
+    pub fn select(self, value: &mut CborValue) -> Result<(), &'static str> {
+        if !ToolOutput::has_report_capture(value) {
+            return Ok(());
+        }
+        let mut output = ToolOutput::from_cbor(value)?;
+        let capture = output
+            .aggregate_body
+            .take()
+            .ok_or("missing tool output aggregate")?;
+        if matches!(self, Self::Aggregate) {
+            output.data = Some(if output.process.is_some() {
+                CborValue::Map(vec![("captured_output".into(), capture.into())])
+            } else {
+                capture.into()
+            });
+        }
+        *value = output.into_cbor()?;
+        Ok(())
+    }
+}
+
 impl ToolOutput {
+    /// Recognize the transient dual-view grammar without decoding the bodies.
+    pub fn has_report_capture(value: &CborValue) -> bool {
+        matches!(value, CborValue::Map(fields) if is_explicit_output(fields)
+            && crate::cbor_field(value, "aggregate_body").is_some())
+    }
+
     /// Start empty; an empty output renders no text.
     #[must_use]
     pub fn new() -> Self {
@@ -51,7 +121,24 @@ impl ToolOutput {
     #[must_use]
     pub fn body(mut self, body: impl Into<String>) -> Self {
         self.body = body.into();
+        self.aggregate_body = None;
         self
+    }
+
+    /// Retain the current body as a self-contained bounded capture and
+    /// present only the final unreported text. Omit for single-shot text.
+    #[must_use]
+    pub fn stream_tail(mut self, tail: impl Into<String>) -> Self {
+        self.aggregate_body
+            .get_or_insert_with(|| std::mem::take(&mut self.body));
+        self.body = tail.into();
+        self
+    }
+
+    /// Return the complete text, independent of update delivery.
+    #[must_use]
+    pub fn aggregate_text(&self) -> &str {
+        self.aggregate_body.as_deref().unwrap_or(&self.body)
     }
 
     /// Replace independent machine data without affecting presentation or
@@ -151,6 +238,9 @@ impl ToolOutput {
 
     /// Validate custom names and local-path representation before publication.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.aggregate_body.is_some() && self.data.is_some() {
+            return Err("tool output has two aggregate values");
+        }
         if self.custom_names.iter().any(|name| reserved_header(name)) {
             return Err("custom header conflicts with a standard tool output header");
         }
@@ -173,6 +263,7 @@ impl ToolOutput {
             kind: TOOL_OUTPUT_KIND.to_owned(),
             headers: self.projected_headers(),
             body: self.body,
+            aggregate_body: self.aggregate_body,
             data: self.data,
             shell_process_facts: self.process,
             output_retention: self.retention,
@@ -193,6 +284,7 @@ impl ToolOutput {
         }
         let mut output = Self {
             body: wire.body,
+            aggregate_body: wire.aggregate_body,
             data: wire.data,
             process: wire.shell_process_facts,
             retention: wire.output_retention,
@@ -329,6 +421,9 @@ struct OutputWire {
     headers: Vec<ToolResponseHeader>,
     /// Model-visible body.
     body: String,
+    /// Protocol 29.44 report-only text, absent when the body is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aggregate_body: Option<String>,
     /// Independent tool-specific payload.
     data: Option<CborValue>,
     /// Producer process observations.

@@ -26,6 +26,23 @@ and internal foreground errors without a transcript owner. Tool request
 routing, progress, registration lifecycle, actions, and shell command
 completion remain separate protocol families.
 
+## Terminal views
+
+With protocol 29.44, producers supply the final unreported text and a
+self-contained bounded machine value for each result and for error details
+when available, regardless of call mode. A single complete value can serve
+both purposes. For [ordered output](SPEC-streamed-tool-output.md), the
+terminal tail can be empty and the aggregate can have its own omissions.
+The machine result does not depend on update delivery. Cancellation keeps
+its separate outcome and optional final source.
+
+When it admits a report, the harness selects the view for the call mode and
+uses the existing direct or nested payload shape before interception,
+observation, and publication. Only nested calls retain a distinct aggregate
+alongside the tail. Replacements supply the selected payload for their
+destination. Selecting a view grants no authority; the harness still
+validates the report after commit. Report-only fields never enter replay.
+
 ## Downstream validation
 
 The harness evaluates a terminal report only after it commits. It revalidates

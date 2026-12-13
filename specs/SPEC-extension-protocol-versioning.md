@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+With protocol 29.44, the harness performs
+[terminal view selection](SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views)
+before interception. Producers supply the same result or error details
+regardless of call mode. Both sides must support 29.44 to send the report-only
+`aggregate_body`. If the harness is older, the sender selects the existing
+payload shape before transmission. Older producers send preselected reports.
+
 When both the harness and the registering connection support protocol 29.43,
 the harness gives ordinary extension functions an `exec` signature at
 registration. It uses a usable explicit signature or derives one from the input

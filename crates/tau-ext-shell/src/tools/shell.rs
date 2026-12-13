@@ -428,21 +428,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
 
     let output_trunc = wait.output.truncate();
     let use_stream_tail = streamed || (tail.is_some() && output_trunc.was_truncated);
-    let retain_aggregate = use_stream_tail
-        && wait
-            .output
-            .stream
-            .as_ref()
-            .is_some_and(OutputStreamCapture::retains_aggregate_result);
     let display_stats = text_stats(&output_trunc.content);
-    let (output, aggregate) = if use_stream_tail {
-        (
-            tail.unwrap_or_default(),
-            retain_aggregate.then_some(output_trunc.content),
-        )
-    } else {
-        (output_trunc.content, None)
-    };
 
     let save_requested = output_trunc.was_truncated || streamed;
     let saved_output = save_requested.then(|| {
@@ -465,16 +451,13 @@ fn run_command_live_for_surface_with_authorized_cwd(
         total_bytes: output_trunc
             .was_truncated
             .then_some(output_trunc.total_bytes),
-        output,
+        output: output_trunc.content,
         truncated: output_trunc.was_truncated,
         valid_utf8: !wait.had_invalid_utf8,
         saved_output,
     });
-    if let Some(aggregate) = aggregate {
-        result = result.data(CborValue::Map(vec![(
-            "captured_output".into(),
-            aggregate.into(),
-        )]));
+    if use_stream_tail {
+        result = result.stream_tail(tail.unwrap_or_default());
     }
     let mut result = result.into_cbor().expect("valid command output");
     // The harness has a separate, smaller final-rendering allowance. Preserve

@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether the harness selects the terminal view from a dual report.
+    pub const fn supports_tool_views(self) -> bool {
+        self.major == 29 && self.minor >= 44
+    }
+
     /// Whether ordinary registered functions support automatic exec signatures.
     pub const fn supports_automatic_exec(self) -> bool {
         self.major == 29 && self.minor >= 43

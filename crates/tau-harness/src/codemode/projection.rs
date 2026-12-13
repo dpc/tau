@@ -126,8 +126,28 @@ fn selected_progress(p: &ToolProgress) -> Option<SelectedProgress<'_>> {
     })
 }
 
-fn project(event: &Event, shell: bool) -> Option<Value> {
+/// Even when updates were discarded, a differential terminal alone cannot
+/// satisfy wait/select. Check the committed value (including replacements)
+/// and don't try to reconstruct an aggregate from delivery history.
+fn missing_shell_capture(value: &CborValue, streamed: bool) -> bool {
+    let truncated = tau_proto::cbor_field(value, "output_retention")
+        .and_then(|r| tau_proto::cbor_field(r, "omission"))
+        .is_some_and(|o| !matches!(o, CborValue::Null));
+    (streamed || truncated)
+        && tau_proto::cbor_field(value, "data")
+            .and_then(|d| tau_proto::cbor_field(d, "captured_output"))
+            .and_then(CborValue::as_text)
+            .is_none()
+}
+
+fn project(event: &Event, source: super::RoutedSource) -> Option<Value> {
+    let shell = source.shell;
     Some(match event {
+        Event::ProviderToolResult(r)
+            if shell && missing_shell_capture(&r.result, source.next_sequence != 0) =>
+        {
+            json!({"error": "missing aggregate shell output"})
+        }
         Event::ProviderToolResult(r) => json!({"result": machine(&r.result, shell)?}),
         Event::ProviderToolError(e) => {
             json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, shell)).unwrap_or(Some(Value::Null))?})
@@ -184,8 +204,7 @@ impl Runtime {
                 vm.calls.remove(id);
             }
             if vm.events.wants(handle, terminal) {
-                vm.events
-                    .arrive(handle, project(event, source.shell), terminal);
+                vm.events.arrive(handle, project(event, source), terminal);
             }
             break;
         }

@@ -76,8 +76,7 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                                 "disabled-stream".into(),
                                 tau_proto::ToolName::new("shell"),
                             )
-                            .expect("capture")
-                            .with_aggregate_result(true),
+                            .expect("capture"),
                         ),
                     },
                     &ShellConfig::default(),
@@ -100,15 +99,12 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                         let result = tau_proto::ToolOutput::from_cbor(&output.result)
                             .expect("explicit result");
                         let facts = result.process_facts().expect("process facts");
-                        let aggregate = result
-                            .machine_data()
-                            .and_then(|data| tau_proto::cbor_text_field(data, "captured_output"));
+                        let aggregate = result.aggregate_text();
                         if termination == "exit" {
                             assert_eq!(facts.exit_code(), Some(7));
-                            assert!(aggregate.is_none(), "complete body needs no duplicate");
+                            assert_eq!(aggregate, result.body_text());
                         }
                         if termination == "large" {
-                            let aggregate = aggregate.expect("truncated aggregate");
                             assert!(aggregate.contains("line-0"));
                             assert!(aggregate.contains("out line-2999"));
                             assert!(aggregate.len() <= MAX_MODEL_SHELL_OUTPUT_BYTES);
@@ -133,7 +129,9 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                     assert!(text.contains("STDERR"), "{termination}: {text}");
                 }
                 assert!(output_rx.try_recv().is_err(), "no intermediate output");
-                world.finish().expect("world finish");
+                world
+                    .finish_recording(tau_proto::ToolReportView::Aggregate)
+                    .expect("world finish");
             }
         }
     }

@@ -75,6 +75,8 @@ pub(super) struct ShellRuntime {
     orders: crate::response_order::Orders,
     /// Whether Configure confirmed support for response phase metadata.
     pub(super) ordered_starts: bool,
+    /// Whether the connected harness selects terminal report views.
+    pub(super) tool_views: bool,
     scheduler: Option<WorkScheduler>,
     tx: Output,
     /// Shared pre-effect and active cancellation state for model tool calls.
@@ -187,6 +189,7 @@ impl ShellRuntime {
             catalog_support: false,
             orders: Default::default(),
             ordered_starts: false,
+            tool_views: false,
             scheduler: Some(WorkScheduler::new(Default::default())),
             tx,
             cancellation: ToolCancellationState::default(),
@@ -473,6 +476,9 @@ impl ShellRuntime {
             local: local_tool_name,
             cwd,
         } = start;
+        if !self.tool_views {
+            tx.legacy_view = Some(tau_proto::ToolReportView::for_legacy_call(&invoke));
+        }
         if local_tool_name.as_str() == crate::dir_lock::DIR_LOCK_TOOL_NAME
             && let Some(session) = &self.bound_session_id
         {

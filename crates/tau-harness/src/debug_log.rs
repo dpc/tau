@@ -693,6 +693,21 @@ fn append_line(io: &mut impl LineIo, line: &[u8]) -> Result<LineAppendTiming, Li
 }
 
 fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_json::Value {
+    // Raw terminal Emits are transient, but the intercept reply containing
+    // a replacement is logged before normal report selection.
+    if let tau_proto::HarnessInputMessage::InterceptReply(reply) = message
+        && let tau_proto::InterceptAction::Pass(Some(event)) = &reply.action
+        && match event.as_ref() {
+            Event::ToolResultReported(r) => tau_proto::ToolOutput::has_report_capture(&r.result),
+            Event::ToolErrorReported(e) => e
+                .details
+                .as_ref()
+                .is_some_and(tau_proto::ToolOutput::has_report_capture),
+            _ => false,
+        }
+    {
+        return serde_json::json!({"message":"intercept_reply","payload":"<omitted>"});
+    }
     match message {
         tau_proto::HarnessInputMessage::Emit(emit) => {
             if let Some(event) = finite_attempt_debug_summary(&emit.event) {

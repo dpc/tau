@@ -1480,14 +1480,18 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         let agent = durable_agent_id_for_conversation(&h, &cid);
         start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
         let _interceptor = connect_test_tool(&mut h, "terminal-interceptor");
+        let dual = tau_proto::ToolOutput::new()
+            .body("machine-only capture")
+            .stream_tail("reserved-tail")
+            .into_cbor()
+            .expect("dual report");
         let (selector, terminal) = match outcome {
             0 => (
                 tau_proto::EventName::TOOL_RESULT_REPORTED,
-                Event::ToolResultReported(final_tool_result(
-                    "stream-call",
-                    "streaming",
-                    "reserved-tail",
-                )),
+                Event::ToolResultReported(tau_proto::ToolResult {
+                    result: dual,
+                    ..final_tool_result("stream-call", "streaming", "")
+                }),
             ),
             1 => (
                 tau_proto::EventName::TOOL_ERROR_REPORTED,
@@ -1496,7 +1500,7 @@ fn parked_terminal_report_honors_reserved_background_lane() {
                     tool_name: ToolName::new("streaming"),
                     tool_type: tau_proto::ToolType::Function,
                     message: "reserved-error".into(),
-                    details: Some(CborValue::Text("reserved-tail".into())),
+                    details: Some(dual),
                     captured_output: None,
                     presentation: Default::default(),
                     display: None,
@@ -1526,7 +1530,16 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         .expect("intercept report");
         h.handle_extension_event_inner(&crate::test_connection_id("stream-worker"), terminal)
             .expect("park report");
-        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        let parked = &h
+            .runtime_io
+            .publication
+            .pending_intercept
+            .as_ref()
+            .expect("intercept")
+            .event;
+        let visible = serde_json::to_string(parked).expect("interceptor payload");
+        assert!(visible.contains("reserved-tail"));
+        assert!(!visible.contains("machine-only"));
         h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
         assert!(
             h.tool_routing

@@ -7,6 +7,23 @@
 use super::*;
 
 impl Harness {
+    /// Normalize report-only text before publication, without assigning
+    /// terminal authority. Raw debug logging skips transient report Emits.
+    /// Ownership and generation are still checked after interception.
+    pub(super) fn select_tool_report(&self, event: &mut Event) -> Result<(), &'static str> {
+        let id = match event {
+            Event::ToolResultReported(r) => &r.call_id,
+            Event::ToolErrorReported(e) => &e.call_id,
+            _ => return Ok(()),
+        };
+        let view = if self.runtime_io.codemode.owns_live_source(id) {
+            tau_proto::ToolReportView::Aggregate
+        } else {
+            tau_proto::ToolReportView::Differential
+        };
+        view.select_event(event)
+    }
+
     #[cfg(test)]
     pub(super) fn handle_extension_event_inner(
         &mut self,
@@ -281,6 +298,11 @@ impl Harness {
                     event = %event_name,
                     "extension lacks tool report authority"
                 );
+                return Ok(());
+            }
+            let mut event = event;
+            if let Err(reason) = self.select_tool_report(&mut event) {
+                tracing::warn!(%source_id, reason, "invalid terminal report");
                 return Ok(());
             }
             self.handle_extension_fallback_event_with_admission(

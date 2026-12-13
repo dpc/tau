@@ -97,6 +97,8 @@ use crate::ui_shell_shutdown_generation::{
 /// adapter for direct state-machine coverage.
 #[derive(Clone)]
 pub(crate) struct Output {
+    /// Projection required only on a pre-29.44 connection.
+    legacy_view: Option<tau_proto::ToolReportView>,
     /// Lifetime of one ordered direct invocation through all worker handoffs.
     dispatch: Option<Arc<response_order::Dispatch>>,
     /// Manual-lock advisory bookkeeping for the invocation owner.
@@ -135,6 +137,7 @@ enum OutputInner {
 impl Output {
     fn client(handle: tau_client::ClientHandle) -> Self {
         Self {
+            legacy_view: None,
             dispatch: None,
             grant_writer: None,
             user_shell: None,
@@ -147,6 +150,7 @@ impl Output {
     #[cfg(test)]
     fn channel(tx: mpsc::Sender<HarnessInputMessage>) -> Self {
         Self {
+            legacy_view: None,
             dispatch: None,
             grant_writer: None,
             user_shell: None,
@@ -158,6 +162,7 @@ impl Output {
 
     fn scoped_tool(&self, local: tau_proto::ToolName, wire: tau_proto::ToolName) -> Self {
         Self {
+            legacy_view: self.legacy_view,
             dispatch: self.dispatch.clone(),
             grant_writer: self.grant_writer.clone(),
             user_shell: None,
@@ -310,7 +315,12 @@ impl Output {
                     ))
                 })?;
             self.scope_tool_name(outcome.tool_name_mut());
-            let message = terminal_frame::budget_terminal_report(outcome.into_reported_event())?;
+            let mut event = outcome.into_reported_event();
+            if let Some(view) = self.legacy_view {
+                view.select_event(&mut event)
+                    .map_err(tau_client::ClientError::handler)?;
+            }
+            let message = terminal_frame::budget_terminal_report(event)?;
             match &self.inner {
                 OutputInner::Client(handle) => handle.send(message),
                 #[cfg(test)]
@@ -1399,6 +1409,10 @@ impl tau_client::TauExtension for ShellExtension {
                 cx.state.configure_blob_limits(cx.configure.blob_limits);
                 cx.state.catalog_support =
                     tau_proto::skill_catalog::supported_by(cx.configure.harness_protocol_version);
+                cx.state.tool_views = cx
+                    .configure
+                    .harness_protocol_version
+                    .is_some_and(tau_proto::ProtocolVersion::supports_tool_views);
                 cx.state.ordered_starts = cx
                     .configure
                     .harness_protocol_version
@@ -2704,7 +2718,7 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
     .and_then(|stream| {
         path_crate_tools::shell::run_command_cancellable_for_tool(
             path_crate_tools::shell::ShellInvocation {
-                output_stream: Some(stream.with_aggregate_result(invoke.parent_call_id.is_some())),
+                output_stream: Some(stream),
                 surface: path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
                     .expect("shell dispatch accepts only known shell tools"),
                 call_id: invoke.call_id.as_str(),
@@ -2718,7 +2732,7 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
             &mut world,
         )
     });
-    let outcome = match (result, world.finish()) {
+    let outcome = match (result, world.finish_shell(&invoke)) {
         (Ok(outcome), Ok(())) => Ok(outcome),
         (Ok(_), Err(failure)) | (Err(failure), Ok(())) | (Err(failure), Err(_)) => Err(failure),
     };

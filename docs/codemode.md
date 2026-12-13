@@ -69,7 +69,13 @@ An `update` event carries semantic messages or numeric progress, never UI displa
 
 In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. The terminal result’s `body` contains the bounded capture with stdout/stderr labels, including output from earlier updates. `shell_process_facts` reports the observed exit code or signal, and `output_retention` describes truncation or saved output. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 
-The harness applies the invocation policy to every tool call. For an explicit tool output other than shell, its result is the producer's machine data, or its body text if no machine data exists. Ordinary JSON values retain their shape. Inner results do not become model tool responses or wait receipts. Print or return only the data the model needs.
+The harness applies the invocation policy to every tool call. For an explicit
+tool output other than shell, the harness selects the producer's machine data
+for the nested result, or the complete bounded text if the producer supplies
+no machine data. Ordinary JSON values retain their shape. `wait` and a
+terminal `select` return the same aggregate even if you consumed updates.
+Inner results do not become model tool responses or wait receipts. Print or
+return only the data the model needs.
 
 Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subsequent `wait` or `select` calls in an active snippet. An active child can finish independently; a later snippet on the same VM can still wait for it.
 

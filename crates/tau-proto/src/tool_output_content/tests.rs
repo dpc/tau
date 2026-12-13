@@ -7,6 +7,52 @@ use crate::{
     write_provider_tool_result_text,
 };
 
+/// One producer payload must support both destinations, including prior
+/// harnesses that require the sender to select before writing the report.
+#[test]
+fn dual_report_preserves_differential_and_legacy_aggregate() {
+    let report = ToolOutput::new()
+        .body("first\nlast")
+        .stream_tail("last")
+        .shell_process_facts(ShellProcessFacts::exited(7))
+        .into_cbor()
+        .expect("dual result");
+    let mut direct = report.clone();
+    ToolReportView::Differential
+        .select(&mut direct)
+        .expect("direct");
+    assert_eq!(
+        direct,
+        ToolOutput::new()
+            .body("last")
+            .shell_process_facts(ShellProcessFacts::exited(7))
+            .into_cbor()
+            .expect("direct wire fixture")
+    );
+    let mut nested = report.clone();
+    ToolReportView::Aggregate
+        .select(&mut nested)
+        .expect("nested");
+    assert_eq!(
+        nested,
+        ToolOutput::new()
+            .body("last")
+            .shell_process_facts(ShellProcessFacts::exited(7))
+            .data(CborValue::Map(vec![(
+                "captured_output".into(),
+                "first\nlast".into()
+            )]))
+            .into_cbor()
+            .expect("nested wire fixture")
+    );
+    let mut malformed = report;
+    let CborValue::Map(fields) = &mut malformed else {
+        unreachable!()
+    };
+    fields.push(("aggregate_body".into(), CborValue::Null));
+    assert!(ToolReportView::Aggregate.select(&mut malformed).is_err());
+}
+
 /// Explicit body and header placement must not depend on key names or newlines;
 /// every renderer and its byte measurement must agree and keep machine data
 /// hidden.

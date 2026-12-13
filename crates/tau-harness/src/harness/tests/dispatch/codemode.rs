@@ -814,10 +814,8 @@ assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
     callback(&mut h);
     let mut result = final_tool_result(call.as_str(), "shell_fixture", "");
     result.result = tau_proto::ToolOutput::new()
-        .body(format!("{}err tail\n", "\x1b".repeat(7000)))
-        .data(tau_proto::json_to_cbor(&serde_json::json!({
-            "captured_output": format!("out first\n{}err tail\n", "\x1b".repeat(14000))
-        })))
+        .body(format!("out first\n{}err tail\n", "\x1b".repeat(14000)))
+        .stream_tail(format!("{}err tail\n", "\x1b".repeat(7000)))
         .shell_process_facts(
             tau_proto::ShellProcessFacts::new(
                 tau_proto::ShellTerminationReason::Exit,
@@ -831,6 +829,58 @@ assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
     h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
         .expect("report shell terminal");
     assert_snippet_result(&mut h, "stream then aggregate");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn terminal_select_uses_capture_even_with_empty_tail_and_rejects_missing_capture() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+good = tools.shell_fixture()
+bad = tools.shell_fixture()
+assert select([good])[1]['result']['body'] == 'complete'
+assert 'missing aggregate' in wait(bad).message
+'terminal views'
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let [good, bad]: [ToolCallId; 2] = nested_calls(&h, "outer", "shell_fixture")
+        .try_into()
+        .expect("two starts");
+    let owner = crate::test_connection_id("nested-owner");
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolOutputReported(tau_proto::ToolOutputReport {
+            call_id: bad.clone(),
+            tool_name: ToolName::new("shell_fixture"),
+            sequence: 0,
+            text: "earlier".into(),
+            omitted_bytes: 0,
+        }),
+    )
+    .expect("unselected update");
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(
+            bad.as_str(),
+            "shell_fixture",
+            "only tail",
+        )),
+    )
+    .expect("missing aggregate");
+    let mut result = final_tool_result(good.as_str(), "shell_fixture", "");
+    result.result = tau_proto::ToolOutput::new()
+        .body("complete")
+        .stream_tail("")
+        .shell_process_facts(tau_proto::ShellProcessFacts::exited(0))
+        .into_cbor()
+        .expect("empty terminal tail");
+    h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+        .expect("complete result");
+    assert_snippet_result(&mut h, "terminal views");
     h.shutdown().expect("shutdown");
 }
 

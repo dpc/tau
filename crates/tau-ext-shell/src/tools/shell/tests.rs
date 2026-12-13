@@ -101,18 +101,6 @@ fn cancellation_retains_available_tail_without_repeating_accepted_batches() {
 #[cfg(unix)]
 #[test]
 fn live_batch_then_natural_completion_exposes_complete_shell_file() {
-    assert_live_batch_then_natural_completion(false);
-}
-
-/// An aggregate for the nested consumer must not replace the terminal tail.
-#[cfg(unix)]
-#[test]
-fn nested_stream_retains_aggregate_and_nonzero_exit_beside_terminal_tail() {
-    assert_live_batch_then_natural_completion(true);
-}
-
-#[cfg(unix)]
-fn assert_live_batch_then_natural_completion(nested: bool) {
     use std::fs::OpenOptions;
     use std::io::Write;
     let directory = tempfile::tempdir().expect("directory");
@@ -136,8 +124,7 @@ fn assert_live_batch_then_natural_completion(nested: bool) {
             "natural-stream".into(),
             tau_proto::ToolName::new("shell"),
         )
-        .expect("stream capture")
-        .with_aggregate_result(nested);
+        .expect("stream capture");
         let outcome = run_command_live_for_surface_with_authorized_cwd(
             path_crate_tools::ShellSurface::Generic,
             &arguments,
@@ -186,13 +173,7 @@ fn assert_live_batch_then_natural_completion(nested: bool) {
         Some(7)
     );
     assert_eq!(result.body_text(), "err FINAL");
-    let aggregate = result
-        .machine_data()
-        .and_then(|data| tau_proto::cbor_text_field(data, "captured_output"));
-    assert_eq!(
-        aggregate.as_deref(),
-        nested.then_some("out EARLY\nerr FINAL")
-    );
+    assert_eq!(result.aggregate_text(), "out EARLY\nerr FINAL");
     assert!(
         result
             .retention()
