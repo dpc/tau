@@ -58,6 +58,7 @@ fn pending_admission_does_not_block_independent_message_activation() {
             &cid,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,

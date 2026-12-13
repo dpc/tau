@@ -605,6 +605,7 @@ fn delivery(agent: &AgentId, id: &str) -> tau_proto::AgentMessageReceived {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -841,6 +842,48 @@ fn discovery_archives_keep_typed_sources_and_exact_payloads_after_replay() {
                 serde_json::json!(discovery.described_envelopes()[index].authority),
             );
         }
+    }
+}
+
+/// Recall preserves the original peer address alongside the landing without
+/// duplicating sender history as provider-visible content.
+#[test]
+fn peer_address_survives_cold_recall() {
+    use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
+    let mut f = Fixture::new();
+    let address = Exact("worker".parse().expect("worker"));
+    f.append(Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        message_id: "peer-send".parse().expect("message id"),
+        sender_id: f.agent.clone(),
+        peer_address: Some(address.clone()),
+        recipient: tau_proto::AgentMessageRecipient::ExternalAgent {
+            session_id: "remote".parse().expect("session"),
+            agent_id: "main".parse().expect("main"),
+        },
+        kind: tau_proto::AgentMessageKind::Message,
+        sender_notice: None,
+        review_recipient: None,
+        message: "outbound".into(),
+    }));
+    let mut peer = delivery(&f.agent, "incoming");
+    peer.sender_session_id = Some("remote".parse().expect("session"));
+    peer.peer_address = Some(BareEntrypoint);
+    peer.message = "response".into();
+    f.append(Event::AgentMessageReceived(peer));
+    let boundary = f.compact(f.tree.head().expect("message node"), summary("summary"));
+    let cold = AgentTree::try_from_events(f.agent.clone(), &f.records).expect("cold replay");
+    for tree in [&f.tree, &cold] {
+        assert!(
+            matches!(tree.retained_entry(f.records[0].seq), Some(tau_core::AgentEntry::AgentMessage {
+            peer_address: Some(a), recipient: tau_proto::AgentMessageRecipient::ExternalAgent { agent_id, .. }, ..
+        }) if a == &address && agent_id.as_str() == "main")
+        );
+        let (dir, text) = render(tree, &f.agent, boundary);
+        assert!(!text.contains("outbound"));
+        assert!(text.contains("message from=remote/peer-source to=recall-test"));
+        let details = std::fs::read_to_string(dir.path().join("payloads/000002.txt"))
+            .expect("delivery details");
+        assert!(details.contains("bare_entrypoint"));
     }
 }
 

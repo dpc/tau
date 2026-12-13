@@ -2405,6 +2405,10 @@ pub struct AgentMessageSent {
     /// Optional advisory text configured by the sending session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_notice: Option<InterSessionNotice>,
+    /// Original peer address before selection. Absent for local and legacy
+    /// events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_address: Option<crate::ExternalAgentMessageRecipient>,
     /// Original exact worker when the peer accepted this message for main
     /// review instead of delivering it to that worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2468,6 +2472,10 @@ pub struct AgentMessageReceived {
     /// provenance. Absent for local and nonordinary inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_review: Option<PeerMessageReview>,
+    /// Original peer address before selection. Absent for local and legacy
+    /// events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_address: Option<crate::ExternalAgentMessageRecipient>,
     /// Original addressee when peer routing selected another recipient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intended_recipient: Option<AgentId>,

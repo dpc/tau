@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.39 adds optional `peer_address` to both agent message projections.
+Older readers may ignore the field. If it is absent, the projection has no
+record of the original address. Peer authentication, routing, and
+acknowledgement stay the same.
+
 Both client and harness require protocol 29.38 for
 `ChannelRouteOperation::Admit` and its `Denied` outcome. In 29.38, a native
 route change that names the issuer as the target denotes inbound denial.

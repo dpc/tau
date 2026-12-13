@@ -258,6 +258,7 @@ impl Transcript<'_> {
 
     fn agent_message(&mut self, entry: &AgentEntry) -> Result<(), BlobError> {
         let AgentEntry::AgentMessage {
+            peer_address,
             intended_recipient,
             route_request: _,
             durable_event_seq: _,
@@ -293,6 +294,7 @@ impl Transcript<'_> {
             "cli_origin": cli_origin,
             "recipient": recipient,
             "intended_recipient": intended_recipient,
+            "peer_address": peer_address,
             "kind": kind,
             "watch_provider_status": watch_metadata(watch_provider_status)?,
             "watch_work_status": watch_metadata(watch_work_status)?,
@@ -383,6 +385,7 @@ impl Transcript<'_> {
             if cli_origin.is_some()
                 || sender_notice.is_some()
                 || recipient_notice.is_some()
+                || peer_address.is_some()
                 || intended_recipient.is_some()
                 || peer_review.is_some()
                 || !message.is_plain_text()

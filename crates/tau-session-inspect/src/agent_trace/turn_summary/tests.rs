@@ -245,6 +245,7 @@ fn watch(id: &AgentId, session: &SessionId, initial: bool) -> Event {
     use tau_proto::*;
     Event::AgentMessageReceived(AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,

@@ -2092,6 +2092,7 @@ fn watch_response(
 ) -> AgentMessageReceived {
     AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -2119,6 +2120,7 @@ fn watch_prompt(
 ) -> AgentMessageReceived {
     AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,

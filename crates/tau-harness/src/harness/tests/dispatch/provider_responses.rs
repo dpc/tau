@@ -241,6 +241,7 @@ fn provider_loss_retries_typed_and_raw_deferred_input_after_append_failures() {
             } else {
                 Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                     delivery_delay: None,
+                    peer_address: None,
                     intended_recipient: None,
                     route_request: None,
                     peer_review: None,
@@ -2595,6 +2596,7 @@ fn resume_wakes_once_after_v1_response_or_durable_terminal_fallback() {
             &mut store,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,

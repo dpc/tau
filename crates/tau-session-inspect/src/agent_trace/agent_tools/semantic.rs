@@ -118,6 +118,9 @@ pub(super) struct MessageSentRecord {
     /// Typed recipient identity.
     #[serde(flatten)]
     recipient: MessageRecipientRecord,
+    /// Original peer address, independent of the committed recipient.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_address: Option<tau_proto::ExternalAgentMessageRecipient>,
     /// Projected message body and complete metrics.
     #[serde(flatten)]
     text: TextProjection,
@@ -137,6 +140,9 @@ pub(super) struct MessageReceivedRecord {
     sender_session_id: Option<tau_proto::SessionId>,
     /// Canonical recipient identity.
     recipient_id: tau_proto::AgentId,
+    /// Original peer address, independent of the committed recipient.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_address: Option<tau_proto::ExternalAgentMessageRecipient>,
     /// Projected message body and complete metrics.
     #[serde(flatten)]
     text: TextProjection,
@@ -208,6 +214,7 @@ pub(super) fn project_message_event(
                     message_id: sent.message_id.clone(),
                     sender_id: sent.sender_id.clone(),
                     recipient,
+                    peer_address: sent.peer_address.clone(),
                     text: TextProjection::new(sent.message.body(), mode),
                 }),
                 rank: RecordRank::MessageSent,
@@ -221,6 +228,7 @@ pub(super) fn project_message_event(
                     sender_id: received.sender_id.clone(),
                     sender_session_id: received.sender_session_id.clone(),
                     recipient_id: received.recipient_id.clone(),
+                    peer_address: received.peer_address.clone(),
                     text: TextProjection::new(received.message.body(), mode),
                 }),
                 rank: RecordRank::MessageReceived,
@@ -332,6 +340,9 @@ pub(super) struct ToonMessageSentRecord {
     /// Typed recipient identity.
     #[serde(flatten)]
     recipient: MessageRecipientRecord,
+    /// Original peer address, independent of the committed recipient.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_address: Option<tau_proto::ExternalAgentMessageRecipient>,
     /// TOON-safe projected message body.
     #[serde(flatten)]
     text: ToonTextProjection,
@@ -352,6 +363,9 @@ pub(super) struct ToonMessageReceivedRecord {
     sender_session_id: Option<tau_proto::SessionId>,
     /// Canonical recipient identity.
     recipient_id: tau_proto::AgentId,
+    /// Original peer address, independent of the committed recipient.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_address: Option<tau_proto::ExternalAgentMessageRecipient>,
     /// TOON-safe projected message body.
     #[serde(flatten)]
     text: ToonTextProjection,
@@ -411,6 +425,7 @@ impl From<SemanticRecord> for ToonSemanticRecord {
                 message_id: value.message_id.into(),
                 sender_id: value.sender_id,
                 recipient: value.recipient,
+                peer_address: value.peer_address,
                 text: value.text.into(),
             }),
             SemanticRecord::MessageReceived(value) => {
@@ -420,6 +435,7 @@ impl From<SemanticRecord> for ToonSemanticRecord {
                     sender_id: value.sender_id,
                     sender_session_id: value.sender_session_id,
                     recipient_id: value.recipient_id,
+                    peer_address: value.peer_address,
                     text: value.text.into(),
                 })
             }

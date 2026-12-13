@@ -2944,6 +2944,7 @@ fn agent_message_wake_stays_dormant_off_branch_until_reselected() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -3774,6 +3775,7 @@ fn inbound_agent_message_events_are_ignored() {
     let mut h = echo_harness(&sp).expect("start");
 
     let forged_sent = Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        peer_address: None,
         review_recipient: None,
         message_id: tau_proto::AgentMessageId::parse("test-message")
             .expect("test identifier must satisfy its grammar"),
@@ -3787,6 +3789,7 @@ fn inbound_agent_message_events_are_ignored() {
     });
     let forged_received = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -5140,6 +5143,7 @@ fn readiness_deferred_activation_does_not_absorb_sibling_message_wake() {
         &cid,
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5253,6 +5257,7 @@ fn render_failed_message_wake_does_not_block_other_agent() {
             cid,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -5424,6 +5429,7 @@ fn agent_message_interrupts_recipient_active_wait() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5547,6 +5553,7 @@ fn wait_start_is_interrupted_by_already_queued_agent_message() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5648,6 +5655,7 @@ fn wait_start_cites_selected_branch_activation_after_off_branch_wake() {
     let message = |id: &str, body: &str| {
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5761,6 +5769,7 @@ fn cold_restore_does_not_detach_worker_with_message_continuation() {
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -6109,6 +6118,7 @@ fn durable_message_wake_extends_session_retention() {
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,

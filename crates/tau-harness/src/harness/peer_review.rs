@@ -70,6 +70,7 @@ impl Harness {
             .resolve_peer_entrypoint_recipient(&message_id, bytes)
             .map_err(|_| "local canonical main is unavailable for outbound review".to_owned())?;
         let received = tau_proto::AgentMessageReceived {
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             delivery_delay,
@@ -605,6 +606,7 @@ impl Harness {
             _ => None,
         };
         let received = tau_proto::AgentMessageReceived {
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             delivery_delay: None,
@@ -750,6 +752,7 @@ impl Harness {
             Ok(accepted) => {
                 let recipient_id = accepted.review_recipient.as_ref().unwrap_or(&accepted.recipient_id).clone();
                 self.publish_event(Some(harness_connection_id()), Event::AgentMessageSent(tau_proto::AgentMessageSent {
+                    peer_address: None,
                     review_recipient: accepted.review_recipient.clone(),
                     message_id: command.auth_message_id.clone(), sender_id: command.sender_id.clone(),
                     recipient: tau_proto::AgentMessageRecipient::ExternalAgent {

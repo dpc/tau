@@ -422,6 +422,36 @@ fn direct_main_selection_cannot_survive_route_changes() {
 
 #[test]
 fn connected_route_assign_resolves_remote_main_on_29_18() {
+    use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
+    check_peer_copy(|_, _| (Some(BareEntrypoint), None, None));
+    check_peer_copy(|main, _| (Some(Exact(main.clone())), None, Some(main.clone())));
+    check_peer_copy(|_, worker| (Some(Exact(worker.clone())), Some(worker.clone()), None));
+    let other = crate::parse_agent_id("other-worker");
+    check_peer_copy(|_, _| {
+        (
+            Some(Exact(other.clone())),
+            Some(other.clone()),
+            Some(other.clone()),
+        )
+    });
+    // Old journals know only a mismatch, never whether main was explicitly
+    // named.
+    check_peer_copy(|_, _| (None, None, None));
+    check_peer_copy(|_, worker| (None, Some(worker.clone()), None));
+    check_peer_copy(|_, _| (None, Some(other.clone()), Some(other.clone())));
+}
+
+/// A current copy preserves the address but compares it to the new recipient.
+fn check_peer_copy(
+    case: impl FnOnce(
+        &AgentId,
+        &AgentId,
+    ) -> (
+        Option<tau_proto::ExternalAgentMessageRecipient>,
+        Option<AgentId>,
+        Option<AgentId>,
+    ),
+) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     configure_main_role(&mut h, "engineer");
@@ -441,8 +471,30 @@ fn connected_route_assign_resolves_remote_main_on_29_18() {
     let mut input = review_request(&h, tau_proto::ExternalAgentMessageRecipient::BareEntrypoint);
     input.sender_session_id = session.clone();
     input.sender_id = source.agent.clone();
-    let delivered = h.handle_external_agent_message_request_without_auth_for_test(input.clone());
-    assert_eq!(delivered.recipient_id, Some(main.clone()));
+    let (address, original, expected) = case(&main, &worker);
+    h.publish_agent_receive_at(
+        tau_proto::AgentMessageReceived {
+            peer_address: address.clone(),
+            intended_recipient: original,
+            recipient_id: main.clone(),
+            message_id: input.message_id.clone(),
+            sender_id: input.sender_id.clone(),
+            sender_session_id: Some(input.sender_session_id.clone()),
+            kind: input.kind,
+            message: input.message.clone(),
+            sender_notice: None,
+            recipient_notice: None,
+            cli_origin: None,
+            delivery_delay: None,
+            peer_review: None,
+            route_request: None,
+            watch_provider_status: None,
+            watch_work_status: None,
+            watch_long_wait: None,
+            watch_lifecycle: None,
+        },
+        Instant::now(),
+    );
     let current = h
         .session_runtime
         .agent_store
@@ -510,7 +562,7 @@ fn connected_route_assign_resolves_remote_main_on_29_18() {
         .snapshot_agent_events_for_test(worker.as_str())
         .expect("history");
     assert!(history.iter().any(|r|matches!(&r.event,Event::AgentMessageReceived(m) if m.kind==tau_proto::AgentMessageKind::RouteAssignment(generation))));
-    assert_eq!(history.iter().filter(|r|matches!(&r.event,Event::AgentMessageReceived(m) if m.sender_session_id.as_ref()==Some(&input.sender_session_id) && m.sender_id==input.sender_id && m.message==input.message && m.delivery_delay.is_none())).count(),1);
+    assert_eq!(history.iter().filter(|r|matches!(&r.event,Event::AgentMessageReceived(m) if m.sender_session_id.as_ref()==Some(&input.sender_session_id) && m.sender_id==input.sender_id && m.message==input.message && m.delivery_delay.is_none() && m.peer_address==address && m.intended_recipient==expected)).count(),1);
     h.shutdown().expect("shutdown");
 }
 
@@ -812,6 +864,7 @@ fn seed_inbound_review(
             sender_session_id: Some(request.sender_session_id.clone()),
             cli_origin: None,
             recipient_id: main,
+            peer_address: None,
             intended_recipient: None,
             kind: request.kind,
             watch_provider_status: None,

@@ -163,6 +163,7 @@ impl Harness {
             sender_notice: None,
             recipient_notice: None,
             peer_review: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: receipt.map(Box::new),
             message: body.into(),

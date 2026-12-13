@@ -6402,10 +6402,9 @@ impl EventRenderer {
                     tau_proto::AgentMessageRecipient::Agent { agent_id } => {
                         Some(format!("@{agent_id}"))
                     }
-                    tau_proto::AgentMessageRecipient::ExternalAgent {
-                        session_id,
-                        agent_id,
-                    } => Some(format!("{session_id}/@{agent_id}")),
+                    tau_proto::AgentMessageRecipient::ExternalAgent { .. } => {
+                        Some(recipient.clone())
+                    }
                 };
                 let recipient = (recipient, recipient_identity);
                 let local_recipient_id = match &message.recipient {
@@ -6468,6 +6467,29 @@ impl EventRenderer {
         if let Some(second) = second {
             parts.push((separator.to_owned(), false));
             Self::push_agent_message_endpoint(&mut parts, second);
+        }
+        match event {
+            Event::AgentMessageSent(message) => {
+                if let (
+                    Some(address),
+                    tau_proto::AgentMessageRecipient::ExternalAgent {
+                        session_id,
+                        agent_id,
+                    },
+                ) = (&message.peer_address, &message.recipient)
+                    && !matches!(address, tau_proto::ExternalAgentMessageRecipient::Exact(id) if id == agent_id)
+                {
+                    parts.push((" — delivered to ".to_owned(), false));
+                    parts.push((format!("&{session_id}/@{agent_id}"), true));
+                }
+            }
+            Event::AgentMessageReceived(message) => {
+                if let Some(id) = &message.intended_recipient {
+                    parts.push((" — addressed to ".to_owned(), false));
+                    parts.push((format!("@{id}"), true));
+                }
+            }
+            _ => {}
         }
         if let Some(note) = Self::agent_message_review_note(event) {
             parts.push((note, false));
@@ -6596,9 +6618,15 @@ impl EventRenderer {
             tau_proto::AgentMessageRecipient::ExternalAgent {
                 session_id,
                 agent_id,
-            } => {
-                format!("{session_id}/@{agent_id}")
-            }
+            } => match &message.peer_address {
+                Some(tau_proto::ExternalAgentMessageRecipient::BareEntrypoint) => {
+                    format!("&{session_id}")
+                }
+                Some(tau_proto::ExternalAgentMessageRecipient::Exact(id)) => {
+                    format!("&{session_id}/@{id}")
+                }
+                None => format!("{session_id}/@{agent_id}"),
+            },
         }
     }
 

@@ -147,6 +147,7 @@ impl Harness {
             recipient_id: a.target.agent.clone(),
             sender_id: a.issuer.agent.clone(),
             sender_session_id: None,
+            peer_address: None,
             intended_recipient: None,
             sender_notice: None,
             recipient_notice: None,
@@ -164,6 +165,7 @@ impl Harness {
             AgentEntry::AgentMessage {
                 sender_id,
                 sender_session_id,
+                peer_address,
                 intended_recipient,
                 sender_notice,
                 recipient_notice,
@@ -172,7 +174,14 @@ impl Harness {
             } => {
                 copy.sender_id = sender_id.clone();
                 copy.sender_session_id = sender_session_id.clone();
-                copy.intended_recipient = intended_recipient.clone();
+                copy.peer_address = peer_address.clone();
+                copy.intended_recipient = match peer_address {
+                    Some(address) => address.mismatch(&copy.recipient_id),
+                    None => intended_recipient
+                        .as_ref()
+                        .filter(|id| **id != copy.recipient_id),
+                }
+                .cloned();
                 copy.sender_notice = sender_notice.clone();
                 copy.recipient_notice = recipient_notice.clone();
                 copy.message = message.clone();

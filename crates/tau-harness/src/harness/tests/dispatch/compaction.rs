@@ -7957,6 +7957,7 @@ fn reactive_compaction_includes_coalesced_agent_message_wakes() {
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,

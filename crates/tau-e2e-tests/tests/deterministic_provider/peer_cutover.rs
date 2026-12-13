@@ -146,6 +146,9 @@ fn deterministic_direct_main_delegates_and_replaces_without_connecting() -> Resu
         assert_receipts(&b, label, MAIN_A, target, None)?;
         let received = receives(&b, label);
         assert_eq!(received.len(), 1);
+        let exact = matches!(label, "explicit" | "replacement").then_some(MAIN_B);
+        assert_peer_address(&a, received[0], exact)?;
+        assert_eq!(received[0].intended_recipient.as_deref(), exact);
         assert_tool_landing(&a, label, target, &received[0].message_id)?;
     }
     for label in ["reply", "bare-reply"] {
@@ -1080,6 +1083,7 @@ fn seeded_review(
     review: PeerMessageReview,
 ) -> Result<AgentMessageReceived, Error> {
     Ok(AgentMessageReceived {
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         delivery_delay: Some(PULL_ONLY),
@@ -1195,6 +1199,38 @@ fn assert_receipts(
     Ok(())
 }
 
+/// Check both journals after shutdown, independently of the live tool result.
+fn assert_peer_address(
+    a: &DurableSessionSnapshot,
+    received: &AgentMessageReceived,
+    addressed: Option<&str>,
+) -> Result<(), Error> {
+    let address = match addressed {
+        Some(id) => ExternalAgentMessageRecipient::Exact(id.parse()?),
+        None => ExternalAgentMessageRecipient::BareEntrypoint,
+    };
+    assert_eq!(received.peer_address.as_ref(), Some(&address));
+    let mut sent = a
+        .agent_events
+        .values()
+        .flatten()
+        .filter_map(|e| match &e.event {
+            Event::AgentMessageSent(s) if s.message_id == received.message_id => Some(s),
+            _ => None,
+        });
+    let record = sent.next().ok_or("missing sender projection")?;
+    assert!(sent.next().is_none());
+    assert_eq!(record.peer_address.as_ref(), Some(&address));
+    assert_eq!(
+        record.recipient,
+        tau_proto::AgentMessageRecipient::ExternalAgent {
+            session_id: SESSION_B.parse()?,
+            agent_id: received.recipient_id.clone(),
+        }
+    );
+    Ok(())
+}
+
 fn assert_main_landing(
     a: &DurableSessionSnapshot,
     b: &DurableSessionSnapshot,
@@ -1209,6 +1245,7 @@ fn assert_main_landing(
         receipt.intended_recipient.as_ref().map(AgentId::as_str),
         Some(WORKER_B)
     );
+    assert_peer_address(a, receipt, Some(WORKER_B))?;
     assert_eq!(receipt.delivery_delay, None);
     assert_eq!(sent_count(a, body), 1);
     assert_tool_landing(a, call, MAIN_B, &receipt.message_id)
@@ -1290,15 +1327,7 @@ fn assert_fallback(
     );
     assert!(r.route_request.is_none() && r.peer_review.is_none());
     assert_eq!(sent_count(a, body), 1);
-    assert!(a.agent_events.values().flatten().any(|e| {
-        let Event::AgentMessageSent(s) = &e.event else {
-            return false;
-        };
-        s.message_id == r.message_id
-            && matches!(&s.recipient,
-            tau_proto::AgentMessageRecipient::ExternalAgent { agent_id, session_id }
-                if agent_id.as_str() == MAIN_B && session_id.as_str() == SESSION_B)
-    }));
+    assert_peer_address(a, r, Some(WORKER_B))?;
     let result = worker_error(a, call)?;
     assert!(
         result.contains("Do not resend automatically")
@@ -1525,6 +1554,9 @@ fn worker_journey(connected: bool) -> Result<(), Error> {
     }
     assert_fallback(&sa, &sb, "fresh retry", "first authorized copy")?;
     assert_receipts(&sb, "new report", WORKER_A, WORKER_B, None)?;
+    let direct = receives(&sb, "new report")[0];
+    assert_peer_address(&sa, direct, Some(WORKER_B))?;
+    assert!(direct.intended_recipient.is_none());
     Ok(())
 }
 

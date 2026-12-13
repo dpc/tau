@@ -978,7 +978,10 @@ transient runtime observations and never enter semantic replay. See
   `external_agent { session_id, agent_id }`), optional external
   `sender_notice`, and `message`. Optional `review_recipient` names the intended
   worker when a legacy peer's main accepted the message for review. The field
-  does not indicate delivery to that worker.
+  does not indicate delivery to that worker. Protocol 29.39 adds optional
+  `peer_address` to ordinary peer sends and receives. It records the bare
+  session or exact agent address the sender used. `recipient` on sends and
+  `recipient_id` on receives identify the agent that received the message.
 - **`agent.peer_message_review_updated`** — Harness-owned durable side state in
   the canonical main's journal. Its source names one retained review occurrence;
   its action records immutable approval scope and optional local guidance,
@@ -1003,7 +1006,9 @@ transient runtime observations and never enter semantic replay. See
   canonical main receives the message. In that case, `intended_recipient`
   records the named worker separately from the actual `recipient_id`.
   If a peer uses the exact main address and a route delivers the message to a
-  worker, `intended_recipient` records main.
+  worker, `intended_recipient` records main. A local copy of a peer message
+  keeps the original `peer_address` and reports a mismatch against the worker
+  that receives the copy.
   Retained review release keeps the original live receipt and advice. On cold
   release, finite advice becomes ready and MAX stays pull-only.
   Optional `peer_review`

@@ -30,6 +30,14 @@ projection.
 
 ## Peer delivery and historical review receipts
 
+Ordinary peer sends and receives record the bare session or exact agent address
+the sender used separately from the actual recipient. Sender history uses the
+original address for “to” and shows the actual recipient when they differ.
+An absent address leaves the historical delivery evidence unchanged. A local copy
+keeps the original address and computes `intended_recipient` against the worker
+that receives the copy. For older records, use only a known mismatch. Never
+infer an exact main address.
+
 Message and release receipts follow
 [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md).
 Direct acceptance identifies the actual recipient and `msg_id`; it does not

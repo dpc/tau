@@ -38,6 +38,7 @@ fn queued_context_headers_follow_scheduler_snapshots() {
             } else {
                 Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                     delivery_delay: Some(Duration::MAX),
+                    peer_address: None,
                     intended_recipient: None,
                     route_request: None,
                     peer_review: None,
@@ -1453,6 +1454,7 @@ fn agent_messages_render_all_recipients_as_history() {
 fn compact_mode_reprojects_agent_activity_without_content_leaks() {
     let status = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -1482,6 +1484,7 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
     });
     let message = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -1632,6 +1635,7 @@ fn external_agent_messages_render_session_agent_labels() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,

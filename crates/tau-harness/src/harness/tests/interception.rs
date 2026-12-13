@@ -6642,6 +6642,7 @@ fn session_shutdown_event(session_id: &str) -> Event {
 
 fn agent_message_sent_event(message: &str) -> Event {
     Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        peer_address: None,
         review_recipient: None,
         message_id: tau_proto::AgentMessageId::parse("msg-intercept")
             .expect("test identifier must satisfy its grammar"),
@@ -6658,6 +6659,7 @@ fn agent_message_sent_event(message: &str) -> Event {
 fn agent_message_received_event(sender_id: AgentId, recipient_id: AgentId) -> Event {
     Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,

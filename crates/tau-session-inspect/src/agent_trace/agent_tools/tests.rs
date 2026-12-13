@@ -106,11 +106,15 @@ fn semantic_items_share_global_journal_timing_and_order() {
         2,
         20,
         Event::AgentMessageSent(tau_proto::AgentMessageSent {
+            peer_address: Some(tau_proto::ExternalAgentMessageRecipient::Exact(
+                AgentId::parse("worker").expect("agent"),
+            )),
             review_recipient: None,
             message_id: tau_proto::AgentMessageId::parse("message-1")
                 .expect("test identifier must satisfy its grammar"),
             sender_id: AgentId::parse("agent-a").expect("agent"),
-            recipient: AgentMessageRecipient::Agent {
+            recipient: AgentMessageRecipient::ExternalAgent {
+                session_id: "remote".parse().expect("session"),
                 agent_id: AgentId::parse("agent-b").expect("agent"),
             },
             kind: AgentMessageKind::Message,
@@ -125,13 +129,16 @@ fn semantic_items_share_global_journal_timing_and_order() {
         15,
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
-            intended_recipient: None,
+            peer_address: Some(tau_proto::ExternalAgentMessageRecipient::Exact(
+                AgentId::parse("worker").expect("agent"),
+            )),
+            intended_recipient: Some(AgentId::parse("worker").expect("agent")),
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("message-1")
                 .expect("test identifier must satisfy its grammar"),
             sender_id: AgentId::parse("agent-a").expect("agent"),
-            sender_session_id: None,
+            sender_session_id: Some("origin".parse().expect("session")),
             cli_origin: None,
             recipient_id: AgentId::parse("agent-b").expect("agent"),
             kind: AgentMessageKind::Message,
@@ -178,8 +185,11 @@ fn semantic_items_share_global_journal_timing_and_order() {
     assert!(records[0].get("responses_raw_json").is_none());
     assert_eq!(records[1]["reasoning_kind"], "summary");
     assert_eq!(records[2]["message_id"], "message-1");
-    assert_eq!(records[3]["recipient_kind"], "agent");
-    assert_eq!(records[3]["recipient_id"], "agent-b");
+    assert_eq!(records[3]["recipient_kind"], "external_agent");
+    for record in &records[2..] {
+        assert_eq!(record["peer_address"]["exact"], "worker");
+        assert_eq!(record["recipient_id"], "agent-b");
+    }
 }
 
 fn assert_projection_error(facts: Vec<Fact>, expected: &str) {
@@ -2660,6 +2670,7 @@ fn toon_frames_control_bearing_payload_fields() {
     let arguments = serde_json::json!({"nested": "arg\u{1b}[31m"});
     let semantic = semantic::project_message_event(
         &Event::AgentMessageSent(tau_proto::AgentMessageSent {
+            peer_address: None,
             review_recipient: None,
             message_id: tau_proto::AgentMessageId::parse("message-control")
                 .expect("test identifier must satisfy its grammar"),

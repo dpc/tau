@@ -59,6 +59,7 @@ fn terminating_agent_route_rejects_direct_work() {
     h.activate_received_agent_message(
         &tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,

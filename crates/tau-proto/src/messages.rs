@@ -453,6 +453,17 @@ pub enum ExternalAgentMessageRecipient {
     Exact(AgentId),
 }
 
+impl ExternalAgentMessageRecipient {
+    /// Return the named agent only when delivery diverged from an exact
+    /// address.
+    pub fn mismatch(&self, landing: &AgentId) -> Option<&AgentId> {
+        match self {
+            Self::Exact(id) if id != landing => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// One local CLI delivery over an exact-session admitted UI connection.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CliMessageRequest {

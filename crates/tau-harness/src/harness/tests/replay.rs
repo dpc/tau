@@ -1364,6 +1364,7 @@ fn received_agent_message_replay_restores_context_and_activation() {
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -2369,6 +2370,7 @@ fn resume_repairs_unresolved_tool_call_before_next_prompt_context() {
             None,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -2648,6 +2650,7 @@ fn late_joining_ui_client_receives_replayed_agent_message_exact_selector() {
                 crate::test_connection_id(HARNESS_CONNECTION_ID),
             )),
             Event::AgentMessageSent(tau_proto::AgentMessageSent {
+                peer_address: None,
                 review_recipient: None,
                 message_id: tau_proto::AgentMessageId::parse("test-message")
                     .expect("test identifier must satisfy its grammar"),

@@ -1504,6 +1504,7 @@ impl Harness {
             .map_err(PeerEntrypointResolutionError::into_diagnostic)?;
         let received = AgentMessageReceived {
             delivery_delay,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -1894,6 +1895,7 @@ impl Harness {
         for (message_id, watcher_id) in deliveries {
             let event = Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -2189,6 +2191,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -2236,6 +2239,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -2508,6 +2512,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -2598,6 +2603,7 @@ impl Harness {
                 agent_id,
                 Some(crate::harness::harness_connection_id()),
                 Event::AgentMessageSent(AgentMessageSent {
+                    peer_address: None,
                     review_recipient: None,
                     message_id: message_id.clone(),
                     sender_id: sender_id.clone(),
@@ -2613,6 +2619,7 @@ impl Harness {
         self.publish_agent_receive_at(
             AgentMessageReceived {
                 delivery_delay,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,
@@ -3100,10 +3107,8 @@ impl Harness {
         // the actual landing and the descriptive addressee separate through
         // replay.
         let mut request = request;
-        let intended_recipient = pin
-            .as_deref()
-            .and_then(|p| p.intended_recipient(&request.recipient))
-            .cloned();
+        let peer_address = (request.kind == tau_proto::AgentMessageKind::Message)
+            .then(|| request.recipient.clone());
         if let Some(p) = pin.as_deref() {
             request.recipient =
                 tau_proto::ExternalAgentMessageRecipient::Exact(p.selected().target.agent.clone());
@@ -3158,7 +3163,11 @@ impl Harness {
                 .map_err(|error| error.failure())?,
         };
         let received = AgentMessageReceived {
-            intended_recipient,
+            intended_recipient: peer_address
+                .as_ref()
+                .and_then(|a| a.mismatch(&recipient_id))
+                .cloned(),
+            peer_address,
             route_request: None,
             delivery_delay: request.delivery_delay,
             peer_review: None,
@@ -3255,6 +3264,8 @@ impl Harness {
         };
         self.publish_agent_receive_at(
             AgentMessageReceived {
+                peer_address: (request.kind == tau_proto::AgentMessageKind::Message)
+                    .then_some(request.recipient),
                 intended_recipient: None,
                 route_request: None,
                 delivery_delay: request.delivery_delay,

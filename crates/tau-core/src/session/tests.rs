@@ -52,6 +52,7 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
     let cold = append(
         &mut live,
         Event::AgentMessageReceived(AgentMessageReceived {
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             delivery_delay: Some(Duration::MAX),
@@ -155,6 +156,7 @@ fn peer_review_occurrences_and_receipts_survive_hidden_branch_replay() {
     let main = agent_id();
     let worker = other_agent_id();
     let review = Event::AgentMessageReceived(AgentMessageReceived {
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         delivery_delay: None,
@@ -4173,6 +4175,7 @@ fn validate_event_enforces_watch_payload_discriminator() {
     ] {
         let event = Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -4229,6 +4232,7 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
     ] {
         let event = Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -4259,6 +4263,7 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
     let lifecycle_event = |kind, watch_lifecycle, message| {
         Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -4311,6 +4316,7 @@ fn agent_message_notices_require_bounded_external_message_facts() {
     let received = |sender_session_id, kind, sender_notice| {
         Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -4514,6 +4520,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
         &mut tree,
         AgentEventParent::InheritHead,
         Event::AgentMessageSent(tau_proto::AgentMessageSent {
+            peer_address: None,
             review_recipient: None,
             message_id: tau_proto::AgentMessageId::parse("agent-sent-during-tool")
                 .expect("test identifier must satisfy its grammar"),
@@ -4557,6 +4564,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
         AgentEventParent::InheritHead,
         Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -4760,6 +4768,7 @@ fn provider_tool_round_is_tree_global_and_branch_applicable() {
 
     let sibling_message = Event::AgentMessageReceived(AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -4793,6 +4802,7 @@ fn provider_tool_round_is_tree_global_and_branch_applicable() {
 
     let descendant_message = Event::AgentMessageReceived(AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -4857,6 +4867,7 @@ fn synthetic_agent_message_folds_advance_occurrence_sequence() {
     let mut tree = AgentTree::from_events(agent_id.clone(), &[]);
     for (message_id, message) in [("sent-one", "one"), ("sent-two", "two")] {
         tree.apply_event(&Event::AgentMessageSent(tau_proto::AgentMessageSent {
+            peer_address: None,
             review_recipient: None,
             message_id: tau_proto::AgentMessageId::parse(message_id)
                 .expect("test identifier must satisfy its grammar"),
@@ -4918,6 +4929,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
             output_length_continuation: None,
         });
     let input = Event::AgentMessageReceived(AgentMessageReceived {
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         delivery_delay: None,
@@ -4941,6 +4953,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
     let watch_id = tau_proto::AgentMessageId::parse("v1-input-two").expect("test message id");
     let second_input = Event::AgentMessageReceived(AgentMessageReceived {
         delivery_delay: Some(Duration::MAX),
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,

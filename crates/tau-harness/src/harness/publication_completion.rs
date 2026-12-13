@@ -2328,9 +2328,7 @@ impl Harness {
                             // selection.
                             pending
                                 .expected_receive
-                                .intended_recipient
-                                .clone()
-                                .map(tau_proto::ExternalAgentMessageRecipient::Exact)
+                                .peer_address
                                 .as_ref()
                                 .unwrap_or(&pending.recipient),
                         ),
@@ -2696,6 +2694,7 @@ impl Harness {
                     &conversation_id,
                     Some(crate::harness::harness_connection_id()),
                     Event::AgentMessageSent(tau_proto::AgentMessageSent {
+                        peer_address: None,
                         review_recipient: None,
                         message_id: message_id.clone(),
                         sender_id,

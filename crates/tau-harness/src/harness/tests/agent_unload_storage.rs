@@ -537,6 +537,7 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     assert!(!session.iter().any(|record| facts.contains(&record.event)));
     assert_agent_stays_unloaded(&h, &agent);
     let sent = Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        peer_address: None,
         review_recipient: None,
         message_id: "late-sent".parse().expect("valid message ID"),
         sender_id: agent.clone(),

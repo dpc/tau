@@ -235,6 +235,7 @@ impl Harness {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: decision,
             peer_review: None,

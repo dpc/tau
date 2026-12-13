@@ -48,12 +48,7 @@ impl Submission {
         &self,
         recipient: &'a ExternalAgentMessageRecipient,
     ) -> Option<&'a tau_proto::AgentId> {
-        match recipient {
-            ExternalAgentMessageRecipient::Exact(id) if id != &self.selected().target.agent => {
-                Some(id)
-            }
-            _ => None,
-        }
+        recipient.mismatch(&self.selected().target.agent)
     }
 
     /// The only exact failure with a committed main receipt.

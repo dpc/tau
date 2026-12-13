@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.39 adds optional `peer_address` to `AgentMessageSent` and
+`AgentMessageReceived` to record the original peer address. Use `None` in
+local Rust literals. Older readers can ignore the field. Use `recipient` on
+sends and `recipient_id` on receives to identify who received the message.
+
 Protocol 29.38 adds `ChannelRouteOperation::Admit` for [native denials](channel-routing.md#route-control-and-fresh-input).
 Check `supports_native_admission()` before calling `Admit`. Treat
 `ChannelRouteOutcome::Denied` as a terminal policy refusal. On `Reconciled`,

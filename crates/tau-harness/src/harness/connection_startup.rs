@@ -713,14 +713,16 @@ impl Harness {
                 if self.complete_reviewed_outbound(&command, current_attempt) {
                     return Ok(());
                 }
-                let fallback = current_attempt
+                let auth = current_attempt
                     .then(|| {
                         self.peer_messaging
                             .pending_external_message_auth
                             .remove(&command.auth_message_id)
                     })
-                    .flatten()
-                    .and_then(|p| p.pin?.selection.worker_fallback().cloned());
+                    .flatten();
+                let fallback = auth
+                    .as_ref()
+                    .and_then(|p| p.pin.as_ref()?.selection.worker_fallback().cloned());
                 let mut display = crate::message_tool_display(&command.details);
                 match command.result {
                     Ok(accepted) => {
@@ -730,6 +732,12 @@ impl Harness {
                                 &command.conversation_id,
                                 Some(crate::harness::harness_connection_id()),
                                 Event::AgentMessageSent(tau_proto::AgentMessageSent {
+                                    peer_address: auth
+                                        .filter(|p| {
+                                            p.kind == tau_proto::AgentMessageKind::Message
+                                                && accepted.review_recipient.is_none()
+                                        })
+                                        .map(|p| p.recipient),
                                     review_recipient: accepted.review_recipient.clone(),
                                     message_id: command.auth_message_id.clone(),
                                     sender_id: command.sender_id,

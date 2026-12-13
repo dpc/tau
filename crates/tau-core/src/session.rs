@@ -263,6 +263,10 @@ pub enum AgentEntry {
         /// Original peer review or immutable approval metadata.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_review: Option<tau_proto::PeerMessageReview>,
+        /// Original peer address before selection. Absent for local and legacy
+        /// events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_address: Option<tau_proto::ExternalAgentMessageRecipient>,
         /// Original addressee when peer routing selected another recipient.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         intended_recipient: Option<AgentId>,
@@ -3055,6 +3059,7 @@ impl AgentTree {
             return None;
         };
         Some(AgentMessageReceived {
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             delivery_delay: *delivery_delay,
@@ -5321,6 +5326,7 @@ impl AgentTree {
             watch_lifecycle: None,
             sender_notice: message.sender_notice.clone(),
             recipient_notice: None,
+            peer_address: message.peer_address.clone(),
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5352,6 +5358,7 @@ impl AgentTree {
             watch_lifecycle: message.watch_lifecycle.clone().map(Box::new),
             sender_notice: message.sender_notice.clone(),
             recipient_notice: message.recipient_notice.clone(),
+            peer_address: message.peer_address.clone(),
             intended_recipient: message.intended_recipient.clone(),
             route_request: message.route_request.clone(),
             peer_review: message.peer_review.clone(),
@@ -5662,6 +5669,18 @@ impl AgentTree {
                     .agent_message_entry_from_sent(message, self.next_event_seq)
                     .is_some() =>
             {
+                if message.peer_address.is_some()
+                    && (message.kind != AgentMessageKind::Message
+                        || message.review_recipient.is_some()
+                        || !matches!(
+                            message.recipient,
+                            AgentMessageRecipient::ExternalAgent { .. }
+                        ))
+                {
+                    return Some(Err(AgentEventValidationError::new(
+                        "peer address requires an ordinary external send",
+                    )));
+                }
                 let notice_valid = message.sender_notice.as_ref().is_none_or(|_| {
                     message.kind == AgentMessageKind::Message
                         && matches!(
@@ -5692,6 +5711,18 @@ impl AgentTree {
                     .agent_message_entry_from_received(message, self.next_event_seq)
                     .is_some() =>
             {
+                if let Some(address) = &message.peer_address
+                    && (message.kind != AgentMessageKind::Message
+                        || message.sender_session_id.is_none()
+                        || message.cli_origin.is_some()
+                        || message.peer_review.is_some()
+                        || address.mismatch(&message.recipient_id)
+                            != message.intended_recipient.as_ref())
+                {
+                    return Some(Err(AgentEventValidationError::new(
+                        "inconsistent peer receive address",
+                    )));
+                }
                 if !self.valid_route_request_receipt(message) {
                     return Some(Err(AgentEventValidationError::new(
                         "invalid route request receipt",

@@ -3857,6 +3857,7 @@ fn cross_owner_exact_wait_is_rejected_without_active_wait_state() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -3888,6 +3889,7 @@ fn cross_owner_exact_wait_is_rejected_without_active_wait_state() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -3955,6 +3957,7 @@ fn resume_supersedes_uncertain_v1_owner_for_each_activation_variant() {
             "typed message deferred Q",
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                 delivery_delay: None,
+                peer_address: None,
                 intended_recipient: None,
                 route_request: None,
                 peer_review: None,

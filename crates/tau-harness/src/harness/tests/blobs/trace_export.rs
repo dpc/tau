@@ -86,6 +86,7 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
                 },
                 kind: Default::default(),
                 sender_notice: None,
+                peer_address: None,
                 review_recipient: None,
                 message: tau_proto::ContextMessage::builder(text),
             }),

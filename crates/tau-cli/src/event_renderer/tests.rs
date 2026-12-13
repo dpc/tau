@@ -3248,6 +3248,7 @@ fn done_watched_agent_visibility_converges_with_runtime_catch_up() {
         });
         let done = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -3912,6 +3913,7 @@ fn attach_roster_survives_return_to_overview_without_agent_contamination() {
 
 fn agent_message(sender_id: &str, recipient: &str, message: &str) -> tau_proto::Event {
     tau_proto::Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        peer_address: None,
         review_recipient: None,
         message_id: tau_proto::AgentMessageId::parse(format!("msg-{sender_id}-{recipient}"))
             .expect("test message id must satisfy the identifier grammar"),
@@ -3933,6 +3935,7 @@ fn received_agent_message(
 ) -> tau_proto::Event {
     tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -4622,6 +4625,7 @@ fn peer_message_names_require_endpoint_authority() {
     let mut renderer = renderer_for_agent_id_tests();
     renderer.remember_agent_display_name(&agent_id("agent-b"), "local worker");
     let event = tau_proto::Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        peer_address: None,
         review_recipient: None,
         message_id: tau_proto::AgentMessageId::parse("peer-message")
             .expect("test identifier must satisfy its grammar"),
@@ -4640,6 +4644,27 @@ fn peer_message_names_require_endpoint_authority() {
         renderer.agent_message_summary(&event),
         "Message from @agent-a to remote-session/@agent-b"
     );
+    let tau_proto::Event::AgentMessageSent(mut sent) = event else {
+        unreachable!()
+    };
+    use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
+    for (address, label) in [
+        (
+            BareEntrypoint,
+            "&remote-session — delivered to &remote-session/@agent-b",
+        ),
+        (
+            Exact(agent_id("main")),
+            "&remote-session/@main — delivered to &remote-session/@agent-b",
+        ),
+        (Exact(agent_id("agent-b")), "&remote-session/@agent-b"),
+    ] {
+        sent.peer_address = Some(address);
+        assert_eq!(
+            renderer.agent_message_summary(&tau_proto::Event::AgentMessageSent(sent.clone())),
+            format!("Message from @agent-a to {label}")
+        );
+    }
 }
 
 /// Late authoritative name changes reproject presentation without mutating the
@@ -4691,6 +4716,7 @@ fn watch_content_summaries_preserve_wording_with_names() {
     ];
     for (kind, expected) in cases {
         let event = tau_proto::Event::AgentMessageSent(tau_proto::AgentMessageSent {
+            peer_address: None,
             review_recipient: None,
             message_id: tau_proto::AgentMessageId::parse(format!("watch-{kind:?}"))
                 .expect("test message id must satisfy the identifier grammar"),
@@ -4971,6 +4997,7 @@ fn watch_work_status_renders_all_reportable_states() {
     ] {
         let event = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5034,6 +5061,7 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
     let status_event = |message_id: &str, phase, title, initial| {
         tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            peer_address: None,
             intended_recipient: None,
             route_request: None,
             peer_review: None,
@@ -5129,6 +5157,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
     let renderer = renderer_for_agent_id_tests();
     let provider = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -5171,6 +5200,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
         .initial = true;
     let long_wait = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,
@@ -5299,6 +5329,7 @@ fn watch_work_status_visibly_escapes_structural_unicode() {
     let renderer = renderer_for_agent_id_tests();
     let event = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        peer_address: None,
         intended_recipient: None,
         route_request: None,
         peer_review: None,

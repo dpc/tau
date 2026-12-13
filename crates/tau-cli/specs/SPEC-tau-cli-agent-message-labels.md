@@ -44,7 +44,11 @@ received messages show only `■ Message from <sender>`, and sent messages show 
 `■ Message from <sender> to <recipient>`. Message bodies remain below these
 headers. Watch-prompt projections keep their distinct lifecycle wording while
 using the same endpoint formatter. Canonical transport endpoints retain their
-explicit transport and session qualification.
+explicit transport and session qualification. For peer sends, use the recorded
+bare session or exact agent address after “to” when available. Show the actual
+recipient alongside a bare session address or a different exact address. On
+received messages, name the agent the sender addressed when that agent differs
+from the recipient.
 
 Compact mode retains `Message` and `WatchResponse` headers but suppresses their
 bodies, regardless of whether verbose-mode `show-messages` would otherwise show

@@ -1904,6 +1904,7 @@ fn assemble_prompt_context_window(
                 ));
             }
             AgentEntry::AgentMessage {
+                peer_address: _,
                 intended_recipient,
                 route_request: _,
                 durable_event_seq,
