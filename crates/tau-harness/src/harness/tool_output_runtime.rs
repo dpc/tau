@@ -361,7 +361,7 @@ impl Harness {
         {
             return;
         }
-        if self.runtime_io.codemode.observe_shell_output(report) {
+        if self.runtime_io.codemode.observe_ordered_output(report) {
             return;
         }
         let Some(tool) = self

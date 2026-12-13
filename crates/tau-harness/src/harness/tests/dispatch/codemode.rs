@@ -531,10 +531,11 @@ fn catalog_and_binding_exclude_ineligible_tools() {
     assert!(catalog.lines().any(|l| l == "structured() -> dict"));
     assert!(catalog.lines().any(|l| l == "unsigned(**kwargs) -> object"));
     assert!(catalog.lines().any(|l| l == "union(**kwargs) -> object"));
-    for name in ["direct", "image", "scalar", "streamed", "hidden", "exec"] {
+    assert!(catalog.lines().any(|l| l == "streamed(**kwargs) -> object"));
+    for name in ["direct", "image", "scalar", "hidden", "exec"] {
         assert!(!catalog.lines().any(|l| l.starts_with(&format!("{name}("))));
     }
-    let code = "for name in ['direct', 'image', 'scalar', 'streamed', 'hidden', 'exec']:\n try:\n  import_tool('functions', name)\n  assert False, name\n except RuntimeError:\n  pass\nsignature(tools.structured)";
+    let code = "for name in ['direct', 'image', 'scalar', 'hidden', 'exec']:\n try:\n  import_tool('functions', name)\n  assert False, name\n except RuntimeError:\n  pass\nsignature(tools.structured)";
     assert_snippet(&mut h, &prompt, code, "structured() -> dict");
     h.shutdown().expect("shutdown");
 }
@@ -775,6 +776,82 @@ fn nested_calls(h: &Harness, outer: &str, tool: &str) -> Vec<ToolCallId> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn ordered_extension_results_are_independent_of_update_delivery() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+a = tools.streamed()
+b = tools.streamed()
+c = tools.streamed()
+d = tools.streamed()
+large = tools.streamed()
+assert select([a])[1]['update'] == {'text': 'first', 'sequence': 0, 'omitted_bytes': 2}
+assert wait(a) == 'bounded aggregate'
+assert wait(b) == {'count': 9}
+assert select([c])[1]['result'] == 'complete'
+assert 'missing aggregate' in wait(d).message
+assert 'retention limit' in wait(large).message
+'independent terminals'
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    for _ in 0..6 {
+        callback(&mut h);
+    }
+    let [a, b, c, d, large]: [ToolCallId; 5] = nested_calls(&h, "outer", "streamed")
+        .try_into()
+        .expect("five starts");
+    let owner = crate::test_connection_id("nested-owner");
+    let update = |call: &ToolCallId, sequence, text: &str| {
+        Event::ToolOutputReported(tau_proto::ToolOutputReport {
+            call_id: call.clone(),
+            tool_name: ToolName::new("streamed"),
+            sequence,
+            text: text.into(),
+            omitted_bytes: 2,
+        })
+    };
+    h.handle_extension_event_inner(&owner, update(&a, 1, "gap"))
+        .expect("gap");
+    h.handle_extension_event_inner(&owner, update(&a, 0, "first"))
+        .expect("update");
+    callback(&mut h);
+    for call in [&b, &d] {
+        h.handle_extension_event_inner(&owner, update(call, 0, "unconsumed"))
+            .expect("update");
+    }
+    use tau_proto::ToolOutput;
+    for (call, output) in [
+        (
+            a,
+            ToolOutput::new()
+                .body("bounded aggregate")
+                .stream_tail("tail"),
+        ),
+        (
+            b,
+            ToolOutput::new()
+                .body("tail")
+                .data(tau_proto::json_to_cbor(&serde_json::json!({"count":9}))),
+        ),
+        (c, ToolOutput::new().body("complete").stream_tail("")),
+        (d, ToolOutput::new().body("only a tail")),
+        (
+            large,
+            ToolOutput::new()
+                .body("x".repeat(65 * 1024))
+                .stream_tail(""),
+        ),
+    ] {
+        let mut result = final_tool_result(call.as_str(), "streamed", "");
+        result.result = output.into_cbor().expect("tool output");
+        h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+            .expect("terminal");
+    }
+    assert_snippet_result(&mut h, "independent terminals");
+    h.shutdown().expect("shutdown");
 }
 
 #[test]
@@ -1290,7 +1367,7 @@ fn nested_tool_syntax_rejects_disabled_and_recursive_tools_without_starting_them
             ("recursion", "main", "import_tool('functions','exec')"),
             ("direct", "main", "tools.hidden()"),
             ("alias", "main", "alias = tools.hidden"),
-            ("stream", "main", "tools.streamed()"),
+            ("opt-out", "main", "tools.direct()"),
             ("direct-recursion", "main", "tools.exec(code='pass')"),
         ],
     );
@@ -1300,7 +1377,7 @@ fn nested_tool_syntax_rejects_disabled_and_recursive_tools_without_starting_them
         ("recursion", "tool unavailable inside exec"),
         ("direct", "tool not enabled for this snippet"),
         ("alias", "tool not enabled for this snippet"),
-        ("stream", "tool unavailable inside exec"),
+        ("opt-out", "tool unavailable inside exec"),
         ("direct-recursion", "tool unavailable inside exec"),
     ] {
         assert!(

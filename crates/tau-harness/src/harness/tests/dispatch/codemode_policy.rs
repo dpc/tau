@@ -16,25 +16,36 @@ fn automatic_exec_requires_current_registration_and_stable_backing() {
         .expect("role")
         .enable_tools
         .push(ToolName::new("exec"));
-    for name in ["legacy", "current", "replacement"] {
+    for name in ["legacy", "before_views", "current", "replacement"] {
         connect_ready_configured_extension(&mut h, name, name, tau_proto::ClientKind::Tool);
     }
     let legacy = crate::test_connection_id("legacy");
+    let before_views = crate::test_connection_id("before_views");
     let current = crate::test_connection_id("current");
     let replacement = crate::test_connection_id("replacement");
     h.runtime_io
         .bus
         .set_protocol_version(&legacy, tau_proto::ProtocolVersion::new(29, 42));
+    h.runtime_io
+        .bus
+        .set_protocol_version(&before_views, tau_proto::ProtocolVersion::new(29, 43));
     let cases = [
         (&legacy, "old_auto", None, false),
         (&legacy, "old_explicit", Some("() -> dict"), true),
         (&legacy, "old_invalid", Some("invalid"), false),
         (&current, "new_auto", None, true),
         (&current, "new_invalid", Some("invalid"), true),
+        (&before_views, "stream_auto", None, false),
+        (&before_views, "stream_old", Some("() -> str"), false),
+        (&current, "stream_new", Some("() -> str"), true),
     ];
     for (source, name, hint, _) in cases {
         let mut spec = shared_test_tool_spec(name);
         spec.exec_signature = hint.map(str::to_owned);
+        if name.starts_with("stream_") {
+            spec.tags
+                .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+        }
         h.tool_routing.registry.register(source, spec);
     }
     let cid = ensure_test_user_agent(&mut h);
@@ -58,11 +69,21 @@ fn automatic_exec_requires_current_registration_and_stable_backing() {
             enabled
         );
     }
-    for (source, name) in [(&legacy, "old_auto"), (&current, "new_auto")] {
-        assert!(h.tool_routing.registry.unregister(source, name));
-        h.tool_routing
+    for (source, name) in [
+        (&legacy, "old_auto"),
+        (&current, "new_auto"),
+        (&before_views, "stream_old"),
+        (&current, "stream_new"),
+    ] {
+        let spec = h
+            .tool_routing
             .registry
-            .register(&replacement, shared_test_tool_spec(name));
+            .resolve_provider(name)
+            .expect("registered tool")
+            .tool
+            .clone();
+        assert!(h.tool_routing.registry.unregister(source, name));
+        h.tool_routing.registry.register(&replacement, spec);
         assert!(h.exec_target(&cid, &outer, &ToolName::new(name)).is_err());
     }
     let mut changed = shared_test_tool_spec("new_invalid");

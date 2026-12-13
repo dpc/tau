@@ -84,15 +84,26 @@ struct Vm {
     queue: VecDeque<Job>,
 }
 
+/// Nested source delivery and terminal projection chosen at admission.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputMode {
+    /// Semantic progress only.
+    Ordinary,
+    /// Ordered text updates with an ordinary machine result.
+    Ordered,
+    /// Ordered text updates with a structured process result.
+    Shell,
+}
+
 #[derive(Clone, Copy)]
 struct RoutedSource {
     /// VM-local target pinned by a handle-based cancel invocation.
     cancel_handle: Option<u64>,
     /// VM-local event handle.
     handle: u64,
-    /// Expose the shell's structured output, including observed process status.
-    shell: bool,
-    /// The next sequence expected from this shell, and total accepted bytes.
+    /// Frozen output policy for this invocation.
+    output: OutputMode,
+    /// The next sequence expected from this stream, and total accepted bytes.
     next_sequence: u64,
     stream_bytes: usize,
 }

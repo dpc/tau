@@ -1598,11 +1598,9 @@ impl Harness {
                         .tool_routing
                         .registry
                         .resolve_provider(spec.name.as_str())?;
-                    if !provider.has_generated_exec_signature() {
-                        return None;
-                    }
-                    self.exec_eligible(spec, provider, Some(cid))?;
-                    Some((spec.name.clone(), provider.connection_id.clone()))
+                    self.exec_eligible(spec, provider, Some(cid))?
+                        .pin_connection
+                        .then(|| (spec.name.clone(), provider.connection_id.clone()))
                 })
                 .collect();
             self.prompt_coordination
@@ -2604,7 +2602,7 @@ impl Harness {
                         .resolve_provider(spec.name.as_str())?;
                     let projection = self.exec_eligible(spec, provider, agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
-                    if projection.shell
+                    if projection.output == crate::codemode::OutputMode::Shell
                         && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
                         && shell_alias.is_none_or(|current| alias.as_str() < current.as_str())
                     {

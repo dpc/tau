@@ -11,7 +11,7 @@ use tau_proto::{
     ToolResultKind,
 };
 
-use super::Runtime;
+use super::{OutputMode, Runtime};
 
 /// A checked sink bounds every serialization before allocating a Python view.
 struct Bounded<const LIMIT: usize>(Vec<u8>);
@@ -141,12 +141,26 @@ fn missing_shell_capture(value: &CborValue, streamed: bool) -> bool {
 }
 
 fn project(event: &Event, source: super::RoutedSource) -> Option<Value> {
-    let shell = source.shell;
+    let shell = source.output == OutputMode::Shell;
     Some(match event {
         Event::ProviderToolResult(r)
             if shell && missing_shell_capture(&r.result, source.next_sequence != 0) =>
         {
             json!({"error": "missing aggregate shell output"})
+        }
+        // An explicit output's body after updates is only the unreported tail.
+        // The selected aggregate belongs in data, including on replacements.
+        Event::ProviderToolResult(r)
+            if source.output == OutputMode::Ordered
+                && source.next_sequence != 0
+                && tau_proto::cbor_field(&r.result, "kind").and_then(CborValue::as_text)
+                    == Some("tool_output")
+                && matches!(
+                    tau_proto::cbor_field(&r.result, "data"),
+                    None | Some(CborValue::Null)
+                ) =>
+        {
+            json!({"error": "missing aggregate tool output"})
         }
         Event::ProviderToolResult(r) => json!({"result": machine(&r.result, shell)?}),
         Event::ProviderToolError(e) => {
@@ -162,12 +176,12 @@ impl Runtime {
     /// Accept only a current routed producer's size-checked report. Nested
     /// calls have no provider declaration and never enter the transcript output
     /// lane.
-    pub(crate) fn observe_shell_output(&mut self, report: &tau_proto::ToolOutputReport) -> bool {
+    pub(crate) fn observe_ordered_output(&mut self, report: &tau_proto::ToolOutputReport) -> bool {
         for vm in self.vms.values_mut() {
             let Some(source) = vm.calls.get_mut(&report.call_id) else {
                 continue;
             };
-            if source.shell
+            if source.output != OutputMode::Ordinary
                 && report.sequence == source.next_sequence
                 && source.stream_bytes.saturating_add(report.text.len())
                     <= tau_proto::MAX_TOOL_OUTPUT_LIVE_BYTES

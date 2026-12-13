@@ -170,7 +170,7 @@ impl Runtime {
     pub(crate) fn admit_source(
         &mut self,
         intent: &Intent,
-        shell: bool,
+        output: super::OutputMode,
         session_full: bool,
         cancel: bool,
     ) -> Result<Admission, &'static str> {
@@ -195,7 +195,7 @@ impl Runtime {
             super::RoutedSource {
                 cancel_handle: intent.cancel_handle,
                 handle,
-                shell,
+                output,
                 next_sequence: 0,
                 stream_bytes: 0,
             },

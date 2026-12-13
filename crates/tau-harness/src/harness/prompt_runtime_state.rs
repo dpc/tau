@@ -127,9 +127,9 @@ pub(crate) struct PromptRuntimeState {
     /// Exact chosen connections for aliases participating in scoped selection.
     pub(super) backing_tool_connections:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
-    /// Automatic exec eligibility depends on the registering connection's
-    /// Hello, not just the frozen declaration. Direct reconnect behavior is
-    /// independent.
+    /// Generated signatures and generic ordered streams (even with explicit
+    /// signatures) depend on the registering connection's Hello. Direct
+    /// reconnect behavior is independent.
     pub(super) automatic_exec_connections:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
     /// Hidden ordinary-tool invocation policies frozen with each prompt.

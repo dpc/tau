@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::codemode::{Admission, Intent};
+use crate::codemode::{Admission, Intent, OutputMode};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
 use crate::self_info_tool::SELF_INFO_TOOL_NAME;
 use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
@@ -16,8 +16,28 @@ const AGENT_START: &str = "agent_start";
 pub(super) struct ExecProjection<'a> {
     /// Signature suffix supplied by the live provider registry.
     pub(super) suffix: &'a str,
-    /// Whether to aggregate ordered shell output.
-    pub(super) shell: bool,
+    /// Frozen nested update and result policy.
+    pub(super) output: OutputMode,
+    /// Eligibility depends on this connection's Hello, even with a signature.
+    pub(super) pin_connection: bool,
+}
+
+/// Shell and directory locks predate the generic dual-view contract.
+fn exec_output(spec: &tau_proto::ToolSpec) -> Option<OutputMode> {
+    let has_tag = |name: &str| spec.tags.iter().any(|tag| tag.as_str() == name);
+    if has_tag(tau_proto::TOOL_DIRECT_ONLY_TAG) || has_tag("provider-content:image") {
+        return None;
+    }
+    Some(
+        if has_tag("shell:exec:generic") || has_tag("shell:exec:shell_command") {
+            OutputMode::Shell
+        } else if has_tag(tau_proto::TOOL_OUTPUT_STREAM_TAG) && !has_tag("shell:lock") {
+            OutputMode::Ordered
+        } else {
+            // Directory locks expose only semantic progress inside exec.
+            OutputMode::Ordinary
+        },
+    )
 }
 
 impl Harness {
@@ -111,8 +131,8 @@ pub(crate) struct Target {
     internal: bool,
     /// Hidden provider restrictions frozen with that declaration.
     policy: tau_proto::ToolInvocationPolicy,
-    /// Shell tools expose bounded source updates and an aggregate result.
-    shell: bool,
+    /// Nested update and result policy.
+    output: OutputMode,
 }
 
 impl Target {
@@ -327,8 +347,8 @@ impl Harness {
         );
     }
 
-    /// Resolve an authorized tool with a Python adapter. Image admission and
-    /// ordered source streaming require a native provider declaration.
+    /// Resolve an authorized tool with a Python adapter. Nested ordered text
+    /// goes to the VM; images still require a native provider declaration.
     pub(crate) fn exec_target(
         &self,
         cid: &AgentId,
@@ -351,7 +371,7 @@ impl Harness {
         let projection = self
             .exec_eligible(spec, provider, Some(cid))
             .ok_or("tool unavailable inside exec")?;
-        if provider.has_generated_exec_signature()
+        if projection.pin_connection
             && self
                 .prompt_coordination
                 .prompt_runtime
@@ -394,13 +414,12 @@ impl Harness {
             connection: provider.connection_id.clone(),
             internal: provider.kind == tau_core::ToolProviderKind::Internal,
             policy,
-            shell: projection.shell,
+            output: projection.output,
             suffix: projection.suffix.to_owned(),
         })
     }
 
-    /// Shared by prompt assembly and live dispatch. The flag selects shell
-    /// aggregation; other eligible tools use the ordinary projection.
+    /// Shared by prompt assembly and live dispatch.
     pub(super) fn exec_eligible<'a>(
         &self,
         spec: &tau_proto::ToolSpec,
@@ -430,40 +449,36 @@ impl Harness {
         spec: &tau_proto::ToolSpec,
         provider: &'a tau_core::ToolProvider,
     ) -> Option<ExecProjection<'a>> {
-        if provider.has_generated_exec_signature()
-            && (!provider.supports_automatic_exec()
-                || provider.kind != tau_core::ToolProviderKind::Extension
-                || !self
-                    .runtime_io
-                    .bus
-                    .protocol_version(&provider.connection_id)
-                    .is_some_and(tau_proto::ProtocolVersion::supports_automatic_exec))
+        let suffix = provider.exec_signature()?;
+        let extension = provider.kind == tau_core::ToolProviderKind::Extension;
+        if provider.tool != *spec
+            || !(extension || supports_internal_exec(&spec.name))
+            || !(spec.tool_type == ToolType::Function || extension && is_exec_patch(spec))
         {
             return None;
         }
-        let suffix = provider.exec_signature()?;
-        let shell = spec.tags.iter().any(|tag| {
-            matches!(
-                tag.as_str(),
-                "shell:exec:generic" | "shell:exec:shell_command"
-            )
-        });
-        // Directory locks report semantic progress and ordinary terminal data;
-        // their direct-call source stream is not a shell command capture.
-        let projects_streamed_tool =
-            shell || spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
-        ((provider.kind == tau_core::ToolProviderKind::Extension
-            || supports_internal_exec(&spec.name))
-            && provider.tool == *spec
-            && (spec.tool_type == ToolType::Function
-                || provider.kind == tau_core::ToolProviderKind::Extension && is_exec_patch(spec))
-            && !spec.tags.iter().any(|tag| {
-                tag.as_str() == tau_proto::TOOL_DIRECT_ONLY_TAG
-                    || tag.as_str() == "provider-content:image"
-                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG
-                        && !projects_streamed_tool)
-            }))
-        .then_some(ExecProjection { shell, suffix })
+        let output = exec_output(spec)?;
+        let generated = provider.has_generated_exec_signature();
+        let pin_connection = generated || output == OutputMode::Ordered;
+        if pin_connection {
+            let version = self
+                .runtime_io
+                .bus
+                .protocol_version(&provider.connection_id)?;
+            if !extension
+                || spec.tool_type != ToolType::Function
+                || generated
+                    && !(provider.supports_automatic_exec() && version.supports_automatic_exec())
+                || output == OutputMode::Ordered && !version.supports_tool_views()
+            {
+                return None;
+            }
+        }
+        Some(ExecProjection {
+            output,
+            suffix,
+            pin_connection,
+        })
     }
 
     /// Lower the Python keyword map to the frozen provider's argument shape.
@@ -542,7 +557,7 @@ impl Harness {
             >= self.runtime_io.codemode.nested_call_limit() + usize::from(target.is_cancel());
         let handle = match self.runtime_io.codemode.admit_source(
             intent,
-            target.shell,
+            target.output,
             session_full,
             target.is_cancel(),
         )? {
