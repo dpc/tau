@@ -1,0 +1,1 @@
+The current choose() can reject a graph even when it has a valid replication tree. Fix choose() to find the cheapest valid tree and apply the tie-break in README.md. Add regression tests in test_replica.py and run them. Edit only replica.py and test_replica.py.

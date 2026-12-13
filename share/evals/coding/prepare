@@ -3,8 +3,8 @@ set -euo pipefail
 umask 077
 
 case ${1:-} in
-    repair|ack|itinerary|review|rebase|roundtrip) case_name=$1 ;;
-    *) echo 'Usage: bash prepare {repair|ack|itinerary|review|rebase|roundtrip}' >&2; exit 2 ;;
+    repair|ack|itinerary|replica|review|rebase|roundtrip) case_name=$1 ;;
+    *) echo 'Usage: bash prepare {repair|ack|itinerary|replica|review|rebase|roundtrip}' >&2; exit 2 ;;
 esac
 fixture=$(cd "$(dirname "$0")" && pwd -P)
 trial=$(mktemp -d)

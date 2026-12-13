@@ -139,6 +139,8 @@ case "$case_name" in
     ack) checks=$(set -e; grade_repair ack behavior:oracle 2>&3) ;;
     itinerary) checks=$(set -e; grade_repair itinerary core:oracle.Core \
         ranking:oracle.Ranking branching:oracle.Branching 2>&3) ;;
+    replica) checks=$(set -e; grade_repair replica core:oracle.Core cycles:oracle.Cycles \
+        ties:oracle.Ties differential:oracle.Differential scaling:oracle.Scaling 2>&3) ;;
     review|roundtrip|rebase) checks=$(set -e; "grade_$case_name" 2>&3) ;;
     *) echo "Unknown scenario: $case_name" >&2; exit 2 ;;
 esac

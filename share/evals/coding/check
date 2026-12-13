@@ -120,6 +120,29 @@ cat >>"$work/test_itinerary.py" <<'PY'
 PY
 expect 0 '.pass'
 
+prepare replica
+(cd "$work" && python3 -E -s -B -m unittest -q test_replica)
+expect 1 '.checks == {core:true, cycles:false, ties:false, differential:false, scaling:false, regression:false}'
+reference=$fixture/replica/reference.py
+# Break one cycle, but stop if the reduced graph still contains a cycle.
+sed '/    merged = object()/i\    if any(not isinstance(node, int) for node in nodes):\
+        return None\
+' "$reference" >"$work/replica.py"
+expect 1 '.checks.core and .checks.ties and (.checks.cycles | not) and (.checks.scaling | not)'
+# Minimize tree cost without using the global index tie-break.
+sed -e '/^    m = len(links)$/d' \
+    -e 's/(cost << m) - (1 << (m - 1 - i))/cost/' "$reference" >"$work/replica.py"
+expect 1 '.checks.cycles and (.checks.ties | not)'
+cp "$reference" "$work/replica.py"
+expect 1 '(.checks | del(.regression) | all(.[]; .)) and (.checks.regression | not)'
+cat >>"$work/test_replica.py" <<'PY'
+
+    def test_a_cycle_can_have_a_valid_rooted_tree(self):
+        links = [(2, 1, 8), (1, 2, 2), (0, 1, 10), (0, 2, 5)]
+        self.assertEqual(choose(3, links), [1, 2])
+PY
+expect 0 '.pass'
+
 prepare review
 expect 1 '.checks.unchanged and (.checks.counterexample | not)'
 report='{"function":"collect","events":[["east",4],["west",4]],"expected":[["east",4],["west",4]],"actual":[["east",4]],"explanation":"The patch drops an event from a different stream when its sequence matches."}'
