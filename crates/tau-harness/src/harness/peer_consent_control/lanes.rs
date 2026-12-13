@@ -5,24 +5,7 @@ use tau_proto::channel_route::{RouteAssignment, RoutePurpose};
 use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, PeerSessionRule};
 
 use super::*;
-use crate::harness::channel_route::Forwarding;
-
-fn peer_source(source: &str) -> Result<(tau_proto::SessionId, Option<AgentId>), &'static str> {
-    let source = source
-        .strip_prefix('&')
-        .ok_or("peer source must start with &")?;
-    let (peer, actor) = match source.split_once("/@") {
-        None => (source, None),
-        Some((peer, actor)) => (
-            peer,
-            Some(AgentId::parse(actor).map_err(|_| "invalid peer sender")?),
-        ),
-    };
-    Ok((
-        tau_proto::SessionId::parse(peer).map_err(|_| "invalid peer session")?,
-        actor,
-    ))
-}
+use crate::harness::channel_route::{Forwarding, RouteDisplay, parse_peer_source};
 
 impl Harness {
     /// Handle only explicit peer sources and previously issued lane
@@ -60,6 +43,7 @@ impl Harness {
                 return Err("another peer control is in progress");
             }
             let controller = |peer| Controller {
+                route_display: Some(RouteDisplay::requested(args)),
                 current,
                 displaced: Vec::new(),
                 owner,
@@ -71,7 +55,7 @@ impl Harness {
                 ("assign" | "forward" | "deny", Some(s), target, None, None) => {
                     let deny = operation == "deny";
 
-                    let (peer, actor) = peer_source(s)?;
+                    let (peer, actor) = parse_peer_source(s)?;
                     if deny && target.is_some() && actor.is_none() {
                         return Err("targeted denial requires an exact peer actor");
                     }
@@ -111,7 +95,7 @@ impl Harness {
                     }
                 }
                 ("delete", Some(s), None, generation, _) => {
-                    let (peer, actor) = peer_source(s)?;
+                    let (peer, actor) = parse_peer_source(s)?;
                     let lane = self
                         .peer_lanes()
                         .iter()
@@ -279,6 +263,10 @@ impl Harness {
         let Some(Pending::Lane(mut p, ..)) = self.peer_messaging.consent_control.take() else {
             unreachable!("exact lane")
         };
+        let display = p
+            .route_display
+            .take()
+            .expect("lane control has route display");
         let result = match change {
             SessionPeerLaneChanged::Assign(l) if admitted && self.peer_lanes().contains(l) => {
                 self.notify_route_change(
@@ -286,15 +274,17 @@ impl Harness {
                     Some(Forwarding::peer(l)),
                     false,
                     p.call,
+                    display,
                 );
                 return;
             }
             SessionPeerLaneChanged::Clear(l) if admitted && !self.peer_lanes().contains(l) => {
-                self.notify_route_change(Some(Forwarding::peer(l)), None, false, p.call);
+                self.notify_route_change(Some(Forwarding::peer(l)), None, false, p.call, display);
                 return;
             }
             _ => Err("peer lane was not committed"),
         };
+        p.route_display = Some(display.with_route(&Forwarding::peer(change.lane())));
         self.resolve_peer_control(p, result);
     }
 }

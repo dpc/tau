@@ -444,9 +444,7 @@ fn peer_session_prefix_shadows_only_unmatched_actors_and_pins_main() {
         agent: "alice".parse().expect("sender"),
         creation: tau_proto::ObservationId::random(),
     };
-    let route = |h: &mut Harness, args| {
-        control(h, &main, args);
-    };
+    let route = |h: &mut Harness, args| control(h, &main, args);
     route(
         &mut h,
         serde_json::json!({"operation":"deny","source":"&reports/@alice"}),
@@ -491,16 +489,22 @@ fn peer_session_prefix_shadows_only_unmatched_actors_and_pins_main() {
     assert!(can_send(&h, BareEntrypoint));
     assert!(can_send(&h, Exact(remote.main.agent.clone())));
     assert!(!can_send(&h, Exact(sender.agent.clone())));
-    route(
+    let delete = route(
         &mut h,
         serde_json::json!({"operation":"delete","source":"&reports/@alice"}),
     );
+    let display = super::channel_route::terminal_display(&h, &delete);
+    assert_eq!(display.mode, "delete");
+    assert_eq!(display.args, "&reports/@alice");
     assert_eq!(h.worker_landing(&remote, &sender), Some(selected));
     assert!(!can_send(&h, Exact(sender.agent.clone())));
-    route(
+    let deny = route(
         &mut h,
         serde_json::json!({"operation":"deny","source":"&reports/@owner","target":worker,"purpose":"No sends"}),
     );
+    let display = super::channel_route::terminal_display(&h, &deny);
+    assert_eq!(display.mode, "deny");
+    assert_eq!(display.args, format!("@{worker} → &reports/@owner"));
     assert!(!can_send(&h, BareEntrypoint));
     assert!(h.direct_landing(&remote, &remote.main).is_some());
     route(
@@ -705,7 +709,7 @@ fn check_peer_handoff(
     if prefix {
         args["source"] = "&legacy-main-peer".into();
     }
-    super::channel_route::control(&mut h, &main, args);
+    let call = super::channel_route::control(&mut h, &main, args);
     server.join().expect("lookup finished");
     let deadline = Instant::now() + Duration::from_secs(5);
     while h.peer_lanes().is_empty() {
@@ -720,6 +724,32 @@ fn check_peer_handoff(
     }
     assert_eq!(h.peer_lanes()[0].assignment.target.agent, worker);
     let generation = h.peer_lanes()[0].assignment.generation;
+    let display = super::channel_route::terminal_display(&h, &call);
+    assert_eq!(display.mode, "forward");
+    let session = &input.sender_session_id;
+    let source_address = if prefix {
+        format!("&{session}")
+    } else {
+        format!("&{session}/@{}", input.sender_id)
+    };
+    assert_eq!(display.args, source_address);
+    assert_eq!(
+        display.info_chips,
+        [format!("@{worker}"), format!("copied #{current}")]
+    );
+    assert_eq!(display.status_text, "ok");
+    let notify = super::channel_route::control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"notify","generation":generation}),
+    );
+    let display = super::channel_route::terminal_display(&h, &notify);
+    assert_eq!(display.mode, "notify");
+    assert!(!display.info_chips.iter().any(|chip| chip.contains('#')));
+    let list = super::channel_route::control(&mut h, &main, serde_json::json!({}));
+    let display = super::channel_route::terminal_display(&h, &list);
+    assert_eq!(display.mode, "list");
+    assert_eq!(display.info_chips, ["1 rule", "0 resources"]);
     if prefix {
         use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
         let actor = RouteMember {
@@ -741,11 +771,15 @@ fn check_peer_handoff(
             h.peer_sender(&worker, &peer.session, &BareEntrypoint)
                 .is_some()
         );
-        super::channel_route::control(
+        let deny = super::channel_route::control(
             &mut h,
             &main,
             serde_json::json!({"operation":"deny","source":"&legacy-main-peer/@remote-main"}),
         );
+        let display = super::channel_route::terminal_display(&h, &deny);
+        assert_eq!(display.mode, "deny");
+        assert_eq!(display.args, "inbound &legacy-main-peer/@remote-main");
+        assert_eq!(display.status_text, "ok");
         assert!(
             h.peer_sender(&worker, &peer.session, &BareEntrypoint)
                 .is_none()

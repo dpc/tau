@@ -40,6 +40,8 @@ pub(super) struct Pending {
     call: ToolCallId,
     /// Call's visible name.
     visible: ToolName,
+    /// Original control operation, regardless of the adapter's response.
+    display: RouteDisplay,
 }
 
 fn scoped(tool: &tau_proto::ToolSpec) -> bool {
@@ -361,6 +363,7 @@ impl Harness {
                     invoke,
                     call: call.id.clone(),
                     visible: visible.clone(),
+                    display: RouteDisplay::requested(&call.arguments),
                 },
             );
             Ok(())
@@ -419,19 +422,22 @@ impl Harness {
                     new,
                     true,
                     (p.call, p.visible, tau_proto::ToolType::Function),
+                    p.display,
                 );
                 return Ok(());
             }
             (None, _) => "native control no longer current; inspect slot, do not replay".into(),
         };
         if self.tool_routing.tool_runtime.tool_agents.get(&p.call) == Some(&b.issuer.member.agent) {
-            self.finish_harness_owned_tool_with_error(
+            let display = p.display.finished(None, Some(&reason));
+            self.finish_harness_owned_tool_with_display_error(
                 &b.issuer.member.agent,
                 p.call,
                 p.visible,
                 tau_proto::ToolType::Function,
                 reason,
                 None,
+                Some(display),
             );
         }
         adopted

@@ -22,6 +22,8 @@ pub(super) struct PendingMutation {
     /// Original live tool call to settle after the control journal admits the
     /// change.
     call: (ToolCallId, ToolName, tau_proto::ToolType),
+    /// Original operation, including delete before it is lowered to clear.
+    display: RouteDisplay,
 }
 
 impl Harness {
@@ -68,24 +70,29 @@ impl Harness {
         call: &AgentToolCall,
         visible: ToolName,
     ) {
-        let result = self.start_route_control(caller, call, visible.clone());
+        let display = RouteDisplay::requested(&call.arguments);
+        let result = self.start_route_control(caller, call, visible.clone(), &display);
         match result {
-            Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
-                caller,
-                call.id.clone(),
-                visible,
-                call.tool_type,
-                value,
-                None,
-            ),
+            Ok(Some(value)) => {
+                let display = display.listed(&value);
+                self.finish_harness_owned_tool_with_cbor_result(
+                    caller,
+                    call.id.clone(),
+                    visible,
+                    call.tool_type,
+                    value,
+                    Some(display),
+                );
+            }
             Ok(None) => {}
-            Err(reason) => self.finish_harness_owned_tool_with_error(
+            Err(reason) => self.finish_harness_owned_tool_with_display_error(
                 caller,
                 call.id.clone(),
                 visible,
                 call.tool_type,
                 reason.to_owned(),
                 None,
+                Some(display.finished(None, Some(reason))),
             ),
         }
     }
@@ -95,6 +102,7 @@ impl Harness {
         caller: &AgentId,
         call: &AgentToolCall,
         visible: ToolName,
+        display: &RouteDisplay,
     ) -> Result<Option<CborValue>, &'static str> {
         let args = &call.arguments;
         let op = match tau_proto::cbor_field(args, "operation") {
@@ -176,6 +184,7 @@ impl Harness {
                 })
                 .ok_or("current message and generation must match an active assignment")?;
             let result = tau_proto::json_to_cbor(&route.row());
+            let display = display.clone().with_route(&route);
             self.publish_route_notes(
                 vec![transition::Note {
                     route,
@@ -184,6 +193,7 @@ impl Harness {
                 }],
                 (call.id.clone(), visible, call.tool_type),
                 result,
+                Some(display),
             );
             return Ok(None);
         }
@@ -216,10 +226,12 @@ impl Harness {
             } else {
                 tau_proto::json_to_cbor(&note.route.row())
             };
+            let display = display.clone().with_route(&note.route);
             self.publish_route_notes(
                 vec![note],
                 (call.id.clone(), visible, call.tool_type),
                 result,
+                Some(display),
             );
             return Ok(None);
         }
@@ -345,6 +357,7 @@ impl Harness {
                         Some(Forwarding::new(&locator, &assignment)),
                         true,
                         (call.id.clone(), visible, call.tool_type),
+                        display.clone(),
                     );
                     return Ok(None);
                 }
@@ -377,6 +390,7 @@ impl Harness {
                             None,
                             true,
                             (call.id.clone(), visible, call.tool_type),
+                            display.clone(),
                         );
                         return Ok(None);
                     }
@@ -413,6 +427,7 @@ impl Harness {
             resource,
             current_resource,
             call: (call.id.clone(), visible, call.tool_type),
+            display: display.clone(),
         });
         self.publish_event(
             Some(super::super::harness_connection_id()),
@@ -491,15 +506,18 @@ impl Harness {
                 actual.map(|a| Forwarding::new(&change.locator, a)),
                 false,
                 (call, visible, ty),
+                pending.display,
             );
         } else {
-            self.finish_harness_owned_tool_with_error(
+            let reason = "route policy was not committed";
+            self.finish_harness_owned_tool_with_display_error(
                 &pending.owner.member.agent,
                 call,
                 visible,
                 ty,
-                "route policy was not committed".into(),
+                reason.into(),
                 None,
+                Some(pending.display.finished(None, Some(reason))),
             );
         }
     }

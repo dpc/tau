@@ -34,6 +34,8 @@ pub(super) enum Pending {
 pub(super) struct Controller {
     /// Local inbound occurrence, never sent to the peer.
     current: Option<u64>,
+    /// Original route operation for lane control; absent for session consent.
+    route_display: Option<super::channel_route::RouteDisplay>,
     /// Actual initiating canonical main.
     owner: Owner,
     /// Fresh session binding captured before I/O.
@@ -177,6 +179,7 @@ impl Harness {
             return Err("another peer consent operation is in progress");
         }
         let pending = Controller {
+            route_display: None,
             current: None,
             displaced: Vec::new(),
             owner,
@@ -450,13 +453,14 @@ impl Harness {
                 value,
                 None,
             ),
-            Err(reason) => self.finish_harness_owned_tool_with_error(
+            Err(reason) => self.finish_harness_owned_tool_with_display_error(
                 &p.owner.member.agent,
                 call,
                 name,
                 ty,
                 reason.into(),
                 None,
+                p.route_display.map(|d| d.finished(None, Some(reason))),
             ),
         }
     }

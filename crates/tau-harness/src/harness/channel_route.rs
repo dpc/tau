@@ -11,6 +11,8 @@ mod draft;
 pub(super) use draft::DraftCompletion;
 mod control;
 mod current;
+mod display;
+pub(super) use display::RouteDisplay;
 mod forwarding;
 pub(super) use forwarding::Forwarding;
 mod notice;
@@ -23,6 +25,26 @@ pub(super) use facts::DirectedBasis;
 mod outbound;
 mod reconciliation;
 pub(super) use reconciliation::SelectionAuthority;
+
+/// Parse a peer route source with an optional exact sender.
+pub(super) fn parse_peer_source(
+    source: &str,
+) -> Result<(tau_proto::SessionId, Option<AgentId>), &'static str> {
+    let source = source
+        .strip_prefix('&')
+        .ok_or("peer source must start with &")?;
+    let (peer, actor) = match source.split_once("/@") {
+        None => (source, None),
+        Some((peer, actor)) => (
+            peer,
+            Some(AgentId::parse(actor).map_err(|_| "invalid peer sender")?),
+        ),
+    };
+    Ok((
+        tau_proto::SessionId::parse(peer).map_err(|_| "invalid peer session")?,
+        actor,
+    ))
+}
 
 /// All non-durable policy and resource advertisements for one bridge
 /// connection.

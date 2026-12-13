@@ -69,6 +69,19 @@ pub(super) fn control(h: &mut Harness, caller: &AgentId, args: serde_json::Value
     assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
     call.id
 }
+
+/// Read the live terminal descriptor supplied to the shared tool renderer.
+pub(super) fn terminal_display(h: &Harness, call: &ToolCallId) -> tau_proto::ToolUseState {
+    event_log_events(h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolResult(result) if &result.call_id == call => result.display,
+            Event::ToolError(error) if &error.call_id == call => error.display,
+            _ => None,
+        })
+        .expect("route terminal display")
+}
+
 fn resource(main: &AgentId, path: &[&str], lifetime: RouteLifetime) -> RouteResource {
     RouteResource {
         locator: format!("bridge/{}", path.join("/"))
@@ -573,6 +586,26 @@ fn channel_route_dispatch_uses_tracked_internal_name() {
     h.shutdown().expect("shutdown");
 }
 
+#[test]
+fn route_rejection_omits_malformed_source_from_display() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    for source in ["!bridge/\x1b[0m", "&other-peer/@not\nan-agent"] {
+        let call = control(
+            &mut h,
+            &main,
+            serde_json::json!({"operation":"deny","source":source}),
+        );
+        let display = terminal_display(&h, &call);
+        assert_eq!(display.mode, "deny");
+        assert!(display.args.is_empty());
+        assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+    }
+    h.shutdown().expect("shutdown");
+}
+
 /// Reassignment publishes independently intercepted receipts. Losing one and
 /// retrying after restart must not repeat the policy effect or the other note.
 #[test]
@@ -672,6 +705,12 @@ fn changed_reassigned_and_removed_routes_wake_each_affected_worker_once() {
             .contains_key(&call)
     );
     assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(err) if err.call_id==call && err.message.contains(&id.to_string()) && err.message.contains(&format!("@{bob}: delivered")) && err.message.contains(&format!("@{alice}: notice pending")))));
+    let display = terminal_display(&h, &call);
+    assert_eq!(display.mode, "assign");
+    assert_eq!(display.args, channel.locator.message_address());
+    assert_eq!(display.info_chips, [format!("@{bob}")]);
+    assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+    assert_eq!(display.status_text, "committed, notice pending");
     assert_eq!(notes(&h, &alice), before);
     let grant = notes(&h, &bob);
     assert_eq!(grant.len(), 1);
@@ -693,7 +732,10 @@ fn changed_reassigned_and_removed_routes_wake_each_affected_worker_once() {
             .expect("resume");
     assert_eq!(notes(&h, &alice), before);
     for _ in 0..2 {
-        control(&mut h, &main, json!({"operation":"notify","generation":id}));
+        let notify = control(&mut h, &main, json!({"operation":"notify","generation":id}));
+        let display = terminal_display(&h, &notify);
+        assert_eq!(display.mode, "notify");
+        assert_eq!(display.status_text, "ok");
     }
     let after = notes(&h, &alice);
     assert_eq!(after.len(), 3);
@@ -805,6 +847,10 @@ fn forward_current_native_retries_only_the_copy_after_restart() {
         serde_json::json!({"operation":"forward","source":sibling.locator,"target":worker,"purpose":"unrelated","current":current}),
     );
     assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(err) if err.call_id==wrong && err.message.contains("does not cover"))));
+    assert_eq!(
+        terminal_display(&h, &wrong).status_text,
+        "assigned resource does not cover current sender"
+    );
     assign(&mut h, "0");
     assert!(matches!(
         select(&mut h),
@@ -849,6 +895,14 @@ fn forward_current_native_retries_only_the_copy_after_restart() {
         matches!(select(&mut h),ChannelRouteOutcome::Assigned{generation:id,..} if id==generation)
     );
     assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(err) if err.call_id==call && err.message.contains("assigned, not forwarded") && err.message.contains(&generation.to_string()))));
+    let failed = terminal_display(&h, &call);
+    assert_eq!(failed.mode, "forward");
+    assert_eq!(
+        failed.info_chips,
+        [format!("@{worker}"), format!("current #{current}")]
+    );
+    assert_eq!(failed.status, tau_proto::ToolUseStatus::Error);
+    assert_eq!(failed.status_text, "assigned, not forwarded");
     h.shutdown().expect("shutdown");
     drop(h);
     let mut h =
@@ -876,7 +930,15 @@ fn forward_current_native_retries_only_the_copy_after_restart() {
     retry(&mut h, "0");
     assert!(copies(&h).is_empty());
     for _ in 0..2 {
-        retry(&mut h, &current);
+        let call = retry(&mut h, &current);
+        let display = terminal_display(&h, &call);
+        assert_eq!(display.mode, "forward retry");
+        assert_eq!(display.args, channel.locator.message_address());
+        assert_eq!(
+            display.info_chips,
+            [format!("@{worker}"), format!("copied #{current}")]
+        );
+        assert_eq!(display.status_text, "ok");
     }
     let copy = copies(&h);
     assert_eq!(copy.len(), 1);
