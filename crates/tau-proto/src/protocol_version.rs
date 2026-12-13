@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether ordinary registered functions support automatic exec signatures.
+    pub const fn supports_automatic_exec(self) -> bool {
+        self.major == 29 && self.minor >= 43
+    }
+
     /// Whether a subscriber can decode session-wide peer rules.
     pub const fn supports_peer_prefixes(self) -> bool {
         self.major == 29 && self.minor >= 40

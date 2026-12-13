@@ -12,6 +12,8 @@ use tau_proto::{
 
 use crate::connection::RouteError;
 
+mod signature;
+
 /// Kind of provider registered for a tool name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToolProviderKind {
@@ -45,6 +47,8 @@ pub struct ToolProvider {
     pub kind: ToolProviderKind,
     /// Tool metadata advertised to the model and used for routing.
     pub tool: ToolSpec,
+    /// Display metadata derived without modifying the wire declaration.
+    signature: signature::Signature,
     /// Optional group this tool belongs to.
     pub tool_group: Option<ToolGroup>,
     /// Optional prompt fragment template contributed while this tool is
@@ -277,22 +281,21 @@ impl ToolRegistry {
             return report;
         }
 
+        let provider = ToolProvider {
+            connection_id: connection_id.clone(),
+            kind,
+            signature: signature::Signature::resolve(&tool),
+            tool,
+            tool_group,
+            prompt_fragment,
+        };
         if let Some(existing_provider) = providers
             .iter_mut()
             .find(|provider| &provider.connection_id == connection_id)
         {
-            existing_provider.tool = tool;
-            existing_provider.tool_group = tool_group;
-            existing_provider.kind = kind;
-            existing_provider.prompt_fragment = prompt_fragment;
+            *existing_provider = provider;
         } else {
-            providers.push(ToolProvider {
-                connection_id: connection_id.clone(),
-                kind,
-                tool,
-                tool_group,
-                prompt_fragment,
-            });
+            providers.push(provider);
         }
 
         let connection_tools = self

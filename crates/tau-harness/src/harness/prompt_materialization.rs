@@ -1587,6 +1587,29 @@ impl Harness {
             ),
         );
         let backing_connections = self.selected_backing_connections(&tool_specs);
+        if tool_specs
+            .iter()
+            .any(|spec| spec.name.as_str() == crate::codemode::NAME)
+        {
+            let automatic = tool_specs
+                .iter()
+                .filter_map(|spec| {
+                    let provider = self
+                        .tool_routing
+                        .registry
+                        .resolve_provider(spec.name.as_str())?;
+                    if !provider.has_generated_exec_signature() {
+                        return None;
+                    }
+                    self.exec_eligible(spec, provider, Some(cid))?;
+                    Some((spec.name.clone(), provider.connection_id.clone()))
+                })
+                .collect();
+            self.prompt_coordination
+                .prompt_runtime
+                .automatic_exec_connections
+                .insert(agent_prompt_id.clone(), automatic);
+        }
         if attention_enabled {
             self.prompt_coordination
                 .prompt_runtime
@@ -2579,15 +2602,15 @@ impl Harness {
                         .tool_routing
                         .registry
                         .resolve_provider(spec.name.as_str())?;
-                    let shell_projection = self.exec_eligible(spec, provider, agent_id)?;
+                    let projection = self.exec_eligible(spec, provider, agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
-                    if shell_projection
+                    if projection.shell
                         && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
                         && shell_alias.is_none_or(|current| alias.as_str() < current.as_str())
                     {
                         shell_alias = Some(alias);
                     }
-                    Some(self.exec_signature(alias, spec))
+                    Some(self.exec_signature(alias, spec, projection.suffix))
                 })
                 .collect();
             catalog.sort_unstable();

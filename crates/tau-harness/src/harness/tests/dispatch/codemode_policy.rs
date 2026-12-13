@@ -2,6 +2,79 @@
 
 use super::*;
 
+/// Reconnecting an extension cannot expand or redirect an accepted catalog.
+#[test]
+fn automatic_exec_requires_current_registration_and_stable_backing() {
+    let state = TempDir::new().expect("test state");
+    let mut h = quiet_provider_harness(state.path()).expect("harness");
+    h.config.accepted_harness_settings.startup.codemode =
+        path_tau_config_settings::Codemode::Hybrid;
+    h.install_internal_tool_handlers(Vec::new());
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role")
+        .enable_tools
+        .push(ToolName::new("exec"));
+    for name in ["legacy", "current", "replacement"] {
+        connect_ready_configured_extension(&mut h, name, name, tau_proto::ClientKind::Tool);
+    }
+    let legacy = crate::test_connection_id("legacy");
+    let current = crate::test_connection_id("current");
+    let replacement = crate::test_connection_id("replacement");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&legacy, tau_proto::ProtocolVersion::new(29, 42));
+    let cases = [
+        (&legacy, "old_auto", None, false),
+        (&legacy, "old_explicit", Some("() -> dict"), true),
+        (&legacy, "old_invalid", Some("invalid"), false),
+        (&current, "new_auto", None, true),
+        (&current, "new_invalid", Some("invalid"), true),
+    ];
+    for (source, name, hint, _) in cases {
+        let mut spec = shared_test_tool_spec(name);
+        spec.exec_signature = hint.map(str::to_owned);
+        h.tool_routing.registry.register(source, spec);
+    }
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("test".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let outer = ToolCallId::from("outer");
+    h.prompt_coordination
+        .prompt_runtime
+        .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id);
+    for (_, name, _, enabled) in cases {
+        assert_eq!(
+            prompt
+                .system_prompt
+                .lines()
+                .any(|l| l.starts_with(&format!("{name}("))),
+            enabled
+        );
+        assert_eq!(
+            h.exec_target(&cid, &outer, &ToolName::new(name)).is_ok(),
+            enabled
+        );
+    }
+    for (source, name) in [(&legacy, "old_auto"), (&current, "new_auto")] {
+        assert!(h.tool_routing.registry.unregister(source, name));
+        h.tool_routing
+            .registry
+            .register(&replacement, shared_test_tool_spec(name));
+        assert!(h.exec_target(&cid, &outer, &ToolName::new(name)).is_err());
+    }
+    let mut changed = shared_test_tool_spec("new_invalid");
+    changed.parameters = Some(serde_json::json!({"type":"object","additionalProperties":false}));
+    h.tool_routing.registry.register(&current, changed);
+    assert!(
+        h.exec_target(&cid, &outer, &ToolName::new("new_invalid"))
+            .is_err()
+    );
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
     for grant_exec in [false, true] {
@@ -17,7 +90,6 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
             tau_proto::ClientKind::Tool,
         );
         let mut spec = shared_test_tool_spec("structured");
-        spec.exec_signature = Some("() -> dict".into());
         spec.enabled_by_default = true;
         h.tool_routing
             .registry
@@ -66,7 +138,9 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
         let prompt = read_nth_prompt_created(&h, 0);
         assert_eq!(prompt.tools.len(), usize::from(grant_exec));
         assert_eq!(
-            prompt.system_prompt.contains("structured() -> dict"),
+            prompt
+                .system_prompt
+                .contains("structured(**kwargs) -> object"),
             grant_exec
         );
         assert_eq!(

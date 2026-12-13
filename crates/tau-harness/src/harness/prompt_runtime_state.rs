@@ -127,6 +127,11 @@ pub(crate) struct PromptRuntimeState {
     /// Exact chosen connections for aliases participating in scoped selection.
     pub(super) backing_tool_connections:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
+    /// Automatic exec eligibility depends on the registering connection's
+    /// Hello, not just the frozen declaration. Direct reconnect behavior is
+    /// independent.
+    pub(super) automatic_exec_connections:
+        HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
     /// Hidden ordinary-tool invocation policies frozen with each prompt.
     pub(super) tool_invocation_policies:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ToolInvocationPolicy>>,
@@ -200,6 +205,7 @@ impl PromptRuntimeState {
         self.trailer_prompts.status.remove(prompt_id);
         self.trailer_prompts.attention.remove(prompt_id);
         self.backing_tool_connections.remove(prompt_id);
+        self.automatic_exec_connections.remove(prompt_id);
         self.tool_invocation_policies.remove(prompt_id);
         if let Some(call_ids) = self.tool_calls_by_prompt.remove(prompt_id) {
             for call_id in call_ids {
@@ -245,6 +251,7 @@ impl PromptRuntimeState {
             self.trailer_prompts.status.remove(prompt_id);
             self.trailer_prompts.attention.remove(prompt_id);
             self.backing_tool_connections.remove(prompt_id);
+            self.automatic_exec_connections.remove(prompt_id);
             self.tool_invocation_policies.remove(prompt_id);
         }
     }

@@ -12,6 +12,14 @@ use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
 const SKILL_TOOL_NAME: &str = "skill";
 const AGENT_START: &str = "agent_start";
 
+/// Catalog and runtime projection of an eligible registration.
+pub(super) struct ExecProjection<'a> {
+    /// Signature suffix supplied by the live provider registry.
+    pub(super) suffix: &'a str,
+    /// Whether to aggregate ordered shell output.
+    pub(super) shell: bool,
+}
+
 impl Harness {
     /// Only a completed owner without accepted work can lose Python state.
     pub(crate) fn exec_owner_done(&self, cid: &AgentId) -> bool {
@@ -90,6 +98,8 @@ pub(super) enum ExecPublication {
 }
 
 pub(crate) struct Target {
+    /// Resolved registration suffix, without the visible alias.
+    suffix: String,
     /// Prompt whose grant admitted this call.
     prompt: tau_proto::AgentPromptId,
     /// Declaration captured for the calling snippet's provider prompt.
@@ -107,15 +117,20 @@ pub(crate) struct Target {
 impl Target {
     /// Signature of this authorized target under the calling prompt's name.
     pub(crate) fn signature(&self, harness: &Harness, visible: &ToolName) -> String {
-        harness.exec_signature(visible, &self.spec)
+        harness.exec_signature(visible, &self.spec, &self.suffix)
     }
 }
 
 impl Harness {
     /// Add role hints only to the rendered catalog and signature, leaving the
     /// frozen declaration identical to its authorized backing.
-    pub(super) fn exec_signature(&self, visible: &ToolName, spec: &tau_proto::ToolSpec) -> String {
-        let mut signature = crate::codemode::signature(visible, spec);
+    pub(super) fn exec_signature(
+        &self,
+        visible: &ToolName,
+        spec: &tau_proto::ToolSpec,
+        suffix: &str,
+    ) -> String {
+        let mut signature = format!("{visible}{suffix}");
         self.append_delegate_roles(&spec.name, &mut signature);
         signature
     }
@@ -327,9 +342,20 @@ impl Harness {
             .registry
             .resolve_provider(spec.name.as_str())
             .ok_or("tool backing unavailable inside exec")?;
-        let shell = self
+        let projection = self
             .exec_eligible(spec, provider, Some(cid))
             .ok_or("tool unavailable inside exec")?;
+        if provider.has_generated_exec_signature()
+            && self
+                .prompt_coordination
+                .prompt_runtime
+                .automatic_exec_connections
+                .get(prompt)
+                .and_then(|deps| deps.get(&spec.name))
+                != Some(&provider.connection_id)
+        {
+            return Err("tool backing changed");
+        }
         if self
             .prompt_coordination
             .prompt_runtime
@@ -362,38 +388,54 @@ impl Harness {
             connection: provider.connection_id.clone(),
             internal: provider.kind == tau_core::ToolProviderKind::Internal,
             policy,
-            shell,
+            shell: projection.shell,
+            suffix: projection.suffix.to_owned(),
         })
     }
 
     /// Shared by prompt assembly and live dispatch. The flag selects shell
     /// aggregation; other eligible tools use the ordinary projection.
-    pub(super) fn exec_eligible(
+    pub(super) fn exec_eligible<'a>(
         &self,
         spec: &tau_proto::ToolSpec,
-        provider: &tau_core::ToolProvider,
+        provider: &'a tau_core::ToolProvider,
         cid: Option<&AgentId>,
-    ) -> Option<bool> {
+    ) -> Option<ExecProjection<'a>> {
         if !self.tool_identity_is_authorized(&spec.name, cid) {
             return None;
         }
-        Self::exec_projection(spec, provider)
+        self.exec_projection(spec, provider)
     }
 
     /// Provisioning checks run before the agent has an identity.
-    pub(super) fn exec_registration(&self, spec: &tau_proto::ToolSpec) -> Option<bool> {
+    pub(super) fn exec_registration(
+        &self,
+        spec: &tau_proto::ToolSpec,
+    ) -> Option<ExecProjection<'_>> {
         let provider = self
             .tool_routing
             .registry
             .resolve_provider(spec.name.as_str())?;
-        Self::exec_projection(spec, provider)
+        self.exec_projection(spec, provider)
     }
 
-    fn exec_projection(
+    fn exec_projection<'a>(
+        &self,
         spec: &tau_proto::ToolSpec,
-        provider: &tau_core::ToolProvider,
-    ) -> Option<bool> {
-        let suffix = spec.exec_signature.as_deref()?;
+        provider: &'a tau_core::ToolProvider,
+    ) -> Option<ExecProjection<'a>> {
+        if provider.has_generated_exec_signature()
+            && (!provider.supports_automatic_exec()
+                || provider.kind != tau_core::ToolProviderKind::Extension
+                || !self
+                    .runtime_io
+                    .bus
+                    .protocol_version(&provider.connection_id)
+                    .is_some_and(tau_proto::ProtocolVersion::supports_automatic_exec))
+        {
+            return None;
+        }
+        let suffix = provider.exec_signature()?;
         let shell = spec.tags.iter().any(|tag| {
             matches!(
                 tag.as_str(),
@@ -407,16 +449,15 @@ impl Harness {
         ((provider.kind == tau_core::ToolProviderKind::Extension
             || supports_internal_exec(&spec.name))
             && provider.tool == *spec
-            && suffix.starts_with('(')
-            && !suffix.contains(char::is_control)
             && (spec.tool_type == ToolType::Function
                 || provider.kind == tau_core::ToolProviderKind::Extension && is_exec_patch(spec))
             && !spec.tags.iter().any(|tag| {
-                tag.as_str() == "provider-content:image"
+                tag.as_str() == tau_proto::TOOL_DIRECT_ONLY_TAG
+                    || tag.as_str() == "provider-content:image"
                     || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG
                         && !projects_streamed_tool)
             }))
-        .then_some(shell)
+        .then_some(ExecProjection { shell, suffix })
     }
 
     /// Lower the Python keyword map to the frozen provider's argument shape.

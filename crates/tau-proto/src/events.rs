@@ -985,6 +985,9 @@ pub struct HarnessEffortsAvailable {
 // Tool events
 // ---------------------------------------------------------------------------
 
+/// Exclude a tool from exec. Also omit `exec_signature` for older harnesses.
+pub const TOOL_DIRECT_ONLY_TAG: &str = "tool:direct-only";
+
 /// Tool metadata used during registration and invocation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1022,8 +1025,9 @@ pub enum ToolFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: ToolName,
-    /// One-line Python signature suffix: keyword arguments, waited value and
-    /// optional semantic update shape. Missing signatures are direct-only.
+    /// One-line Python signature override: keyword arguments, waited value and
+    /// optional semantic update shape. With protocol 29.43 on both sides the
+    /// harness derives missing signatures for ordinary extension functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec_signature: Option<String>,
     /// Accepts cooperative immediate cancellation requests. This promises

@@ -25,9 +25,27 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
         "streamed",
         "shell_fixture",
         "unsigned",
+        "direct",
+        "image",
+        "scalar",
+        "union",
     ] {
         let mut spec = shared_test_tool_spec(name);
-        spec.exec_signature = (name != "unsigned").then(|| "() -> dict".into());
+        if name == "scalar" {
+            spec.parameters = Some(serde_json::json!({"type":["string","null"]}));
+        }
+        if name == "union" {
+            spec.parameters = Some(serde_json::json!({"type":["object","null"]}));
+        }
+        spec.exec_signature = matches!(name, "structured" | "direct").then(|| "() -> dict".into());
+        if name == "direct" {
+            spec.tags
+                .push(tau_proto::ToolTag::new(tau_proto::TOOL_DIRECT_ONLY_TAG));
+        }
+        if name == "image" {
+            spec.tags
+                .push(tau_proto::ToolTag::new("provider-content:image"));
+        }
         spec.enabled_by_default = name != "hidden";
         if matches!(name, "streamed" | "shell_fixture") {
             spec.tags
@@ -510,12 +528,102 @@ fn catalog_and_binding_exclude_ineligible_tools() {
         .expect("exec catalog")
         .1;
     assert!(catalog.lines().any(|l| l == "structured() -> dict"));
-    for name in ["unsigned", "streamed", "hidden", "exec"] {
+    assert!(catalog.lines().any(|l| l == "unsigned(**kwargs) -> object"));
+    assert!(catalog.lines().any(|l| l == "union(**kwargs) -> object"));
+    for name in ["direct", "image", "scalar", "streamed", "hidden", "exec"] {
         assert!(!catalog.lines().any(|l| l.starts_with(&format!("{name}("))));
     }
-    let code = "for name in ['unsigned', 'streamed', 'hidden', 'exec']:\n try:\n  import_tool('functions', name)\n  assert False, name\n except RuntimeError:\n  pass\nsignature(tools.structured)";
+    let code = "for name in ['direct', 'image', 'scalar', 'streamed', 'hidden', 'exec']:\n try:\n  import_tool('functions', name)\n  assert False, name\n except RuntimeError:\n  pass\nsignature(tools.structured)";
     assert_snippet(&mut h, &prompt, code, "structured() -> dict");
     h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
+    for mode in [Codemode::Hybrid, Codemode::ExecOnly] {
+        let state = TempDir::new().expect("test state");
+        let mut h = quiet_provider_harness(state.path()).expect("harness");
+        enable_worker(&mut h, mode);
+        let sink = connect_ready_configured_extension(
+            &mut h,
+            "lookup",
+            "lookup",
+            tau_proto::ClientKind::Tool,
+        );
+        let owner = crate::test_connection_id("lookup");
+        let mut tool = shared_test_tool_spec("lookup_impl");
+        tool.model_visible_name = Some(ToolName::new("find_item"));
+        tool.parameters = Some(serde_json::json!({
+            "type":"object", "properties":{"key":{"type":"string"}},
+            "required":["key"], "additionalProperties":false
+        }));
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolRegistrationDeclared(tau_proto::ToolRegistrationDeclared {
+                tool,
+                tool_group: None,
+                prompt_fragment: None,
+            }),
+        )
+        .expect("register");
+        let prompt = start_exec_prompt(&mut h, true);
+        assert_eq!(
+            prompt.tools.iter().any(|tool| tool
+                .model_visible_name
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "find_item")),
+            mode == Codemode::Hybrid
+        );
+        let line = "find_item(*, key: str) -> object";
+        assert!(prompt.system_prompt.lines().any(|l| l == line));
+        let code = format!(
+            r#"
+f = tools.find_item
+assert signature(f) == '{line}'
+child = f(key='data')
+assert select([child])[1]['update']['message'] == 'searching'
+wait(child)['answer']
+"#
+        );
+        batch(&mut h, &prompt, &[("outer", "main", &code)]);
+        let started = loop {
+            callback(&mut h);
+            let frames = sink.lock().expect("frames");
+            if let Some(started) =
+                frames
+                    .iter()
+                    .find_map(|routed| match peel_inner_event(&routed.frame) {
+                        Some(Event::ToolStarted(s)) if s.tool_name.as_str() == "lookup_impl" => {
+                            Some(s.clone())
+                        }
+                        _ => None,
+                    })
+            {
+                break started;
+            }
+        };
+        assert_eq!(
+            started.arguments,
+            tau_proto::json_to_cbor(&serde_json::json!({"key":"data"}))
+        );
+        let id = started.call_id.as_str();
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolProgressReported(tool_progress(id, "lookup_impl", "searching")),
+        )
+        .expect("progress");
+        let mut result = final_tool_result(id, "lookup_impl", "");
+        result.result = tau_proto::ToolOutput::new()
+            .data(tau_proto::json_to_cbor(
+                &serde_json::json!({"answer":"found"}),
+            ))
+            .into_cbor()
+            .expect("structured result");
+        h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+            .expect("result");
+        assert_snippet_result(&mut h, "found");
+        h.shutdown().expect("shutdown");
+    }
 }
 
 fn assert_snippet(h: &mut Harness, prompt: &AgentPromptCreated, code: &str, expected: &str) {
@@ -1167,7 +1275,7 @@ fn bound_alias_rechecks_current_role_before_starting_tool() {
         &mut h,
         &prompt,
         &[
-            ("bind", "main", "alias = tools.structured"),
+            ("bind", "main", "alias = tools.unsigned"),
             ("invoke", "main", "alias()"),
         ],
     );
@@ -1183,7 +1291,7 @@ fn bound_alias_rechecks_current_role_before_starting_tool() {
         .get_mut(&role)
         .expect("active role")
         .disable_tools
-        .push(ToolName::new("structured"));
+        .push(ToolName::new("unsigned"));
     drive(&mut h, 1);
     assert!(event_log_contains_any_source(
         &h,

@@ -20,6 +20,55 @@ fn strict_tool(parameters: serde_json::Value) -> ToolSpec {
     }
 }
 
+/// Replacing a declaration must replace its derived signature, never the wire
+/// spec.
+#[test]
+fn registration_resolves_bounded_signatures_on_every_replacement() {
+    use serde_json::json;
+    let mut registry = ToolRegistry::new();
+    let mut tool = strict_tool(json!({
+        "type":"object", "properties":{"path":{"type":"string"}, "depth":{"type":"integer"}},
+        "required":["path"], "additionalProperties":false
+    }));
+    tool.model_visible_name = Some(ToolName::new("walk"));
+    let mut check = |tool: &ToolSpec, expected: &str, explicit: bool| {
+        assert!(
+            registry
+                .register(&test_connection_id("ext"), tool.clone())
+                .errors
+                .is_empty()
+        );
+        let provider = registry.resolve_provider("strict").expect("registered");
+        assert_eq!(&provider.tool, tool);
+        assert_eq!(provider.exec_signature(), Some(expected));
+        assert_eq!(provider.has_generated_exec_signature(), !explicit);
+    };
+    check(&tool, "(*, depth: int = ..., path: str) -> object", false);
+    tool.exec_signature = Some("(*, path: str) -> list".into());
+    check(&tool, "(*, path: str) -> list", true);
+    tool.exec_signature = Some("() -> str\nbogus()".into());
+    tool.parameters = Some(json!({"type":"object","additionalProperties":false}));
+    check(&tool, "() -> object", false);
+    tool.exec_signature = None;
+    tool.parameters = Some(json!({"properties":{
+        "nested":{"type":"object","properties":{"ignore":{}}},
+        "class":{"type":"boolean"},"bad\nkey\u{85}":{"type":"array"}
+    }}));
+    check(
+        &tool,
+        r#"(*, nested: dict = ..., **kwargs) -> object; kwargs: "bad\nkey\u0085": list = ..., "class": bool = ..."#,
+        false,
+    );
+    for schema in [
+        None,
+        Some(json!({})),
+        Some(json!({"properties":{"long".repeat(500):{}}})),
+    ] {
+        tool.parameters = schema;
+        check(&tool, "(**kwargs) -> object", false);
+    }
+}
+
 #[test]
 fn invalid_tool_example_rejects_registration() {
     let mut tool = strict_tool(serde_json::json!({

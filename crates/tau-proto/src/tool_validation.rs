@@ -175,6 +175,24 @@ impl fmt::Display for ToolExampleValidationError {
 
 impl Error for ToolExampleValidationError {}
 
+impl ToolSpec {
+    /// Check whether the top-level schema permits object-shaped arguments.
+    /// Individual fields and values still require validation at call time.
+    pub fn allows_object_arguments(&self) -> bool {
+        let Some(schema) = &self.parameters else {
+            return true;
+        };
+        schema != &serde_json::Value::Bool(false)
+            && schema
+                .get("type")
+                .is_none_or(|ty| schema_type_matches(ty, &CborValue::Map(Vec::new())))
+            && schema
+                .get("enum")
+                .and_then(serde_json::Value::as_array)
+                .is_none_or(|values| values.iter().any(serde_json::Value::is_object))
+    }
+}
+
 /// Validates a model-produced function-tool argument object against the tool's
 /// JSON Schema parameters.
 ///

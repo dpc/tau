@@ -26,13 +26,6 @@ pub(crate) use events::Admission;
 
 pub(crate) const NAME: &str = "exec";
 
-/// Render an eligible registration under its effective model-visible name.
-pub(crate) fn signature(visible: &ToolName, spec: &ToolSpec) -> String {
-    format!(
-        "{visible}{}",
-        spec.exec_signature.as_deref().expect("eligible exec tool")
-    )
-}
 const MAX_NESTED_CALLS: usize = 1024;
 const MAX_SESSION_VMS: usize = 512;
 const SESSION_FULL: &str = "exec VM limit reached (512 per session); reuse an existing VM or ask the operator to unload an idle VM owner";

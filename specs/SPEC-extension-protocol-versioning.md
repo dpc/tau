@@ -8,6 +8,15 @@ extension-visible event behavior.
 
 ## Revision scope
 
+When both the harness and the registering connection support protocol 29.43,
+the harness gives ordinary extension functions an `exec` signature at
+registration. It uses a usable explicit signature or derives one from the input
+schema if the signature is missing or malformed. `tool:direct-only` takes
+precedence over a signature. To opt out on older harnesses too, omit the
+explicit signature. Older or unknown registering versions still need a usable
+explicit signature for `exec`. The tool declaration and call authority stay
+the same.
+
 Protocol 29.42 removes the intent field from native `Admit` and `Reconcile`.
 Both sides require 29.42 for these operations and their pinned acceptance.
 The harness rejects these requests from older clients before arbitration so
@@ -121,10 +130,10 @@ carry per-occurrence ownership rather than widening them. On replay, the
 harness ignores historical delivery handles.
 
 Protocol 29.28 adds the optional `exec_signature` field to tool registrations
-and the optional `model_visible_name` display alias to `tool.started`. On a new
-harness, registrations without a signature remain available for direct calls
-only. Older readers ignore both fields. The harness still routes calls by the
-registered backing name.
+and the optional `model_visible_name` display alias to `tool.started`. Before
+29.43, the harness offered tools without a signature for direct calls only.
+Older readers ignore both fields. The harness routes calls by the registered
+backing name.
 
 Protocol 29.27 adds the optional `parent_call_id` field to `tool.started`.
 UIs use its presence only to mark a live codemode child row as nested. Older UIs

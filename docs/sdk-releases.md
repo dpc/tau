@@ -1,5 +1,13 @@
 # Extension SDK releases
 
+With protocol 29.43 on both sides, the harness derives an `exec` signature
+from `parameters` when you register an ordinary extension function without
+a usable one-line `exec_signature` override. Supply an override to describe
+result and progress shapes. Before upgrading, tag tools
+you want to keep out of `exec` with `tool:direct-only` and omit the override so
+older harnesses keep them direct-only too. Older extensions still need
+explicit signatures for `exec`.
+
 Protocol 29.42 removes `ReconciliationIntent` from both `Admit` and `Reconcile`.
 Check `supports_native_admission()` on the live Configure version before
 sending creates or retries with `Admit { resource, occurrence }`. Use
@@ -52,12 +60,11 @@ on delivery. Omit `reply_handle` and `OutboundDestination.reply` from Rust
 literals. Keep one live offer per locator and save its `Offered.handle` so
 you can retire it. See [channel routing](channel-routing.md#sending-and-invoking-native-operations).
 
-Protocol 29.28 adds `ToolSpec.exec_signature`. To expose an eligible extension
+Protocol 29.28 adds `ToolSpec.exec_signature`. To describe an eligible extension
 function in `exec`, set this field to a one-line signature suffix such as
 `(*, path: str) -> {kind: str, blob: str}`. The harness supplies the effective
 tool name. After `->`, describe the value returned by a successful `wait` call.
-Append `; update: <shape>` to describe semantic updates. Use `None` for
-direct-only tools.
+Append `; update: <shape>` to describe semantic updates.
 
 The optional `ToolStarted.model_visible_name` carries a display alias. Keep
 routing by `tool_name`, and use `None` for the alias in ordinary Rust start
