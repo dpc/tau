@@ -952,6 +952,7 @@ impl Agent {
                 work_status: WorkStatus::default(),
                 terminal_status_was_available: false,
                 terminal_notice_eligible: false,
+                finished_normally: false,
                 terminal_outer_turn_id: None,
                 idle_compaction: None,
                 terminal_context_size_alerts: BTreeMap::new(),

@@ -1,13 +1,13 @@
 //! Agent-owned, live-only named REPLs. One FIFO per VM, one active feed per
 //! FIFO.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tau_config::settings::Codemode;
@@ -35,6 +35,7 @@ pub(crate) fn signature(visible: &ToolName, spec: &ToolSpec) -> String {
 }
 const MAX_NESTED_CALLS: usize = 1024;
 const MAX_SESSION_VMS: usize = 512;
+const SESSION_FULL: &str = "exec VM limit reached (512 per session); reuse an existing VM or ask the operator to unload an idle VM owner";
 const MAX_AGENT_VMS: usize = 128;
 const MAX_QUEUED: usize = 8;
 const MIN_WAIT_SECONDS: u64 = 2;
@@ -70,6 +71,10 @@ struct Job {
 }
 
 struct Vm {
+    /// Transfer the supervisor's session charge after this incarnation exits.
+    successor: SyncSender<Assignment>,
+    /// Last completed snippet, for pressure-only eviction.
+    last_used: Instant,
     /// Private sender; dropping it retires the worker off-loop.
     feed: SyncSender<String>,
     /// Unforgeable incarnation, also used to skip retired queued work.
@@ -115,6 +120,11 @@ pub(crate) struct Completed {
 /// Central-loop-owned admission and FIFO state. Never persisted or replayed.
 #[derive(Default)]
 pub(crate) struct Runtime {
+    /// Coalesce losses until the owner's next passive notice commits.
+    resets: HashMap<AgentId, BTreeSet<String>>,
+    /// Exercise real transfers without spawning hundreds of processes.
+    #[cfg(test)]
+    pub(crate) session_limit: Option<usize>,
     /// One reference per live supervisor, including a retiring agent’s threads.
     supervisors: Arc<()>,
     /// Weak references charge unloading supervisors to their original agent.
@@ -153,18 +163,24 @@ impl Runtime {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.resets.clear();
         self.vms.clear();
     }
 
     pub(crate) fn retire_agent(&mut self, agent: &AgentId) {
+        self.resets.remove(agent);
         self.vms.retain(|(owner, _), _| owner != agent);
     }
 
-    /// Charge both limits until the supervisor reaps its worker.
-    pub(crate) fn acquire_slots(
-        &mut self,
-        agent: &AgentId,
-    ) -> Result<(Arc<()>, Arc<()>), &'static str> {
+    fn session_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.session_limit {
+            return limit;
+        }
+        MAX_SESSION_VMS
+    }
+
+    fn acquire_agent(&mut self, agent: &AgentId) -> Result<Arc<()>, &'static str> {
         self.agent_slots.retain(|_, slot| slot.strong_count() != 0);
         let slot = self.agent_slots.entry(agent.clone()).or_default();
         let agent_slot = slot.upgrade().unwrap_or_default();
@@ -172,17 +188,69 @@ impl Runtime {
         if Arc::strong_count(&agent_slot) > MAX_AGENT_VMS {
             return Err("exec VM limit reached (128 per agent); reuse an existing vm_id");
         }
-        if Arc::strong_count(&self.supervisors) > MAX_SESSION_VMS {
-            return Err(
-                "exec VM limit reached (512 per session); reuse an existing VM or ask the operator to unload an idle VM owner",
-            );
-        }
-        Ok((self.supervisors.clone(), agent_slot))
+        Ok(agent_slot)
     }
 
-    pub(crate) fn submit(
+    fn acquire_session(&self) -> Option<Arc<()>> {
+        (Arc::strong_count(&self.supervisors) <= self.session_limit())
+            .then(|| self.supervisors.clone())
+    }
+
+    #[cfg(all(test, feature = "codemode-integration-tests"))]
+    pub(crate) fn acquire_slots(
         &mut self,
-        tx: Sender<HarnessEvent>,
+        agent: &AgentId,
+    ) -> Result<(Arc<()>, Arc<()>), &'static str> {
+        let slot = self.acquire_agent(agent)?;
+        Ok((self.acquire_session().ok_or(SESSION_FULL)?, slot))
+    }
+
+    /// A single unread terminal or live handle protects the entire owner.
+    fn coldest(&self, requester: &AgentId, eligible: impl Fn(&AgentId) -> bool) -> Option<Key> {
+        let mut excluded = HashSet::from([requester]);
+        let mut candidates = Vec::new();
+        for (key, vm) in &self.vms {
+            if vm.reclaimable() {
+                candidates.push((vm.last_used, key));
+            } else {
+                excluded.insert(&key.0);
+            }
+        }
+        candidates.sort_unstable();
+        candidates
+            .into_iter()
+            .find_map(|(_, key)| (excluded.insert(&key.0) && eligible(&key.0)).then(|| key.clone()))
+    }
+
+    /// Describe only this owner's losses; VM names are quoted data.
+    pub(crate) fn reset_notice(&self, cid: &AgentId) -> Option<String> {
+        let names = self.resets.get(cid)?;
+        let names = format!("{names:?}")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        Some(format!(
+            "Python exec VMs {names} were reset while idle because the session VM pool was full. Recreate their globals, helpers and handles before reuse."
+        ))
+    }
+
+    /// Bind the receipt before interception can edit the text.
+    pub(crate) fn is_reset_notice(&self, cid: &AgentId, event: &Event) -> bool {
+        matches!(event, Event::AgentPromptSubmitted(prompt)
+            if !prompt.inference_activation
+                && prompt.submission_source == tau_proto::PromptSubmissionSource::HarnessInternal
+                && self.reset_notice(cid).as_ref() == Some(&prompt.text))
+    }
+
+    /// An outstanding publication protects this owner from further resets.
+    pub(crate) fn commit_reset_notice(&mut self, cid: &AgentId) {
+        self.resets.remove(cid);
+    }
+}
+
+impl crate::Harness {
+    /// Validate and enqueue one snippet, admitting only new names.
+    pub(crate) fn submit_exec(
+        &mut self,
         owner: AgentOwnedInternalToolCall,
         args: Arguments,
     ) -> Result<(), &'static str> {
@@ -194,19 +262,15 @@ impl Runtime {
             return Err("vm_id must contain 1 to 64 bytes");
         }
         let key = (owner.conversation_id().clone(), name);
-        if !self.vms.contains_key(&key) {
-            let slots = self.acquire_slots(&key.0)?;
-            let path = std::env::current_exe()
-                .map_err(|_| "exec worker unavailable")?
-                .with_file_name("tau-codemode-worker");
-            #[cfg(test)]
-            let path = self.worker.clone().unwrap_or(path);
-            self.vms.insert(
-                key.clone(),
-                Vm::start(key.clone(), path, tx, slots, self.nested_call_limit())?,
-            );
+        if !self.runtime_io.codemode.vms.contains_key(&key) {
+            self.admit_vm(&key)?;
         }
-        let vm = self.vms.get_mut(&key).expect("VM installed");
+        let vm = self
+            .runtime_io
+            .codemode
+            .vms
+            .get_mut(&key)
+            .expect("VM installed");
         if vm.queue.len() >= MAX_QUEUED {
             return Err("exec queue full");
         }
@@ -218,6 +282,50 @@ impl Runtime {
         Ok(())
     }
 
+    fn admit_vm(&mut self, key: &Key) -> Result<(), &'static str> {
+        let runtime = &mut self.runtime_io.codemode;
+        let agent = runtime.acquire_agent(&key.0)?;
+        let (vm, assignment) = Vm::new(key.clone(), agent, runtime.nested_call_limit());
+        if let Some(session) = runtime.acquire_session() {
+            let path = std::env::current_exe()
+                .map_err(|_| "exec worker unavailable")?
+                .with_file_name("tau-codemode-worker");
+            #[cfg(test)]
+            let path = runtime.worker.clone().unwrap_or(path);
+            assignment.start(path, self.runtime_io.tx.clone(), session)?;
+        } else {
+            // A slot already being reaped is not grounds for another reset.
+            if runtime.vms.len() < runtime.session_limit() {
+                return Err(SESSION_FULL);
+            }
+            let victim = self
+                .runtime_io
+                .codemode
+                .coldest(&key.0, |cid| self.exec_owner_done(cid))
+                .ok_or(SESSION_FULL)?;
+            let runtime = &mut self.runtime_io.codemode;
+            // A supervisor may have reported worker death during selection.
+            // Wait for its retirement event instead of evicting another VM.
+            if runtime
+                .vms
+                .values()
+                .any(|vm| !vm.alive.load(Ordering::Acquire))
+            {
+                return Err(SESSION_FULL);
+            }
+            runtime.vms[&victim]
+                .successor
+                .try_send(assignment)
+                .map_err(|_| SESSION_FULL)?;
+            runtime.vms.remove(&victim);
+            runtime.resets.entry(victim.0).or_default().insert(victim.1);
+        }
+        self.runtime_io.codemode.vms.insert(key.clone(), vm);
+        Ok(())
+    }
+}
+
+impl Runtime {
     pub(crate) fn cancel(&mut self, target: &ToolCallId) -> Option<AgentOwnedInternalToolCall> {
         for vm in self.vms.values_mut() {
             if vm.active.as_ref().is_some_and(|a| &a.call().id == target) {
@@ -237,77 +345,142 @@ impl Runtime {
     }
 }
 
-impl Vm {
+/// One incarnation on a session-charged supervisor. Each handoff creates
+/// fresh channels; no snippets or callbacks cross the process boundary.
+struct Assignment {
+    /// Owner and VM name.
+    key: Key,
+    /// Identity shared with the central loop.
+    incarnation: Arc<AtomicBool>,
+    /// Single active snippet mailbox.
+    rx: mpsc::Receiver<String>,
+    /// Per-agent charge through worker reap.
+    agent: Arc<()>,
+    /// At most one transfer before teardown.
+    successor: mpsc::Receiver<Assignment>,
+}
+
+impl Assignment {
     fn start(
-        key: Key,
+        self,
         path: PathBuf,
         tx: Sender<HarnessEvent>,
-        supervisor: (Arc<()>, Arc<()>),
-        nested_limit: usize,
-    ) -> Result<Self, &'static str> {
-        let (feed, rx) = mpsc::sync_channel::<String>(1);
-        let alive = Arc::new(AtomicBool::new(true));
-        let incarnation = alive.clone();
+        session: Arc<()>,
+    ) -> Result<(), &'static str> {
         thread::Builder::new()
             .name("tau-exec".into())
             .spawn(move || {
-                let _slot = supervisor;
-                let mut process = process::Process::start(&path).ok();
+                let _slot = session;
+                let mut current = self;
                 loop {
-                    let code = match rx.recv_timeout(Duration::from_millis(250)) {
-                        Ok(code) => Some(code),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout)
-                            if process.as_mut().is_some_and(process::Process::running) =>
-                        {
-                            continue;
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    };
-                    if !incarnation.load(Ordering::Acquire) {
+                    if current.incarnation.load(Ordering::Acquire) && !current.run(&path, &tx) {
                         break;
                     }
-                    let outcome = process.as_mut().zip(code).and_then(|(child, code)| {
-                        child
-                            .feed(&code, |request, process| {
-                                Callback::exchange(&key, &incarnation, request, process, &tx)
-                            })
-                            .ok()
-                    });
-                    let retired = outcome.is_none();
-                    if retired {
-                        incarnation.store(false, Ordering::Release);
-                    }
-                    let done = Completed {
-                        key: key.clone(),
-                        incarnation: incarnation.clone(),
-                        outcome,
-                    };
-                    if tx
-                        .send(HarnessEvent::Command(HarnessCommand::ExecCompleted(
-                            Box::new(done),
-                        )))
-                        .is_err()
-                        || retired
-                    {
+                    // Process::drop has killed and waited. Even after worker
+                    // death, collect a transfer racing the retirement event.
+                    drop(current.agent);
+                    let Ok(next) = current.successor.recv() else {
                         break;
-                    }
+                    };
+                    current = next;
                 }
             })
             .map_err(|_| "exec supervisor unavailable")?;
-        Ok(Self {
-            events: events::Events::new(events::Limits {
-                max_handles: nested_limit,
-                max_entries: MAX_NESTED_CALLS,
-                max_bytes: 4 * 1024 * 1024,
-            }),
-            calls: HashMap::new(),
-            feed,
-            alive,
-            active: None,
-            cancelled: false,
-            queue: VecDeque::new(),
-        })
+        Ok(())
+    }
+
+    fn run(&self, path: &std::path::Path, tx: &Sender<HarnessEvent>) -> bool {
+        let Self {
+            key,
+            incarnation,
+            rx,
+            ..
+        } = self;
+        let mut process = process::Process::start(path).ok();
+        loop {
+            let code = match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(code) => Some(code),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if process.as_mut().is_some_and(process::Process::running) =>
+                {
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            };
+            if !incarnation.load(Ordering::Acquire) {
+                break;
+            }
+            let outcome = process.as_mut().zip(code).and_then(|(child, code)| {
+                child
+                    .feed(&code, |request, process| {
+                        Callback::exchange(key, incarnation, request, process, tx)
+                    })
+                    .ok()
+            });
+            let retired = outcome.is_none();
+            if retired {
+                incarnation.store(false, Ordering::Release);
+            }
+            let done = Completed {
+                key: key.clone(),
+                incarnation: incarnation.clone(),
+                outcome,
+            };
+            if tx
+                .send(HarnessEvent::Command(HarnessCommand::ExecCompleted(
+                    Box::new(done),
+                )))
+                .is_err()
+            {
+                return false;
+            }
+            if retired {
+                break;
+            }
+        }
+        true
+    }
+}
+
+impl Vm {
+    fn reclaimable(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+            && self.active.is_none()
+            && self.queue.is_empty()
+            && self.calls.is_empty()
+            && self.events.reclaimable()
+    }
+
+    fn new(key: Key, agent: Arc<()>, nested_limit: usize) -> (Self, Assignment) {
+        let (feed, rx) = mpsc::sync_channel(1);
+        let (successor, next) = mpsc::sync_channel(1);
+        let alive = Arc::new(AtomicBool::new(true));
+        let assignment = Assignment {
+            key,
+            incarnation: alive.clone(),
+            rx,
+            agent,
+            successor: next,
+        };
+        (
+            Self {
+                successor,
+                last_used: Instant::now(),
+                events: events::Events::new(events::Limits {
+                    max_handles: nested_limit,
+                    max_entries: MAX_NESTED_CALLS,
+                    max_bytes: 4 * 1024 * 1024,
+                }),
+                calls: HashMap::new(),
+                feed,
+                alive,
+                active: None,
+                cancelled: false,
+                queue: VecDeque::new(),
+            },
+            assignment,
+        )
     }
 
     fn advance(&mut self) {
@@ -340,6 +513,7 @@ impl crate::Harness {
         if done.outcome.is_some() {
             vm.advance();
             if vm.active.is_none() {
+                vm.last_used = Instant::now();
                 vm.events.idle();
             }
         } else {

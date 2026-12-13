@@ -102,6 +102,9 @@ pub(crate) struct AgentTurnRuntimeState {
     pub(crate) terminal_status_was_available: bool,
     /// Whether the accepted terminal may create an outer-finish notice.
     pub(crate) terminal_notice_eligible: bool,
+    /// The latest turn reached a normal, committed finish (including roles
+    /// without status trailers).
+    pub(crate) finished_normally: bool,
     /// Pending idle policy, discarded with this loaded agent.
     pub(crate) idle_compaction: Option<super::IdleCompaction>,
     /// Exact outer turn whose live terminal may arm finish-time policies.

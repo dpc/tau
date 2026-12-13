@@ -1116,8 +1116,7 @@ impl<'a> InternalToolHost<'a> {
         owner: AgentOwnedInternalToolCall,
         args: crate::codemode::Arguments,
     ) -> Result<(), &'static str> {
-        let io = &mut self.harness.runtime_io;
-        io.codemode.submit(io.tx.clone(), owner, args)
+        self.harness.submit_exec(owner, args)
     }
 
     /// Admit a trace read using only this harness's immutable session identity

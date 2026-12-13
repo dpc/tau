@@ -1098,7 +1098,13 @@ impl Harness {
             suppress_activation_dispatch,
             continuation: completion
                 .map(Box::new)
-                .map(PostCommitContinuation::AgentPublish),
+                .map(PostCommitContinuation::AgentPublish)
+                .or_else(|| {
+                    self.runtime_io
+                        .codemode
+                        .is_reset_notice(cid, &event)
+                        .then_some(PostCommitContinuation::ExecReset)
+                }),
             notify_watchers,
         });
         if let Some(prompt_acceptance) = prompt_acceptance {
@@ -3036,6 +3042,11 @@ impl Harness {
         if let Some(sync) = sync_head_for.as_ref()
             && let Some(c) = self.agent_runtime.agent_registry.agents.get_mut(&sync.cid)
         {
+            if matches!(sync.continuation, Some(PostCommitContinuation::ExecReset))
+                && append_outcome.is_some()
+            {
+                self.runtime_io.codemode.commit_reset_notice(&sync.cid);
+            }
             if matches!(
                 &event,
                 Event::AgentHeadMoved(_)

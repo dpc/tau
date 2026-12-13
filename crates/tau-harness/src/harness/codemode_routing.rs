@@ -12,6 +12,43 @@ use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
 const SKILL_TOOL_NAME: &str = "skill";
 const AGENT_START: &str = "agent_start";
 
+impl Harness {
+    /// Only a completed owner without accepted work can lose Python state.
+    pub(crate) fn exec_owner_done(&self, cid: &AgentId) -> bool {
+        let registry = &self.agent_runtime.agent_registry;
+        let Some(agent) = registry.agents.get(cid) else {
+            return false;
+        };
+        let Some(id) = agent.identity.agent_id.as_ref() else {
+            return false;
+        };
+        agent.identity.session_id == self.session_runtime.current_session_id
+            && registry.agent_routes.get(id) == Some(cid)
+            && !agent.dispatch.terminating
+            && agent.turn.finished_normally
+            && (!agent.turn.terminal_status_was_available
+                || agent.turn.work_status.phase() == tau_proto::AgentWorkStatusPhase::Done)
+            && !registry.pending_operator_unloads.contains_key(id)
+            && !self.agent_has_accepted_work(cid, id)
+    }
+
+    /// Use the same pre-inference publication barrier as passive discovery.
+    /// A held or rejected append leaves the notice owed to this activation.
+    pub(super) fn deliver_exec_reset_for_activation(&mut self, cid: &AgentId) -> bool {
+        let Some(text) = self.runtime_io.codemode.reset_notice(cid) else {
+            return false;
+        };
+        if self.exec_reset_in_flight(cid) {
+            return true;
+        }
+        let _ = self.publish_pending_prompt_for_agent(
+            cid,
+            path_crate_agent::PendingPrompt::passive_restore_notice(text),
+        );
+        true
+    }
+}
+
 /// Only audited handlers may run with runtime-only child ownership.
 fn supports_internal_exec(name: &ToolName) -> bool {
     matches!(

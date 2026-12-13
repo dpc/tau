@@ -29,6 +29,26 @@ fn wait(events: &mut Events, h: u64) -> Receiver<Value> {
 }
 
 #[test]
+fn idle_reclamation_requires_consuming_every_terminal() {
+    let mut ev = start(2, 2, 256);
+    let first = admit(&mut ev);
+    let last = admit(&mut ev);
+    let reply = wait(&mut ev, first);
+    assert!(!ev.reclaimable());
+    ev.arrive(first, Some(json!({"result":1})), true);
+    reply.try_recv().expect("wait completed");
+    ev.idle();
+    assert!(!ev.reclaimable());
+    ev.arrive(last, Some(json!({"result":2})), true);
+    assert!(!ev.reclaimable());
+    ev.handoff();
+    wait(&mut ev, last).try_recv().expect("consume result");
+    assert!(!ev.reclaimable());
+    ev.idle();
+    assert!(ev.reclaimable());
+}
+
+#[test]
 fn idle_omission_and_progress_pressure_preserve_aggregate_custody() {
     let mut ev = start(3, 3, 256);
     let a = admit(&mut ev);

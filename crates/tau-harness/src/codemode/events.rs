@@ -56,6 +56,11 @@ pub(super) struct Events {
 }
 
 impl Events {
+    /// Idle gaps may still retain live handles and unread terminals.
+    pub(super) fn reclaimable(&self) -> bool {
+        !self.active && self.live.is_empty() && self.queue.is_empty() && self.wait.is_none()
+    }
+
     /// Create an idle VM with separate progress and result budgets.
     pub(super) fn new(limits: Limits) -> Self {
         Self {

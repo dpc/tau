@@ -96,6 +96,8 @@ pub(crate) enum PromptDispatchPhase {
 /// Exactly one action that may become runnable after a synchronized append.
 #[derive(Clone)]
 pub(crate) enum PostCommitContinuation {
+    /// Retire the pending Python reset notice after its passive append.
+    ExecReset,
     /// Agent publication completion.
     AgentPublish(Box<AgentPublishCompletion>),
     /// Compact prompt fact awaiting its authoritative append.
@@ -1772,6 +1774,25 @@ impl Harness {
                 .idle_dispatches
                 .iter()
                 .any(|dispatch| &dispatch.cid == cid)
+    }
+
+    /// Repeated queue drains must wait for the same passive append.
+    pub(super) fn exec_reset_in_flight(&self, cid: &AgentId) -> bool {
+        let publication = &self.runtime_io.publication;
+        publication
+            .pending_intercept
+            .iter()
+            .filter_map(|p| p.sync_head_for.as_ref())
+            .chain(
+                publication
+                    .deferred
+                    .iter()
+                    .filter_map(|p| p.sync_head_for.as_ref()),
+            )
+            .any(|sync| {
+                &sync.cid == cid
+                    && matches!(sync.continuation, Some(PostCommitContinuation::ExecReset))
+            })
     }
 
     fn is_synchronized_agent_checkpoint_or_completion(
@@ -4293,7 +4314,13 @@ impl Harness {
                     preserve_agent_metadata_mutation_id(&original_event, &mut new_event);
                     preserve_tool_start_authority(&original_event, &mut new_event);
                     preserve_internal_prompt_content(&original_event, &mut new_event);
-                    if protected_prompt_fields_were_modified(&original_event, &new_event) {
+                    // Only the original notice can discharge the reset receipt.
+                    let changed_reset = sync_head_for.as_ref().is_some_and(|sync| {
+                        matches!(sync.continuation, Some(PostCommitContinuation::ExecReset))
+                    }) && original_event != new_event;
+                    if changed_reset
+                        || protected_prompt_fields_were_modified(&original_event, &new_event)
+                    {
                         tracing::warn!(
                             target: "tau_harness::interception",
                             event = %event_name,
@@ -4573,7 +4600,9 @@ impl Harness {
                 attempted.push(deferred);
                 continue;
             }
-            if self.deliver_discovery_for_activation(&cid) {
+            if self.deliver_exec_reset_for_activation(&cid)
+                || self.deliver_discovery_for_activation(&cid)
+            {
                 if self.selected_head_for_agent(&cid) == before {
                     attempted.push(deferred);
                 }

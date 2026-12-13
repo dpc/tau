@@ -522,7 +522,9 @@ impl Harness {
                     });
             if has_durable_activation {
                 let before_discovery = self.selected_head_for_agent(&agent_id);
-                if self.deliver_discovery_for_activation(&agent_id) {
+                if self.deliver_exec_reset_for_activation(&agent_id)
+                    || self.deliver_discovery_for_activation(&agent_id)
+                {
                     if self.selected_head_for_agent(&agent_id) != before_discovery {
                         continue;
                     }

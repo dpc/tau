@@ -71,8 +71,13 @@ Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subse
 
 If your Python tool catalog includes `dir_lock`, sequence the calls with `wait`: response barriers apply only to direct calls. Save the `update` handle in a VM global, wait for acquisition before starting protected work, and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. To recover the result, wait on the saved handle in a later snippet on the same VM. If you acquired the lock, call `unlock` when you're done.
 
-The harness allows up to 128 VMs per agent and 512 per session. Each VM
-can queue up to 8 snippets, with a 32 KiB limit per snippet. The harness
+The harness allows up to 128 VMs per agent and 512 per session. A new VM can
+replace another agent's least recently used eligible VM only when the session
+pool is full. A VM is eligible only if its owner is done and idle, with no
+pending work or unread results in any of its VMs. When the owner next wakes,
+Tau tells it which VMs lost their Python state.
+
+Each VM can queue up to 8 snippets, with a 32 KiB limit per snippet. The harness
 admits at most 1,024 live nested calls per VM and per session. Each VM
 has separate budgets for updates and terminals, each capped at 1,024
 entries and 4 MiB of compact JSON. To stay within the terminal limits,

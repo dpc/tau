@@ -8,7 +8,7 @@ Calling a catalog tool starts it and returns a handle, not its output. Wait for 
 
 Python's `wait` takes handles from this VM, not outer Tau call IDs. `r = wait(h)` returns one tool value (see `->` in the catalog) or a `ToolError` with `.message`, `.details`, and `.cancelled`. Start independent calls in one snippet before waiting: `results = wait([a, b])` or `results = wait(a, b)` returns a **list** in input order, with one value or `ToolError` per handle. Iterate over it or unpack it before accessing result fields; even `wait([h])` returns a list.
 
-Snippets on the same named VM run in order and share globals. A wait consumes the selected terminal events and leaves sibling calls' results available. Save returned values for reuse. Unread terminals survive across snippets within retention limits; an evicted terminal yields an error.
+Snippets on the same named VM run in order and share globals. If the session VM pool fills while you're done and idle, Tau may reset a VM and will tell you on wake. A wait consumes the selected terminal events and leaves sibling calls' results available. Save returned values for reuse. Unread terminals survive across snippets within retention limits; an evicted terminal yields an error.
 
 If your catalog includes `dir_lock`, save the `update` handle in a VM global. Response barriers apply only to direct calls, so wait for acquisition before starting protected work and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Wait on the saved handle in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.
 
