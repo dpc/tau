@@ -7,6 +7,11 @@ pub(crate) const MAX_CANCELLATION_TIMEOUT: u64 = 31_536_000;
 
 /// Live deadline and irreversible effective-request state for one invocation.
 pub(super) struct ToolCancellationSchedule {
+    /// Scope authorized at admission, independent of the cancel caller's
+    /// lifetime.
+    owner: AgentId,
+    /// Only authenticated VM handles may target nested work.
+    child: bool,
     /// Last accepted replacement revision.
     revision: u64,
     /// None means the effective request has already been submitted.
@@ -19,6 +24,8 @@ pub(super) struct ToolCancellationSchedule {
 
 /// Internal cancel call awaiting the informational event's commit.
 pub(super) struct CancellationCompletion {
+    /// Whether the caller proved ownership via a local handle.
+    child: bool,
     /// Agent that owns the cancel invocation and its target.
     owner: AgentId,
     /// Internal cancel invocation whose success must follow acceptance.
@@ -52,12 +59,18 @@ impl Harness {
         target: ToolCallId,
         timeout: u64,
     ) -> Result<(), String> {
+        let child = self.live_exec_internal_owner(&call.id, "cancel") == Some(owner)
+            && self
+                .runtime_io
+                .codemode
+                .cancel_targets_child(&call.id, &target)?;
         self.enqueue_tool_cancellation(
             owner,
             call.call_ref,
             target,
             timeout,
             Some(CancellationCompletion {
+                child,
                 owner: owner.clone(),
                 call_id: call.id.clone(),
                 name,
@@ -72,9 +85,16 @@ impl Harness {
         &self,
         owner: &AgentId,
         target: &ToolCallId,
+        child: bool,
     ) -> Result<(), String> {
         let runtime = &self.tool_routing.tool_runtime;
-        if runtime.tool_agents.get(target) != Some(owner) {
+        if child {
+            if !runtime.exec_inner_calls.contains_key(target)
+                || runtime.peer_internal_tool_agents.get(target) != Some(owner)
+            {
+                return Err("unknown-tool-call".into());
+            }
+        } else if runtime.tool_agents.get(target) != Some(owner) {
             return Err(if runtime
                 .completed_tool_agents
                 .get(owner)
@@ -118,7 +138,8 @@ impl Harness {
         timeout: u64,
         completion: Option<CancellationCompletion>,
     ) -> Result<(), String> {
-        self.validate_tool_cancellation(owner, &target)?;
+        let child = completion.as_ref().is_some_and(|c| c.child);
+        self.validate_tool_cancellation(owner, &target, child)?;
         if MAX_CANCELLATION_TIMEOUT < timeout {
             return Err("cancellation-timeout-out-of-range".to_owned());
         }
@@ -138,6 +159,8 @@ impl Harness {
         runtime.schedules.insert(
             target.clone(),
             ToolCancellationSchedule {
+                owner: owner.clone(),
+                child,
                 revision,
                 deadline: Some(deadline),
                 information_committed: false,
@@ -182,11 +205,7 @@ impl Harness {
             schedule.information_committed = true;
         }
         if let Some(completion) = completion
-            && self
-                .tool_routing
-                .tool_runtime
-                .tool_agents
-                .get(&completion.call_id)
+            && self.live_internal_call_owner(&completion.call_id, "cancel")
                 == Some(&completion.owner)
         {
             self.finish_harness_owned_tool_with_cbor_result(
@@ -235,15 +254,19 @@ impl Harness {
             .collect();
         due.sort();
         for (_, _, target) in due {
-            let owner = self
+            let Some(schedule) = self
                 .tool_routing
                 .tool_runtime
-                .tool_agents
+                .cancellation
+                .schedules
                 .get(&target)
-                .cloned();
-            if owner
-                .as_ref()
-                .is_none_or(|owner| self.validate_tool_cancellation(owner, &target).is_err())
+            else {
+                continue;
+            };
+            let owner = schedule.owner.clone();
+            if self
+                .validate_tool_cancellation(&owner, &target, schedule.child)
+                .is_err()
             {
                 self.tool_routing
                     .tool_runtime
@@ -261,7 +284,7 @@ impl Harness {
                 .expect("due schedule exists");
             schedule.deadline = None;
             let cancel_call = schedule.cancel_call;
-            if let (Some(owner), Some(cancel_call)) = (owner, cancel_call)
+            if let Some(cancel_call) = cancel_call
                 && let Some(target_call) = self.wait_tool_call_ref(&owner, &target)
             {
                 let request = tau_proto::ObservationId::random();

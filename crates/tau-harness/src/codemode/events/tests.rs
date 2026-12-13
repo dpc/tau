@@ -12,7 +12,7 @@ fn start(max_handles: usize, max_entries: usize, max_bytes: usize) -> Events {
     events
 }
 fn admit(events: &mut Events) -> u64 {
-    let Admission::Live(h) = events.allocate(false).expect("issue handle") else {
+    let Admission::Live(h) = events.allocate(false, false).expect("issue handle") else {
         panic!("rejected")
     };
     h
@@ -92,7 +92,10 @@ fn trimming_and_rejection_bound_even_empty_results_and_report_expiry() {
     let mut ev = start(1, 2, 128);
     let live = admit(&mut ev);
     for _ in 0..1000 {
-        assert!(matches!(ev.allocate(false), Ok(Admission::Rejected(_))));
+        assert!(matches!(
+            ev.allocate(false, false),
+            Ok(Admission::Rejected(_))
+        ));
         assert!(ev.entries[1] <= 2);
         assert!(ev.bytes[1] <= 128);
     }

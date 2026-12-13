@@ -86,6 +86,8 @@ struct Vm {
 
 #[derive(Clone, Copy)]
 struct RoutedSource {
+    /// VM-local target pinned by a handle-based cancel invocation.
+    cancel_handle: Option<u64>,
     /// VM-local event handle.
     handle: u64,
     /// Expose the shell's structured output, including observed process status.

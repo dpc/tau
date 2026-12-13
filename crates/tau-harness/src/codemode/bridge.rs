@@ -89,6 +89,8 @@ impl Callback {
 /// Harness-authenticated runtime-only request intent retained through
 /// interception.
 pub(crate) struct Intent {
+    /// Authenticated handle selector, never inferred from a caller-supplied ID.
+    cancel_handle: Option<u64>,
     /// Exact VM and outer call authorizing this operation.
     key: Key,
     incarnation: Arc<AtomicBool>,
@@ -112,11 +114,65 @@ impl Intent {
 }
 
 impl Runtime {
+    /// Recheck the exact handle/ID pair at committed start. Neither a guessed
+    /// inner ID nor an equal handle number in another VM grants authority.
+    pub(crate) fn cancel_targets_child(
+        &self,
+        cancel: &ToolCallId,
+        target: &ToolCallId,
+    ) -> Result<bool, String> {
+        let vm = self
+            .vms
+            .values()
+            .find(|vm| vm.calls.contains_key(cancel) && vm.alive.load(Ordering::Acquire))
+            .ok_or("unknown-tool-call")?;
+        let Some(handle) = vm.calls[cancel].cancel_handle else {
+            return Ok(false);
+        };
+        if vm
+            .calls
+            .get(target)
+            .is_none_or(|source| source.handle != handle)
+        {
+            return Err("unknown-tool-call".into());
+        }
+        Ok(true)
+    }
+
+    /// Translate a local handle into the ordinary cancel backing's arguments.
+    fn lower_cancel(
+        &self,
+        key: &Key,
+        outer: &ToolCallId,
+        args: &mut Value,
+    ) -> Result<Option<u64>, &'static str> {
+        let Some(handle) = args.get("handle") else {
+            if args.get("tool_call_id").and_then(Value::as_str) == Some(outer.as_str()) {
+                return Err("cannot cancel the calling snippet");
+            }
+            return Ok(None);
+        };
+        if args.get("tool_call_id").is_some() {
+            return Err("choose handle or tool_call_id");
+        }
+        let handle = handle.as_u64().ok_or("expected an integer handle")?;
+        let target = self.vms[key]
+            .calls
+            .iter()
+            .find_map(|(id, source)| (source.handle == handle).then_some(id))
+            .ok_or("unknown-tool-call")?;
+        let args = args.as_object_mut().expect("handle keyword");
+        args.remove("handle");
+        args.insert("tool_call_id".into(), json!(target.as_str()));
+        Ok(Some(handle))
+    }
+
     pub(crate) fn admit_source(
         &mut self,
         intent: &Intent,
         shell: bool,
         session_full: bool,
+        cancel: bool,
     ) -> Result<Admission, &'static str> {
         let vm = self
             .vms
@@ -130,13 +186,14 @@ impl Runtime {
                         .is_some_and(|a| a.call().id == intent.outer)
             })
             .ok_or("exec VM retired")?;
-        let admission = vm.events.allocate(session_full)?;
+        let admission = vm.events.allocate(session_full, cancel)?;
         let Admission::Live(handle) = admission else {
             return Ok(admission);
         };
         vm.calls.insert(
             intent.request.call_id.clone(),
             super::RoutedSource {
+                cancel_handle: intent.cancel_handle,
                 handle,
                 shell,
                 next_sequence: 0,
@@ -192,14 +249,22 @@ impl Harness {
                 .filter(|_| namespace == "functions")
                 .ok_or("unknown tool namespace or name")?;
             let target = self.exec_target(&key.0, &outer, &visible)?;
-            let Some(arguments) = arguments else {
+            let Some(mut arguments) = arguments else {
                 if reflect {
                     return Ok(Some(json!({"ok":target.signature(self, &visible)})));
                 }
                 return Ok(Some(json!({"ok":true})));
             };
+            let cancel_handle = if target.is_cancel() {
+                self.runtime_io
+                    .codemode
+                    .lower_cancel(&key, &outer, &mut arguments)?
+            } else {
+                None
+            };
             let request = self.prepare_exec_request(&key.0, &visible, arguments, &target)?;
             let intent = Arc::new(Intent {
+                cancel_handle,
                 key,
                 incarnation,
                 outer,

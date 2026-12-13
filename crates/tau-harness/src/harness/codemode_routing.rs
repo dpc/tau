@@ -62,6 +62,7 @@ fn supports_internal_exec(name: &ToolName) -> bool {
     matches!(
         name.as_str(),
         MESSAGE_TOOL_NAME
+            | "cancel"
             | "channel_action"
             | "route"
             | "session_connect"
@@ -115,6 +116,11 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    /// Only the built-in backing may resolve VM handles or use the reserve.
+    pub(crate) fn is_cancel(&self) -> bool {
+        self.internal && self.spec.name.as_str() == "cancel"
+    }
+
     /// Signature of this authorized target under the calling prompt's name.
     pub(crate) fn signature(&self, harness: &Harness, visible: &ToolName) -> String {
         harness.exec_signature(visible, &self.spec, &self.suffix)
@@ -531,17 +537,18 @@ impl Harness {
         if route.target != expected_route {
             return Err("tool route changed");
         }
+        // One extra control slot lets a saturated session cancel ordinary work.
         let session_full = self.tool_routing.tool_runtime.exec_inner_calls.len()
-            >= self.runtime_io.codemode.nested_call_limit();
-        let handle =
-            match self
-                .runtime_io
-                .codemode
-                .admit_source(intent, target.shell, session_full)?
-            {
-                Admission::Rejected(handle) => return Ok(handle),
-                Admission::Live(handle) => handle,
-            };
+            >= self.runtime_io.codemode.nested_call_limit() + usize::from(target.is_cancel());
+        let handle = match self.runtime_io.codemode.admit_source(
+            intent,
+            target.shell,
+            session_full,
+            target.is_cancel(),
+        )? {
+            Admission::Rejected(handle) => return Ok(handle),
+            Admission::Live(handle) => handle,
+        };
         route.invoke.parent_call_id = Some(intent.outer().clone());
         route.invoke.model_visible_name =
             (intent.visible != target.spec.name).then(|| intent.visible.clone());

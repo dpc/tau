@@ -5,6 +5,7 @@ use tau_config::settings::Codemode;
 use super::*;
 
 mod apply_patch;
+mod cancellation;
 mod delegation;
 mod information;
 mod messaging;

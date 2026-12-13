@@ -84,7 +84,11 @@ impl Events {
     }
 
     /// Issue an immediately completed error instead of admitting excess work.
-    pub(super) fn allocate(&mut self, session_full: bool) -> Result<Admission, &'static str> {
+    pub(super) fn allocate(
+        &mut self,
+        session_full: bool,
+        cancel: bool,
+    ) -> Result<Admission, &'static str> {
         if !self.active {
             return Err("VM has no active snippet");
         }
@@ -93,7 +97,8 @@ impl Events {
             .checked_add(1)
             .ok_or("VM nested tool handle space exhausted")?;
         self.last_handle = handle;
-        let admitted = !session_full && self.live.len() < self.limits.max_handles;
+        let admitted =
+            !session_full && self.live.len() < self.limits.max_handles + usize::from(cancel);
         if admitted {
             self.live.insert(handle);
             Ok(Admission::Live(handle))
