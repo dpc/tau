@@ -679,7 +679,7 @@ fn shared_data_dir(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)?
-            .join("docs/examples"),
+            .join("share"),
     );
     #[cfg(not(debug_assertions))]
     None

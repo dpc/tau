@@ -52,7 +52,7 @@ git clone https://radicle.dpc.pw/z3ToHcxKefTYxZEoCoDXmddUkK3a4.git tau-src
 git clone https://github.com/dpc/tau.git tau-src
 ```
 
-Look under `docs/examples/` for configs and `docs/examples/evals/` for any
+Look under `share/` for configs and `share/evals/` for any
 fixtures the selected revision contains. Pin the checkout to the revision
 under test (`git -C tau-src checkout --detach <revision>`). If the public
 remote lacks that revision, get it from the build's source checkout. Copy

@@ -36,7 +36,7 @@ fn shared_examples_follow_explicit_overrides_then_the_install_prefix() {
     let dev = shared_data_dir(None, None, Some(Path::new("/target/debug/tau")));
     assert_eq!(dev.is_some(), cfg!(debug_assertions));
     if let Some(dev) = dev {
-        assert!(dev.is_absolute() && dev.ends_with("docs/examples"));
+        assert!(dev.is_absolute() && dev.ends_with("share"));
     }
 }
 

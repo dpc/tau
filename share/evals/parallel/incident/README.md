@@ -1,6 +1,6 @@
 # Incident handoff
 
-Use this second parallelism case when known skill names are too easy. From the parent directory (in a checkout `docs/examples/evals/parallel`, or `$TAU_SHARE_DATA_DIR/evals/parallel` if readable), run:
+Use this second parallelism case when known skill names are too easy. From the parent directory (in a checkout `share/evals/parallel`, or `$TAU_SHARE_DATA_DIR/evals/parallel` if readable), run:
 
 ```bash
 bash trial /absolute/path/to/tau profile/model incident

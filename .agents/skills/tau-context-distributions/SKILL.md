@@ -100,7 +100,7 @@ ordinary provider prefixes; mixed models on one provider remain that provider.
 By default, include this **exact standard roster** only: `coordinator`,
 `engineer-junior`, `engineer`, `engineer-senior`, `researcher`,
 `researcher-senior`, `researcher-ultra`, `reviewer` (from the built-in role
-configuration and `docs/examples/harness.yaml`). Do not prefix-match custom
+configuration and `share/harness.yaml`). Do not prefix-match custom
 roles. This applies to every breakdown and both cohort modes. Explicit
 `--role custom-name` replaces the default roster and can select nonstandard
 roles; `--all-roles` includes every role when no `--role` is given.

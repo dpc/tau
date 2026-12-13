@@ -12,7 +12,7 @@ provider, and a candidate Tau that supports `exec --nested` and
 `--accounting-file`. Record the candidate revision and `tau --version`. Keep
 the model and provider route fixed when comparing builds or variants.
 
-Find this fixture under `docs/examples/evals/status` in a checkout or
+Find this fixture under `share/evals/status` in a checkout or
 `share/tau/evals/status` in an installed package. If Tau sets a readable
 `TAU_SHARE_DATA_DIR` in your shell, use `$TAU_SHARE_DATA_DIR/evals/status`.
 

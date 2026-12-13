@@ -4,7 +4,7 @@ Use the same user task to compare how Tau binaries with different **system promp
 
 ## Run
 
-With a forwarded provider, run this from `docs/examples/evals/parallel` (or `share/tau/evals/parallel` in an installed package):
+With a forwarded provider, run this from `share/evals/parallel` (or `share/tau/evals/parallel` in an installed package):
 
 ```bash
 bash trial /absolute/path/to/tau profile/model

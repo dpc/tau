@@ -31,7 +31,7 @@ TITLES = (
 UNITS = ("Sum of observed segment peaks", "Observed ordinary-input peak", "Accepted boundaries")
 MIXED = "Mixed models"
 UNKNOWN = "Unknown model"
-# Exact standard roster in built-in.harness.yaml and docs/examples/harness.yaml.
+# Exact standard roster in built-in.harness.yaml and share/harness.yaml.
 # This report policy is deliberately not a prefix match or runtime role discovery.
 STANDARD_ROLES = (
     "coordinator", "engineer-junior", "engineer", "engineer-senior",

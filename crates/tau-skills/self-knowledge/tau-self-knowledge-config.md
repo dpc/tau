@@ -73,8 +73,8 @@ in the shell where you run commands. Adapt a copy of the sanitized personal
 before using it.
 
 If you can't access the local examples, as may happen in a remote or isolated
-shell, use the [repository's `harness.yaml`](https://github.com/dpc/tau/blob/master/docs/examples/harness.yaml)
-or browse the [other examples](https://github.com/dpc/tau/tree/master/docs/examples).
+shell, use the [repository's `harness.yaml`](https://github.com/dpc/tau/blob/master/share/harness.yaml)
+or browse the [other examples](https://github.com/dpc/tau/tree/master/share).
 Use the revision that matches your build when possible.
 
 Tau passes the examples directory to supervised extensions as
@@ -83,7 +83,7 @@ build-time `TAU_DEFAULT_SHARE_DATA_DIR`. The first set override wins, even if
 empty. Tau passes an absolute path through even if the directory is missing.
 If the override is relative or empty, Tau omits the variable without falling
 back. Only when neither override is set does Tau use `share/tau/` next to `bin/`
-for installed binaries, or `docs/examples/` for other debug builds. To use
+for installed binaries, or `share/` for other debug builds. To use
 another Tau installation's own examples, unset `TAU_SHARE_DATA_DIR` before
 starting it.
 

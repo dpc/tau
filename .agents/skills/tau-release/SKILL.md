@@ -70,7 +70,7 @@ or external pins match them.
 4. Before freezing a candidate, check whether the owner's current main
    `~/.config/tau/harness.yaml` is available. If available, inspect that file
    locally and refresh the repository's canonical annotated
-   `docs/examples/harness.yaml`, related self-knowledge/site learning links,
+   `share/harness.yaml`, related self-knowledge/site learning links,
    and any affected in-repository configuration snippets for current
    semantics. Treat the
    local config as **private input**, not a public artifact: do not read
