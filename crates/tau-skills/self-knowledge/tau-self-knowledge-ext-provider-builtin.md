@@ -333,7 +333,7 @@ cancellation unless Tau proves the unchanged request invalid. Unknown failures
 retry conservatively; billing/quota/auth/configuration failures retry slowly.
 This does not apply to the terminal-failure policies above.
 
-Retry delays release worker slots; concurrency defaults to 8, configurable with
+Retry delays release worker slots. Override the default concurrency of 16 with
 `TAU_BUILTIN_PROVIDER_PROMPT_CONCURRENCY`. The harness owns delays and cooldowns
 scoped to the exact provider connection and profile epoch. Content-free
 credential preparation and a worker-slot grant precede each new prompt.

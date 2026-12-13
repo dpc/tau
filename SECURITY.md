@@ -239,9 +239,9 @@ host. Other processes running as the same user may reach the socket. Use a
 separate execution environment for narrower grants. Clients can send any data
 they can access to the exported models.
 
-The broker limits endpoints to 64 per connection and 512 total, and caps pending
-offers at 16 per publisher. One 8192-byte chunk per direction can await consumption.
-The broker caps private egress at 256 frames per connection and 4096 globally.
+The broker allows up to 128 endpoints per connection, 1024 endpoints in total,
+and 32 pending offers per publisher. One 8192-byte chunk per direction can await consumption.
+The broker caps private egress at 512 frames per connection and 8192 frames in total.
 It retires a recipient whose queue is full. If the global budget fills, the
 broker revokes the recipient with the largest queue before admitting the next
 delivery. This protects other recipients and preserves capacity for teardown.

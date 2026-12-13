@@ -27,6 +27,10 @@ mod stream;
 #[cfg(all(test, unix))]
 mod tests;
 
+/// Each admitted native request can need a WebSocket pair and a credential
+/// lookup.
+const MAX_CONCURRENT_REQUESTS: usize = 32;
+
 #[derive(Default, Deserialize)]
 struct Config {
     /// Exact named exports. Unrelated extension options remain independent.
@@ -391,7 +395,7 @@ impl Exports {
             });
             let service = Arc::new(Service {
                 route: plan.route,
-                pairs: Semaphore::new(16),
+                pairs: Semaphore::new(MAX_CONCURRENT_REQUESTS),
                 network: network.clone(),
                 secret,
                 stop,

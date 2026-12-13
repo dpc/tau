@@ -209,7 +209,7 @@ fn exercise(publisher: Sockets, consumer: Sockets) {
     // recover from a fresh snapshot while retaining the failed handle.
     let owner = crate::test_extension_name("publisher");
     let lost = consumer.watch(owner.clone(), "churn").expect("watch churn");
-    for _ in 0..17 {
+    for _ in 0..33 {
         let churn = publisher.listen_named("churn", b"").expect("publish churn");
         churn.close();
     }
@@ -372,7 +372,29 @@ fn named_socket_generation_authority_timeout_and_disconnect() {
         take(&publisher),
         [Notice::Canceled(offer), Notice::Closed(Failure::Stale)]
     );
-    send(&mut h, "c1", 4, Op::Open { attachment });
+    // Establish a full shell's 96 streams in bursts. The pending-offer
+    // ceiling applies independently of already accepted streams.
+    for start in [4, 36, 68] {
+        for endpoint in start..start + 32 {
+            send(&mut h, "c1", endpoint, Op::Open { attachment });
+        }
+        send(&mut h, "c1", 200, Op::Open { attachment });
+        assert_eq!(take(&consumer), [Notice::Closed(Failure::Limit)]);
+        let offers = take(&publisher);
+        assert_eq!(offers.len(), 32);
+        for (endpoint, notice) in (start..).zip(offers) {
+            let Notice::Offer(offer) = notice else {
+                panic!("expected pending offer")
+            };
+            send(&mut h, "p1", endpoint, Op::Accept { offer });
+        }
+        for sink in [&consumer, &publisher] {
+            let replies = take(sink);
+            assert_eq!(replies.len(), 32);
+            assert!(replies.iter().all(|n| matches!(n, Notice::Ready(_))));
+        }
+    }
+    send(&mut h, "c1", 100, Op::Open { attachment });
     h.handle_disconnect(&crate::test_connection_id("p1"));
     let events = take(&consumer);
     assert!(events.contains(&Notice::Discovery(Change::Withdrawn(registration))));
@@ -381,7 +403,7 @@ fn named_socket_generation_authority_timeout_and_disconnect() {
             .iter()
             .filter(|n| **n == Notice::Closed(Failure::Reset))
             .count(),
-        2
+        96 + 2 // accepted streams, pending open, and attachment
     );
     let replacement = connect(&mut h, "p2", "owner");
     send(&mut h, "p2", 1, listen());
@@ -425,7 +447,7 @@ fn named_socket_aggregate_pressure_retires_a_lagging_writer() {
         mark_connected_test_extension_configured(&mut h, &name, &name, tau_proto::ClientKind::Tool);
         let WriterCommand::Follow { consumer, .. } = rx.recv().expect("writer command");
         if i < 16 {
-            for endpoint in 1..=256 {
+            for endpoint in 1..=512 {
                 h.socket_request(
                     &id,
                     Request {

@@ -105,7 +105,7 @@ impl Projection {
         let generation = Arc::new(());
         let active = generation.clone();
         let endpoint = Endpoint::listen(&path, "blob-listener", move |listener, stopped| {
-            let live = admit(listener, stopped, |socket| {
+            let live = admit(listener, stopped, 20, |socket| {
                 let socket = Arc::new(socket);
                 let live = Arc::downgrade(&socket);
                 let client = client.clone();

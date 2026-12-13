@@ -48,7 +48,7 @@ struct State {
     serial: u64,
     /// Local application-owned endpoints, including pending setup.
     slots: HashMap<u64, Slot>,
-    /// At most 256 frames; each stream may spend only one send credit.
+    /// At most 512 frames; each stream may spend only one send credit.
     queue: VecDeque<Request>,
 }
 
@@ -129,7 +129,7 @@ impl Hub {
                 .notices
                 .retain(|n| !matches!(n, Notice::Offer(i) if *i==id)),
             n @ (Notice::Discovery(_) | Notice::Offer(_)) => {
-                if slot.notices.len() >= 32 {
+                if slot.notices.len() >= 64 {
                     slot.failure = Some(Failure::Limit);
                     slot.notices.clear();
                     state.enqueue(delivery.endpoint, Op::Close);
@@ -224,7 +224,7 @@ impl Sockets {
                 return Err(error(reason));
             }
         }
-        if state.slots.len() >= 64 || state.queue.len() >= 64 {
+        if state.slots.len() >= 128 || state.queue.len() >= 128 {
             return Err(ErrorKind::WouldBlock.into());
         }
         state.serial = state
@@ -322,7 +322,7 @@ impl Endpoint {
 
 impl State {
     fn enqueue(&mut self, endpoint: u64, op: Op) -> bool {
-        if self.queue.len() >= 256 {
+        if self.queue.len() >= 512 {
             self.queue.clear();
             self.closed = true;
             self.queue.push_back(Request {

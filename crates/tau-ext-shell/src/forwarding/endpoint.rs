@@ -70,12 +70,12 @@ fn accept(
     stopped: &UnixStream,
     connections: Arc<AtomicUsize>,
 ) {
-    let live = admit(listener, stopped, |local| {
-        // The client has 64 slots. Leave two per configured export for
-        // control, including watches whose publisher has yet to appear.
+    let live = admit(listener, stopped, 40, |local| {
+        // The client has 128 slots. Leave at least two per configured export
+        // for control, including watches whose publisher has yet to appear.
         connections
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < 48).then_some(n + 1)
+                (n < 96).then_some(n + 1)
             })
             .ok()?;
         let connection = Arc::new(Connection {
@@ -100,6 +100,7 @@ fn accept(
 pub(super) fn admit<T>(
     listener: UnixListener,
     stopped: &UnixStream,
+    limit: usize,
     mut spawn: impl FnMut(UnixStream) -> Option<Weak<T>>,
 ) -> impl Iterator<Item = Arc<T>> {
     let mut live: Vec<Weak<T>> = vec![];
@@ -118,7 +119,7 @@ pub(super) fn admit<T>(
             continue;
         };
         live.retain(|w| w.strong_count() > 0);
-        if live.len() >= 20 || local.set_nonblocking(false).is_err() {
+        if live.len() >= limit || local.set_nonblocking(false).is_err() {
             continue;
         }
         live.extend(spawn(local));

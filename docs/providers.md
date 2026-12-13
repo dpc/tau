@@ -2421,8 +2421,9 @@ under ASCII case-insensitive comparison.
 With forwarding enabled, the shell sets `TAU_FORWARDED_CONFIG_DIR` for both
 model and user commands. It points to a private directory on the shell
 extension's host that stays at the same path as publishers come and go. Any
-process that can reach a socket shares its grant. The shell accepts up to 20
-concurrent connections per export and 48 total.
+process that can reach a socket shares its grant. The shell accepts up to 40
+concurrent connections per export and 96 in total. A burst can hit the broker's
+limit of 32 pending opens per publisher across all exports first.
 
 If the variable is unset, forwarding is disabled. If `endpoints.json` contains
 an empty object, no exports are attached. If a selected export stays absent,
@@ -2508,8 +2509,8 @@ covers all traffic through that profile, regardless of downstream scopes.
 Every descendant shares its ancestors' budgets. A relay can hit a parent
 limit before its request reaches ChatGPT. The publisher reports throttling
 as a WebSocket error with retry advice. Idle sockets count toward connection
-limits, not request limits. The limits are 16 WebSockets per export, 20
-streams including management, and 48 across a shell.
+limits, not request limits. Each export allows up to 32 WebSockets and 40
+streams (including management streams). Each shell allows up to 96 streams.
 
 ### Receiving a ChatGPT WebSocket service
 
@@ -2563,7 +2564,7 @@ requests. No forwarding traffic creates parent prompts or debug captures.
 The proxy relays supported SSE deltas and usage, filters vendor metadata and
 returns generic errors. Treat an incomplete stream without `[DONE]` as failed.
 Allow for mediation and latency when benchmarking. The listener accepts up to
-20 simultaneous connections per export. Headers are limited to 16 KiB and
+40 concurrent connections per export. Headers are limited to 16 KiB and
 64 fields; the entire request must arrive within 15 seconds. SSE events are
 limited to 1 MiB; response writes have a 30-second timeout. Forwarded work
 has a ten-minute deadline.
@@ -2607,7 +2608,7 @@ measurement scopes share the same rolling windows, and each request must
 meet every window's limits. Use 1–8 windows of 1 second to 31 days
 (integer `s`, `m`, `h` or `d`), each with 1–100000 requests and optionally an
 output budget at least as large as `max_output_tokens`. Choose concurrency
-1–16 and a positive body bound up to 4 MiB. Requests age from admission. The
+1–32 and a positive body limit up to 4 MiB. Requests age from admission. The
 provider holds the requested maximum throughout inference, even across window
 boundaries. After settlement, the output charge expires separately in each rate
 window, one window duration after settlement (60 seconds in a `1m` window).

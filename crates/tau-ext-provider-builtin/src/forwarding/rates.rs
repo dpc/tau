@@ -52,7 +52,7 @@ impl Limits {
             _ => return false,
         };
         self.scope == "provider_generation"
-            && (1..=16).contains(&self.concurrent_requests)
+            && (1..=super::MAX_CONCURRENT_REQUESTS as u32).contains(&self.concurrent_requests)
             && (1..=bytes).contains(&self.max_request_bytes)
             && (1..=8).contains(&self.rates.len())
             && self.rates.iter().all(|r| {

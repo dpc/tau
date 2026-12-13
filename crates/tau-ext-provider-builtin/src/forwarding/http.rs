@@ -26,7 +26,8 @@ pub(super) fn serve(
         return Ok(());
     }
     let listener = Arc::new(sockets.listen_named(&name, &descriptor)?);
-    let connections = Arc::new(Semaphore::new(20));
+    // Leave room for management traffic alongside a full set of WebSockets.
+    let connections = Arc::new(Semaphore::new(40));
     runtime.block_on(async {
         loop {
             let rx = listener.clone();

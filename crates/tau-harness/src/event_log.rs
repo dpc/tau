@@ -61,7 +61,7 @@ pub(crate) struct LogEntry {
 
 /// Global socket frame budget, including frames awaiting writer
 /// acknowledgement.
-const SOCKET_BUDGET: usize = 4096;
+const SOCKET_BUDGET: usize = 8192;
 
 /// Mutable state protected by one event-log mutex.
 struct EventLogInner {
@@ -328,7 +328,7 @@ impl EventLog {
                 return Vec::new();
             }
             let queue = inner.sockets.entry(id).or_default();
-            if queue.len() >= 256 {
+            if queue.len() >= 512 {
                 return Vec::new();
             }
             queue.push_back(Arc::new(frame));

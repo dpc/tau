@@ -526,8 +526,8 @@ fn check_upgrade_pressure(endpoints: &[String]) {
     assert_eq!(read_json(&mut scoped)["status"], 404);
     drop(scoped);
     assert_eq!(upgrade(outer, &prefix).err(), Some(404));
-    // The middle Tau already owns one of the sixteen persistent slots.
-    let _held: Vec<_> = (0..15).map(|_| probe(outer)).collect();
+    // The middle Tau already owns one of the 32 persistent slots.
+    let _held: Vec<_> = (0..31).map(|_| probe(outer)).collect();
     assert_eq!(upgrade(outer, "").err(), Some(429));
     assert_eq!(usage(outer)["in_flight"], 1);
     let error = request(&endpoints[1], probe_body());

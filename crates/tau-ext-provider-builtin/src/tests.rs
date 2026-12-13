@@ -341,10 +341,10 @@ fn compact_fallback_is_one_attempt_only_for_definitive_native_absence() {
     }
 }
 /// Pins the production prompt-worker default so ordinary provider instances
-/// admit eight prompt jobs without an environment override.
+/// admit sixteen prompt jobs without an environment override.
 #[test]
-fn provider_prompt_concurrency_defaults_to_eight() {
-    assert_eq!(DEFAULT_PROMPT_CONCURRENCY, 8);
+fn provider_prompt_concurrency_defaults_to_sixteen() {
+    assert_eq!(DEFAULT_PROMPT_CONCURRENCY, 16);
 }
 
 /// Proves conflicting add source flags fail before any interactive or

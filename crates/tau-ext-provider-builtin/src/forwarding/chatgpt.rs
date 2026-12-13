@@ -146,7 +146,7 @@ pub(super) fn plan(
     let route = Native {
         models,
         source,
-        pending: Arc::new(Semaphore::new(16)),
+        pending: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
         bytes: export.limits.max_request_bytes,
         meter: Arc::new(Mutex::new(Meter::new(export.limits))),
     };

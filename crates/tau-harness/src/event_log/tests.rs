@@ -1225,11 +1225,11 @@ fn named_socket_egress_reserves_ordinary_progress_and_releases_on_retirement() {
             })),
         )
     };
-    for i in 0..256 {
+    for i in 0..512 {
         assert_eq!(log.append_egress(socket(i), &[target]), vec![target]);
     }
     let pending = log.next_egress(consumer).expect("socket");
-    assert!(log.append_egress(socket(256), &[target]).is_empty());
+    assert!(log.append_egress(socket(512), &[target]).is_empty());
     assert_eq!(
         log.append_egress(routed_notice("ordinary"), &[target]),
         vec![target]

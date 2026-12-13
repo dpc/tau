@@ -20,6 +20,31 @@ fn model() -> Value {
 }
 
 #[test]
+fn full_export_grant_throttles_until_a_reservation_is_released() {
+    for native in [false, true] {
+        let mut config = policy();
+        config["rates"] = json!([{"window":"1m","requests":100}]);
+        if native {
+            config
+                .as_object_mut()
+                .expect("policy")
+                .remove("max_output_tokens");
+        }
+        let mut limits: rates::Limits = serde_json::from_value(config).expect("limits");
+        limits.concurrent_requests = 33;
+        assert!(!limits.valid(native));
+        limits.concurrent_requests = 32;
+        assert!(limits.valid(native));
+        let meter = Arc::new(Mutex::new(Meter::new(limits)));
+        let admit = || Ticket::admit(meter.clone(), None, "public", if native { 0 } else { 200 });
+        let mut active: Vec<_> = (0..32).map(|_| admit().expect("reserve")).collect();
+        assert!(matches!(admit(), Err((429, Some(_)))));
+        drop(active.pop());
+        admit().expect("released slot");
+    }
+}
+
+#[test]
 fn overlapping_scopes_and_snapshots_never_refill_the_grant() {
     let meter = Arc::new(Mutex::new(Meter::new(
         serde_json::from_value(policy()).expect("limits"),

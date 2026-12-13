@@ -60,7 +60,7 @@ impl Node {
 pub(super) struct Broker {
     /// Last issued registration, attachment or offer number.
     serial: u64,
-    /// At most 64 endpoints per connection and 512 across this harness.
+    /// At most 128 endpoints per connection and 1024 across this harness.
     nodes: HashMap<Key, Node>,
     /// Drained before handling another command, including disconnects.
     output: VecDeque<(ConnectionId, Delivery)>,
@@ -191,7 +191,7 @@ impl Broker {
         op: Op,
         now: Instant,
     ) -> Result<(), Failure> {
-        if self.nodes.len() >= 512 || self.nodes.keys().filter(|k| k.0 == key.0).count() >= 64 {
+        if self.nodes.len() >= 1024 || self.nodes.keys().filter(|k| k.0 == key.0).count() >= 128 {
             return Err(Failure::Limit);
         }
         let id = self.issue();
@@ -259,7 +259,7 @@ impl Broker {
             .values()
             .filter(|n| matches!(n,Node::Pending{listener:l,..} if l.0==listener.0))
             .count()
-            >= 16
+            >= 32
         {
             return Err(Failure::Limit);
         }
