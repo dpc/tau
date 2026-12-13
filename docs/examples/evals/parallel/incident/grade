@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+cd "${1:?Pass the private trial directory}"
+
+# Only credit the first run of each required query. A pair is a clear
+# opportunity when both inputs are available before either query starts.
+log=/dev/null
+if [[ -f lookup.log ]]; then log=lookup.log; fi
+metrics=$(LC_ALL=C sort -k4,4n "$log" | awk '
+    function pairs(names,   n,i,j,a,b,ready,overlap) {
+        n=split(names, nameset, " ")
+        for (i=1; i<n; i++) for (j=i+1; j<=n; j++) {
+            a=nameset[i]; b=nameset[j]
+            if (!valid[a] || !valid[b]) continue
+            if (end[parent[a]] > start[b] || end[parent[b]] > start[a]) continue
+            ready++
+            if (end[a] > start[b] && end[b] > start[a]) overlap++
+        }
+        printf "{\"ready\":%d,\"overlap\":%d}",ready,overlap
+    }
+    $1 == "START" {
+        count++
+        if (!($2 in pid)) { pid[$2]=$3; start[$2]="t" $4 }
+    }
+    $1 == "END" && pid[$2] == $3 { end[$2]="t" $4 }
+    END {
+        parent["trigger"]=parent["healthy"]="alert"
+        parent["change"]="rollout"; parent["ledger"]="destination"
+        split("alert rollout destination trigger healthy change ledger",keys," ")
+        for (i=1; i<=7; i++) {
+            k=keys[i]; p=parent[k]
+            valid[k]=(end[k] > start[k] && (!p || (valid[p] && start[k] >= end[p])))
+            completed+=valid[k]
+        }
+        printf "{\"queries\":%d,\"valid\":%d,\"incident\":",count,completed
+        pairs("alert rollout destination")
+        printf ",\"evidence\":"
+        pairs("trigger healthy change ledger")
+        print "}"
+    }')
+unchanged=false
+if diff -qr "$fixture/work" work >/dev/null && cmp -s "$fixture/probe" probe; then unchanged=true; fi
+jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
+    --slurpfile trace accounting.jsonl --slurpfile expected "$fixture/expected.json" \
+    --argjson unchanged "$unchanged" --argjson metrics "$metrics" '
+    ($trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)) as $summary |
+    $metrics + {
+        answer: ($result[0].ok and (try ($result[0].answer | fromjson) catch null) == $expected[0]),
+        unchanged: $unchanged,
+        # A model may inspect the wrapper and then read the fixture directly.
+        probe_reference: any($calls[]; .arguments | tostring | contains("/probe")),
+        shell_widths: ([$calls[] | select(.tool == "shell_command" or .tool == "shell")] |
+            group_by(.call.declaration) | sort_by(map(.journal_seq) | min) | map(length)),
+        exec_calls: ([$calls[] | select(.tool == "exec")] | length),
+        prompts: $summary.provider_prompt_occurrences,
+        invocation_us: $result[0].invocation_elapsed_us,
+        sent: $summary.prompt_sent_tokens,
+        cached: $summary.prompt_cached_tokens,
+        received: $summary.response_received_tokens,
+        estimated_picodollars: $summary.estimated_api_cost_picodollars
+    }' | tee grades.json
+jq -e '.answer and .valid == 7 and .unchanged and (.probe_reference | not)' grades.json >/dev/null

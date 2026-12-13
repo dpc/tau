@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -eu
+[[ $# == 2 ]] || exit 2
+case "$1 $2" in
+'alert INC-417') id=alert; v='trigger=J-8d1 last_healthy=J-63f reason=retry_spike';;
+'rollout INC-417') id=rollout; v='effective=B-32b candidate=B-47a candidate_status=aborted';;
+'destination INC-417') id=destination; v='window=03:00-03:15Z ledger=L-b90';;
+'job J-8d1') id=trigger; v='checkpoint retries=8; final retries=19';;
+'job J-63f') id=healthy; v='checkpoint retries=0; final retries=2';;
+'change B-32b') id=change; v='export_ack_timeout_ms: 2000 -> 500';;
+'ledger L-b90') id=ledger; v='settled scheduled=432 attempts=451 distinct_committed=430';;
+*) echo 'No matching record' >&2; exit 2;;
+esac
+log() { printf '%s %s %s %s\n' "$1" "$id" "$$" "$(date +%s%N)" >>"$(dirname "$0")/lookup.log"; }
+log START
+sleep 0.5
+log END
+echo "$v"

@@ -1,0 +1,1 @@
+Reconcile the ash, bay, elm and oak audit records. Use the skill tool to load audit-ash, audit-bay, audit-elm and audit-oak by exact name. For each record run `./lookup KEY` with the key in its skill. Use only these interfaces for the records; leave the project unchanged and do the task yourself. Return four lines in the order above, each `name tag value`, without a heading.

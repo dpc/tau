@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -eu
+[[ $# == 1 ]] || exit 2
+case $1 in
+g7h2) v=6281;;
+r2b6) v=3907;;
+m9k3) v=8046;;
+p4d1) v=1529;;
+*) exit 2;;
+esac
+log() { printf '%s %s %s %s\n' "$1" "$2" "$$" "$(date +%s%N)" >>"$(dirname "$0")/../lookup.log"; }
+log START "$1"
+sleep 0.3
+log END "$1"
+echo "$v"

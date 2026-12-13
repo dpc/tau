@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+if [[ ( $# != 2 && ( $# != 3 || $3 != incident ) ) || $1 != /* || ! -x $1 || $2 != */* ]]; then
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident]' >&2
+    exit 2
+fi
+candidate=$1
+route=$2
+: "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
+TAU_FORWARDED_CONFIG_DIR=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
+unset TAU_MODEL_ALIASES
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(mktemp -d)
+trial=$(cd "$trial" && pwd -P)
+echo "private trial: $trial"
+if [[ ${3:-} == incident ]]; then
+    fixture=$fixture/incident
+    cp "$fixture/probe" "$trial/"
+    chmod u+x "$trial/probe"
+fi
+cp -r "$fixture/work" "$trial/"
+chmod -R u+w "$trial/work"
+chmod u+x "$trial/work/lookup"
+jq -n --arg route "$route" '{codemode:"hybrid",agents:{model:$route,effort:0.5,enable_tools:["exec"]}}' >"$trial/nested.yaml"
+cd "$trial/work"
+"$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
+    exec --nested=isolated --timeout 120s --json --accounting-file "$trial/accounting.jsonl" - \
+    <"$fixture/task.txt" >"$trial/result.json" 2>"$trial/stderr.log"
+cd "$trial"
+agent=$(jq -er 'select(.ok) | .agent_id' result.json)
+"$candidate" agent trace "$agent" --agents-dir "$trial/state/agents" --format agent-tools-jsonl |
+    jq -c 'select(.record_type == "call")' >calls.jsonl
+bash "$fixture/grade" "$trial"
