@@ -12,6 +12,8 @@ Before changing this crate, discover and read the applicable Linked Specs in `sp
   durability aligned.
 - Read the applicable trust-boundary records in the repository-root `specs/` directory before changing event routing, custom event validation, tool-result/error payloads, or any field that can carry extension-provided data.
 - Keep `docs/events.md` aligned when changing event names or selected event semantics.
+- For protocol changes affecting SDK users, include a brief compatibility or
+  migration note in `docs/sdk-releases.md` before independent review.
 - For event-persistence and harness-extension protocol changes, follow the
   significant-change approval threshold and correctness exemptions in
   `../../specs/GATE-persistence-and-extension-interface-change-approval.md`.
