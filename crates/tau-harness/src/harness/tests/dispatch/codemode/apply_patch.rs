@@ -57,6 +57,12 @@ fn nested_patch_alias_applies_exact_text_and_reports_partial_changes() {
 
     let first = state.path().join("first.txt");
     let partial = state.path().join("partial.txt");
+    let before_mismatch = state.path().join("before.txt");
+    let mismatch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+kept\n*** Update File: {}\n@@\n-absent\n+changed\n*** End Patch",
+        before_mismatch.display(),
+        first.display()
+    );
     let patch = add_file(&first);
     let partial_patch = format!(
         "*** Begin Patch\n*** Add File: {}\n+kept\n*** Add File: {}\n+must not overwrite\n*** End Patch",
@@ -79,18 +85,31 @@ for args in [{{}}, {{"patch": 1}}, {{"patch": {patch}, "extra": True}}]:
 assert wait(p(patch={patch})) == "A " + {first}
 bad = wait(p(patch="not a patch"))
 assert isinstance(bad, ToolError), bad
+assert isinstance(bad.details, str) and bad.details
+assert wait(p(patch={patch})).details == {{"path": {first}}}
 r = wait(p(patch={partial_patch}))
 assert r.message == "patch-target-exists", r
+assert r.details["path"] == {first}
 assert r.details["partial_changes"] == [{{"status": "A", "path": {partial}}}], r.details
+d = select([p(patch={mismatch})])[1]["details"]
+assert d["partial_changes"] == [{{"status": "A", "path": {before_mismatch}}}], d
+assert d["path"] == {first}
+assert "Failed to find expected lines" in d["body"] and ":\nabsent" in d["body"], d
 "patched"
 "#,
         patch = python_string(&patch),
         first = python_string(first.to_str().expect("path")),
         partial_patch = python_string(&partial_patch),
         partial = python_string(partial.to_str().expect("path")),
+        mismatch = python_string(&mismatch),
+        before_mismatch = python_string(before_mismatch.to_str().expect("path")),
     );
     assert_snippet(&mut h, &prompt, &code, "patched");
     assert_eq!(std::fs::read_to_string(&first).expect("added"), "patched\n");
+    assert_eq!(
+        std::fs::read_to_string(&before_mismatch).expect("added"),
+        "kept\n"
+    );
     assert_eq!(
         std::fs::read_to_string(&partial).expect("partial"),
         "kept\n"
@@ -98,7 +117,7 @@ assert r.details["partial_changes"] == [{{"status": "A", "path": {partial}}}], r
     let calls = nested_calls(&h, "outer", "apply_patch");
     assert_eq!(
         calls.len(),
-        3,
+        5,
         "invalid keyword maps must not reach the shell"
     );
     assert!(event_log_contains_any_source(&h, |event| matches!(event,
@@ -110,6 +129,52 @@ assert r.details["partial_changes"] == [{{"status": "A", "path": {partial}}}], r
         Event::ToolResult(r) if r.call_id == calls[0]
             && r.tool_type == ToolType::Custom && r.tool_name.as_str() == "patch_files"
     )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_patch_preserves_partial_effects_near_the_result_limit() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
+    select_codex_patch(&mut h);
+    let prompt = start_exec_prompt(&mut h, true);
+    // ~29 KiB of paths appear in both the direct summary and structured
+    // changes. A second copy of the 4 KiB context would lose the receipt.
+    let target = h.session_runtime.project_root.join("target");
+    std::fs::write(&target, "original\n").expect("target");
+    let deep = h
+        .session_runtime
+        .project_root
+        .join(format!("{}/", "b".repeat(199)).repeat(10));
+    std::fs::create_dir_all(&deep).expect("deep directory");
+    std::fs::write(deep.join("target"), "original\n").expect("deep target");
+    let code = r#"prefix = ('a' * 199 + '/') * 5
+patch = '*** Begin Patch\n'
+for i in range(29):
+    patch += '*** Add File: ' + prefix + str(i) + '\n+created\n'
+patch += '*** Update File: target\n@@\n-' + 'x' * 4200 + '\n+wrong\n*** End Patch'
+r = wait(tools.apply_patch(patch=patch))
+assert r.details and len(r.details['partial_changes']) == 29, r.message
+assert 'context truncated' in r.details['body']
+assert r.details['partial_changes'][-1]['path'] == prefix + '28'
+deep = ('b' * 199 + '/') * 10 + 'target'
+second = patch.replace(prefix, ('c' * 199 + '/') * 5).replace('File: target', 'File: ' + deep)
+r = wait(tools.apply_patch(patch=second))
+assert r.details and len(r.details['partial_changes']) == 29, r.message
+assert r.details['path'].endswith(deep)
+assert 'omitted' in r.details['body']
+'recovered'
+"#;
+    assert_snippet(&mut h, &prompt, code, "recovered");
+    let dir = h
+        .session_runtime
+        .project_root
+        .join(format!("{}/", "a".repeat(199)).repeat(5));
+    assert_eq!(std::fs::read_dir(dir).expect("applied").count(), 29);
+    assert_eq!(
+        std::fs::read_to_string(target).expect("target"),
+        "original\n"
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -130,13 +195,19 @@ fn nested_patch_respects_manual_lock_coverage() {
     );
     let code = format!(
         r#"assert wait(tools.dir_lock(command="update", directory={covered})) == {{}}
+duplicate = select([tools.dir_lock(command="update", directory={covered})])[1]["details"]
+assert duplicate["blocking_directory"] == {covered} and "Unlock" in duplicate["body"]
 r = wait(tools.apply_patch(patch={patch}))
 assert isinstance(r, ToolError), r
 assert r.message == "dir-lock-outside-coverage", r
+assert r.details["blocking_directory"] == {covered}, r.details
+assert r.details["requested_directory"] == {root}, r.details
+assert "Release" in r.details["body"]
 assert wait(tools.dir_lock(command="unlock", directory={covered})) == {{}}
 "blocked"
 "#,
         covered = python_string(covered.to_str().expect("path")),
+        root = python_string(state.path().to_str().expect("path")),
         patch = python_string(&patch),
     );
     let prompt = start_exec_prompt(&mut h, true);

@@ -117,7 +117,8 @@ pub(crate) fn target_dir(
 pub(crate) fn output(path: &Path, report_canonical_path: bool) -> ToolOutput {
     let mut result = tau_proto::ToolOutput::new();
     if report_canonical_path {
-        result = result.custom_header("path", path.display().to_string());
+        let path = path.display().to_string();
+        result = result.custom_header("path", &path).data(path.into());
     }
     ToolOutput {
         result: result.into_cbor().expect("valid workdir output"),

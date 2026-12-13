@@ -77,6 +77,8 @@ terminal `select` return the same aggregate even if you consumed updates.
 Inner results do not become model tool responses or wait receipts. Print or
 return only the data the model needs.
 
+`papercut_list` returns the full listing as a Python string, with `generation:` and `count:` headers even when the list is empty. Pass the generation value as `expected_generation` to read or archive that snapshot.
+
 Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subsequent `wait` or `select` calls in an active snippet. An active child can finish independently; a later snippet on the same VM can still wait for it.
 
 If your Python tool catalog includes `dir_lock`, sequence the calls with `wait`: response barriers apply only to direct calls. Save the `update` handle in a VM global, wait for acquisition before starting protected work, and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. To recover the result, wait on the saved handle in a later snippet on the same VM. If you acquired the lock, call `unlock` when you're done.
@@ -102,7 +104,7 @@ ask the operator to unload an idle agent that owns one. The supervisor
 frees the slot when it reaps the worker. In `hybrid` mode, you can still
 call standard tools directly at the session cap.
 
-The harness caps ordinary producer values at 64 KiB of compact JSON before projection. For shell, the harness replaces the stream tail with the aggregate before applying a 128 KiB cap to the projected record. The higher cap gives JSON escaping room to preserve control bytes. Exceeding the applicable cap yields a terminal error. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.
+The harness caps ordinary producer values at 64 KiB of compact JSON before projection. For `apply_patch` failures, the same cap applies to the selected receipt. If the diagnostic body would push the receipt over the cap, the harness substitutes an omission notice and returns the receipt, including `partial_changes`, if it fits. For shell, the harness replaces the stream tail with the aggregate before applying a 128 KiB cap to the projected record. The higher cap gives JSON escaping room to preserve control bytes. Exceeding the applicable cap yields a terminal error. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.
 
 ## Tests
 

@@ -203,12 +203,23 @@ impl AbandonedLock {
     }
 
     fn details(&self) -> CborValue {
+        let directory = self.dir.display().to_string();
+        let owner = self.owner.to_string();
+        let idle = self.idle_for.as_secs();
+        let held = self.held_for.as_secs();
         tau_proto::ToolOutput::new()
-            .custom_header("blocking_directory", self.dir.display().to_string())
-            .custom_header("lock_owner_id", self.owner.to_string())
-            .custom_header("idle_seconds", self.idle_for.as_secs().to_string())
-            .custom_header("held_seconds", self.held_for.as_secs().to_string())
+            .custom_header("blocking_directory", &directory)
+            .custom_header("lock_owner_id", &owner)
+            .custom_header("idle_seconds", idle.to_string())
+            .custom_header("held_seconds", held.to_string())
             .body(ABANDONED_LOCK_OUTPUT)
+            .data(CborValue::Map(vec![
+                ("blocking_directory".into(), directory.into()),
+                ("lock_owner_id".into(), owner.into()),
+                ("idle_seconds".into(), idle.into()),
+                ("held_seconds".into(), held.into()),
+                ("body".into(), ABANDONED_LOCK_OUTPUT.into()),
+            ]))
             .into_cbor()
             .expect("valid abandoned lock diagnostic")
     }
@@ -220,16 +231,30 @@ impl AbandonedLock {
     }
 }
 
-fn duplicate_manual_lock_details(
-    _owner: &AgentId,
+/// Keep recovery arguments and guidance together in both diagnostic views.
+pub(crate) fn lock_conflict_details(
     blocking_dir: &Path,
-    _requested_dir: &Path,
+    uncovered_dir: Option<&Path>,
 ) -> CborValue {
-    tau_proto::ToolOutput::new()
-        .custom_header("blocking_directory", blocking_dir.display().to_string())
-        .body(DUPLICATE_LOCK_OUTPUT)
+    let mut output = tau_proto::ToolOutput::new();
+    let mut data = Vec::new();
+    let guidance = if let Some(uncovered_dir) = uncovered_dir {
+        let requested = uncovered_dir.display().to_string();
+        output = output.custom_header("requested_directory", &requested);
+        data.push(("requested_directory".into(), requested.into()));
+        "The automatic directory lock is outside your manual lock coverage. Release the existing lock or acquire a parent covering the requested directory."
+    } else {
+        DUPLICATE_LOCK_OUTPUT
+    };
+    let blocking = blocking_dir.display().to_string();
+    output = output.custom_header("blocking_directory", &blocking);
+    data.push(("blocking_directory".into(), blocking.into()));
+    data.push(("body".into(), guidance.into()));
+    output
+        .body(guidance)
+        .data(CborValue::Map(data))
         .into_cbor()
-        .expect("valid duplicate lock diagnostic")
+        .expect("valid lock diagnostic")
 }
 
 /// Shared state used by all ext-shell workers that participate in directory
@@ -1700,11 +1725,7 @@ fn send_duplicate_dir_lock_error(
         classified_tool_error_with_args(
             invoke,
             DUPLICATE_LOCK_ERROR.to_owned(),
-            Some(duplicate_manual_lock_details(
-                &invoke.agent_id,
-                held_dir,
-                requested_dir,
-            )),
+            Some(lock_conflict_details(held_dir, None)),
             Some(dir_lock_display_args("update", requested_dir)),
         ),
     );

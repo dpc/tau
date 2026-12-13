@@ -89,6 +89,10 @@ struct Vm {
 pub(crate) enum OutputMode {
     /// Semantic progress only.
     Ordinary,
+    /// Single-shot success text includes the producer's semantic headers.
+    RenderedText,
+    /// Patch failures combine structured effects with diagnostic text.
+    Patch,
     /// Ordered text updates with an ordinary machine result.
     Ordered,
     /// Ordered text updates with a structured process result.

@@ -389,6 +389,10 @@ Create a scratch directory in `/tmp` for your experiments and always avoid dange
 
 #### Restricted Python (`exec`)
 
+In temporary directories, check that a relative `workdir` setter returns its reported canonical path. Check `ToolError.details` for `blocking_directory` on duplicate locks, plus `requested_directory` outside manual coverage. For an existing patch target check `path`; after partial application and a context mismatch check `path`, `body`, and `partial_changes`.
+
+Use the fake history fixtures only: `cargo nextest run -p dpc-tau-ext-utils -p dpc-tau-harness --features codemode-integration-tests -E 'test(papercut_history) | test(nested_papercut)'` after building the worker as described in [Restricted Python tool: Tests](../../../docs/codemode.md#tests). `papercut_list` returns a string starting with `generation: <digest>` and `count: <number>` on separate lines, even for an empty list. A scratch workdir does not isolate live history.
+
 Call `exec` directly with the snippet below. Use `tools.shell` if that is the enabled shell tool.
 
 ```python

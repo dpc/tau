@@ -98,10 +98,94 @@ fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
 }
 
 #[test]
+fn nested_papercut_listing_keeps_snapshot_headers_without_doubling_large_results() {
+    let td = TempDir::new().expect("test directory");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::ExecOnly);
+    connect_ready_configured_extension(&mut h, "fixture", "fixture", tau_proto::ClientKind::Tool);
+    let owner = crate::test_connection_id("fixture");
+    h.extensions
+        .entries
+        .get_mut(&owner)
+        .expect("fixture")
+        .tool_prefix = Some(tau_proto::ToolNamePrefix::parse("a").expect("prefix"));
+    for (name, group) in [
+        ("a_papercut_list", "a_papercut_history"),
+        ("a_my_papercut_list", "a_my_papercut_history"),
+    ] {
+        let mut tool = shared_test_tool_spec(name);
+        tool.exec_signature = Some("() -> str".into());
+        h.tool_routing.registry.register_with_prompt_fragment(
+            &owner,
+            tau_core::ToolRegistration {
+                tool,
+                tool_group: Some(tau_proto::ToolGroup {
+                    name: tau_proto::ToolGroupName::new(group),
+                    prompt_fragment: None,
+                }),
+                prompt_fragment: None,
+            },
+        );
+    }
+    let prompt = start_exec_prompt(&mut h, true);
+    let code = r#"
+empty = tools.a_papercut_list()
+large = tools.a_papercut_list()
+other = tools.a_my_papercut_list()
+assert wait(empty) == 'generation: ' + '0' * 64 + '\ncount: 0'
+listing = select([large])[1]['result']
+assert listing.startswith('generation: ' + '1' * 64 + '\ncount: 1\n\n1: ')
+assert len(listing) > 40960 and listing.endswith('[session]\n')
+assert wait(other) == 'plain'
+'listed'
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    for _ in 0..4 {
+        callback(&mut h);
+    }
+    let [empty, large] =
+        <[_; 2]>::try_from(nested_calls(&h, "outer", "a_papercut_list")).expect("lists");
+    let [other] =
+        <[_; 1]>::try_from(nested_calls(&h, "outer", "a_my_papercut_list")).expect("other");
+    for (id, name, count, body) in [
+        (empty, "a_papercut_list", "0", String::new()),
+        (
+            large,
+            "a_papercut_list",
+            "1",
+            format!("1: {} [session]\n", "a".repeat(40960)),
+        ),
+        (other, "a_my_papercut_list", "1", "plain".to_owned()),
+    ] {
+        let mut result = final_tool_result(id.as_str(), name, "");
+        result.result = tau_proto::ToolOutput::new()
+            .custom_header("generation", count.repeat(64))
+            .custom_header("count", count)
+            .body(body)
+            .into_cbor()
+            .expect("list");
+        h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+            .expect("listed");
+    }
+    assert_snippet_result(&mut h, "listed");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn nested_workdir_returns_the_shell_instances_path() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
     let cwd = h.session_runtime.project_root.display().to_string();
+    let next = h.session_runtime.project_root.join("next");
+    std::fs::create_dir(&next).expect("workdir");
+    std::os::unix::fs::symlink("next", h.session_runtime.project_root.join("alias")).expect("link");
+    // A committed setter requires the real discovery source and its ACK.
+    // The ordinary synthetic prompt helper skips that initial handshake.
+    let cid = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    lock_loss::pump_until(&mut h, |h| h.agent_context_ready_for(&cid));
     let prompt = start_exec_prompt(&mut h, true);
     assert_eq!(prompt.tools.len(), 1);
     assert_eq!(prompt.tools[0].name.as_str(), "exec");
@@ -110,8 +194,10 @@ fn nested_workdir_returns_the_shell_instances_path() {
     assert_snippet(
         &mut h,
         &prompt,
-        "select([tools.workdir()])[1]['result']",
-        &cwd,
+        &format!(
+            "assert select([tools.workdir()])[1]['result'] == {cwd:?}\npath = wait(tools.workdir(path='alias'))\nassert path == wait(tools.workdir()), path\npath"
+        ),
+        next.to_str().expect("path"),
     );
     h.shutdown().expect("shutdown");
 }

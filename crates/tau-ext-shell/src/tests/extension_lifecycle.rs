@@ -1489,17 +1489,17 @@ fn extension_apply_patch_context_mismatch_after_partial_success_leaves_changes()
     let CborValue::Map(entries) = details.machine_data().expect("partial change data") else {
         panic!("expected structured partial change details");
     };
-    assert_eq!(
-        entries.len(),
-        1,
-        "machine data must contain only partial_changes"
-    );
     let expected_output = format!(
         "Failed to find expected lines in {}\n\nExpected lines in {}:\nold",
         mismatch_path.display(),
         mismatch_path.display()
     );
     assert!(details.body_text().starts_with(expected_output.as_str()));
+    assert_eq!(
+        tau_proto::cbor_field(details.machine_data().expect("partial change data"), "path")
+            .and_then(CborValue::as_text),
+        mismatch_path.to_str()
+    );
     assert!(details.body_text().contains("A "));
     let partial_changes = entries
         .iter()

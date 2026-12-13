@@ -1224,6 +1224,13 @@ fn abandoned_manual_lock_errors_after_liveness_check() {
         Some("/repo/a")
     );
     assert_eq!(cbor_text_field(details, "lock_owner_id"), Some("agent-a"));
+    let data = tau_proto::cbor_field(details, "data").expect("lock recovery");
+    assert_eq!(cbor_text_field(data, "lock_owner_id"), Some("agent-a"));
+    assert_eq!(cbor_text_field(data, "blocking_directory"), Some("/repo/a"));
+    assert_eq!(cbor_text_field(data, "body"), Some(ABANDONED_LOCK_OUTPUT));
+    for key in ["idle_seconds", "held_seconds"] {
+        assert_eq!(cbor_int_field(data, key), cbor_int_field(details, key));
+    }
     assert!(1 < cbor_int_field(details, "idle_seconds").expect("idle seconds"));
     assert!(1 < cbor_int_field(details, "held_seconds").expect("held seconds"));
 

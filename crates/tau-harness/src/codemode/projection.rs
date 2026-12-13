@@ -60,8 +60,25 @@ impl Serialize for ShellAggregate<'_> {
     }
 }
 
-fn machine(value: &CborValue, shell: bool) -> Option<Value> {
-    if shell {
+/// Preserve the receipt even if the direct summary repeats enough paths to
+/// overflow the full envelope. Bound each borrowed part before copying it.
+fn patch_details(data: &CborValue, body: &str) -> Option<Value> {
+    let mut receipt = bounded(data)?;
+    if body.is_empty() || receipt.get("body").is_some() {
+        return Some(receipt);
+    }
+    if let Some(text) = bounded(&body) {
+        receipt["body"] = text;
+        if let Some(complete) = bounded(&receipt) {
+            return Some(complete);
+        }
+    }
+    receipt["body"] = json!("Patch diagnostic omitted at the result size limit.");
+    bounded(&receipt)
+}
+
+fn machine(value: &CborValue, mode: OutputMode) -> Option<Value> {
+    if mode == OutputMode::Shell {
         // A 15 KiB native shell capture can expand sixfold when JSON escapes
         // control bytes. Even the error reply (plus its 64 KiB message) fits
         // the worker's 200 KiB frame.
@@ -76,11 +93,24 @@ fn machine(value: &CborValue, shell: bool) -> Option<Value> {
         }
         return bounded_to::<SHELL_LIMIT>(value);
     }
+    if mode == OutputMode::Patch
+        && tau_proto::cbor_field(value, "kind").and_then(CborValue::as_text) == Some("tool_output")
+        && let Some(data) = tau_proto::cbor_field(value, "data")
+        && (tau_proto::cbor_field(data, "partial_changes").is_some()
+            || tau_proto::cbor_field(data, "path").is_some())
+        && let Some(body) = tau_proto::cbor_field(value, "body").and_then(CborValue::as_text)
+    {
+        return patch_details(data, body);
+    }
     let raw = bounded(value)?;
     if let Ok(output) = ToolOutput::from_cbor(value) {
-        return output
-            .machine_data()
-            .map_or_else(|| Some(json!(output.body_text())), bounded);
+        return match output.machine_data() {
+            Some(data) => bounded(data),
+            None if mode == OutputMode::RenderedText => {
+                bounded(&tau_proto::ToolResponse::from_cbor(value).render())
+            }
+            None => Some(json!(output.body_text())),
+        };
     }
     Some(raw)
 }
@@ -162,9 +192,21 @@ fn project(event: &Event, source: super::RoutedSource) -> Option<Value> {
         {
             json!({"error": "missing aggregate tool output"})
         }
-        Event::ProviderToolResult(r) => json!({"result": machine(&r.result, shell)?}),
+        Event::ProviderToolResult(r) => {
+            let mode = if source.output == OutputMode::Patch {
+                OutputMode::Ordinary
+            } else {
+                source.output
+            };
+            json!({"result": machine(&r.result, mode)?})
+        }
         Event::ProviderToolError(e) => {
-            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, shell)).unwrap_or(Some(Value::Null))?})
+            let mode = if source.output == OutputMode::RenderedText {
+                OutputMode::Ordinary
+            } else {
+                source.output
+            };
+            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, mode)).unwrap_or(Some(Value::Null))?})
         }
         Event::ToolCancelled(_) => json!({"cancelled":true}),
         Event::ToolProgress(p) => json!({"update": bounded(&selected_progress(p)?)?}),
@@ -181,7 +223,7 @@ impl Runtime {
             let Some(source) = vm.calls.get_mut(&report.call_id) else {
                 continue;
             };
-            if source.output != OutputMode::Ordinary
+            if matches!(source.output, OutputMode::Shell | OutputMode::Ordered)
                 && report.sequence == source.next_sequence
                 && source.stream_bytes.saturating_add(report.text.len())
                     <= tau_proto::MAX_TOOL_OUTPUT_LIVE_BYTES

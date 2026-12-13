@@ -28,7 +28,7 @@ pub(crate) fn apply_patch(
         Ok(changes) => changes,
         Err(failure) => {
             let details = failure_details(&failure);
-            let mut tool_failure = if failure.target_path.is_some() {
+            let mut tool_failure = if matches!(failure.kind, FailureKind::TargetExists { .. }) {
                 ToolFailure::identifier(failure.message)
             } else {
                 ToolFailure::new(failure.message)
@@ -160,26 +160,33 @@ struct AppliedChange {
 struct ApplyPatchFailure {
     /// Single-line provider-visible failure summary.
     message: String,
-    /// Specific target that distinguishes a failure in a multi-file patch.
-    target_path: Option<String>,
-    /// Optional bounded multiline recovery body.
-    recovery_output: Option<String>,
+    /// Evidence specific to the failing operation.
+    kind: FailureKind,
     /// Files changed before the failure occurred.
     changes: Vec<AppliedChange>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum FailureKind {
+    Plain,
+    TargetExists { path: String },
+    ContextMismatch { path: String, recovery: String },
 }
 
 impl ApplyPatchFailure {
     fn new(message: impl Into<String>, changes: &[AppliedChange]) -> Self {
         Self {
             message: message.into(),
-            target_path: None,
-            recovery_output: None,
+            kind: FailureKind::Plain,
             changes: changes.to_vec(),
         }
     }
 
-    fn with_recovery_output(mut self, recovery_output: String) -> Self {
-        self.recovery_output = Some(recovery_output);
+    fn with_recovery_output(mut self, path: &Path, recovery_output: String) -> Self {
+        self.kind = FailureKind::ContextMismatch {
+            path: render_path(path),
+            recovery: recovery_output,
+        };
         self
     }
 }
@@ -243,7 +250,9 @@ impl<'world> HunkApplier<'world> {
         let abs = resolve_path(&self.cwd, path);
         if self.read_optional_file(&abs)?.is_some() {
             let mut failure = self.failure("patch-target-exists".to_owned());
-            failure.target_path = Some(render_path(&abs));
+            failure.kind = FailureKind::TargetExists {
+                path: render_path(&abs),
+            };
             return Err(failure);
         }
         write_file_creating_parent(&abs, contents, self.world).map_err(|error| {
@@ -290,7 +299,7 @@ impl<'world> HunkApplier<'world> {
             derive_new_contents_from_chunks(&abs, &old_content, chunks).map_err(|diagnostic| {
                 let failure = self.failure(diagnostic.message);
                 match diagnostic.recovery_output {
-                    Some(output) => failure.with_recovery_output(output),
+                    Some(output) => failure.with_recovery_output(&abs, output),
                     None => failure,
                 }
             })?;
@@ -487,19 +496,19 @@ fn populate_change_display(display: &mut tau_proto::ToolUseState, changes: &[App
 }
 
 fn failure_details(failure: &ApplyPatchFailure) -> Option<CborValue> {
-    if failure.changes.is_empty()
-        && failure.recovery_output.is_none()
-        && failure.target_path.is_none()
-    {
-        return None;
-    }
-
     let mut details = tau_proto::ToolOutput::new();
-    if let Some(path) = &failure.target_path {
-        details = details.custom_header("path", path);
-    }
-    if let Some(output) = &failure.recovery_output {
-        details = details.body(output);
+    let mut data = Vec::new();
+    match &failure.kind {
+        FailureKind::Plain if failure.changes.is_empty() => return None,
+        FailureKind::Plain => {}
+        FailureKind::TargetExists { path } => {
+            details = details.custom_header("path", path);
+            data.push(("path".into(), path.clone().into()));
+        }
+        FailureKind::ContextMismatch { path, recovery } => {
+            details = details.body(recovery);
+            data.push(("path".into(), path.clone().into()));
+        }
     }
     let changes: Vec<_> = failure
         .changes
@@ -525,12 +534,14 @@ fn failure_details(failure: &ApplyPatchFailure) -> Option<CborValue> {
             format!("{}\n\n{summary}", details.body_text())
         };
         details = details.body(body);
-        details = details.data(CborValue::Map(vec![(
-            CborValue::Text("partial_changes".to_owned()),
-            CborValue::Array(changes),
-        )]));
+        data.push(("partial_changes".into(), CborValue::Array(changes)));
     }
-    Some(details.into_cbor().expect("valid patch diagnostic"))
+    Some(
+        details
+            .data(CborValue::Map(data))
+            .into_cbor()
+            .expect("valid patch diagnostic"),
+    )
 }
 
 fn format_partial_summary(changes: &[AppliedChange]) -> String {

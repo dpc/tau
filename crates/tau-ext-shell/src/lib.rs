@@ -2228,11 +2228,10 @@ fn dispatch_locked_tool_invoke(
                 let _ = send_tool_failure(
                     invoke,
                     path_crate_display::ToolFailure::identifier("dir-lock-outside-coverage")
-                        .with_details(tau_proto::ToolOutput::new()
-                            .custom_header("requested_directory", uncovered_dir.display().to_string())
-                            .custom_header("blocking_directory", held_dir.display().to_string())
-                            .body("The automatic directory lock is outside your manual lock coverage. Release the existing lock or acquire a parent covering the requested directory.")
-                            .into_cbor().expect("valid lock coverage diagnostic")),
+                        .with_details(path_crate_dir_lock::lock_conflict_details(
+                            &held_dir,
+                            Some(&uncovered_dir),
+                        )),
                     &tx,
                 );
             }

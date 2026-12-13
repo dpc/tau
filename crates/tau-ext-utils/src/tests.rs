@@ -1817,6 +1817,12 @@ fn papercut_config_defaults_on_and_gates_visibility_and_prompt() {
             .find(|registration| registration.tool.name.as_str() == name)
             .expect("history registration");
         assert!(!tool.tool.enabled_by_default);
+        if name == PAPERCUT_LIST_TOOL_NAME {
+            // The harness recognizes this registration (including its group)
+            // to preserve the rendered snapshot receipt in a single string.
+            assert_eq!(name, "papercut_list");
+            assert_eq!(tool.tool.exec_signature.as_deref(), Some("() -> str"));
+        }
         assert_eq!(
             tool.tool_group
                 .as_ref()
@@ -2913,16 +2919,29 @@ fn archive_generation_arguments(generation: &str) -> CborValue {
     )])
 }
 
-/// Extract the opaque receipt from the list's snapshot header.
+/// Use the same rendered receipt as the Python caller and check it against
+/// the structured snapshot retained for direct consumers.
 fn archive_read_arguments(read: &CborValue) -> CborValue {
     let output = tau_proto::ToolOutput::from_cbor(read).expect("explicit list output");
+    assert!(
+        output.machine_data().is_none(),
+        "independent data would mask the receipt"
+    );
     let generation = output
         .headers()
         .into_iter()
         .find(|header| header.key == "generation")
         .expect("generation")
         .value;
-    archive_generation_arguments(&generation)
+    let text = rendered(read);
+    let receipt = text
+        .lines()
+        .next()
+        .expect("receipt")
+        .strip_prefix("generation: ")
+        .expect("generation");
+    assert_eq!(receipt, generation);
+    archive_generation_arguments(receipt)
 }
 
 /// Run a history operation through the production terminal builder.

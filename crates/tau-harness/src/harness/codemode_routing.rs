@@ -22,8 +22,36 @@ pub(super) struct ExecProjection<'a> {
     pub(super) pin_connection: bool,
 }
 
+/// Snapshot consumers need the generation header. Match the registered pair
+/// with its common instance prefix, not the visible alias. Adding a capability
+/// tag here would also let tag-based grants enable a private history tool.
+fn is_snapshot_listing(
+    provider: &tau_core::ToolProvider,
+    prefix: Option<&tau_proto::ToolNamePrefix>,
+) -> bool {
+    let matches_local = |name: &str, local: &str| match prefix {
+        Some(prefix) => {
+            name.strip_prefix(prefix.as_str())
+                .and_then(|s| s.strip_prefix('_'))
+                == Some(local)
+        }
+        None => name == local,
+    };
+    provider.kind == tau_core::ToolProviderKind::Extension
+        && provider.tool.exec_signature.as_deref() == Some("() -> str")
+        && matches_local(provider.tool.name.as_str(), "papercut_list")
+        && provider
+            .tool_group
+            .as_ref()
+            .is_some_and(|group| matches_local(group.name.as_str(), "papercut_history"))
+}
+
 /// Shell and directory locks predate the generic dual-view contract.
-fn exec_output(spec: &tau_proto::ToolSpec) -> Option<OutputMode> {
+fn exec_output(
+    provider: &tau_core::ToolProvider,
+    prefix: Option<&tau_proto::ToolNamePrefix>,
+) -> Option<OutputMode> {
+    let spec = &provider.tool;
     let has_tag = |name: &str| spec.tags.iter().any(|tag| tag.as_str() == name);
     if has_tag(tau_proto::TOOL_DIRECT_ONLY_TAG) || has_tag("provider-content:image") {
         return None;
@@ -33,6 +61,10 @@ fn exec_output(spec: &tau_proto::ToolSpec) -> Option<OutputMode> {
             OutputMode::Shell
         } else if has_tag(tau_proto::TOOL_OUTPUT_STREAM_TAG) && !has_tag("shell:lock") {
             OutputMode::Ordered
+        } else if is_exec_patch(spec) {
+            OutputMode::Patch
+        } else if is_snapshot_listing(provider, prefix) {
+            OutputMode::RenderedText
         } else {
             // Directory locks expose only semantic progress inside exec.
             OutputMode::Ordinary
@@ -457,7 +489,12 @@ impl Harness {
         {
             return None;
         }
-        let output = exec_output(spec)?;
+        let prefix = self
+            .extensions
+            .entries
+            .get(&provider.connection_id)
+            .and_then(|entry| entry.tool_prefix.as_ref());
+        let output = exec_output(provider, prefix)?;
         let generated = provider.has_generated_exec_signature();
         let pin_connection = generated || output == OutputMode::Ordered;
         if pin_connection {
