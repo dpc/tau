@@ -10,7 +10,7 @@
 //! without further plumbing. Numeric settings can provide suggested values
 //! while accepting any value that passes their validator.
 
-use tau_config::settings::CliState;
+use tau_config::settings::{CliState, EditingMode};
 
 /// One allowed value for a setting, with a short description shown in
 /// the completion menu.
@@ -45,6 +45,17 @@ const BOOL_VALUES: &[SettingValue] = &[
     SettingValue {
         value: "false",
         description: "disabled",
+    },
+];
+
+const EDITING_MODE_VALUES: &[SettingValue] = &[
+    SettingValue {
+        value: EditingMode::Default.as_str(),
+        description: "Ordinary prompt editing",
+    },
+    SettingValue {
+        value: EditingMode::HelixDpc.as_str(),
+        description: "Selection-first Helix editing with a bar cursor",
     },
 ];
 
@@ -253,6 +264,14 @@ pub const SETTINGS: &[SettingDef] = &[
         values: NOTICE_LEVEL_VALUES,
         validate: |value| validate_list(value, NOTICE_LEVEL_VALUES),
         get: |s| s.notice_level.as_str().to_owned(),
+    },
+    SettingDef {
+        name: "editing-mode",
+        description: "Prompt editing controls",
+        value_hint: "default|helix-dpc",
+        values: EDITING_MODE_VALUES,
+        validate: |value| EditingMode::parse(value).is_some(),
+        get: |state| state.editing_mode().as_str().to_owned(),
     },
     SettingDef {
         name: "show-prompt-scroll-indicator",

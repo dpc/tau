@@ -369,6 +369,10 @@ pub(super) struct PresentationSettingsState {
     pub(super) notice_level: tau_proto::NoticeLevel,
     /// Whether hidden prompt rows get a scroll indicator.
     pub(super) show_prompt_scroll_indicator: bool,
+    /// Mode inherited from static CLI configuration.
+    pub(super) configured_editing_mode: tau_config::settings::EditingMode,
+    /// Explicit prompt editing mode override, if chosen.
+    pub(super) editing_mode_override: Option<tau_config::settings::EditingMode>,
     /// Input-thread mirror of persisted CLI settings.
     pub(super) cli_state_mirror: Arc<Mutex<tau_config::settings::CliState>>,
 }

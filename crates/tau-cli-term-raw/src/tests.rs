@@ -743,6 +743,7 @@ fn full_render_resize_to_larger_bottom_aligns_without_rubber() {
         cursor_col: 8,
     };
     let mut model = TerminalModel {
+        cursor_shape: None,
         viewport_start: 6,
         rubber_height: 0,
         history_generation: TerminalHistoryGeneration::default(),
@@ -3194,6 +3195,27 @@ fn external_resume_selects_bracketed_full_render() {
 
     assert!(resumed.windows(8).any(|window| window == b"\x1b[?2026h"));
     assert!(resumed.windows(8).any(|window| window == b"\x1b[?2026l"));
+}
+
+/// Switching modes owns cursor styling during redraw, including after resume.
+#[test]
+fn runtime_editing_mode_restores_cursor_shape_and_survives_resume() {
+    let buf = SharedBuffer::new();
+    let (term, handle, _input_tx) =
+        Term::new_virtual(40, 5, "> ", Box::new(buf.clone()), CursorShape::Block);
+    let expect_shape = |shape: CursorShape| {
+        handle.redraw_sync();
+        let bytes = buf.drain_bytes();
+        let shape = shape.crossterm_style().to_string();
+        assert!(bytes.windows(shape.len()).any(|w| w == shape.as_bytes()));
+    };
+    expect_shape(CursorShape::Block);
+    handle.set_helix_dpc(true);
+    expect_shape(CursorShape::Bar);
+    term.resume_after_external().expect("virtual resume");
+    expect_shape(CursorShape::Bar);
+    handle.set_helix_dpc(false);
+    expect_shape(CursorShape::Block);
 }
 
 /// Helper: get visible rows from a vt100 parser as trimmed strings.

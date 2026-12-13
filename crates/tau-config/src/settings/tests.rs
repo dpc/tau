@@ -2414,6 +2414,7 @@ fn cli_state_round_trip_through_save_and_load() {
         notice_level: tau_proto::NoticeLevel::Debug,
         show_status: path_crate_settings::ShowStatus::Minimal,
         show_prompt_scroll_indicator: false,
+        ..CliState::default()
     };
     original.save(&dirs);
     assert!(td.path().join("cli.json").exists());
@@ -2531,8 +2532,35 @@ fn cli_state_defaults_to_cli_config_when_state_file_is_missing() {
             notice_level: tau_proto::NoticeLevel::Warning,
             show_status: ShowStatus::Minimal,
             show_prompt_scroll_indicator: false,
+            ..CliState::default()
         }
     );
+}
+
+/// Saving another runtime preference must not pin the mode inherited from YAML.
+#[test]
+fn editing_mode_inherits_config_until_explicitly_overridden() {
+    let td = TempDir::new().expect("tempdir");
+    let dirs = TauDirs {
+        config_dir: None,
+        state_dir: Some(td.path().to_path_buf()),
+    };
+    let mut settings = CliSettings::built_in();
+    settings.editing_mode = EditingMode::HelixDpc;
+    let mut state = settings.default_state();
+    assert_eq!(state.editing_mode(), EditingMode::HelixDpc);
+    state.show_thinking = false;
+    state.save(&dirs);
+    settings.editing_mode = EditingMode::Default;
+    let mut state = CliState::load_with_default(&dirs, settings.default_state());
+    assert_eq!(state.editing_mode(), EditingMode::Default);
+    assert!(!state.show_thinking);
+
+    state.editing_mode_override = Some(EditingMode::Default);
+    state.save(&dirs);
+    settings.editing_mode = EditingMode::HelixDpc;
+    let state = CliState::load_with_default(&dirs, settings.default_state());
+    assert_eq!(state.editing_mode(), EditingMode::Default);
 }
 
 /// Existing `cli.json` files from older Tau versions may not mention newer

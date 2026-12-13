@@ -52,6 +52,40 @@ fn marked(handle: &TermHandle) -> String {
 }
 
 #[test]
+fn runtime_editing_mode_preserves_draft_and_discards_modal_commands() {
+    let (term, handle, _tx) = terminal(32);
+    handle.set_helix_dpc(false);
+    type_keys(&term, "abc");
+    handle.set_helix_dpc(true);
+    assert_eq!(marked(&handle), "I abc|");
+    type_keys(&term, "\x1b2hf");
+    assert_eq!(marked(&handle), "N a|bc]");
+    handle.set_helix_dpc(false);
+    assert_eq!(marked(&handle), "a|bc");
+    type_keys(&term, "z");
+    handle.set_helix_dpc(true);
+    type_keys(&term, "\x1bd");
+    assert_eq!(marked(&handle), "N az|c");
+}
+
+#[test]
+fn runtime_editing_mode_cannot_yank_a_draft_protected_in_nonmodal_mode() {
+    let (term, handle, _tx) = terminal(32);
+    handle.set_prompt_register_policy(|text| !text.starts_with(':'));
+    handle.set_helix_dpc(false);
+    type_keys(&term, ":secret");
+    // Remove only the command prefix without leaving the draft.
+    term.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE))
+        .expect("home");
+    term.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE))
+        .expect("delete");
+    assert_eq!(handle.get_buffer(), "secret");
+    handle.set_helix_dpc(true);
+    type_keys(&term, "\x1b%ygg;p");
+    assert_eq!(handle.get_buffer(), "secret");
+}
+
+#[test]
 fn modal_directional_ranges_follow_the_beam() {
     let (term, handle, _tx) = terminal(32);
     for (initial, steps) in [

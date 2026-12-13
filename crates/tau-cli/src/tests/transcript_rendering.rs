@@ -2529,7 +2529,7 @@ fn static_mouse_setting_propagates_to_terminal_options() {
     settings.mouse = false;
 
     assert_eq!(
-        terminal_options_from_settings(&settings),
+        terminal_options_from_settings(&settings, &settings.default_state()),
         tau_cli_term::TerminalOptions {
             cursor_shape: tau_cli_term::CursorShape::Bar,
             mouse: false,
@@ -2538,13 +2538,13 @@ fn static_mouse_setting_propagates_to_terminal_options() {
     );
     settings.bar_cursor = false;
     assert_eq!(
-        terminal_options_from_settings(&settings).cursor_shape,
+        terminal_options_from_settings(&settings, &settings.default_state()).cursor_shape,
         tau_cli_term::CursorShape::Block
     );
     settings.editing_mode = path_tau_config_settings::EditingMode::HelixDpc;
-    let options = terminal_options_from_settings(&settings);
+    let options = terminal_options_from_settings(&settings, &settings.default_state());
     assert!(options.helix_dpc);
-    assert_eq!(options.cursor_shape, tau_cli_term::CursorShape::Bar);
+    assert_eq!(options.cursor_shape, tau_cli_term::CursorShape::Block);
 }
 
 /// Ensures ANSI emission preserves user/assistant base styling through

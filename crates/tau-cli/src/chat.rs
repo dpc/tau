@@ -1447,7 +1447,7 @@ fn run_chat_session(
         path_tau_config_settings::CliState::load_with_default(&dirs, settings.default_state());
     let prompt_history = PromptHistoryStore::new(&dirs);
     let input_history = load_initial_prompt_history(&prompt_history);
-    let terminal_options = terminal_options_from_settings(&settings);
+    let terminal_options = terminal_options_from_settings(&settings, &cli_state);
     let (mut term, handle) = HighTerm::new_with_completion_rules_and_data(
         prompt,
         commands,
@@ -2129,11 +2129,11 @@ fn load_terminal_configuration(
 /// Translates static CLI settings into the immutable raw-terminal policy.
 pub(crate) fn terminal_options_from_settings(
     settings: &path_tau_config_settings::CliSettings,
+    state: &path_tau_config_settings::CliState,
 ) -> tau_cli_term::TerminalOptions {
-    let helix_dpc = settings.editing_mode == path_tau_config_settings::EditingMode::HelixDpc;
     tau_cli_term::TerminalOptions {
-        helix_dpc,
-        cursor_shape: if settings.bar_cursor || helix_dpc {
+        helix_dpc: state.editing_mode() == path_tau_config_settings::EditingMode::HelixDpc,
+        cursor_shape: if settings.bar_cursor {
             tau_cli_term::CursorShape::Bar
         } else {
             tau_cli_term::CursorShape::Block
@@ -4305,9 +4305,12 @@ impl<'a> TerminalInputSession<'a> {
         }
         if text == ":set" || text.starts_with(":set ") {
             let output = &self.output;
-            handle_set_command(text, &self.ctx.renderer_tx, &|message| {
-                output.command_feedback(message);
-            });
+            handle_set_command(
+                text,
+                self.term.handle(),
+                &self.ctx.renderer_tx,
+                &|message| output.command_feedback(message),
+            );
             return true;
         }
 
@@ -6073,7 +6076,12 @@ fn prompt_editor_error(error: std::io::Error) -> CliError {
 /// Parse and dispatch `:set <name> <value>`. Validation lives here
 /// (input-loop thread) so the renderer can trust `RendererCmd::Set`
 /// to always be a known name and an allowed value.
-fn handle_set_command(text: &str, renderer_tx: &LocalRendererSender, print_local: &impl Fn(&str)) {
+fn handle_set_command(
+    text: &str,
+    handle: &tau_cli_term::TermHandle,
+    renderer_tx: &LocalRendererSender,
+    print_local: &impl Fn(&str),
+) {
     use crate::settings_registry;
 
     let rest = text.strip_prefix(":set").unwrap_or("").trim();
@@ -6108,6 +6116,12 @@ fn handle_set_command(text: &str, renderer_tx: &LocalRendererSender, print_local
         };
         print_local(&format!(":set {name}: invalid value `{value}` ({hint})"));
         return;
+    }
+    if name == "editing-mode"
+        && let Some(mode) = path_tau_config_settings::EditingMode::parse(value)
+    {
+        // Apply on the input owner before dispatching the next queued key.
+        handle.set_helix_dpc(mode == path_tau_config_settings::EditingMode::HelixDpc);
     }
     let _ = renderer_tx.send(RendererCmd::Set {
         name: name.to_owned(),

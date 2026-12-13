@@ -11,6 +11,100 @@ use tau_proto::HarnessOutputWriter;
 use super::delivery_memory::DeliveryMemoryTracker;
 use super::*;
 
+/// Local `:set` switches input before the renderer persists it, and completion
+/// reports the applied value.
+#[test]
+fn editing_mode_command_switches_live_and_persists_valid_values() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tau_cli_term_raw::{Event, RawEvent, Term};
+    use tau_config::settings::{CliState, EditingMode, TauDirs};
+
+    let td = tempfile::tempdir().expect("state directory");
+    let dirs = TauDirs {
+        config_dir: None,
+        state_dir: Some(td.path().to_path_buf()),
+    };
+    let (term, handle, input) = Term::new_virtual(
+        80,
+        24,
+        "> ",
+        Box::new(std::io::sink()),
+        tau_cli_term::CursorShape::Block,
+    );
+    let mut renderer = EventRenderer::new_with_state(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        crate::tests::cli_test_theme(),
+        CliState::default(),
+        dirs.clone(),
+        ">".to_owned(),
+        ">".to_owned(),
+    );
+    let (_remote, local, mut scheduler) = renderer_scheduler_channels(
+        1,
+        Arc::new(path_std_sync_atomic::AtomicU64::new(0)),
+        Arc::new(Mutex::new(())),
+    );
+    let complete = build_set_arg_completer(renderer.cli_state_mirror());
+    assert!(
+        complete(&["editing-mode"])[0]
+            .description
+            .starts_with("[default]")
+    );
+    assert_eq!(complete(&["editing-mode", "h"])[0].value, "helix-dpc");
+
+    let send_key = |code, modifiers| {
+        input
+            .send(RawEvent::Key(KeyEvent::new(code, modifiers)))
+            .expect("key");
+    };
+    for (command, mode) in [
+        (":set editing-mode helix-dpc", EditingMode::HelixDpc),
+        (":set editing-mode default", EditingMode::Default),
+    ] {
+        handle_set_command(command, &handle, &local, &|message| panic!("{message}"));
+        send_key(KeyCode::Esc, KeyModifiers::NONE);
+        if mode == EditingMode::HelixDpc {
+            send_key(KeyCode::Enter, KeyModifiers::CONTROL);
+            assert!(matches!(
+                term.get_next_event().expect("submit"),
+                Event::Line(_, _)
+            ));
+        } else {
+            assert!(matches!(
+                term.get_next_event().expect("escape"),
+                Event::Escape
+            ));
+        }
+        let RendererCmd::Set { name, value } = scheduler
+            .recv_timeout(Duration::from_secs(1))
+            .expect("validated setting")
+        else {
+            panic!("expected setting command");
+        };
+        renderer.apply_setting(&name, &value);
+        assert!(
+            complete(&["editing-mode"])[0]
+                .description
+                .starts_with(&format!("[{}]", mode.as_str()))
+        );
+        assert_eq!(CliState::load(&dirs).editing_mode_override, Some(mode));
+    }
+
+    let feedback = std::cell::RefCell::new(String::new());
+    handle_set_command(":set editing-mode helix", &handle, &local, &|message| {
+        feedback.replace(message.to_owned());
+    });
+    assert!(feedback.into_inner().contains("invalid value `helix`"));
+    send_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(matches!(
+        term.get_next_event().expect("escape"),
+        Event::Escape
+    ));
+    assert!(scheduler.recv_timeout(Duration::ZERO).is_err());
+    assert_eq!(CliState::load(&dirs).editing_mode(), EditingMode::Default);
+}
+
 const TEST_DELIVERY_ID_ONE: RendererDeliveryId = RendererDeliveryId::new(1);
 const TEST_DELIVERY_ID_TWO: RendererDeliveryId = RendererDeliveryId::new(2);
 const TEST_DELIVERY_ID_THREE: RendererDeliveryId = RendererDeliveryId::new(3);

@@ -407,14 +407,34 @@ pub fn parse_enable_extensions_env(
 // CLI settings
 // ---------------------------------------------------------------------------
 
-/// Startup policy for interactive prompt editing.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+/// Policy for interactive prompt editing.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum EditingMode {
     /// Use Tau's nonmodal editing controls.
+    #[default]
     Default,
     /// Use selection-first Helix editing with an edge cursor.
     HelixDpc,
+}
+
+impl EditingMode {
+    /// Returns the name used in CLI settings and commands.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::HelixDpc => "helix-dpc",
+        }
+    }
+
+    /// Parses an editing mode as entered in a `:set` command.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "default" => Some(Self::Default),
+            "helix-dpc" => Some(Self::HelixDpc),
+            _ => None,
+        }
+    }
 }
 
 /// CLI display settings loaded from `cli.yaml`.
@@ -548,6 +568,8 @@ impl CliSettings {
             notice_level: self.notice_level,
             show_status: self.show_status,
             show_prompt_scroll_indicator: self.show_prompt_scroll_indicator,
+            configured_editing_mode: self.editing_mode,
+            editing_mode_override: None,
         }
     }
 }
@@ -636,6 +658,12 @@ pub struct CliState {
     /// Whether to show a compact indicator when the prompt input has hidden
     /// rows. Controlled by `:set show-prompt-scroll-indicator <true|false>`.
     pub show_prompt_scroll_indicator: bool,
+    /// Mode inherited from layered CLI configuration, never saved to state.
+    #[serde(skip)]
+    pub configured_editing_mode: EditingMode,
+    /// Mode explicitly selected with `:set editing-mode`.
+    #[serde(rename = "editing_mode", skip_serializing_if = "Option::is_none")]
+    pub editing_mode_override: Option<EditingMode>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -653,6 +681,7 @@ struct CliStatePatch {
     notice_level: Option<tau_proto::NoticeLevel>,
     show_status: Option<ShowStatus>,
     show_prompt_scroll_indicator: Option<bool>,
+    editing_mode: Option<EditingMode>,
 }
 
 impl CliStatePatch {
@@ -692,6 +721,9 @@ impl CliStatePatch {
         }
         if let Some(value) = self.show_prompt_scroll_indicator {
             state.show_prompt_scroll_indicator = value;
+        }
+        if self.editing_mode.is_some() {
+            state.editing_mode_override = self.editing_mode;
         }
         state
     }
@@ -901,11 +933,19 @@ impl Default for CliState {
             notice_level: tau_proto::NoticeLevel::Info,
             show_status: ShowStatus::All,
             show_prompt_scroll_indicator: true,
+            configured_editing_mode: EditingMode::Default,
+            editing_mode_override: None,
         }
     }
 }
 
 impl CliState {
+    /// Resolves the persisted override before the configured editing mode.
+    pub fn editing_mode(&self) -> EditingMode {
+        self.editing_mode_override
+            .unwrap_or(self.configured_editing_mode)
+    }
+
     /// Load the persisted CLI state. Missing / malformed file → defaults.
     #[must_use]
     pub fn load(dirs: &TauDirs) -> Self {

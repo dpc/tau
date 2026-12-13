@@ -11,8 +11,13 @@ sample `config/cli.yaml`.
 
 ## Helix-style editing
 
-Set `editing_mode: helix-dpc` in `cli.yaml` and restart Tau. With `default`,
-you keep ordinary editing and your `bar_cursor` setting. In modal editing,
+Run `:set editing-mode helix-dpc` to switch to Helix-style editing without
+restarting. Run `:set editing-mode default` to return to ordinary editing and
+restore your configured `bar_cursor` shape. Tau saves your choice in `cli.json`
+and uses it on the next launch in place of `editing_mode` in `cli.yaml`.
+Without a saved choice, Tau uses your layered CLI configuration, which
+defaults to ordinary editing.
+In modal editing,
 you get a steady bar cursor **between** characters. Look for the letter after
 the prompt: `I` for Insert (where you start), `N` for Normal, or `S` for Select.
 The marker is underlined for any selection, including newlines, and appears

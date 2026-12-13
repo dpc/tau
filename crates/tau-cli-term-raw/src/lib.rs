@@ -191,12 +191,12 @@ impl CursorShape {
     }
 }
 
-/// Immutable terminal behavior selected before Tau acquires the terminal.
+/// Initial terminal behavior selected before Tau acquires the terminal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalOptions {
-    /// Cursor shape Tau uses while it owns raw terminal input.
+    /// Cursor shape Tau uses in nonmodal editing.
     pub cursor_shape: CursorShape,
-    /// Enable selection-first prompt editing.
+    /// Start with selection-first prompt editing and a bar cursor.
     pub helix_dpc: bool,
     /// Whether mouse activity remains enabled for the CLI UI.
     ///
@@ -690,6 +690,14 @@ impl SharedState {
         self.editor.observe_register_policy();
         self.editor.cursor = head;
         self.ensure_input_cursor_visible();
+    }
+
+    fn prompt_cursor_shape(&self) -> CursorShape {
+        if self.editor.modal.enabled() {
+            CursorShape::Bar
+        } else {
+            self.terminal.configured_cursor_shape
+        }
     }
 
     fn input_visible_rows(&self) -> usize {
@@ -2648,9 +2656,9 @@ impl Term {
     ) -> io::Result<(Self, TermHandle)> {
         let (width, height) = term_size();
         let mut state = SharedState::new(width, height, left_prompt.into());
-        if terminal_options.helix_dpc {
-            state.editor.modal.enable();
-        }
+        state.editor.modal.set_enabled(terminal_options.helix_dpc);
+        state.terminal.configured_cursor_shape = terminal_options.cursor_shape;
+        let cursor_shape = state.prompt_cursor_shape();
         let state = Arc::new(Mutex::new(state));
 
         let (redraw_tx, redraw_rx) = tau_blocking_notify_channel::channel();
@@ -2670,11 +2678,9 @@ impl Term {
         // `Ctrl+Enter` that vanilla terminals collapse into a bare
         // `\r`. Terminals that don't implement the protocol silently
         // ignore the escape and we keep the legacy behavior.
-        if let Err(error) = initialize_terminal_features(
-            &mut io::stdout(),
-            terminal_options.cursor_shape,
-            terminal_options,
-        ) {
+        if let Err(error) =
+            initialize_terminal_features(&mut io::stdout(), cursor_shape, terminal_options)
+        {
             let _ = terminal::disable_raw_mode();
             return Err(error);
         }
@@ -2768,9 +2774,8 @@ impl Term {
         terminal_options: TerminalOptions,
     ) -> (Self, TermHandle, path_std_sync::mpsc::Sender<RawEvent>) {
         let mut state = SharedState::new(width, height, left_prompt.into());
-        if terminal_options.helix_dpc {
-            state.editor.modal.enable();
-        }
+        state.editor.modal.set_enabled(terminal_options.helix_dpc);
+        state.terminal.configured_cursor_shape = terminal_options.cursor_shape;
         let state = Arc::new(Mutex::new(state));
 
         let (redraw_tx, redraw_rx) = tau_blocking_notify_channel::channel();
@@ -3454,12 +3459,16 @@ impl Term {
         let Some(source) = self.completion_source.as_deref() else {
             return;
         };
-        let (buffer, cursor) = {
+        let (buffer, cursor, generation) = {
             let st = self.handle.lock();
             if !st.editor.completions_enabled() {
                 return;
             }
-            (st.editor.buffer.clone(), st.editor.cursor)
+            (
+                st.editor.buffer.clone(),
+                st.editor.cursor,
+                st.editor.completion_generation,
+            )
         };
         let candidates = source
             .candidates(&buffer, cursor)
@@ -3477,6 +3486,9 @@ impl Term {
             })
             .collect::<Vec<_>>();
         let mut st = self.handle.lock();
+        if st.editor.completion_generation != generation {
+            return;
+        }
         if candidates.is_empty() {
             st.editor.completion = None;
         } else {
@@ -3771,11 +3783,8 @@ impl Term {
         let result = (|| -> io::Result<()> {
             terminal::enable_raw_mode()?;
             let mut stdout = io::stdout();
-            write_external_resume_features(
-                &mut stdout,
-                self.terminal_options.cursor_shape,
-                self.terminal_options,
-            )?;
+            let cursor_shape = self.handle.lock().prompt_cursor_shape();
+            write_external_resume_features(&mut stdout, cursor_shape, self.terminal_options)?;
             crossterm::execute!(
                 io::stdout(),
                 crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
@@ -4940,6 +4949,8 @@ struct PlanMetrics {
 /// back from scrollback.
 #[derive(Default)]
 struct TerminalModel {
+    /// Cursor shape last emitted by the redraw writer.
+    cursor_shape: Option<CursorShape>,
     /// First absolute row currently represented by the physical viewport.
     viewport_start: usize,
     /// Temporary blank rows retaining the viewport after visible shrinkage.
@@ -5477,6 +5488,8 @@ struct RedrawPass {
     height: usize,
     size_changed: bool,
     force_full: bool,
+    /// Active cursor shape captured with the frame.
+    cursor_shape: CursorShape,
     sync_gen: RedrawSyncGeneration,
     /// Process-local editor revision captured with layout for opt-in paste
     /// diagnostics; a flushed frame does not prove terminal receipt or paint.
@@ -5830,6 +5843,7 @@ fn prepare_redraw_pass(
         height,
         size_changed,
         force_full,
+        cursor_shape: st.prompt_cursor_shape(),
         sync_gen,
         editor_revision: st.editor.revision,
         pending_raw,
@@ -5932,6 +5946,10 @@ fn render_redraw_pass(
         writer.write_all(seq.as_bytes())?;
     }
     writer.write_all(&pass.clipboard_control)?;
+    if pass.force_full || terminal_model.cursor_shape != Some(pass.cursor_shape) {
+        crossterm::queue!(writer, pass.cursor_shape.crossterm_style())?;
+        terminal_model.cursor_shape = Some(pass.cursor_shape);
+    }
     if pass.force_full {
         // The terminal was clobbered by an external program ($EDITOR returned).
         // Wipe Screen's cached idea of what's on the terminal so `full_render`

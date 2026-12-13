@@ -1,7 +1,7 @@
 //! Owns terminal dimensions, redraw coordination, and lifecycle flags.
 
-use crate::OutputFailure;
 use crate::redraw_sync_generation::RedrawSyncGeneration;
+use crate::{CursorShape, OutputFailure};
 
 /// Terminal dimensions, redraw coordination, and lifecycle flags.
 pub(super) struct TerminalRuntimeState {
@@ -14,6 +14,8 @@ pub(super) struct TerminalRuntimeState {
     pub(super) width: usize,
     /// Current terminal height in rows.
     pub(super) height: usize,
+    /// Cursor shape when modal editing is disabled.
+    pub(super) configured_cursor_shape: CursorShape,
     /// Set by `Term::drop` to signal the redraw thread to exit.
     pub(super) shutdown: bool,
     /// Set by another UI owner or virtual input disconnect to ask the blocking
@@ -73,6 +75,7 @@ impl TerminalRuntimeState {
             clipboard_export_inflight: false,
             width,
             height,
+            configured_cursor_shape: CursorShape::Bar,
             shutdown: false,
             input_shutdown: false,
             output_failure: None,

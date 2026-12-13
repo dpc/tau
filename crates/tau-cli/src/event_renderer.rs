@@ -1493,6 +1493,8 @@ impl EventRenderer {
                 show_internal_prompts: state.show_internal_prompts,
                 notice_level: state.notice_level,
                 show_prompt_scroll_indicator: state.show_prompt_scroll_indicator,
+                configured_editing_mode: state.configured_editing_mode,
+                editing_mode_override: state.editing_mode_override,
                 cli_state_mirror,
             },
             role: renderer_state::RolePresentationState {
@@ -2628,6 +2630,8 @@ impl EventRenderer {
             notice_level: self.presentation.notice_level,
             show_status: path_tau_config_settings::ShowStatus::All,
             show_prompt_scroll_indicator: self.presentation.show_prompt_scroll_indicator,
+            configured_editing_mode: self.presentation.configured_editing_mode,
+            editing_mode_override: self.presentation.editing_mode_override,
         };
         if let Ok(mut mirror) = self.presentation.cli_state_mirror.lock() {
             *mirror = state.clone();
@@ -2852,6 +2856,12 @@ impl EventRenderer {
                 }
             }
             "show-prompt-scroll-indicator" => self.set_show_prompt_scroll_indicator(on),
+            "editing-mode" => {
+                if let Some(mode) = path_tau_config_settings::EditingMode::parse(value) {
+                    self.presentation.editing_mode_override = Some(mode);
+                    self.save_cli_state();
+                }
+            }
             _ => {}
         }
     }

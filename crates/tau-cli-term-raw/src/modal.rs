@@ -84,8 +84,7 @@ impl PromptEditorState {
     }
 
     pub(super) fn observe_register_policy(&mut self) {
-        if self.modal.enabled()
-            && !self.modal.copy_blocked
+        if !self.modal.copy_blocked
             && self
                 .modal
                 .allow_copy
@@ -112,6 +111,23 @@ impl PromptEditorState {
 }
 
 impl crate::TermHandle {
+    /// Switches prompt editing in place, starting in Insert when enabling
+    /// Helix.
+    pub fn set_helix_dpc(&self, enabled: bool) {
+        let mut st = self.lock();
+        if st.editor.modal.enabled() == enabled {
+            return;
+        }
+        if !st.dismiss_completion() {
+            st.advance_completion_generation();
+        }
+        st.editor.modal.set_enabled(enabled);
+        let head = st.editor.cursor;
+        st.write_cursor(head);
+        drop(st);
+        self.redraw();
+    }
+
     /// Checks the entire prompt before retaining a fragment in the modal
     /// register. The predicate runs under the editor lock and must be pure and
     /// nonblocking.
@@ -172,8 +188,12 @@ impl Modal {
         self.mode != Mode::Disabled
     }
 
-    pub(super) fn enable(&mut self) {
-        self.mode = Mode::Insert;
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        self.mode = if enabled {
+            Mode::Insert
+        } else {
+            Mode::Disabled
+        };
     }
 
     pub(super) fn reset(&mut self, head: usize, fresh: bool) {
