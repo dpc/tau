@@ -177,29 +177,130 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
 
 #[test]
 fn shell_example_in_the_rendered_fragment_runs_as_written() {
-    let state = TempDir::new().expect("test state");
-    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
-    let prompt = start_exec_prompt(&mut h, true);
-    let instructions = prompt
-        .system_prompt
-        .split_once("### Available tools")
-        .expect("exec catalog")
-        .0;
-    let example = instructions
-        .rsplit_once("```python\n")
-        .and_then(|(_, code)| code.split_once("\n```"))
-        .expect("runnable example")
-        .0;
-    batch(&mut h, &prompt, &[("outer", "main", example)]);
-    let output = snippet_result(&mut h);
-    assert!(
-        output
-            .as_text()
-            .expect("printed outcome")
-            .contains("'exit_code': 7"),
-        "{output:?}"
-    );
-    h.shutdown().expect("shutdown");
+    for (mode, shell_alias) in [
+        (Codemode::Hybrid, "shell"),
+        (Codemode::ExecOnly, "shell_command"),
+    ] {
+        let state = TempDir::new().expect("test state");
+        let mut h = real_shell_harness(state.path(), mode);
+        if mode == Codemode::ExecOnly {
+            let role = h
+                .config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("configured role");
+            role.enable_tools.retain(|name| name.as_str() != "shell");
+            role.disable_tools.push(ToolName::new("shell"));
+        }
+        let prompt = start_exec_prompt(&mut h, true);
+        let (instructions, catalog) = prompt
+            .system_prompt
+            .split_once("### Available tools")
+            .expect("exec catalog");
+        assert!(
+            catalog
+                .lines()
+                .any(|line| line.starts_with(&format!("{shell_alias}(")))
+        );
+        let examples: Vec<_> = instructions
+            .split("```python\n")
+            .skip(1)
+            .map(|section| section.split_once("\n```").expect("closed example").0)
+            .collect();
+        let [single, group] = examples.as_slice() else {
+            panic!("expected one single-command and one batch example");
+        };
+        for example in [single, group] {
+            assert!(example.contains(&format!("\"{shell_alias}\"")), "{example}");
+        }
+        batch(
+            &mut h,
+            &prompt,
+            &[("single", "one", single), ("outer", "main", group)],
+        );
+        let single_output = snippet_result_for(&mut h, "single");
+        let text = single_output.as_text().expect("printed outcome");
+        assert!(text.contains("0 out ready"), "{text}");
+        let batch_output = snippet_result(&mut h);
+        let text = batch_output.as_text().expect("printed outcome");
+        assert!(text.lines().any(|line| line == "out ok"), "{text}");
+        assert!(
+            text.contains("'exit_code': 7") && text.contains("err failed"),
+            "{text}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
+    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
+        let state = TempDir::new().expect("test state");
+        let mut h = quiet_provider_harness(state.path()).expect("harness");
+        if mode != Codemode::Disabled {
+            enable_worker(&mut h, mode);
+        }
+        connect_ready_configured_extension(
+            &mut h,
+            "direct-controls",
+            "direct-controls",
+            tau_proto::ClientKind::Tool,
+        );
+        for tool in ["cancel", "skill"] {
+            h.tool_routing.registry.register(
+                &crate::test_connection_id("direct-controls"),
+                shared_test_tool_spec(tool),
+            );
+        }
+        // This tag changes direct output classification, not the nested shell
+        // result shape.
+        let mut background = shared_test_tool_spec("background");
+        background.exec_signature = Some("() -> dict".into());
+        background.tags.push(tau_proto::ToolTag::new("shell:exec"));
+        h.tool_routing
+            .registry
+            .register(&crate::test_connection_id("direct-controls"), background);
+        h.config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("configured role")
+            .enable_tools
+            .extend(["wait", "cancel", "skill", "background"].map(ToolName::new));
+        let prompt = start_exec_prompt(&mut h, mode != Codemode::Disabled);
+        let instructions = &prompt.system_prompt;
+        let direct = mode != Codemode::ExecOnly;
+        for (tool, guidance) in [
+            ("wait", "selector-free `wait`"),
+            ("cancel", "Use the `cancel` tool"),
+            ("skill", "Use the `skill` tool"),
+        ] {
+            assert_eq!(
+                prompt.tools.iter().any(|spec| spec.name.as_str() == tool),
+                direct,
+                "{mode:?}: {tool} grant"
+            );
+            assert_eq!(
+                instructions.contains(guidance),
+                direct,
+                "{mode:?}: {guidance}"
+            );
+        }
+        assert_eq!(
+            instructions.contains("### Available tools"),
+            mode != Codemode::Disabled
+        );
+        assert_eq!(
+            instructions.contains("background() -> dict"),
+            mode != Codemode::Disabled
+        );
+        assert_eq!(
+            instructions.contains("Prefer `exec`"),
+            mode == Codemode::Hybrid
+        );
+        assert!(!instructions.contains("For shell commands, print `body`"));
+        assert!(!instructions.contains("echo failed"));
+        h.shutdown().expect("shutdown");
+    }
 }
 
 #[test]
@@ -258,11 +359,15 @@ fn assert_snippet_result(h: &mut Harness, expected: &str) {
 }
 
 fn snippet_result(h: &mut Harness) -> CborValue {
+    snippet_result_for(h, "outer")
+}
+
+fn snippet_result_for(h: &mut Harness, call_id: &str) -> CborValue {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(result) = event_log_events(h).into_iter().find_map(|e| match e {
-            Event::ProviderToolResult(r) if r.call_id.as_str() == "outer" => Some(r.result),
-            Event::ProviderToolError(e) if e.call_id.as_str() == "outer" => {
+            Event::ProviderToolResult(r) if r.call_id.as_str() == call_id => Some(r.result),
+            Event::ProviderToolError(e) if e.call_id.as_str() == call_id => {
                 panic!("snippet failed: {}", e.message)
             }
             _ => None,

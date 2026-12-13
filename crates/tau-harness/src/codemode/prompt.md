@@ -1,24 +1,41 @@
-Snippets on the same named VM run in order and share globals. Call `tools.name(keyword=value)` to start a tool immediately and get a handle. Use `f = tools.name` to bind a tool without calling it, or `import_tool("functions", name)` if the name is chosen at runtime, is a Python keyword like `import`, or starts with `_`. Use `signature(f)` to look up its catalog line without calling it.
+`exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. Call `tools.NAME(keyword=value)` using the exact catalog name. `f = tools.NAME` binds the tool without calling it; use `import_tool("functions", name)` for a dynamic name, Python keyword, or leading `_`. `signature(f)` shows its catalog line.
 
-`wait(h)` returns the aggregate value or a `ToolError` with `.message`, `.details`, and `.cancelled`. `wait([a, b])` and `wait(a, b)` return a list in input order, including individual failures. Waiting leaves sibling calls' terminal events available. Unread terminal events survive idle snippets within retention limits; save delivered values for reuse. An evicted terminal yields an error.
+Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Printing a handle shows only the handle.
 
-`select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python. Reading an update leaves the full terminal event available. Selecting a terminal event consumes it. Print or return only what the model needs.
+Python's `wait` takes handles from this VM, not outer Tau call IDs. `r = wait(h)` returns one tool value (see `->` in the catalog) or a `ToolError` with `.message`, `.details`, and `.cancelled`. Start independent calls in one snippet before waiting: `results = wait([a, b])` or `results = wait(a, b)` returns a **list** in input order, with one value or `ToolError` per handle. Iterate over it or unpack it before accessing result fields; even `wait([h])` returns a list.
 
-For example, if `shell_command` is listed below:
+Snippets on the same named VM run in order and share globals. A wait consumes the selected terminal events and leaves sibling calls' results available. Save returned values for reuse. Unread terminals survive across snippets within retention limits; an evicted terminal yields an error.
+
+`select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Reading an update leaves the terminal available; reading a terminal consumes it. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python.
+{{#if capabilities.tools.exec_shell}}
+
+For shell commands, print `body` to see captured stdout (`out `) and stderr (`err `). Check `shell_process_facts` for exit status: a nonzero exit is a shell result, not a `ToolError`. `stream=False` skips progress updates but keeps the final capture.
+
+One command:
+
 ```python
-run = tools.shell_command
-calls = [run(command=cmd) for cmd in ["printf ok", "exit 7"]]
+run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
+r = wait(run(command="echo ready", stream=False))
+if isinstance(r, ToolError):
+    print(r.message)
+else:
+    print(r["shell_process_facts"]["exit_code"], r["body"])
+```
+
+Independent commands:
+
+```python
+run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
+calls = [run(command=cmd, stream=False) for cmd in ["echo ok", "echo failed >&2; exit 7"]]
 for r in wait(calls):
     if isinstance(r, ToolError):
         print(r.message)
-    elif r["shell_process_facts"]["exit_code"] != 0:
+    elif r["shell_process_facts"]["exit_code"] == 0:
+        print(r["body"])
+    else:
         print(r["shell_process_facts"], r["body"])
 ```
-A nonzero exit comes back as a shell result. The aggregate includes captured output even after streaming.
-
-In the shell result’s `body`, `out ` prefixes stdout and `err ` prefixes stderr; `(no_nl)` marks an output segment with no trailing newline.
-
-Shell sends a live output batch 15 seconds after its latest pending byte or 30 seconds after its first pending byte, whichever comes first; a command may finish with only a terminal event.
+{{/if}}
 
 ### Available tools
 

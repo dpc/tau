@@ -296,6 +296,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) parallel_calls: bool,
     /// Registered Python signatures for the effective nested tool surface.
     pub(crate) exec_catalog: String,
+    /// Model-visible alias of a nested shell command tool, if available.
+    pub(crate) exec_shell: Option<String>,
 }
 
 impl Default for PromptToolCapabilities {
@@ -304,6 +306,7 @@ impl Default for PromptToolCapabilities {
             available: Vec::new(),
             parallel_calls: true,
             exec_catalog: String::new(),
+            exec_shell: None,
         }
     }
 }
@@ -329,6 +332,7 @@ impl PromptCapabilities {
                 available: sorted_unique(available_tools),
                 parallel_calls: true,
                 exec_catalog: String::new(),
+                exec_shell: None,
             },
             extensions: PromptExtensionCapabilities {
                 enabled: sorted_unique(enabled_extensions),

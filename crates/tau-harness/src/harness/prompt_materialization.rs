@@ -2568,6 +2568,7 @@ impl Harness {
         )
         .with_parallel_tool_calls(parallel);
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
+            let mut shell_alias: Option<&ToolName> = None;
             let mut catalog: Vec<_> = tool_specs
                 .iter()
                 .filter_map(|spec| {
@@ -2575,15 +2576,20 @@ impl Harness {
                         .tool_routing
                         .registry
                         .resolve_provider(spec.name.as_str())?;
-                    self.exec_eligible(spec, provider, agent_id)?;
-                    Some(crate::codemode::signature(
-                        self.tool_model_visible_name(spec),
-                        spec,
-                    ))
+                    let shell_projection = self.exec_eligible(spec, provider, agent_id)?;
+                    let alias = self.tool_model_visible_name(spec);
+                    if shell_projection
+                        && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
+                        && shell_alias.is_none_or(|current| alias.as_str() < current.as_str())
+                    {
+                        shell_alias = Some(alias);
+                    }
+                    Some(crate::codemode::signature(alias, spec))
                 })
                 .collect();
             catalog.sort_unstable();
             capabilities.tools.exec_catalog = catalog.join("\n");
+            capabilities.tools.exec_shell = shell_alias.map(ToString::to_string);
         }
         if let Some(timing) = timing {
             timing.record(
