@@ -793,6 +793,7 @@ fn core_shell_workdir_and_relative_edit_survive_cold_resume()
                 cbor_map(vec![("path", CborValue::Text("project".to_owned()))]),
                 tau_proto::ToolOutput::new()
                     .custom_header("path", project.display().to_string())
+                    .data(CborValue::Text(project.display().to_string()))
                     .into_cbor()
                     .expect("canonical workdir receipt"),
             ),
