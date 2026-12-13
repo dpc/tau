@@ -8,14 +8,6 @@ fn report(status: &mut WorkStatus, phase: AgentWorkStatusPhase, title: &str) -> 
     )
 }
 
-fn final_input(successful: bool, status_was_available: bool) -> FinalStatusInput {
-    FinalStatusInput {
-        successful,
-        status_was_available,
-        known_tool_free_turn: true,
-    }
-}
-
 /// Runtime mutation rejects protocol-only phases and noncanonical titles in
 /// release-effective validation.
 #[test]
@@ -136,106 +128,20 @@ fn working_final_gate_has_bounded_escape() {
             AgentWorkStatusPhase::Working,
             "must finish explicitly"
         ));
-        let Some(FinalStatusDecision::Challenge(challenge)) =
-            status.decide_final(final_input(true, true))
-        else {
-            panic!("Working final must be challenged");
-        };
         assert_eq!(
-            challenge,
-            FinalStatusChallenge::Working {
-                title: "must finish explicitly".to_owned()
-            }
+            status.decide_final(true),
+            Some(FinalStatusDecision::Challenge)
         );
-        status.record_final_challenge(&challenge);
+        status.record_final_challenge();
         status.record_reminder_delivery();
     }
+    assert_eq!(status.decide_final(true), Some(FinalStatusDecision::Accept));
     assert_eq!(
-        status.decide_final(final_input(true, true)),
-        Some(FinalStatusDecision::Accept)
-    );
-    assert_eq!(
-        status.decide_final(final_input(false, true)),
+        status.decide_final(false),
         Some(FinalStatusDecision::Accept)
     );
     assert!(status.invalidate_working());
-    assert_eq!(status.decide_final(final_input(true, true)), None);
-}
-
-/// Unreported finals challenge only if the turn isn't known to be tool-free
-/// and the immutable prompt surface exposed status.
-#[test]
-fn unreported_final_gate_requires_status_tool_and_no_tool_free_exemption() {
-    let mut status = WorkStatus::default();
-    let after_work = |successful, status_was_available| FinalStatusInput {
-        known_tool_free_turn: false,
-        ..final_input(successful, status_was_available)
-    };
-    assert_eq!(status.decide_final(final_input(true, true)), None);
-    assert_eq!(status.decide_final(after_work(true, false)), None);
-    assert_eq!(status.decide_final(after_work(false, true)), None);
-    {
-        let Some(FinalStatusDecision::Challenge(challenge)) =
-            status.decide_final(after_work(true, true))
-        else {
-            panic!("Unreported final must be challenged");
-        };
-        assert_eq!(challenge, FinalStatusChallenge::Unreported);
-        status.record_final_challenge(&challenge);
-        status.record_reminder_delivery();
-    }
-    assert_eq!(
-        status.decide_final(after_work(true, true)),
-        Some(FinalStatusDecision::Accept)
-    );
-    assert_eq!(status.phase(), AgentWorkStatusPhase::Unreported);
-}
-
-/// An accepted Unreported-to-Working transition starts a distinct Working epoch
-/// with its own two-challenge budget.
-#[test]
-fn working_epoch_resets_unreported_final_challenge_budget() {
-    let mut status = WorkStatus::default();
-    {
-        let Some(FinalStatusDecision::Challenge(challenge)) =
-            status.decide_final(FinalStatusInput {
-                known_tool_free_turn: false,
-                ..final_input(true, true)
-            })
-        else {
-            panic!("Unreported final must be challenged");
-        };
-        status.record_final_challenge(&challenge);
-        status.record_reminder_delivery();
-    }
-    assert!(report(
-        &mut status,
-        AgentWorkStatusPhase::Working,
-        "new working epoch"
-    ));
-    for _ in 0..2 {
-        assert!(!report(
-            &mut status,
-            AgentWorkStatusPhase::Working,
-            "new working epoch"
-        ));
-        let Some(FinalStatusDecision::Challenge(challenge)) =
-            status.decide_final(final_input(true, true))
-        else {
-            panic!("Working final must receive a fresh challenge budget");
-        };
-        status.record_final_challenge(&challenge);
-        status.record_reminder_delivery();
-    }
-    assert!(!report(
-        &mut status,
-        AgentWorkStatusPhase::Working,
-        "new working epoch"
-    ));
-    assert_eq!(
-        status.decide_final(final_input(true, true)),
-        Some(FinalStatusDecision::Accept)
-    );
+    assert_eq!(status.decide_final(true), None);
 }
 
 /// Done, Blocked, and Waiting disable final-status gating without changing the
@@ -250,7 +156,7 @@ fn terminal_reports_disable_final_status_gate() {
         let mut status = WorkStatus::default();
         assert!(report(&mut status, phase, "terminal report"));
         assert_eq!(status.phase(), phase);
-        assert_eq!(status.decide_final(final_input(true, true)), None);
+        assert_eq!(status.decide_final(true), None);
         assert_eq!(status.epoch(), tau_proto::AgentWorkStatusEpoch::initial());
     }
 }

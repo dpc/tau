@@ -377,26 +377,21 @@ The harness also owns the detailed transient turn-activity reducer. It combines
 provider activity, prompt-frozen static tool categories, and the union of
 configured Tool/Core ambient-indicator contributions without changing binary
 runtime or outer-turn semantics.
-While the agent is Working, the harness challenges successful no-tool
-responses unless it has accepted a Waiting, Done, or Blocked report in the
-current outer turn. An accepted report in any of those three phases exempts
-the rest of the turn from final challenges, even if the agent returns to
-Working. The advisory for sustained tool work while non-working still applies.
-While the agent is Unreported, the harness challenges a response if the frozen
-prompt permits status trailers, unless the harness knows the turn admitted no
-substantive model tool work. Neither inference count nor calls to `wait` affect
-this runtime-only exemption. On cold recovery, the harness keeps the gate for
-an open turn unless it knows the turn admitted no substantive model tool work.
-Resuming the turn does not establish that fact. The harness replays existing
-durable final-status dispositions unchanged. Challenged responses remain durable
+The harness challenges successful no-tool responses only while the agent's
+current phase is Working. A Waiting, Done, or Blocked report accepted in the
+current outer turn exempts the rest of the turn from final challenges, even if
+the agent returns to Working.
+The advisory for sustained tool work while non-working still applies.
+The harness accepts successful no-tool finals from Unreported agents, including
+after tool work or cold recovery, and leaves their phase unchanged. It replays
+existing durable final-status dispositions unchanged.
+Challenged responses remain durable
 assistant transcript entries; the harness withholds their watch, worker-result,
 and detach projections.
-Each unresolved phase allows two challenges. Entering Working resets the budget
-even after Unreported challenges in the same outer turn. Waiting, Done, or
-Blocked permits the next successful final to project. Otherwise, the third
-successful final in the unresolved phase escapes the guard, changing Working to
-Unknown or leaving Unreported unchanged. Agents without `status` remain
-unaffected. Every accepted final projects only after its exact append commits.
+An unresolved Working phase allows at most two challenges. Entering Working
+resets that budget. Waiting, Done, or Blocked permits the next successful final
+to project. A successful final that escapes the guard changes Working to
+Unknown. Every accepted final projects only after its exact append commits.
 Unsuccessful terminals change Working to Unknown without a challenge.
 Activating-input wait timeouts remain successful scheduling results. The third
 consecutive timeout without a status report or substantive tool admission adds

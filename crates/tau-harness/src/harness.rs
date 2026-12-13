@@ -72,9 +72,8 @@ use self::ui_runtime::CancelTarget;
 use self::ui_runtime::PendingActionInvocation;
 use crate::agent::{
     ActivationDispatchState, Agent, AgentTurnState, BackgroundCompletionCorrelation,
-    FinalStatusInput, InferenceCheckpointOwner, InitialPromptCorrelation, LoopCycleState,
-    LoopGuardTrigger, LoopTurnSignature, PendingCancel, PendingMessageWake,
-    PendingMessageWakeSource, PendingPrompt,
+    InferenceCheckpointOwner, InitialPromptCorrelation, LoopCycleState, LoopGuardTrigger,
+    LoopTurnSignature, PendingCancel, PendingMessageWake, PendingMessageWakeSource, PendingPrompt,
 };
 use crate::agent_cost_ledger::AgentCostLedger;
 use crate::agent_creator_topology::{AgentCreatorTopology, RecordCreatorOutcome};
@@ -137,6 +136,7 @@ use crate::{
 pub(crate) const STATUS_REMINDER: &str =
     "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
 pub(crate) const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
+/// Previously emitted final reminder, recognized for existing recorded prompts.
 pub(crate) const UNREPORTED_FINAL_STATUS_REMINDER: &str =
     "Reminder: report your working state before ending your turn.";
 

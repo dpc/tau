@@ -171,18 +171,13 @@ Rejected `status` calls emit human-readable diagnostics without
 values as current status. That event-payload behavior received explicit approval under
 [GATE-persistence-and-extension-interface-change-approval](GATE-persistence-and-extension-interface-change-approval.md).
 
-The harness challenges successful no-tool finals while Working unless it
-accepted a Waiting, Done, or Blocked report in the same outer turn. If it
-accepted one, it accepts the final and leaves the current reported status
-unchanged.
+The harness challenges successful no-tool finals only when the agent's current
+phase is Working and the harness has accepted no Waiting, Done, or Blocked report
+in that outer turn. A report in any of those three phases exempts the final from
+challenge and leaves the current reported status unchanged.
 
-While Unreported, if the frozen prompt permits status trailers,
-the harness challenges a final unless it knows the current outer turn admitted
-no substantive model tool work. Inference count and calls to `wait`
-do not affect that exemption. When resuming an open turn from cold recovery,
-the harness keeps the gate unless it knows the turn admitted no substantive
-model tool work; resuming the turn does not establish that fact. When the
-exemption applies, the harness accepts the final and leaves status Unreported.
+The harness accepts a successful no-tool final from an Unreported agent, including
+after tool work or cold recovery. The agent stays Unreported.
 After the semantic append, the harness never projects a challenged candidate
 to watch, delegated results, or detach. Post-commit handling only queues
 guidance and continues the same outer turn.
@@ -192,13 +187,11 @@ and accepted finals. It rejects historical responses that lack this
 disposition. Provider reports have no final-status authority. See
 [SPEC-provider-execution-reports-and-canonical-facts](SPEC-provider-execution-reports-and-canonical-facts.md).
 If a notice remains unanswered, the harness accepts the final rather than
-scheduling another inference. The separate two-challenge limit per unresolved
-phase still bounds retries when the agent keeps reporting Working. Entering
+scheduling another inference. The separate two-challenge limit still bounds
+retries when the agent keeps reporting Working. Entering
 Working starts a new budget. An accepted Waiting, Done, or Blocked report also
-releases the gate. Escape changes Working to Unknown and leaves Unreported
-unchanged. Agents whose dispatched prompt did not permit status trailers remain
-unaffected. Unsuccessful terminals bypass the challenge and change Working to
-Unknown once.
+releases the gate. Escape changes Working to Unknown. Unsuccessful terminals
+bypass the challenge and change Working to Unknown once.
 Current status is runtime-only; durable typed message facts provide projection
 and replay authority. A newly enabled watcher receives only the current snapshot,
 never historical transitions or thresholds.

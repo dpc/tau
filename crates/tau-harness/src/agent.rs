@@ -37,9 +37,7 @@ use tau_proto::{
 };
 pub(crate) use turn_runtime_state::AgentTurnRuntimeState;
 pub use work_status::WorkStatusReport;
-pub(crate) use work_status::{
-    CrossedWaitThresholds, FinalStatusChallenge, FinalStatusDecision, FinalStatusInput, WorkStatus,
-};
+pub(crate) use work_status::{CrossedWaitThresholds, FinalStatusDecision, WorkStatus};
 
 use crate::dedup::ResultDedupMap;
 use crate::harness::provider_retry_work::ProviderRetryWork;
@@ -950,7 +948,6 @@ impl Agent {
                 pending_prompt_watchers: Default::default(),
                 prompt_watch_deliveries: None,
                 work_status: WorkStatus::default(),
-                tool_free_outer_turn: None,
                 terminal_status_was_available: false,
                 terminal_notice_eligible: false,
                 terminal_notice_outer_turn_id: None,

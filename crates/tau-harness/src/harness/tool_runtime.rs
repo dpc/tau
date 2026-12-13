@@ -1564,7 +1564,6 @@ impl Harness {
             || (matches!(route.target, ToolRouteTarget::Internal)
                 && route.invoke.tool_name.as_str() == "request_attention");
         if !neutral_internal_tool {
-            agent.turn.tool_free_outer_turn = None;
             agent.turn.work_status.record_substantive_tool_progress();
         }
         if counts_toward_reminder && agent.turn.outer_turn.active_id().is_some() {

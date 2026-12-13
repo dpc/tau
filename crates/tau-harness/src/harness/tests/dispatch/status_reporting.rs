@@ -4,10 +4,7 @@ use tau_config::settings::AgentWatchRetryNotificationPolicy;
 use tau_proto::ProviderStopReason;
 
 use super::*;
-use crate::harness::{
-    UNREPORTED_FINAL_STATUS_REMINDER, WORKING_FINAL_STATUS_REMINDER,
-    assistant_text_from_output_items,
-};
+use crate::harness::{WORKING_FINAL_STATUS_REMINDER, assistant_text_from_output_items};
 
 /// The originating role controls attention independently of status. Only
 /// committed requests reach live subscribers; the provider gets no schema.
@@ -2156,10 +2153,10 @@ fn unreported_final_without_substantive_work_finishes_unchallenged() {
     }
 }
 
-/// A short tool wake skips the advisory but still challenges an unreported
-/// final.
+/// A tool result followed by an unreported final finishes the turn without a
+/// third provider prompt, even when the prompt exposed the status trailer.
 #[test]
-fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
+fn unreported_final_after_tool_work_finishes_unchallenged() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
@@ -2179,31 +2176,39 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
         state => panic!("candidate lacks an active prompt: {state:?}"),
     };
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .trailer_prompts
+            .status
+            .contains(&candidate_prompt_id)
+    );
     h.handle_provider_response_finished(provider_text_response(
         &candidate_prompt_id,
-        agent_id.clone(),
-        "premature unreported final",
+        agent_id,
+        "oak",
     ))
-    .expect("challenge unreported final");
+    .expect("accept unreported final");
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+        2
+    );
     assert_eq!(
         event_log_count(&h, |event| matches!(
             event,
-            Event::AgentPromptSteered(prompt)
-                if prompt.text == "Reminder: report your working state before ending your turn."
+            Event::ProviderResponseFinished(response)
+                if response.agent_prompt_id == candidate_prompt_id
+                    && response.final_status_disposition == tau_proto::FinalStatusDisposition::Accepted
         )),
-        1,
+        1
     );
-    let escape_prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
-        AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
-        state => panic!("escape lacks an active prompt: {state:?}"),
-    };
-    assert_ne!(escape_prompt_id, candidate_prompt_id);
-    h.handle_provider_response_finished(provider_text_response(
-        &escape_prompt_id,
-        agent_id,
-        "accepted unreported final",
-    ))
-    .expect("accept bounded unreported escape");
+    assert_eq!(
+        event_log_count(&h, |event| matches!(
+            event,
+            Event::AgentOuterTurnFinished(_)
+        )),
+        1
+    );
 
     assert!(matches!(
         h.agent_runtime.agent_registry.agents[&cid].turn.turn_state,
@@ -2220,7 +2225,7 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         !h.prompt_coordination
             .prompt_runtime
             .tool_specs
-            .contains_key(&escape_prompt_id),
+            .contains_key(&candidate_prompt_id),
         "every completed no-tool prompt must release its frozen tool surface"
     );
 
@@ -2444,23 +2449,20 @@ fn delegated_final_status_cold_cuts_working_harness() {
     assert_delegated_final_status_cold_cuts(true, true);
 }
 
-/// Status-visible Unreported external workers cannot recover as completed from
-/// challenged candidates; a later explicit Done final establishes completion.
+/// Status-visible Unreported external workers complete on the first final.
 #[test]
 fn delegated_final_status_cold_cuts_unreported_external() {
     assert_delegated_final_status_cold_cuts(false, false);
 }
 
-/// Status-visible Unreported harness workers preserve ordinary reminder
-/// activation recovery without restoring status or transient request authority.
+/// Status-visible Unreported harness workers complete on the first final
+/// without restoring status or transient request authority.
 #[test]
 fn delegated_final_status_cold_cuts_unreported_harness() {
     assert_delegated_final_status_cold_cuts(false, true);
 }
 
-/// Exercise exact candidate/accepted prefixes and two cold boots per cut.
-/// Keep each lifecycle separately timed rather than packing 48 boots into one
-/// test's CI deadline.
+/// Exercise exact journal prefixes and two cold boots per cut.
 fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
@@ -2501,9 +2503,7 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         )
         .expect("accept Working");
     } else {
-        // The initial substantive call cannot receive a status notice. Its
-        // status-capable successor therefore exercises the first final
-        // challenge.
+        // Exercise a status-capable final after substantive tool work.
         let initial = read_nth_prompt_created(&h, 0);
         h.prompt_coordination
             .prompt_runtime
@@ -2520,7 +2520,7 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         h.handle_provider_response_finished(response)
             .expect("handle substantive tool response");
     }
-    for index in 0..2 {
+    for index in 0..(if working { 2 } else { 1 }) {
         let prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
             AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
             other => panic!("missing prompt {index}: {other:?}"),
@@ -2532,19 +2532,6 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
                 .status
                 .contains(&prompt_id)
         );
-        // Working exercises budget escape; Unreported exercises an
-        // explicit terminal status after the same candidate cut.
-        if index == 1 && !working {
-            h.report_agent_work_status(
-                &cid,
-                crate::WorkStatusReport::new(
-                    tau_proto::AgentWorkStatusPhase::Done,
-                    "cold final".to_owned(),
-                )
-                .expect("valid Done report"),
-            )
-            .expect("accept Done");
-        }
         let mut response = provider_text_response(&prompt_id, agent_id.clone(), "candidate");
         response.originator = originator.clone();
         h.handle_provider_response_finished(response)
@@ -2567,48 +2554,52 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
             }
         })
         .collect::<Vec<_>>();
-    assert_eq!(terminals.len(), 2);
-    assert_eq!(
-        terminals[0].1,
-        tau_proto::FinalStatusDisposition::Challenged
-    );
-    assert_eq!(terminals[1].1, tau_proto::FinalStatusDisposition::Accepted);
-    let first = terminals[0].0;
-    let reminder = records
-        .iter()
-        .enumerate()
-        .skip(first + 1)
-        .find_map(|(i, record)| match &record.event {
-            Event::AgentPromptSteered(prompt)
-                if prompt.text
-                    == if working {
-                        WORKING_FINAL_STATUS_REMINDER
-                    } else {
-                        UNREPORTED_FINAL_STATUS_REMINDER
-                    } =>
-            {
-                Some(i)
-            }
-            _ => None,
-        })
-        .expect("challenge reminder");
-    let checkpoint = records
-        .iter()
-        .enumerate()
-        .skip(reminder + 1)
-        .find_map(|(i, record)| {
-            matches!(record.event, Event::AgentInferenceDispatchStarted(_)).then_some(i)
-        })
-        .expect("challenge continuation checkpoint");
+    let mut cuts = Vec::new();
+    if working {
+        assert_eq!(terminals.len(), 2);
+        let (first, disposition) = terminals[0];
+        assert_eq!(disposition, tau_proto::FinalStatusDisposition::Challenged);
+        let reminder = records
+            .iter()
+            .enumerate()
+            .skip(first + 1)
+            .find_map(|(i, record)| match &record.event {
+                Event::AgentPromptSteered(prompt)
+                    if prompt.text == WORKING_FINAL_STATUS_REMINDER =>
+                {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .expect("challenge reminder");
+        let checkpoint = records
+            .iter()
+            .enumerate()
+            .skip(reminder + 1)
+            .find_map(|(i, record)| {
+                matches!(record.event, Event::AgentInferenceDispatchStarted(_)).then_some(i)
+            })
+            .expect("challenge continuation checkpoint");
+        cuts.extend([
+            (first + 1, false, false),
+            (reminder + 1, false, harness_owned),
+            (checkpoint + 1, false, harness_owned),
+        ]);
+    } else {
+        assert_eq!(terminals.len(), 1);
+        assert!(!records.iter().any(|record| matches!(
+            &record.event,
+            Event::AgentPromptSteered(prompt) if prompt.trusted_internal_spans.iter().any(
+                |span| span.envelope == Some(tau_proto::SemanticEnvelope::StatusReminder)
+            )
+        )));
+    }
+    let (accepted, disposition) = *terminals.last().expect("accepted final");
+    assert_eq!(disposition, tau_proto::FinalStatusDisposition::Accepted);
+    cuts.extend([(accepted + 1, true, false), (records.len(), true, false)]);
     h.shutdown().expect("finish source boot");
     drop(h);
-    for (cut, completed) in [
-        (first + 1, false),
-        (reminder + 1, false),
-        (checkpoint + 1, false),
-        (terminals[1].0 + 1, true),
-        (records.len(), true),
-    ] {
+    for (cut, completed, resumes_reminder) in cuts {
         rewrite_agent_records(&state, &agent_id, &records[..cut]);
         for _resume_index in 0..2 {
             let captured = Arc::new(Mutex::new(None));
@@ -2634,7 +2625,6 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
                 .expect("capture")
                 .take()
                 .expect("startup fold");
-            let resumed_work = harness_owned && (cut == reminder + 1 || cut == checkpoint + 1);
             assert_eq!(runtime.originator.is_user(), completed, "cut={cut}");
             assert_eq!(runtime.parent_agent.is_none(), completed, "cut={cut}");
             assert_eq!(runtime.resumable, completed || harness_owned, "cut={cut}");
@@ -2665,7 +2655,6 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
                 .collect::<Vec<_>>();
             // The durable reminder owns one new activation only when
             // its successor checkpoint had not survived.
-            let resumes_reminder = resumed_work;
             assert_eq!(new_prompts.len(), usize::from(resumes_reminder));
             for prompt in new_prompts {
                 assert!(!records[..cut].iter().any(|record| matches!(

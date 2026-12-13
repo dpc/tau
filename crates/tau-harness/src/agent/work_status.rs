@@ -104,45 +104,11 @@ impl WorkStatusReport {
     }
 }
 
-/// Semantic unresolved status captured for one final challenge.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum FinalStatusChallenge {
-    /// No status report has been accepted.
-    Unreported,
-    /// Working remains current with its canonical title.
-    Working {
-        /// Canonical title from the accepted Working report.
-        title: String,
-    },
-}
-
-impl FinalStatusChallenge {
-    /// Return the closed phase represented by this challenge.
-    fn phase(&self) -> AgentWorkStatusPhase {
-        match self {
-            Self::Unreported => AgentWorkStatusPhase::Unreported,
-            Self::Working { .. } => AgentWorkStatusPhase::Working,
-        }
-    }
-}
-
-/// Named inputs to final-status gate evaluation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FinalStatusInput {
-    /// Whether the provider response is a successful terminal.
-    pub(crate) successful: bool,
-    /// Whether the frozen prompt permitted status trailers.
-    pub(crate) status_was_available: bool,
-    /// Whether the active outer turn is known not to have admitted substantive
-    /// work.
-    pub(crate) known_tool_free_turn: bool,
-}
-
 /// Gate decision for one no-tool final with unresolved status.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FinalStatusDecision {
     /// Retain the outer turn and continue after commit.
-    Challenge(FinalStatusChallenge),
+    Challenge,
     /// Terminalize after commit, invalidating Working when current.
     Accept,
 }
@@ -405,41 +371,22 @@ impl WorkStatus {
     }
 
     /// Decide the exact post-commit behavior for one no-tool final.
-    pub(crate) fn decide_final(&self, input: FinalStatusInput) -> Option<FinalStatusDecision> {
-        let gated = self.phase == AgentWorkStatusPhase::Working
-            || (self.phase == AgentWorkStatusPhase::Unreported
-                && input.status_was_available
-                && !input.known_tool_free_turn);
-        if !gated {
+    pub(crate) fn decide_final(&self, successful: bool) -> Option<FinalStatusDecision> {
+        if self.phase != AgentWorkStatusPhase::Working {
             return None;
         }
-        if !input.successful {
-            return (self.phase == AgentWorkStatusPhase::Working)
-                .then_some(FinalStatusDecision::Accept);
-        }
-        if self.reminder_delivered || MAX_FINAL_CHALLENGES <= self.final_challenges_sent {
+        if !successful
+            || self.reminder_delivered
+            || MAX_FINAL_CHALLENGES <= self.final_challenges_sent
+        {
             return Some(FinalStatusDecision::Accept);
         }
-        let challenge = match self.phase {
-            AgentWorkStatusPhase::Unreported => FinalStatusChallenge::Unreported,
-            AgentWorkStatusPhase::Working => FinalStatusChallenge::Working {
-                title: self
-                    .title
-                    .clone()
-                    .expect("Working status has an accepted title"),
-            },
-            AgentWorkStatusPhase::Done
-            | AgentWorkStatusPhase::Blocked
-            | AgentWorkStatusPhase::Waiting
-            | AgentWorkStatusPhase::Unknown => return None,
-        };
-        Some(FinalStatusDecision::Challenge(challenge))
+        Some(FinalStatusDecision::Challenge)
     }
 
-    /// Record one committed challenged response if its captured unresolved
-    /// phase remains current.
-    pub(crate) fn record_final_challenge(&mut self, challenge: &FinalStatusChallenge) {
-        if self.phase == challenge.phase() {
+    /// Record one committed challenged response if Working remains current.
+    pub(crate) fn record_final_challenge(&mut self) {
+        if self.phase == AgentWorkStatusPhase::Working {
             self.final_challenges_sent = self.final_challenges_sent.saturating_add(1);
         }
     }

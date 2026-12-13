@@ -112,7 +112,7 @@ impl Harness {
             .prepare_final_status_provider_terminal(cid, response, requested_tool_calls, &trailers);
         let final_status_challenged = matches!(
             final_status_plan,
-            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge { .. })
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge)
         );
         response.final_status_disposition = if final_status_challenged {
             tau_proto::FinalStatusDisposition::Challenged

@@ -889,20 +889,20 @@ impl Harness {
             .provider_terminal_timing
             .finish_stage_if_open(provider_terminal_timing::ProviderTerminalStage::Classification);
         let completion = match final_status_plan {
-            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge {
-                challenge,
-            }) => Some(AgentPublishCompletion::GatedFinal {
-                response_trailers: Vec::new(),
-                batch_parent: self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| agent.identity.head)
-                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                disposition: GatedFinalDisposition::Challenge { challenge },
-                owned_publication: None,
-            }),
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge) => {
+                Some(AgentPublishCompletion::GatedFinal {
+                    response_trailers: Vec::new(),
+                    batch_parent: self
+                        .agent_runtime
+                        .agent_registry
+                        .agents
+                        .get(&cid)
+                        .and_then(|agent| agent.identity.head)
+                        .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
+                    disposition: GatedFinalDisposition::Challenge,
+                    owned_publication: None,
+                })
+            }
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept) => {
                 Some(AgentPublishCompletion::GatedFinal {
                     response_trailers: Vec::new(),
@@ -4707,18 +4707,10 @@ impl Harness {
                 if successful && status.has_settled_report_in(agent.turn.outer_turn.active_id()) {
                     return None;
                 }
-                status.decide_final(FinalStatusInput {
-                    successful,
-                    status_was_available,
-                    known_tool_free_turn: agent.turn.outer_turn.active_id().is_some_and(
-                        |turn_id| agent.turn.tool_free_outer_turn.as_ref() == Some(turn_id),
-                    ),
-                })
+                status.decide_final(successful)
             }) {
-            Some(path_crate_agent::FinalStatusDecision::Challenge(challenge)) => {
-                ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge {
-                    challenge,
-                })
+            Some(path_crate_agent::FinalStatusDecision::Challenge) => {
+                ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge)
             }
             Some(path_crate_agent::FinalStatusDecision::Accept) => {
                 ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept)

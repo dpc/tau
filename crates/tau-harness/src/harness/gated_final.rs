@@ -8,10 +8,7 @@ use tau_proto::{ConnectionId, ProviderResponseFinished};
 #[derive(Clone)]
 pub(crate) enum GatedFinalDisposition {
     /// Queue the next same-outer-turn reminder after the candidate commits.
-    Challenge {
-        /// Validated unresolved status captured with the candidate.
-        challenge: crate::agent::FinalStatusChallenge,
-    },
+    Challenge,
     /// Perform ordinary or delegated terminal projection, invalidating Working
     /// when it remains current.
     Accept {

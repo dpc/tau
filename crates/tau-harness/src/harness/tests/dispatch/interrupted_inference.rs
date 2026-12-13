@@ -172,10 +172,10 @@ fn completed_tool_round_cut(
     (source, cut)
 }
 
-/// A resumed open turn has no live evidence that it was tool-free, so a fresh
-/// Unreported final after a completed tool round keeps the status gate.
+/// Resuming after a completed tool round does not require a first status
+/// report before accepting the final.
 #[test]
-fn resumed_tool_round_keeps_unreported_final_gate() {
+fn resumed_tool_round_accepts_unreported_final() {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     completed_tool_round_cut(&state);
@@ -208,7 +208,7 @@ fn resumed_tool_round_keeps_unreported_final_gate() {
             event,
             Event::ProviderResponseFinished(response)
                 if response.agent_prompt_id == next.agent_prompt_id
-                    && response.final_status_disposition == tau_proto::FinalStatusDisposition::Challenged
+                    && response.final_status_disposition == tau_proto::FinalStatusDisposition::Accepted
         )),
         1
     );
@@ -217,7 +217,11 @@ fn resumed_tool_round_keeps_unreported_final_gate() {
             event,
             Event::AgentOuterTurnFinished(_)
         )),
-        0
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+        1
     );
     h.shutdown().expect("shutdown");
 }

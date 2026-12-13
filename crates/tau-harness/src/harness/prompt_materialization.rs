@@ -511,7 +511,6 @@ impl Harness {
                 });
                 agent.turn.outer_turn =
                     path_crate_agent::OuterTurnRuntimeState::Active(outer_turn_id.clone());
-                agent.turn.tool_free_outer_turn = Some(outer_turn_id.clone());
                 agent.turn.work_status.reset_working_reminder_rounds();
                 agent.turn.terminal_status_was_available = false;
                 agent.turn.terminal_notice_eligible = false;
