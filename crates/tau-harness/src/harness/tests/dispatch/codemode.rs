@@ -1105,13 +1105,25 @@ fn exec_vm_limit_and_teardown_follow_the_agent_lifetime() {
             ("second", "b", "1"),
             ("third", "c", "1"),
             ("fourth", "d", "1"),
-            ("limit", "e", "1"),
+            ("fifth", "e", "1"),
+            ("limit", "f", "1"),
         ],
     );
-    drive(&mut h, 4);
+    drive(&mut h, 5);
     assert!(event_log_contains_any_source(
         &h,
-        |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()=="limit" && r.message.contains("limit"))
+        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "fifth")
+    ));
+    assert!(event_log_contains_any_source(&h, |e| matches!(e,
+        Event::ProviderToolError(r) if r.call_id.as_str() == "limit"
+            && r.message == "exec VM limit reached (5 per agent); reuse an existing vm_id"
+    )));
+    let continuation = read_nth_prompt_created(&h, 1);
+    batch(&mut h, &continuation, &[("reuse", "a", "x")]);
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "reuse" && r.result == CborValue::Text("7".into()))
     ));
     h.shutdown().expect("shutdown");
     drop(h);
@@ -1220,18 +1232,18 @@ fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
     let mut runtime = Runtime::default();
     let agent = AgentId::parse("retiring").expect("valid slot fixture");
     let other = AgentId::parse("new").expect("valid slot fixture");
-    let slots: Vec<_> = (0..4)
+    let slots: Vec<_> = (0..5)
         .map(|_| runtime.acquire_slots(&agent).expect("valid slot fixture"))
         .collect();
     runtime.retire_agent(&agent);
-    let agent_limit = "exec VM limit reached (4 per agent); reuse an existing vm_id";
+    let agent_limit = "exec VM limit reached (5 per agent); reuse an existing vm_id";
     assert_eq!(
         runtime
             .acquire_slots(&agent)
             .expect_err("agent at capacity"),
         agent_limit
     );
-    let extra: Vec<_> = (0..12)
+    let extra: Vec<_> = (5..128)
         .map(|i| {
             runtime
                 .acquire_slots(&AgentId::parse(format!("other-{i}")).expect("valid slot fixture"))
@@ -1249,7 +1261,7 @@ fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
         runtime
             .acquire_slots(&other)
             .expect_err("session at capacity"),
-        "exec VM limit reached (16 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
+        "exec VM limit reached (128 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
     );
     drop(slots);
     assert!(runtime.acquire_slots(&agent).is_ok());
@@ -1262,7 +1274,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     let mut h = real_shell_harness(td.path(), Codemode::ExecOnly);
     let prompt = start_exec_prompt(&mut h, true);
     assert_eq!(prompt.tools.len(), 1);
-    let mut slots: Vec<_> = (0..16)
+    let mut slots: Vec<_> = (0..128)
         .map(|i| {
             h.runtime_io
                 .codemode
@@ -1281,7 +1293,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     assert_eq!(
         event_log_count(&h, |e| matches!(e,
             Event::ProviderToolError(r) if r.call_id.as_str() == "first"
-                && r.message == "exec VM limit reached (16 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
+                && r.message == "exec VM limit reached (128 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
         )),
         1
     );
@@ -1299,6 +1311,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ProviderToolResult(r) if r.call_id.as_str() == "retry"
     )));
+    // The session is full again, but reusing the VM preserves its globals.
     let continuation = read_nth_prompt_created(&h, 2);
     assert_snippet(&mut h, &continuation, "state", "42");
     h.shutdown().expect("shutdown");

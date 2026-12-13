@@ -34,8 +34,8 @@ pub(crate) fn signature(visible: &ToolName, spec: &ToolSpec) -> String {
     )
 }
 const MAX_NESTED_CALLS: usize = 1024;
-const MAX_VMS: usize = 16;
-const MAX_AGENT_VMS: usize = 4;
+const MAX_SESSION_VMS: usize = 128;
+const MAX_AGENT_VMS: usize = 5;
 const MAX_QUEUED: usize = 8;
 
 #[derive(Deserialize)]
@@ -158,11 +158,11 @@ impl Runtime {
         let agent_slot = slot.upgrade().unwrap_or_default();
         *slot = Arc::downgrade(&agent_slot);
         if Arc::strong_count(&agent_slot) > MAX_AGENT_VMS {
-            return Err("exec VM limit reached (4 per agent); reuse an existing vm_id");
+            return Err("exec VM limit reached (5 per agent); reuse an existing vm_id");
         }
-        if Arc::strong_count(&self.supervisors) > MAX_VMS {
+        if Arc::strong_count(&self.supervisors) > MAX_SESSION_VMS {
             return Err(
-                "exec VM limit reached (16 per session); reuse an existing VM or ask the operator to unload an idle VM owner",
+                "exec VM limit reached (128 per session); reuse an existing VM or ask the operator to unload an idle VM owner",
             );
         }
         Ok((self.supervisors.clone(), agent_slot))
