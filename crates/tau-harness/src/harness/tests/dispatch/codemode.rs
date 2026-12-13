@@ -193,9 +193,14 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
             role.disable_tools.push(ToolName::new("shell"));
         }
         let prompt = start_exec_prompt(&mut h, true);
+        let heading = if mode == Codemode::ExecOnly {
+            "### Python functions inside `exec`"
+        } else {
+            "### Available tools"
+        };
         let (instructions, catalog) = prompt
             .system_prompt
-            .split_once("### Available tools")
+            .split_once(heading)
             .expect("exec catalog");
         assert!(
             catalog
@@ -269,6 +274,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         let prompt = start_exec_prompt(&mut h, mode != Codemode::Disabled);
         let instructions = &prompt.system_prompt;
         let direct = mode != Codemode::ExecOnly;
+        let hybrid = mode == Codemode::Hybrid;
         for (tool, guidance) in [
             ("wait", "selector-free `wait`"),
             ("cancel", "Use the `cancel` tool"),
@@ -285,18 +291,32 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
                 "{mode:?}: {guidance}"
             );
         }
+        assert_eq!(instructions.contains("### Available tools"), hybrid);
         assert_eq!(
-            instructions.contains("### Available tools"),
-            mode != Codemode::Disabled
+            instructions.contains("### Python functions inside `exec`"),
+            !direct
+        );
+        assert_eq!(
+            instructions.contains("The only tool you can call directly is `exec`."),
+            !direct
+        );
+        assert_eq!(
+            instructions.contains("in your final answer are plain text and do not run tools"),
+            !direct
+        );
+        assert_eq!(
+            instructions.contains("ready independent calls in the same response"),
+            direct
+        );
+        assert_eq!(
+            instructions.contains("For tools used directly outside `exec`"),
+            hybrid
         );
         assert_eq!(
             instructions.contains("background() -> dict"),
             mode != Codemode::Disabled
         );
-        assert_eq!(
-            instructions.contains("Prefer `exec`"),
-            mode == Codemode::Hybrid
-        );
+        assert_eq!(instructions.contains("Prefer `exec`"), hybrid);
         assert!(!instructions.contains("For shell commands, print `body`"));
         assert!(!instructions.contains("echo failed"));
         h.shutdown().expect("shutdown");

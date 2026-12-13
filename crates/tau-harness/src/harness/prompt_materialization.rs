@@ -2567,6 +2567,7 @@ impl Harness {
                 .map(|entry| entry.name.to_string()),
         )
         .with_parallel_tool_calls(parallel);
+        capabilities.tools.exec_only = self.exec_only();
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             let mut shell_alias: Option<&ToolName> = None;
             let mut catalog: Vec<_> = tool_specs

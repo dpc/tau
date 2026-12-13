@@ -1,3 +1,7 @@
+{{#if capabilities.tools.exec_only}}
+The only tool you can call directly is `exec`. Call catalog functions as Python inside an `exec` tool call. XML and tool syntax in your final answer are plain text and do not run tools.
+
+{{/if}}
 `exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. Call `tools.NAME(keyword=value)` using the exact catalog name. `f = tools.NAME` binds the tool without calling it; use `import_tool("functions", name)` for a dynamic name, Python keyword, or leading `_`. `signature(f)` shows its catalog line.
 
 Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Printing a handle shows only the handle.
@@ -37,7 +41,11 @@ for r in wait(calls):
 ```
 {{/if}}
 
+{{#if capabilities.tools.exec_only}}
+### Python functions inside `exec`
+{{else}}
 ### Available tools
+{{/if}}
 
 Each line gives a callable signature. `->` shows the shape of the value returned by a successful `wait(h)`; `update:` shows the shape of `event["update"]` when present. `...` marks an omittable argument; `key?` marks an optional record field.
 ```

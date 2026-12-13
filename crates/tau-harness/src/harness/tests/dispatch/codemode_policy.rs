@@ -69,6 +69,12 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
             prompt.system_prompt.contains("structured() -> dict"),
             grant_exec
         );
+        assert_eq!(
+            prompt
+                .system_prompt
+                .contains("The only tool you can call directly is `exec`."),
+            grant_exec
+        );
         assert!(!prompt.system_prompt.contains("Prefer `exec`"));
         h.handle_provider_response_finished(provider_tool_response(
             &prompt,

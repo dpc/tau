@@ -35,7 +35,9 @@ Use the `cancel` tool to cancel background calls.
 {{/if}}
 
 {{#if capabilities.tools.parallel_calls}}
+{{#unless capabilities.tools.exec_only}}
 {{#if (tool_available capabilities.tools "exec")}}For tools used directly outside `exec`, issue{{else}}Issue{{/if}} ready independent calls in the same response rather than chaining independent commands serially.
+{{/unless}}
 {{~else}}
 This provider route permits at most one tool call per model response. Do not emit multiple tool calls in the same response.
 {{~/if}}{{#each prompt_sections.tools}}{{> tau_fragment}}{{/each}}{{#each prompt_sections.role}}{{> tau_fragment}}{{/each}}
