@@ -27,7 +27,13 @@ impl Forwarding {
     pub(in crate::harness) fn peer(l: &tau_proto::peer_lane::PeerLane) -> Self {
         Self {
             denied: l.denied(),
-            ..Self::new(format!("&{}/@{}", l.peer, l.actor()), &l.assignment)
+            ..Self::new(
+                match l.actor() {
+                    Some(actor) => format!("&{}/@{actor}", l.peer),
+                    None => format!("&{}", l.peer),
+                },
+                &l.assignment,
+            )
         }
     }
 

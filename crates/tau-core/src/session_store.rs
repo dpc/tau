@@ -1977,7 +1977,7 @@ fn managed_session_append_charge(
             let l = c.lane();
             l.session.as_str().len()
                 + l.peer.as_str().len()
-                + l.actor().as_str().len()
+                + l.actor().map_or(0, |id| id.as_str().len())
                 + l.assignment.issuer.agent.as_str().len()
                 + l.assignment.target.agent.as_str().len()
                 + l.assignment
@@ -1985,6 +1985,9 @@ fn managed_session_append_charge(
                     .as_ref()
                     .map_or(0, |p| p.as_str().len())
                 + match &l.authority {
+                    PeerLaneAuthority::Session { .. } => {
+                        l.source().map_or(0, |m| m.agent.as_str().len())
+                    }
                     PeerLaneAuthority::Independent { remote_main, .. } => {
                         remote_main.agent.as_str().len()
                     }

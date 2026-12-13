@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.40 adds session prefixes to `session.peer_lane_changed`.
+Subscribers below 29.40 skip those changes. Tau selects prefixes locally and
+keeps the peer selection, callback, and receipt formats unchanged.
+
 Protocol 29.39 adds optional `peer_address` to both agent message projections.
 Older readers may ignore the field. If it is absent, the projection has no
 record of the original address. Peer authentication, routing, and

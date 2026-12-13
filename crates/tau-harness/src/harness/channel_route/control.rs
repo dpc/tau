@@ -103,6 +103,11 @@ impl Harness {
             _ => return Err("invalid operation"),
         };
         let retry = op == "forward" && tau_proto::cbor_field(args, "generation").is_some();
+        for key in ["generation", "target"] {
+            if tau_proto::cbor_field(args, key).is_some_and(|v| !matches!(v, CborValue::Text(_))) {
+                return Err("generation and target must be strings");
+            }
+        }
         let native_deny = op == "deny"
             && tau_proto::cbor_text_field(args, "source").is_some_and(|s| !s.starts_with('&'));
         if (native_deny || op == "delete") && tau_proto::cbor_field(args, "target").is_some() {
@@ -115,7 +120,7 @@ impl Harness {
             ("assign" | "forward" | "deny", Some(CborValue::Text(text))) => {
                 Some(RoutePurpose::try_from(text.clone())?)
             }
-            (_, None) if native_deny => None,
+            ("deny", None) if tau_proto::cbor_field(args, "target").is_none() => None,
             ("assign" | "forward" | "deny", _) => {
                 return Err("route rule requires a purpose");
             }

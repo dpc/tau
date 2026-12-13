@@ -4,7 +4,7 @@
 
 use tau_proto::peer_consent::PeerEndpoint;
 pub(super) use tau_proto::peer_lane::DirectPeerPin as DirectLanding;
-use tau_proto::peer_lane::{PeerLaneSelection, PeerMessagePin};
+use tau_proto::peer_lane::{PeerLaneAuthority, PeerLaneSelection, PeerMessagePin};
 use tau_proto::{ExternalAgentMessageRecipient, ExternalAgentMessageRequest};
 
 use super::Harness;
@@ -126,16 +126,14 @@ impl Harness {
         if !self.unconnected_peer(&origin.session) {
             return None;
         }
-        if let Some(lane) = self
-            .peer_lanes()
-            .iter()
-            .find(|l| !l.outbound_denial() && l.peer == origin.session && l.actor() == &actor.agent)
-        {
-            if actor != &origin.main
-                || lane.source() != Some(actor)
-                || !matches!(&lane.authority, tau_proto::peer_lane::PeerLaneAuthority::Independent { remote_main, .. } if remote_main == actor)
-            {
+        if let Some(lane) = self.inbound_lane(&origin.session, &actor.agent) {
+            if actor != &origin.main || lane.source() != Some(actor) {
                 return None;
+            }
+            match &lane.authority {
+                PeerLaneAuthority::Session { .. } => {}
+                PeerLaneAuthority::Independent { remote_main, .. } if remote_main == actor => {}
+                _ => return None,
             }
             return self
                 .worker_lane_endpoint(lane)

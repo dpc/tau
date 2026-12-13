@@ -52,7 +52,8 @@ that worker with an ordinary local note. Each note describes the route change,
 independent of any send attempt. There is no request ID or bilateral approval
 exchange. After a grant, the worker must make a fresh send.
 
-Each assignment binds the creation identities of both mains and both workers.
+Each exact worker assignment binds the creation identities of both mains and
+both workers.
 It grants the local worker permission to send to that exact peer worker.
 A bare session address does not use this grant.
 Reciprocal live assignments deliver directly on protocol 29.22 or later. On
@@ -75,6 +76,16 @@ separate from the actual recipient. A canonical main may
 delegate its entire messaging capability for one exact remote actor lane to one
 loaded local worker. A matching assignment delivers directly to the worker;
 a stale or mismatching assignment fails without main fallback.
+
+With protocol 29.40, the receiver can use `&A` to forward or deny messages
+from authenticated senders in session A by default. An exact actor rule takes
+precedence even if it is stale. A session forward binds both mains and the
+local worker. It grants the same send access as an exact main assignment only
+while it is the selected rule for the peer main. Targeted send denials still
+apply. Receiving a message from a worker through the default does not grant
+send access to that worker. The sender still needs an exact worker grant, and
+the selected worker must match the pinned destination.
+
 Content-free selection and authentication use existing agents only. See
 [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
 

@@ -60,7 +60,7 @@ pub(super) enum Operation {
     Inspect,
     /// Resolve one remote sender before authorizing a specific local worker.
     Assign(
-        AgentId,
+        Option<AgentId>,
         RouteMember,
         u64,
         tau_proto::channel_route::RoutePurpose,
@@ -219,7 +219,7 @@ impl Harness {
             main: pending.owner.member.clone(),
         };
         let (lane, worker) = match &operation {
-            Operation::Assign(source, ..) => {
+            Operation::Assign(Some(source), ..) => {
                 let lookup = PeerLaneOperation::Member(source.clone());
                 match self.current_peer_consent(&peer) {
                     Some(grant) if &grant.local.peer.main.agent == source => (

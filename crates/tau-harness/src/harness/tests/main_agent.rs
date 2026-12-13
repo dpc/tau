@@ -189,7 +189,7 @@ fn peer_lane_notice_retry_only_delivers_the_recorded_explanation() {
         &worker,
         &main,
         lane.assignment.generation,
-        &format!("&{peer}/@{}", lane.actor()),
+        &format!("&{peer}/@{}", lane.actor().expect("exact actor")),
     );
     h.shutdown().expect("shutdown");
 }
@@ -421,6 +421,151 @@ fn direct_main_selection_cannot_survive_route_changes() {
 }
 
 #[test]
+fn peer_session_prefix_shadows_only_unmatched_actors_and_pins_main() {
+    use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
+    use tau_proto::peer_lane::PeerSessionRule;
+
+    use super::channel_route::control;
+
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let session = h.session_runtime.current_session_id.clone();
+    let worker = h.create_durable_user_agent(session.clone(), "engineer");
+    let remote = PeerEndpoint {
+        session: "reports".parse().expect("peer"),
+        main: RouteMember {
+            agent: "owner".parse().expect("owner"),
+            creation: tau_proto::ObservationId::random(),
+        },
+    };
+    let sender = RouteMember {
+        agent: "alice".parse().expect("sender"),
+        creation: tau_proto::ObservationId::random(),
+    };
+    let route = |h: &mut Harness, args| {
+        control(h, &main, args);
+    };
+    route(
+        &mut h,
+        serde_json::json!({"operation":"deny","source":"&reports/@alice"}),
+    );
+    let lane = PeerLane {
+        session: session.clone(),
+        peer: remote.session.clone(),
+        authority: PeerLaneAuthority::Session {
+            session_rule: PeerSessionRule::Forward {
+                remote_main: remote.main.clone(),
+                connection: None,
+            },
+        },
+        assignment: RouteAssignment {
+            current: None,
+            request: None,
+            purpose: Some("Handle reports".to_owned().try_into().expect("purpose")),
+            issuer: h.peer_member(&main).expect("main").0,
+            target: h.peer_member(&worker).expect("worker").0,
+            generation: tau_proto::ObservationId::random(),
+        },
+    };
+    h.session_runtime
+        .store
+        .append_session_event(
+            session.as_str(),
+            None,
+            Event::SessionPeerLaneChanged(Box::new(SessionPeerLaneChanged::Assign(lane.clone()))),
+        )
+        .expect("install prefix");
+    let selected = h.direct_landing(&remote, &remote.main).expect("prefix");
+    assert_eq!(selected.target.agent, worker);
+    assert!(h.worker_landing(&remote, &sender).is_none());
+    assert!(h.direct_landing(&remote, &sender).is_none());
+    let mut replaced = remote.clone();
+    replaced.main.creation = tau_proto::ObservationId::random();
+    assert!(h.direct_landing(&replaced, &replaced.main).is_none());
+    let can_send = |h: &Harness, recipient| {
+        h.worker_author(&worker, &remote.session, &recipient)
+            .is_some()
+    };
+    assert!(can_send(&h, BareEntrypoint));
+    assert!(can_send(&h, Exact(remote.main.agent.clone())));
+    assert!(!can_send(&h, Exact(sender.agent.clone())));
+    route(
+        &mut h,
+        serde_json::json!({"operation":"delete","source":"&reports/@alice"}),
+    );
+    assert_eq!(h.worker_landing(&remote, &sender), Some(selected));
+    assert!(!can_send(&h, Exact(sender.agent.clone())));
+    route(
+        &mut h,
+        serde_json::json!({"operation":"deny","source":"&reports/@owner","target":worker,"purpose":"No sends"}),
+    );
+    assert!(!can_send(&h, BareEntrypoint));
+    assert!(h.direct_landing(&remote, &remote.main).is_some());
+    route(
+        &mut h,
+        serde_json::json!({"operation":"deny","source":"&reports/@owner"}),
+    );
+    assert!(h.direct_landing(&remote, &remote.main).is_none());
+    assert!(h.worker_landing(&remote, &sender).is_some());
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume prefix");
+    assert!(h.peer_lanes().contains(&lane));
+    route(
+        &mut h,
+        serde_json::json!({"operation":"delete","source":"&reports/@owner"}),
+    );
+    assert!(h.peer_lanes().iter().any(PeerLane::outbound_denial));
+    route(
+        &mut h,
+        serde_json::json!({"operation":"deny","source":"&reports"}),
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume denial");
+    route(
+        &mut h,
+        serde_json::json!({"operation":"delete","source":"&reports","generation":lane.assignment.generation}),
+    );
+    let rules: serde_json::Value = h
+        .list_channel_routes(Instant::now())
+        .deserialized()
+        .expect("route list");
+    assert_eq!(rules["assignments"][0]["source"], "&reports");
+    assert_eq!(rules["assignments"][0]["operation"], "deny");
+    assert!(h.direct_landing(&remote, &remote.main).is_none());
+    route(
+        &mut h,
+        serde_json::json!({"operation":"delete","source":"&reports"}),
+    );
+    assert_eq!(
+        h.direct_landing(&remote, &remote.main)
+            .expect("default main")
+            .target
+            .agent,
+        main
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn connected_peer_session_prefix_copies_current_and_keeps_exact_send_gates() {
+    check_peer_handoff(true, |_, _| {
+        (
+            Some(tau_proto::ExternalAgentMessageRecipient::BareEntrypoint),
+            None,
+            None,
+        )
+    });
+}
+
+#[test]
 fn connected_route_assign_resolves_remote_main_on_29_18() {
     use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
     check_peer_copy(|_, _| (Some(BareEntrypoint), None, None));
@@ -443,6 +588,20 @@ fn connected_route_assign_resolves_remote_main_on_29_18() {
 
 /// A current copy preserves the address but compares it to the new recipient.
 fn check_peer_copy(
+    case: impl FnOnce(
+        &AgentId,
+        &AgentId,
+    ) -> (
+        Option<tau_proto::ExternalAgentMessageRecipient>,
+        Option<AgentId>,
+        Option<AgentId>,
+    ),
+) {
+    check_peer_handoff(false, case);
+}
+
+fn check_peer_handoff(
+    prefix: bool,
     case: impl FnOnce(
         &AgentId,
         &AgentId,
@@ -508,6 +667,7 @@ fn check_peer_copy(
         .seq
         .get()
         .to_string();
+    let grant = remote.clone();
     let server = std::thread::spawn(move || {
         let (mut reader, mut writer) =
             admit_test_peer(&listener, &session, tau_proto::ProtocolVersion::new(29, 18));
@@ -517,19 +677,23 @@ fn check_peer_copy(
             panic!("expected lookup");
         };
         assert!(probe.worker.is_none());
-        let lane = probe.lane.expect("connected lookup");
-        assert!(lane.grant.matches_remote(&remote));
-        assert_eq!(
-            lane.operation,
-            tau_proto::peer_lane::PeerLaneOperation::Member(source.agent.clone())
-        );
+        if prefix {
+            assert!(probe.lane.is_none());
+        } else {
+            let lane = probe.lane.expect("connected lookup");
+            assert!(lane.grant.matches_remote(&remote));
+            assert_eq!(
+                lane.operation,
+                tau_proto::peer_lane::PeerLaneOperation::Member(source.agent.clone())
+            );
+        }
         writer
             .write_message(&tau_proto::HarnessOutputMessage::PeerConsentSnapshot(
                 Box::new(PeerConsentSnapshot {
                     request: probe.request,
                     endpoint: Some(remote.local.owner.clone()),
                     consent: Some(remote),
-                    member: Some(source),
+                    member: (!prefix).then_some(source),
                     selection: None,
                     worker_selection: None,
                 }),
@@ -537,11 +701,11 @@ fn check_peer_copy(
             .expect("write");
         writer.flush().expect("flush");
     });
-    super::channel_route::control(
-        &mut h,
-        &main,
-        serde_json::json!({"operation":"forward","target":worker,"purpose":"Review escalations","current":current}),
-    );
+    let mut args = serde_json::json!({"operation":"forward","target":worker,"purpose":"Review escalations","current":current});
+    if prefix {
+        args["source"] = "&legacy-main-peer".into();
+    }
+    super::channel_route::control(&mut h, &main, args);
     server.join().expect("lookup finished");
     let deadline = Instant::now() + Duration::from_secs(5);
     while h.peer_lanes().is_empty() {
@@ -556,6 +720,38 @@ fn check_peer_copy(
     }
     assert_eq!(h.peer_lanes()[0].assignment.target.agent, worker);
     let generation = h.peer_lanes()[0].assignment.generation;
+    if prefix {
+        use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
+        let actor = RouteMember {
+            agent: "alice".parse().expect("sender"),
+            creation: tau_proto::ObservationId::random(),
+        };
+        let peer = &grant.local.owner;
+        assert_eq!(
+            h.select_peer_lane(&grant, &actor)
+                .expect("prefix")
+                .assignment,
+            Some(generation)
+        );
+        assert!(
+            h.peer_sender(&worker, &peer.session, &Exact(actor.agent))
+                .is_none()
+        );
+        assert!(
+            h.peer_sender(&worker, &peer.session, &BareEntrypoint)
+                .is_some()
+        );
+        super::channel_route::control(
+            &mut h,
+            &main,
+            serde_json::json!({"operation":"deny","source":"&legacy-main-peer/@remote-main"}),
+        );
+        assert!(
+            h.peer_sender(&worker, &peer.session, &BareEntrypoint)
+                .is_none()
+        );
+        assert!(h.select_peer_lane(&grant, &peer.main).is_none());
+    }
     let history = h
         .session_runtime
         .agent_store

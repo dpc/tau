@@ -60,8 +60,8 @@ impl DirectPeerPin {
     }
 }
 
-/// One assignment on the authenticated source `&session/@actor`. The sender
-/// and delegate are durable creation identities. Replacing either main's
+/// One rule on `&session` or the authenticated source `&session/@actor`. The
+/// sender and delegate are durable creation identities. Replacing either main's
 /// consent or either worker does not transfer the assignment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PeerLane {
@@ -77,18 +77,23 @@ pub struct PeerLane {
 }
 
 impl PeerLane {
-    /// Name of the remote actor, whether granted or denied.
-    pub fn actor(&self) -> &AgentId {
+    /// Exact selector, absent on session prefixes.
+    pub fn actor(&self) -> Option<&AgentId> {
         match &self.authority {
-            PeerLaneAuthority::Denied { denied_source } => denied_source,
+            PeerLaneAuthority::Session { .. } => None,
+            PeerLaneAuthority::Denied { denied_source } => Some(denied_source),
             PeerLaneAuthority::Connected { source, .. }
-            | PeerLaneAuthority::Independent { source, .. } => &source.agent,
+            | PeerLaneAuthority::Independent { source, .. } => Some(&source.agent),
         }
     }
 
-    /// Only positive grants bind the observed creation identity of the peer.
+    /// Only positive grants bind a send destination, at most main for a prefix.
     pub fn source(&self) -> Option<&RouteMember> {
         match &self.authority {
+            PeerLaneAuthority::Session { session_rule } => match session_rule {
+                PeerSessionRule::Deny => None,
+                PeerSessionRule::Forward { remote_main, .. } => Some(remote_main),
+            },
             PeerLaneAuthority::Denied { .. } => None,
             PeerLaneAuthority::Connected { source, .. }
             | PeerLaneAuthority::Independent { source, .. } => Some(source),
@@ -111,7 +116,7 @@ impl PeerLane {
 
     /// A denied route confers no messaging authority.
     pub fn denied(&self) -> bool {
-        matches!(self.authority, PeerLaneAuthority::Denied { .. })
+        self.source().is_none()
     }
 
     /// Match even after worker replacement: a stale denial never authorizes a
@@ -132,10 +137,31 @@ impl PeerLane {
     }
 }
 
+/// A session-wide receive rule never delegates sends to remote workers.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerSessionRule {
+    /// Reject ingress even when the peer was offline at rule creation.
+    Deny,
+    /// Delegate the pinned main conversation and select unmatched inbound
+    /// actors.
+    Forward {
+        /// Canonical remote owner when main installed the rule.
+        remote_main: RouteMember,
+        /// Local and remote consent generations for a connected delegation.
+        connection: Option<(ObservationId, ObservationId)>,
+    },
+}
+
 /// Source of authority for this one receiving assignment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum PeerLaneAuthority {
+    /// Session prefix, distinguished from every exact actor on the wire.
+    Session {
+        /// Receiver-local policy for otherwise unmatched actors.
+        session_rule: PeerSessionRule,
+    },
     /// A negative rule. Targeting the issuer denies inbound traffic; a worker
     /// target denies only that worker's outbound contact with this actor.
     Denied {
@@ -166,6 +192,9 @@ impl PeerLaneAuthority {
     /// connection.
     pub fn connection(&self) -> Option<(ObservationId, ObservationId)> {
         match self {
+            Self::Session {
+                session_rule: PeerSessionRule::Forward { connection, .. },
+            } => *connection,
             Self::Connected {
                 local_grant,
                 remote_grant,

@@ -55,6 +55,22 @@ the assignment generation. A pending connection offer on either side blocks
 direct contact until the mains complete the connection or remove the unmatched
 decisions.
 
+With protocol 29.40, B's main can set a default for authenticated senders in A:
+
+```json
+{"operation":"forward","source":"&A","target":"bob","purpose":"Handle reports from A"}
+```
+
+An exact `&A/@alice` rule wins over `&A` regardless of insertion order.
+`{"operation":"deny","source":"&A"}` refuses incoming messages except where
+an exact rule applies. `{"operation":"delete","source":"&A"}` removes only
+the default. Include `generation` to protect against replacement. Delete
+without a generation affects only inbound rules.
+
+Bob can contact A's pinned main while the default is the selected rule for
+that main. To send to one of A's workers, Bob needs an exact grant, even if
+he has received a message from that worker through the default.
+
 Use an explicit connection for older peers:
 
 Both sessions need an eligible loaded main. On session A's canonical main,
@@ -93,8 +109,9 @@ Tau wakes Alice with a normal note each time main adds, removes, or changes a
 route directed to her. The note reports the route change without referring to a
 send attempt. After a grant, Alice makes a fresh `message` call.
 
-With 29.36 on both peers, if B has no rule for `&A/@alice`, B commits one copy
-to its main, identifying Alice as the sender and Bob as the intended recipient.
+With 29.36 on both peers, if B has no matching rule for `&A/@alice`, B commits
+one copy to its main, identifying Alice as the sender and Bob as the intended
+recipient.
 After B's main acknowledges receipt, Alice's tool reports both the committed
 delivery to main and the failed delivery to Bob. **Do not resend automatically.**
 B's main can reply under its own identity or take no action. To reject future
@@ -109,8 +126,9 @@ main in the same call, pass `current` from the inbound peer envelope:
 {"operation":"forward","source":"&A/@alice","target":"bob","purpose":"Handle build reports","current":"42"}
 ```
 
-Omit `source` to route messages from the exact sender. For a native bridge
-message, pass `route.current` as `current`. To route a broader native scope,
+Omit `source` to route messages from the exact sender. Set `source` to `&A`
+to hand off this message and install the session default instead. For a native
+bridge message, pass `route.current` as `current`. To route a broader native scope,
 set `source` to an advertised resource that covers the sender, without the
 `!route:` prefix. If the encoded local copy alone exceeds 256 KiB, Tau rejects
 the operation before changing policy. You can still assign a route for future
@@ -346,8 +364,8 @@ opt into delivery retry routing or create an upstream registration.
 Retries, edits, deletions, and reactions must follow the original delivery.
 Adapters must establish retained-owner lookup before enabling routes on paths
 that cannot distinguish a retry from a new occurrence. Live resources require
-incarnation-specific identities. For a worker-to-worker peer lane, both sides
-must authorize the exact worker pair.
+incarnation-specific identities. For worker-to-worker messages, the sender needs
+an exact grant and the receiving rule must select the addressed worker.
 
 ### When a worker lacks a native route
 

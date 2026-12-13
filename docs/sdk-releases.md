@@ -1,5 +1,9 @@
 # Extension SDK releases
 
+Protocol 29.40 adds `PeerLaneAuthority::Session` for session defaults.
+`PeerLane::actor()` returns `None` for a session rule and `Some` for an exact
+actor rule. Older subscribers skip session default changes.
+
 Protocol 29.39 adds optional `peer_address` to `AgentMessageSent` and
 `AgentMessageReceived` to record the original peer address. Use `None` in
 local Rust literals. Older readers can ignore the field. Use `recipient` on

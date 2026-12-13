@@ -74,6 +74,35 @@ impl Harness {
             .map_or(&[], |s| s.peer_lanes())
     }
 
+    /// Select by name before checking liveness: stale exact rules still shadow
+    /// the session prefix. Targeted send denials never route incoming messages.
+    pub(super) fn inbound_lane(&self, peer: &SessionId, actor: &AgentId) -> Option<&PeerLane> {
+        self.peer_lanes()
+            .iter()
+            .filter(|l| {
+                &l.peer == peer && !l.outbound_denial() && l.actor().is_none_or(|id| id == actor)
+            })
+            .max_by_key(|l| l.actor().is_some())
+    }
+
+    /// A prefix can delegate only the pinned main conversation. A more
+    /// specific rule or targeted denial can take away that send authority.
+    pub(super) fn send_lane_matches(&self, lane: &PeerLane, recipient: &Recipient) -> bool {
+        let Some(source) = lane.source() else {
+            return false;
+        };
+        if matches!(recipient, Recipient::Exact(id) if id != &source.agent) {
+            return false;
+        }
+        lane.actor().is_some()
+            || (self.inbound_lane(&lane.peer, &source.agent) == Some(lane)
+                && !self.peer_lanes().iter().any(|other| {
+                    other.peer == lane.peer
+                        && other.actor() == Some(&source.agent)
+                        && other.denies_worker(&lane.assignment.target.agent)
+                }))
+    }
+
     /// Resolve an authenticated actor under this receiver's policy. If a
     /// matching lane is stale, return inactive rather than falling through to
     /// main. Remote requests cannot supply their own target.
@@ -86,31 +115,39 @@ impl Harness {
         if !local.matches_remote(remote) {
             return None;
         }
-        let lane = self.peer_lanes().iter().find(|rule| {
-            !rule.outbound_denial()
-                && rule.peer == remote.local.owner.session
-                && rule.actor() == &actor.agent
-        });
+        let lane = self.inbound_lane(&remote.local.owner.session, &actor.agent);
         let (target, assignment) = match lane {
             None => (&local.local.owner.main, None),
             Some(lane)
-                if lane.source() == Some(actor)
+                if lane.assignment.issuer == local.local.owner.main
                     && match &lane.authority {
+                        PeerLaneAuthority::Session { .. } => {
+                            lane.source() == Some(&remote.local.owner.main)
+                                && lane.authority.connection().is_none_or(|pair| {
+                                    pair == (local.local.generation, remote.local.generation)
+                                })
+                                && self.exposes_peer_message(&local.local.owner.main.agent)
+                        }
                         PeerLaneAuthority::Denied { .. } => false,
                         PeerLaneAuthority::Connected {
+                            source,
                             local_grant,
                             remote_grant,
                             ..
                         } => {
-                            (*local_grant, *remote_grant)
-                                == (local.local.generation, remote.local.generation)
+                            source == actor
+                                && (*local_grant, *remote_grant)
+                                    == (local.local.generation, remote.local.generation)
                         }
-                        PeerLaneAuthority::Independent { remote_main, .. } => {
-                            *remote_main == remote.local.owner.main
+                        PeerLaneAuthority::Independent {
+                            remote_main,
+                            source,
+                        } => {
+                            source == actor
+                                && *remote_main == remote.local.owner.main
                                 && self.exposes_peer_message(&local.local.owner.main.agent)
                         }
-                    }
-                    && lane.assignment.issuer == local.local.owner.main =>
+                    } =>
             {
                 (&lane.assignment.target, Some(lane.assignment.generation))
             }
@@ -165,7 +202,14 @@ impl Harness {
                 &l.peer == remote
                     && l.assignment.target == actor
                     && l.assignment.issuer == grant.local.owner.main
+                    && self.send_lane_matches(l, constraint)
                     && match &l.authority {
+                        PeerLaneAuthority::Session { .. } => {
+                            l.source() == Some(&grant.local.peer.main)
+                                && l.authority
+                                    .connection()
+                                    .is_none_or(|(id, _)| id == grant.local.generation)
+                        }
                         PeerLaneAuthority::Denied { .. } => false,
                         PeerLaneAuthority::Connected { local_grant, .. } => {
                             *local_grant == grant.local.generation
@@ -176,7 +220,6 @@ impl Harness {
                                     || matches!(constraint, Recipient::Exact(_)))
                         }
                     }
-                    && !matches!(constraint, Recipient::Exact(id) if id != l.actor())
             }) {
                 scopes.push((
                     lane.source()?.clone(),

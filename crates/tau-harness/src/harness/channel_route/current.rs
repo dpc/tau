@@ -88,10 +88,10 @@ impl Harness {
                 ..
             } => {
                 let exact = format!("&{session}/@{sender_id}");
-                if source.as_ref().is_some_and(|s| *s != exact) {
+                let selected = source.get_or_insert_with(|| exact.clone());
+                if *selected != exact && *selected != format!("&{session}") {
                     return Err("current message is from a different peer actor");
                 }
-                *source = Some(exact);
                 Ok(None)
             }
             AgentEntry::MessageFact {

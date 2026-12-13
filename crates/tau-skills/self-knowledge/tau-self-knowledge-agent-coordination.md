@@ -53,6 +53,11 @@ survive shutdown/unload; rewatch after reload.
   fails, use `route notify` with the generation from the error to retry only the
   missing messages. Removal retries use a distinct ID.
 
+- Use `&B` as the route source to forward or deny incoming messages from
+  session B by default. Exact rules such as `&B/@bob` take precedence. A
+  session forward grants send access only to B's main, and only while it is
+  the selected rule for that main. Use `delete` with `source` to remove just
+  that inbound rule. Add `generation` to guard against edits.
 - If you lack a local grant for an exact peer send, Tau sends the attempted
   text only to your main. Tau wakes you with an ordinary note each time main
   adds, removes, or changes a route directed to you. After a grant, send again.

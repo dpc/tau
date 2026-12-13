@@ -551,8 +551,10 @@ Connected inter-session messages require protocol 29.18 on both sides and
 matching grants on eligible, loaded canonical mains. If neither session has a
 connection decision, operator policy can allow direct contact between mains.
 Either main can delegate that conversation with the exact peer main to a local
-worker, who can reply under their own identity. Direct worker pairs require
-reciprocal assignments for delivery to the worker. With a sender grant and no
+worker, who can reply under their own identity. To deliver a message directly
+to a peer worker, Tau requires an exact sender grant and a matching receive
+assignment. A session default can supply that assignment, but its outbound
+grant covers only the pinned peer main. With a sender grant and no
 matching receive rule, the receiver can commit one copy to its main and record
 the intended worker separately. If the sender lacks a grant, the attempted
 message stays in the sender's session. The receiving session chooses its local

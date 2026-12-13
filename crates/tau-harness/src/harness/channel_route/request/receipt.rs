@@ -105,7 +105,7 @@ impl Harness {
         for lane in self
             .peer_lanes()
             .iter()
-            .filter(|l| l.peer == *peer && l.actor() == target)
+            .filter(|l| l.peer == *peer && l.actor() == Some(target))
         {
             if lane.denies_worker(caller) {
                 return Err("Your main denied this route. Message not sent.".into());

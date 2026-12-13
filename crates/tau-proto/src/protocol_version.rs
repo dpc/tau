@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether a subscriber can decode session-wide peer rules.
+    pub const fn supports_peer_prefixes(self) -> bool {
+        self.major == 29 && self.minor >= 40
+    }
+
     /// Whether an exact worker send can fall back to the receiving main.
     pub const fn supports_worker_fallback(self) -> bool {
         self.major == 29 && self.minor >= 36

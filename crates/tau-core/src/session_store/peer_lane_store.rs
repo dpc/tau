@@ -1,6 +1,6 @@
 //! Stable, bounded receiver-owned rules over one authenticated remote sender.
 
-use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, SessionPeerLaneChanged};
+use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, PeerSessionRule, SessionPeerLaneChanged};
 
 use super::{SessionMembership, SessionStoreError};
 
@@ -24,6 +24,21 @@ impl SessionMembership {
         let valid = match change {
             SessionPeerLaneChanged::Assign(_) => {
                 let valid_authority = match &lane.authority {
+                    PeerLaneAuthority::Session { session_rule } => match session_rule {
+                        PeerSessionRule::Deny => lane.assignment.target == lane.assignment.issuer,
+                        PeerSessionRule::Forward {
+                            remote_main,
+                            connection,
+                        } => match connection {
+                            None => grant.is_none(),
+                            Some((local, remote)) => grant.is_some_and(|c| {
+                                c.local.peer.main == *remote_main
+                                    && c.local.owner.main == lane.assignment.issuer
+                                    && c.local.generation == *local
+                                    && c.accepted.is_none_or(|id| id == *remote)
+                            }),
+                        },
+                    },
                     PeerLaneAuthority::Denied { .. } => true,
                     PeerLaneAuthority::Connected {
                         local_grant,

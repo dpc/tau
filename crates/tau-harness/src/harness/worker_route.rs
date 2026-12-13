@@ -94,18 +94,23 @@ impl Harness {
         recipient: &Recipient,
     ) -> Option<WorkerAuthor> {
         let lane = self.peer_lanes().iter().find(|l| {
-            &l.peer == peer && &l.assignment.target.agent == actor && match recipient {
-                Recipient::Exact(target) => !l.denied() && l.actor() == target,
-                Recipient::BareEntrypoint => matches!(&l.authority,
-                    PeerLaneAuthority::Independent { remote_main, source } if remote_main == source),
-            }
+            &l.peer == peer
+                && &l.assignment.target.agent == actor
+                && self.send_lane_matches(l, recipient)
+                && match &l.authority {
+                    PeerLaneAuthority::Session { .. } => l.authority.connection().is_none(),
+                    PeerLaneAuthority::Independent {
+                        remote_main,
+                        source,
+                    } => remote_main == source || matches!(recipient, Recipient::Exact(_)),
+                    _ => false,
+                }
         })?;
-        let PeerLaneAuthority::Independent {
-            remote_main,
-            source,
-        } = &lane.authority
-        else {
-            return None;
+        let source = lane.source()?;
+        let remote_main = match &lane.authority {
+            PeerLaneAuthority::Independent { remote_main, .. } => remote_main,
+            PeerLaneAuthority::Session { .. } => source,
+            _ => return None,
         };
         if remote_main == source && !self.unconnected_peer(peer) {
             return None;
@@ -131,12 +136,16 @@ impl Harness {
         if actor.agent == peer.main.agent {
             return None;
         }
-        let lane = self.peer_lanes().iter().find(|l| {
-            l.peer == peer.session
-                && matches!(&l.authority,
-                PeerLaneAuthority::Independent { remote_main, source }
-                    if *remote_main == peer.main && source == actor)
-        })?;
+        let lane = self.inbound_lane(&peer.session, &actor.agent)?;
+        match &lane.authority {
+            PeerLaneAuthority::Independent {
+                remote_main,
+                source,
+            } if *remote_main == peer.main && source == actor => {}
+            PeerLaneAuthority::Session { .. }
+                if lane.source() == Some(&peer.main) && self.unconnected_peer(&peer.session) => {}
+            _ => return None,
+        }
         self.worker_lane_endpoint(lane)
             .map(|(_, selection)| selection)
     }

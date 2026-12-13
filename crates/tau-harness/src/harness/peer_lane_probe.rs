@@ -31,9 +31,9 @@ impl Harness {
             PeerLaneOperation::Select(actor) => {
                 snapshot.selection = self.select_peer_lane(&query.grant, actor);
                 if snapshot.selection.is_none()
-                    && self.peer_lanes().iter().any(|lane| {
-                        lane.peer == query.grant.local.owner.session && lane.actor() == &actor.agent
-                    })
+                    && self
+                        .inbound_lane(&query.grant.local.owner.session, &actor.agent)
+                        .is_some_and(|lane| !lane.denied())
                     && self
                         .peer_messaging
                         .last_inactive_notice
