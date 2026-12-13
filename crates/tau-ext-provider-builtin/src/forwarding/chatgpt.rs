@@ -88,7 +88,7 @@ pub(super) fn plan(
     runtime: Runtime,
 ) -> Option<(Plan<Native>, Binding)> {
     let name = service_name(name)?;
-    if export.protocol != "chatgpt" || !export.limits.valid(true) {
+    if export.responses || export.protocol != "chatgpt" || !export.limits.valid(true) {
         return None;
     }
     let provider = export.models.first()?.parse::<ModelId>().ok()?.provider;

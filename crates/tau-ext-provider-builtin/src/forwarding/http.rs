@@ -12,7 +12,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use super::meter::{Outcome, Ticket};
-use super::{Destination, Service, relay, request, stream};
+use super::{Destination, Service, Wire, relay, request, responses, stream};
 
 pub(super) fn serve(
     sockets: Sockets,
@@ -313,7 +313,12 @@ async fn handle(socket: &Stream, service: &Service, req: Request) -> Result<(), 
             respond(socket, 200, json!({"object":"list","data":list}), None).await;
             Ok(())
         }
-        ("POST", "v1/chat/completions") => inference(socket, service, scope, &req.body).await,
+        ("POST", "v1/chat/completions") => {
+            inference(socket, service, scope, &req.body, Wire::Chat).await
+        }
+        ("POST", "v1/responses") if scope.is_some() => {
+            inference(socket, service, scope, &req.body, Wire::Responses).await
+        }
         _ => Err((404, None)),
     }
 }
@@ -322,14 +327,22 @@ async fn inference(
     service: &Service,
     scope: Option<&str>,
     body: &[u8],
+    wire: Wire,
 ) -> Result<(), Failure> {
     let Destination::Chat(route) = &service.route else {
         return Err((404, None));
     };
+    let url = match wire {
+        Wire::Responses => route.responses.as_ref().ok_or((404, None))?,
+        Wire::Chat => &route.url,
+    };
+    let validate = match wire {
+        Wire::Responses => responses::validate,
+        Wire::Chat => request::validate,
+    };
     let value = serde_json::from_slice::<Value>(body).unwrap_or_default();
     let model = value["model"].as_str().and_then(|id| route.models.get(id));
-    let Some((model, (bytes, max))) = model.and_then(|m| Some((m, request::validate(value, m)?)))
-    else {
+    let Some((model, (bytes, max))) = model.and_then(|m| Some((m, validate(value, m)?))) else {
         route
             .meter
             .lock()
@@ -353,14 +366,12 @@ async fn inference(
         .clone()
         .map(tau_provider::OutboundNetworkPolicy::for_unix_socket);
     let network = local.as_ref().unwrap_or(&service.network);
-    let client = network
-        .client_for_without_retries(&route.url)
-        .map_err(|_| {
-            ticket.outcome = Outcome::Failed;
-            (503, None)
-        })?;
+    let client = network.client_for_without_retries(url).map_err(|_| {
+        ticket.outcome = Outcome::Failed;
+        (503, None)
+    })?;
     let mut request = client
-        .post(&route.url)
+        .post(url)
         .header("content-type", "application/json")
         .header("accept", "text/event-stream")
         .body(bytes);
@@ -393,6 +404,6 @@ async fn inference(
         ticket.outcome = Outcome::Failed;
         return Err((502, None));
     }
-    ticket.outcome = stream::relay(socket, response, model, &mut ticket, route.idle).await;
+    ticket.outcome = stream::relay(socket, response, model, &mut ticket, route.idle, wire).await;
     Ok(())
 }

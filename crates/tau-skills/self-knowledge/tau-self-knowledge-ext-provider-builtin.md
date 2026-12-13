@@ -485,6 +485,12 @@ Each hop checks every create against its own rolling request and concurrency
 limits. Processes that can reach a projected socket share the export's
 rolling limits, and retries can spend the allowance again.
 
+Add `responses: true` to a compatible `chat_completions` export to serve
+`POST /scopes/<id>/v1/responses` on the same socket. Both APIs share one meter
+and model list. Send the full text history with `stream: true` and use local
+functions. Look for `response.completed` with status `completed`. For nested
+Codex, see the temporary loopback transport example in `docs/renference.md`.
+
 Set `limits.scope: provider_generation` to acknowledge that a publisher or
 harness restart resets enforcement and measurement.
 

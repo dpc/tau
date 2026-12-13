@@ -5,15 +5,19 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tau_client::socket::Stream;
 
-use super::Model;
 use super::http::write;
 use super::meter::{Outcome, Ticket, Usage};
+use super::{Model, Wire};
+
+mod responses;
 
 const MAX_EVENT: usize = 1024 * 1024;
 #[derive(Default)]
 struct Events {
     /// Partial physical line across arbitrary transport boundaries.
     line: Vec<u8>,
+    /// Optional Responses event name, checked against the JSON type.
+    name: Option<Vec<u8>>,
     /// Joined SSE data fields.
     data: Vec<u8>,
     /// Bytes since the last event boundary.
@@ -21,8 +25,14 @@ struct Events {
     /// A single choice finished; only usage may follow.
     finished: bool,
 }
+struct Frame {
+    /// An event name supplied by the upstream, if present.
+    name: Option<Vec<u8>>,
+    /// Complete joined SSE payload.
+    data: Vec<u8>,
+}
 impl Events {
-    fn push(&mut self, bytes: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+    fn push(&mut self, bytes: &[u8]) -> Result<Option<Frame>, ()> {
         self.size += bytes.len();
         if self.size > MAX_EVENT {
             return Err(());
@@ -37,7 +47,11 @@ impl Events {
         }
         if self.line.is_empty() {
             self.size = 0;
-            return Ok((!self.data.is_empty()).then(|| std::mem::take(&mut self.data)));
+            let name = self.name.take();
+            return Ok((!self.data.is_empty()).then(|| Frame {
+                name,
+                data: std::mem::take(&mut self.data),
+            }));
         }
         if let Some(value) = self.line.strip_prefix(b"data:") {
             if !self.data.is_empty() {
@@ -45,13 +59,30 @@ impl Events {
             }
             self.data
                 .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+        } else if let Some(name) = self.line.strip_prefix(b"event:") {
+            if self.name.is_some() {
+                return Err(());
+            }
+            self.name = Some(name.strip_prefix(b" ").unwrap_or(name).to_vec());
         } else if !self.line.starts_with(b":") {
             return Err(());
         }
         self.line.clear();
         Ok(None)
     }
-    fn event(&mut self, data: &[u8], ticket: &mut Ticket, model: &Model) -> Option<Vec<u8>> {
+    fn chat(
+        &mut self,
+        frame: Frame,
+        ticket: &mut Ticket,
+        model: &Model,
+    ) -> Option<(Vec<u8>, bool)> {
+        if frame.name.is_some() {
+            return None;
+        }
+        let data = frame.data.as_slice();
+        if data == b"[DONE]" {
+            return self.finished.then(|| (chunk(None, data), true));
+        }
         let mut event: Value = serde_json::from_slice(data).ok()?;
         if !event["error"].is_null() {
             return None;
@@ -91,7 +122,7 @@ impl Events {
                 }
             }
         }
-        serde_json::to_vec(&event).ok()
+        Some((chunk(None, &serde_json::to_vec(&event).ok()?), false))
     }
 }
 /// Each nested field must be projected in turn by its caller.
@@ -169,8 +200,11 @@ fn delta(choice: &mut Value, ticket: &mut Ticket) -> Option<bool> {
     }
     Some(finished)
 }
-fn chunk(data: &[u8]) -> Vec<u8> {
-    let mut frame = format!("{:x}\r\ndata: ", data.len() + 8).into_bytes();
+fn chunk(name: Option<&str>, data: &[u8]) -> Vec<u8> {
+    let prefix = name
+        .map(|name| format!("event: {name}\n"))
+        .unwrap_or_default();
+    let mut frame = format!("{:x}\r\n{prefix}data: ", prefix.len() + data.len() + 8).into_bytes();
     frame.extend_from_slice(data);
     frame.extend_from_slice(b"\n\n\r\n");
     frame
@@ -181,6 +215,7 @@ pub(super) async fn relay(
     model: &Model,
     ticket: &mut Ticket,
     idle: Duration,
+    wire: Wire,
 ) -> Outcome {
     let header=b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
     if write(socket, header.to_vec()).await.is_err() {
@@ -194,23 +229,21 @@ pub(super) async fn relay(
                 Ok(None) => continue,
                 Err(()) => return Outcome::Failed,
             };
-            if data == b"[DONE]" {
-                if !events.finished {
-                    return Outcome::Failed;
-                }
-                let mut frame = chunk(&data);
-                frame.extend_from_slice(b"0\r\n\r\n");
-                return if write(socket, frame).await.is_ok() {
-                    Outcome::Completed
-                } else {
-                    Outcome::Canceled
-                };
-            }
-            let Some(data) = events.event(&data, ticket, model) else {
+            let projected = match wire {
+                Wire::Responses => responses::event(data, ticket, model),
+                Wire::Chat => events.chat(data, ticket, model),
+            };
+            let Some((mut frame, terminal)) = projected else {
                 return Outcome::Failed;
             };
-            if write(socket, chunk(&data)).await.is_err() {
+            if terminal {
+                frame.extend_from_slice(b"0\r\n\r\n");
+            }
+            if write(socket, frame).await.is_err() {
                 return Outcome::Canceled;
+            }
+            if terminal {
+                return Outcome::Completed;
             }
         }
     }

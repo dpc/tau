@@ -24,12 +24,76 @@ suspected mismatch with the configured context window.
 | --- | --- |
 | Chat Completions and a model catalog, including `context_length` and advertised capabilities | Regular Chat Completions works through Tau's shared provider. The capability flags are hard-coded server metadata, not a negotiation of what a particular request supports. |
 | `POST /v1/tokenize` counts raw text or the rendered Chat prompt (including image tokens), and reports `max_context`; `POST /v1/messages/count_tokens` handles the Anthropic shape | Useful for explicit diagnostics. Neither endpoint is part of the normal Tau provider path or exposed by Chat Completions forwarding. |
-| OpenAI Responses and Anthropic Messages APIs | Renference Responses takes full input history rather than supporting `previous_response_id`. Tau's generic Responses provider connects directly over HTTP/SSE; it has no Unix-socket transport. Chat Completions forwarding exposes `/v1/models` and `/v1/chat/completions`, not Responses or Messages. |
+| OpenAI Responses and Anthropic Messages APIs | Send the full input history to Renference Responses; it does not support `previous_response_id`. Tau's generic Responses provider connects directly over HTTP/SSE and has no Unix-socket transport. To use the Unix socket of a compatible Chat Completions export, enable scoped Responses on that export. |
 | Inline multi-image user input, up to 16 images in a 32 MiB request | User images are not native tool-result images. Renference accepts images only in user messages at this revision, and Tau's Chat Completions forwarding accepts text only. |
 | Constrained JSON/JSON Schema with Chat `response_format` or Responses `text.format` | It applies to tool-free final output after thinking; `oneOf` is treated like `anyOf`. Normal Tau use does not depend on it, and Chat Completions forwarding does not pass `response_format`. |
 
-Responses forwarding and native tool-result images are separate integration
-work; server support for Responses or user images does not supply either.
+## Nested Codex
+
+Enable [scoped Responses](providers.md#forwarding-scoped-responses) on your
+Renference export. Use a model with `compat.parallel_tool_calls: true` and
+`compat.tool_choice: true`. Parallel calls also require the model's
+`supports_parallel_tool_calls: true` (the default). The server needs the
+upstream fix `fix(serve): bracket Responses deltas with ordered output items`
+to emit assistant `response.output_item.added` and `response.output_item.done`
+around the text deltas. Older builds that send deltas alone can leave Codex
+stdout empty.
+Tau forwards the events the server sends and does not add missing item events.
+
+Codex CLI 0.174.0 expects a URL. This Bash example uses nginx for transport
+only. A temporary loopback listener checks a fresh random bearer token and
+forwards POST requests to one scoped endpoint without passing on the local
+credentials. After `development` attaches, run the example in an isolated
+receiving shell with nginx, OpenSSL, curl, jq and Codex installed. Use a free
+port and keep loopback traffic out of proxies. Replace `model-a` with the wire
+ID listed by the export.
+
+```bash
+set -eu
+sock=$(jq -er '.development.unix_socket' "$TAU_FORWARDED_CONFIG_DIR/endpoints.json")
+id=$(curl -fsS --unix-socket "$sock" -X POST http://localhost/tau/v1/scopes | jq -er .id)
+model=model-a
+d=$(mktemp -d)
+REN_TOKEN=$(openssl rand -hex 32)
+test -n "$REN_TOKEN"
+export REN_TOKEN
+export CODEX_HOME="$d/codex"
+mkdir "$CODEX_HOME"
+cat >"$d/nginx.conf" <<EOF
+daemon off;
+master_process off;
+pid $d/pid;
+error_log stderr;
+events {}
+http {
+  access_log off;
+  server {
+    listen 127.0.0.1:18172;
+    location = /v1/responses {
+      if (\$request_method != POST) { return 405; }
+      if (\$http_authorization != "Bearer $REN_TOKEN") { return 403; }
+      client_max_body_size 4m;
+      client_body_buffer_size 4m;
+      proxy_pass_request_headers off;
+      proxy_http_version 1.1;
+      proxy_buffering off;
+      proxy_read_timeout 600s;
+      proxy_pass http://unix:$sock:/scopes/$id/v1/responses;
+    }
+    location / { return 404; }
+  }
+}
+EOF
+nginx -p "$d/" -c nginx.conf -e stderr &
+pid=$!
+trap 'kill "$pid" || :; wait "$pid" || :; rm -rf "$d"' EXIT
+until test -s "$d/pid"; do kill -0 "$pid"; sleep .05; done
+test "$(cat "$d/pid")" = "$pid"
+codex exec --ephemeral --skip-git-repo-check -m "$model" --disable multi_agent \
+  -c 'web_search="disabled"' -c 'model_provider="ren"' \
+  -c 'model_providers.ren={name="Ren",base_url="http://127.0.0.1:18172/v1",env_key="REN_TOKEN",wire_api="responses",request_max_retries=0,stream_max_retries=0}' 'Hello'
+curl -fsS --unix-socket "$sock" "http://localhost/tau/v1/scopes/$id/usage"
+```
 
 ## Optional evaluation metrics
 

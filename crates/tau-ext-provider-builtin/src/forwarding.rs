@@ -22,6 +22,7 @@ mod meter;
 mod rates;
 mod relay;
 mod request;
+mod responses;
 mod stream;
 #[cfg(all(test, unix))]
 mod tests;
@@ -37,6 +38,9 @@ struct Config {
 struct Export {
     /// Same protocol at both ends.
     protocol: String,
+    /// Also expose scoped HTTP Responses on a compatible Chat route.
+    #[serde(default)]
+    responses: bool,
     /// Operator-qualified IDs.
     models: Vec<String>,
     /// Shared grant policy.
@@ -60,9 +64,16 @@ struct Plan<R = Route> {
     /// Frozen route without secrets.
     route: R,
 }
+/// HTTP request and stream dialect selected by the scoped route.
+enum Wire {
+    Chat,
+    Responses,
+}
 struct Route {
     /// Fixed destination.
     url: String,
+    /// Fixed sibling endpoint; never accept a client-selected URL.
+    responses: Option<String>,
     /// Optional exclusive local transport.
     socket: Option<std::path::PathBuf>,
     /// Public IDs only.
@@ -89,10 +100,8 @@ fn plan(name: &str, export: Export, profiles: &BuiltinProviderProfiles) -> Optio
     else {
         return None;
     };
-    let url = format!(
-        "{}/chat/completions",
-        profile.base_url.trim_end_matches('/')
-    );
+    let base = profile.base_url.trim_end_matches('/');
+    let url = format!("{base}/chat/completions");
     let endpoint = url::Url::parse(&url).ok()?;
     if !profile.extra_body.is_empty()
         || !matches!(endpoint.scheme(), "http" | "https")
@@ -173,6 +182,7 @@ fn plan(name: &str, export: Export, profiles: &BuiltinProviderProfiles) -> Optio
         provider,
         route: Route {
             url,
+            responses: export.responses.then(|| format!("{base}/responses")),
             socket: profile.unix_socket.clone(),
             models,
             bytes: export.limits.max_request_bytes,

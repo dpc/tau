@@ -16,7 +16,7 @@ fn policy() -> Value {
     json!({"scope":"provider_generation","concurrent_requests":3,"max_request_bytes":4096,"max_output_tokens":250,"rates":[{"window":"1m","requests":3},{"window":"1h","requests":5,"output_tokens":600}]})
 }
 fn model() -> Value {
-    json!({"id":"public","context_window":16384,"max_output_tokens":200,"compat":{"stream_options":true,"max_completion_tokens":true,"parallel_tool_calls":true}})
+    json!({"id":"public","context_window":16384,"max_output_tokens":200,"est_uncached_input_cost_1m_usd":"2","est_cached_input_cost_1m_usd":"1","est_output_cost_1m_usd":"3","compat":{"stream_options":true,"max_completion_tokens":true,"parallel_tool_calls":true}})
 }
 
 #[test]
@@ -139,6 +139,9 @@ impl Peer {
         }
     }
     fn start(path: &std::path::Path) -> Self {
+        Self::configured(path, false)
+    }
+    fn configured(path: &std::path::Path, responses: bool) -> Self {
         let (host, client) = UnixStream::pair().expect("pair");
         host.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("deadline");
@@ -151,7 +154,10 @@ impl Peer {
             listener: 0,
             key: "upstream-only".into(),
         };
-        let config = json!({"forward":{"dev":{"protocol":"chat_completions","models":["private/public"],"limits":policy()}}});
+        let mut config = json!({"forward":{"dev":{"protocol":"chat_completions","models":["private/public"],"limits":policy()}}});
+        if responses {
+            config["forward"]["dev"]["responses"] = true.into();
+        }
         let profile = json!({"kind":"chat_completions","base_url":"http://localhost/route/v1","unix_socket":path,"models":[model(),{"id":"hidden"}],"credential":{"kind":"api_key","identity":"0123456789abcdef0123456789abcdef"}});
         p.send(Output::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
@@ -222,13 +228,13 @@ impl Peer {
         serde_json::from_str(response.split_once("\r\n\r\n").expect("headers").1).expect("json")
     }
 }
-fn upstream(listener: UnixListener) -> Value {
+fn receive(listener: &UnixListener, path: &str) -> (UnixStream, Value) {
     let mut conn = BufReader::new(listener.accept().expect("accept").0);
     let mut headers = String::new();
     while !headers.ends_with("\r\n\r\n") {
         assert_ne!(conn.read_line(&mut headers).expect("read"), 0);
     }
-    assert!(headers.starts_with("POST /route/v1/chat/completions "));
+    assert!(headers.starts_with(&format!("POST /route/v1/{path} ")));
     assert!(headers.contains("authorization: Bearer upstream-only"));
     assert!(!headers.contains("attacker"));
     let size = headers
@@ -239,12 +245,19 @@ fn upstream(listener: UnixListener) -> Value {
         .expect("size");
     let mut bytes = vec![0; size];
     conn.read_exact(&mut bytes).expect("body");
+    (
+        conn.into_inner(),
+        serde_json::from_slice(&bytes).expect("request"),
+    )
+}
+fn upstream(listener: UnixListener) -> Value {
+    let (mut conn, request) = receive(&listener, "chat/completions");
     let body = concat!(
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}],\"internal\":\"private\"}\r\n\r\n",
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n"
     );
-    write!(conn.get_mut(),"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nX-Account: private\r\n\r\n{body}",body.len()).expect("send");
-    serde_json::from_slice(&bytes).expect("request")
+    write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nX-Account: private\r\n\r\n{body}",body.len()).expect("send");
+    request
 }
 #[test]
 fn named_service_mediates_function_calls_and_pins_secret_generation() {
@@ -257,6 +270,10 @@ fn named_service_mediates_function_calls_and_pins_secret_generation() {
     assert!(!models.contains("hidden"));
     let scope = peer.api("POST", "scopes");
     let id = scope["id"].as_str().expect("scope");
+    assert!(
+        peer.request("POST", &format!("scopes/{id}/v1/responses"), "{}")
+            .starts_with("HTTP/1.1 404")
+    );
     let path = format!("scopes/{id}/v1/chat/completions");
     let mut body = json!({"model":"public","stream":true,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"a","content":"result"}],"stream_options":{"include_usage":true},"tools":[{"type":"function","function":{"name":"lookup","parameters":{}}}],"tool_choice":"auto","parallel_tool_calls":true});
     for (key, value) in [
@@ -300,14 +317,31 @@ fn named_service_mediates_function_calls_and_pins_secret_generation() {
 
 #[test]
 fn lost_consumer_cancels_upstream_without_refunding_or_replaying() {
+    cancellation(false);
+    cancellation(true);
+}
+fn cancellation(responses: bool) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("upstream");
     let listener = UnixListener::bind(&path).expect("bind");
-    let mut peer = Peer::start(&path);
+    let mut peer = Peer::configured(&path, responses);
     let body =
         json!({"model":"public","stream":true,"messages":[{"role":"user","content":"hello"}]})
             .to_string();
-    let first = peer.open("POST", "v1/chat/completions", &body);
+    let first = if responses {
+        let scope = peer.api("POST", "scopes");
+        let path = format!(
+            "scopes/{}/v1/responses",
+            scope["id"].as_str().expect("scope")
+        );
+        peer.open(
+            "POST",
+            &path,
+            r#"{"model":"public","stream":true,"input":"hello"}"#,
+        )
+    } else {
+        peer.open("POST", "v1/chat/completions", &body)
+    };
     // Answer the Secret read while admitting independent management traffic.
     let deadline = Instant::now() + Duration::from_secs(5);
     while peer.api("GET", "usage")["totals"]["upstream_attempts"] != 1 {
@@ -381,6 +415,7 @@ fn export_honors_effective_tool_and_effort_policy() {
     .expect("profiles");
     let export = Export {
         protocol: "chat_completions".into(),
+        responses: false,
         models: vec!["p/gpt-6.1-sol".into(), "p/qwen4:35b-a3b".into()],
         limits: serde_json::from_value(policy()).expect("policy"),
     };
@@ -470,6 +505,9 @@ fn nested_publisher_preserves_scoped_upstream_and_meters_each_create() {
         assert!(plan(native_export(models)).is_none());
     }
     let export = || native_export(json!(["outer/gpt-5.6-sol"]));
+    let mut invalid = export();
+    invalid.responses = true;
+    assert!(plan(invalid).is_none());
     let mut invalid = export();
     invalid.limits.max_output_tokens = Some(100);
     assert!(plan(invalid).is_none());
@@ -755,4 +793,191 @@ fn verify_handshake(config: tau_provider_codex::ResolvedConfig) {
         ))
         .expect("dial");
     server.join().expect("server");
+}
+
+#[test]
+fn scoped_responses_replays_functions_and_shares_chat_budget() {
+    let dir = tempfile::tempdir().expect("dir");
+    let socket = dir.path().join("upstream");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let mut peer = Peer::configured(&socket, true);
+    let scope = peer.api("POST", "scopes");
+    let id = scope["id"].as_str().expect("id");
+    let path = format!("scopes/{id}/v1/responses");
+    let mut body = json!({
+        "model":"public","stream":true,"store":false,"tool_choice":"auto","parallel_tool_calls":true,
+        "input":[
+            {"type":"message","role":"developer","content":[{"type":"input_text","text":"test"}]},
+            {"type":"message","role":"user","id":"u","content":"hello"},
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"lookup"}],"encrypted_content":null},
+            {"type":"function_call","status":"completed","id":"fc","call_id":"a","name":"lookup","arguments":"{}"},
+            {"type":"function_call_output","id":"fco","call_id":"a","output":"result"}],
+        "tools":[{"type":"function","name":"lookup","strict":false,"parameters":{}}],
+        "client_metadata":{"session_id":"private"},"prompt_cache_key":"private",
+        "reasoning":{"summary":"auto"},"include":["reasoning.encrypted_content"]
+    });
+    for bad in [
+        "v1/responses",
+        "scopes/unknown/v1/responses",
+        &format!("{path}?query"),
+    ] {
+        assert!(
+            peer.request("POST", bad, &body.to_string())
+                .starts_with("HTTP/1.1 404")
+        );
+    }
+    for (key, value) in [
+        ("model", json!("hidden")),
+        ("stream", json!(false)),
+        ("store", json!(true)),
+        ("previous_response_id", json!("r")),
+        ("max_output_tokens", json!(0)),
+        ("max_output_tokens", json!(201)),
+        ("tool_choice", json!("vendor")),
+        ("reasoning", json!({"effort":"high"})),
+        ("tools", json!([{"type":"web_search"}])),
+        (
+            "input",
+            json!([{"role":"user","content":[{"type":"input_image","image_url":"https://invalid"}]}]),
+        ),
+    ] {
+        let mut bad = body.clone();
+        bad[key] = value;
+        assert!(
+            peer.request("POST", &path, &bad.to_string())
+                .starts_with("HTTP/1.1 400"),
+            "{key}"
+        );
+    }
+    let worker = std::thread::spawn(move || {
+        let (mut conn, received) = receive(&listener, "responses");
+        let item = json!({"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":["private"]}]});
+        let call = json!({"type":"function_call","status":"completed","id":"fc2","name":"lookup","arguments":"{}","call_id":"b","extra":"private"});
+        let done = json!({"type":"response.output_item.done","output_index":1,"item":call});
+        let terminal = json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[item,call],"instructions":"private","usage":{"input_tokens":10,"output_tokens":20,"input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":3,"extra":"private"}}}});
+        let events = format!(
+            "event: response.output_text.delta\r\ndata: {{\"type\":\"response.output_text.delta\",\r\ndata: \"delta\":\"answer\",\"private\":true}}\r\n\r\nevent: response.output_item.done\ndata: {done}\n\nevent: response.completed\ndata: {terminal}\n\n"
+        );
+        write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").expect("head");
+        for chunk in events.as_bytes().chunks(7) {
+            write!(conn, "{:x}\r\n", chunk.len()).expect("len");
+            conn.write_all(chunk).expect("fragment");
+            conn.write_all(b"\r\n").expect("chunk");
+        }
+        drop(conn);
+        upstream(listener);
+        received
+    });
+    let reply = peer.request("POST", &path, &body.to_string());
+    assert!(
+        reply.contains("event: response.output_text.delta\ndata: ") && reply.contains("answer")
+    );
+    assert!(reply.contains("event: response.output_item.done\ndata: ") && reply.contains("lookup"));
+    assert!(reply.contains("event: response.completed\ndata: ") && reply.ends_with("0\r\n\r\n"));
+    assert!(!reply.contains("private"));
+    let chat = r#"{"model":"public","stream":true,"messages":[{"role":"user","content":"test"}]}"#;
+    assert!(
+        peer.request("POST", "v1/chat/completions", chat)
+            .contains("[DONE]")
+    );
+    for key in [
+        "client_metadata",
+        "prompt_cache_key",
+        "reasoning",
+        "include",
+    ] {
+        body.as_object_mut().expect("request object").remove(key);
+    }
+    body["max_output_tokens"] = 200.into();
+    assert_eq!(worker.join().expect("worker"), body);
+    let scoped = peer.api("GET", &format!("scopes/{id}/usage"));
+    let t = &scoped["totals"];
+    assert_eq!(t["completed"], 1);
+    assert_eq!(t["upstream_attempts"], 1);
+    assert_eq!(t["cached_input_tokens"], 4);
+    assert_eq!(t["reasoning_tokens"], 3);
+    assert_eq!(t["estimated_micro_usd"], 76);
+    assert_eq!(peer.api("GET", "usage")["totals"]["output_tokens"], 50);
+    assert_eq!(
+        peer.api("GET", "limits")["windows"][1]["remaining_output_tokens"],
+        550
+    );
+}
+
+#[test]
+fn incomplete_and_malformed_responses_keep_the_reservation() {
+    let dir = tempfile::tempdir().expect("dir");
+    let socket = dir.path().join("upstream");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let mut peer = Peer::configured(&socket, true);
+    let scope = peer.api("POST", "scopes");
+    let path = format!("scopes/{}/v1/responses", scope["id"].as_str().expect("id"));
+    let worker = std::thread::spawn(move || {
+        for (name, status, output) in [
+            ("response.completed", "incomplete", json!([])),
+            ("error", "completed", json!([])),
+            (
+                "response.completed",
+                "completed",
+                json!([{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":{"private":true}}]}]),
+            ),
+        ] {
+            let (mut conn, received) = receive(&listener, "responses");
+            assert_eq!(received["max_output_tokens"], 100);
+            let terminal = json!({"type":"response.completed","response":{"id":"r","status":status,"output":output,"usage":{"input_tokens":1,"output_tokens":2}}});
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: {name}\ndata: {terminal}\n\n").expect("reply");
+        }
+    });
+    let body = r#"{"model":"public","stream":true,"input":"hello","max_output_tokens":100}"#;
+    for _ in 0..3 {
+        let reply = peer.request("POST", &path, body);
+        assert!(!reply.contains("private") && !reply.contains("response.completed"));
+    }
+    worker.join().expect("worker");
+    assert_eq!(peer.api("GET", "usage")["totals"]["failed"], 3);
+    assert_eq!(
+        peer.api("GET", "limits")["windows"][1]["remaining_output_tokens"],
+        300
+    );
+    assert!(
+        peer.request("POST", &path, body)
+            .starts_with("HTTP/1.1 429")
+    );
+}
+
+#[test]
+fn renference_stream_brackets_reasoning_and_answer_before_settlement() {
+    let dir = tempfile::tempdir().expect("dir");
+    let socket = dir.path().join("upstream");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let mut peer = Peer::configured(&socket, true);
+    let scope = peer.api("POST", "scopes");
+    let path = format!("scopes/{}/v1/responses", scope["id"].as_str().expect("id"));
+    let worker = std::thread::spawn(move || {
+        let (mut conn, _) = receive(&listener, "responses");
+        // Renference bbf22426: reasoning and assistant items both carry
+        // content_part events, with distinct part discriminators.
+        let body = include_str!("../../fixtures/renference-reasoning.sse");
+        write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",body.len()).expect("reply");
+    });
+    let reply = peer.request(
+        "POST",
+        &path,
+        r#"{"model":"public","stream":true,"input":"hello"}"#,
+    );
+    worker.join().expect("worker");
+    let events: Vec<Value> = reply
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|s| serde_json::from_str(s).expect("event"))
+        .collect();
+    assert_eq!(events.len(), 25);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "response.content_part.done" && e["part"]["text"] == "thought")
+    );
+    assert_eq!(events[23]["item"]["content"][0]["text"], "answer");
+    assert_eq!(events[24]["type"], "response.completed");
+    assert_eq!(peer.api("GET", "usage")["totals"]["reasoning_tokens"], 15);
 }

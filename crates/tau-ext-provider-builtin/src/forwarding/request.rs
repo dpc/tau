@@ -7,7 +7,7 @@ use crate::{
     ChatCompletionsReasoningReplay as Replay,
 };
 
-fn only(value: &Value, keys: &[&str]) -> bool {
+pub(super) fn only(value: &Value, keys: &[&str]) -> bool {
     value
         .as_object()
         .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
@@ -88,7 +88,7 @@ fn tool(v: &Value) -> bool {
         && f.get("description").is_none_or(Value::is_string)
         && f.get("strict").is_none_or(Value::is_boolean)
 }
-fn effort(c: &ChatCompletionsCompat, v: &Value) -> bool {
+pub(super) fn effort(c: &ChatCompletionsCompat, v: &Value) -> bool {
     let Some(e) = &c.reasoning_effort else {
         return false;
     };
@@ -101,6 +101,15 @@ fn effort(c: &ChatCompletionsCompat, v: &Value) -> bool {
         };
         v == label
     })
+}
+pub(super) fn tool_option(key: &str, v: &Value, m: &Model) -> bool {
+    match key {
+        "tool_choice" => {
+            m.compat.tool_choice && matches!(v.as_str(), Some("auto" | "none" | "required"))
+        }
+        "parallel_tool_calls" => m.compat.parallel_tool_calls && v.is_boolean(),
+        _ => false,
+    }
 }
 fn option(key: &str, v: &Value, m: &Model, cap: &str) -> bool {
     let c = &m.compat;
@@ -117,13 +126,12 @@ fn option(key: &str, v: &Value, m: &Model, cap: &str) -> bool {
             !m.settings.supported_tool_types.is_empty()
                 && v.as_array().is_some_and(|a| a.iter().all(tool))
         }
-        "tool_choice" => c.tool_choice && matches!(v.as_str(), Some("auto" | "none" | "required")),
-        "parallel_tool_calls" => c.parallel_tool_calls && v.is_boolean(),
+        "tool_choice" | "parallel_tool_calls" => tool_option(key, v, m),
         "reasoning_effort" => effort(c, v),
         _ => key == cap,
     }
 }
-pub(super) fn validate(mut body: Value, model: &Model) -> Option<(Vec<u8>, u64)> {
+pub(super) fn validate(body: Value, model: &Model) -> Option<(Vec<u8>, u64)> {
     let cap = if model.compat.max_completion_tokens {
         "max_completion_tokens"
     } else {
@@ -143,6 +151,9 @@ pub(super) fn validate(mut body: Value, model: &Model) -> Option<(Vec<u8>, u64)>
     {
         return None;
     }
+    capped(body, model, cap)
+}
+pub(super) fn capped(mut body: Value, model: &Model, cap: &str) -> Option<(Vec<u8>, u64)> {
     let max = body
         .as_object_mut()?
         .entry(cap)

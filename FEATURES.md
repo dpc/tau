@@ -198,7 +198,9 @@ role-specific behavior also includes service tiers and prompt caching.
 
 You can [forward selected Chat Completions models](docs/providers.md#forwarding-a-chat-completions-provider)
 as a named service with shared rolling limits and scoped usage snapshots. The
-provider keeps the credentials. With [native ChatGPT forwarding](docs/providers.md#forwarding-chatgpt-through-nested-shells),
+provider keeps the credentials. On compatible exports, you can enable
+[scoped HTTP Responses](docs/providers.md#forwarding-scoped-responses) for
+nested Codex clients. With [native ChatGPT forwarding](docs/providers.md#forwarding-chatgpt-through-nested-shells),
 each nested Tau can re-export the models it receives over persistent WebSockets.
 
 For retry-safe failures, the harness schedules fresh attempts within the same

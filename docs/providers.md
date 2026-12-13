@@ -2407,8 +2407,8 @@ letters, digits, `_` or `-`; the service name must fit 128 bytes and the public
 descriptor 4096 bytes. Use keyless or stored API-key credentials. A missing or
 changed credential binding withdraws the service; restart the publisher to bind
 again. Use a plain route without extra body fields, hosted capabilities, effort
-overrides, prompt-cache options or vendor-specific cache counters. No Codex,
-OAuth product or Responses translation is involved.
+overrides, prompt-cache options or vendor-specific cache counters. Tau forwards
+requests without API translation or Codex OAuth.
 
 ### Using a forwarded provider from the shell
 
@@ -2567,6 +2567,38 @@ Allow for mediation and latency when benchmarking. The listener accepts up to
 64 fields; the entire request must arrive within 15 seconds. SSE events are
 limited to 1 MiB; response writes have a 30-second timeout. Forwarded work
 has a ten-minute deadline.
+
+### Forwarding scoped Responses
+
+If the same upstream serves stateless HTTP Responses and enforces
+`max_output_tokens`, add `responses: true` next to `protocol: chat_completions`
+in the export above. The same socket serves `POST /scopes/<id>/v1/responses`
+under the existing grant, with no unscoped route. The provider sends Responses
+to `<base_url>/responses` with the same credential, model list, limits,
+transport and accounting as Chat Completions. The generated profile remains
+Chat Completions. The option defaults to false and is invalid for `chatgpt`.
+
+```sh
+id=$(curl -fsS --unix-socket "$sock" -X POST http://localhost/tau/v1/scopes | jq -er .id)
+curl -N --unix-socket "$sock" "http://localhost/scopes/$id/v1/responses" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"model-a","stream":true,"input":"Hello"}'
+```
+
+Send `stream: true` and full text history. The route accepts `instructions`,
+text or message input, plain reasoning replay, flat function definitions,
+function calls and string results. Model compatibility controls `tool_choice`,
+`parallel_tool_calls` and `reasoning.effort`. Tau inserts the output cap if
+absent and rejects zero or excessive values. It sends `store: false` and
+strips Codex client metadata, cache keys, summary and encrypted reasoning
+requests. Stored chains (`previous_response_id`), images, hosted tools,
+remote references and arbitrary options are unsupported.
+
+Tau streams projected Responses events over SSE. On success, look for
+`response.completed` with status `completed`, rather than `[DONE]`. A failure,
+incomplete status or malformed stream can close the connection early. Only a
+successful terminal with valid usage releases unused output tokens.
+See [Renference](renference.md#nested-codex) for a nested Codex example.
 
 ### Enforcement and measurement
 
