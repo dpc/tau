@@ -45,6 +45,8 @@ use self::tool_presentation::{
     BlockerAction, blocker_action_descriptor, effective_shell_timeout, is_activating_input_wait,
     is_blocker_tool_name, normalize_wait_display_timeout, sanitize_blocker_display,
 };
+pub(crate) use self::ui_io::{UI_IO_MEDIUM_BYTES_PER_SEC, UiIoStats};
+use self::ui_io::{format_ui_io_rate, ui_io_status_style};
 use crate::action_commands::ActionCommandState;
 use crate::agent_activity::AgentActivity;
 use crate::agent_navigation::AgentNavigation;
@@ -77,9 +79,6 @@ use crate::{
     message_fact_render as path_crate_message_fact_render,
     provider_quota as path_crate_provider_quota,
 };
-
-pub(crate) const UI_IO_MEDIUM_BYTES_PER_SEC: u64 = 10 * 1024;
-const UI_IO_HIGH_BYTES_PER_SEC: u64 = 100 * 1024;
 
 const AGENT_START_TOOL_NAME: &str = "agent_start";
 const BLOCKER_TOOL_NAME: &str = "task_blocker";
@@ -146,15 +145,6 @@ fn set_tool_terminal_descriptor_observer_for_test(
     observer: Option<ToolTerminalDescriptorObserver>,
 ) {
     TOOL_TERMINAL_DESCRIPTOR_OBSERVER.with(|slot| *slot.borrow_mut() = observer);
-}
-
-/// Rolling UI↔harness socket throughput maxima for one terminal UI.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct UiIoStats {
-    /// Maximum bytes per second sent from this UI to the harness.
-    pub(crate) uplink_max_bytes_per_sec: u64,
-    /// Maximum bytes per second received by this UI from the harness.
-    pub(crate) downlink_max_bytes_per_sec: u64,
 }
 
 /// One queued lifecycle entry and its optional visible user marker.
@@ -1114,44 +1104,6 @@ pub(crate) fn unix_time_millis() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
-}
-
-fn ui_io_status_style(stats: UiIoStats) -> &'static str {
-    use tau_themes::names;
-
-    let max_bytes_per_sec = stats
-        .uplink_max_bytes_per_sec
-        .max(stats.downlink_max_bytes_per_sec);
-    if max_bytes_per_sec < UI_IO_MEDIUM_BYTES_PER_SEC {
-        names::STATUS_UI_IO_LOW
-    } else if max_bytes_per_sec < UI_IO_HIGH_BYTES_PER_SEC {
-        names::STATUS_UI_IO_MEDIUM
-    } else {
-        names::STATUS_UI_IO_HIGH
-    }
-}
-
-fn format_ui_io_rate(bytes_per_sec: u64) -> String {
-    if bytes_per_sec == 0 {
-        return "0".to_owned();
-    }
-    if bytes_per_sec < 1024 {
-        return format!("{bytes_per_sec}B");
-    }
-    if bytes_per_sec < 1024 * 1024 {
-        return format_ui_io_scaled_rate(bytes_per_sec, 1024, "K");
-    }
-    format_ui_io_scaled_rate(bytes_per_sec, 1024 * 1024, "M")
-}
-
-fn format_ui_io_scaled_rate(bytes_per_sec: u64, divisor: u64, suffix: &str) -> String {
-    let whole = bytes_per_sec / divisor;
-    let tenth = bytes_per_sec % divisor * 10 / divisor;
-    if whole < 10 && tenth != 0 {
-        format!("{whole}.{tenth}{suffix}")
-    } else {
-        format!("{whole}{suffix}")
-    }
 }
 
 fn response_stats_indicator_suffix(
@@ -10002,6 +9954,7 @@ mod terminal_tool_calls;
 mod terminal_tool_calls_tests;
 mod terminal_tool_outcome;
 mod tool_presentation;
+mod ui_io;
 mod usage_reports;
 use finished_response_projection::FinishedResponseProjection;
 use renderer_state::AgentUiState;
