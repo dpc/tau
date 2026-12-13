@@ -360,7 +360,16 @@ class RepositoryOracleTests(unittest.TestCase):
         roots = lock["nodes"][lock["root"]]["inputs"]
         # These extensions are re-exported by Nix but not shipped in Tau's
         # native release bundles.
-        nix_only = {"tau-ext-discord", "tau-ext-github-standalone"}
+        nix_only = {
+            "tau-ext-acp",
+            "tau-ext-avatar",
+            "tau-ext-discord",
+            "tau-ext-gccp",
+            "tau-ext-github-standalone",
+            "tau-ext-github-watch",
+            "tau-ext-notion",
+            "tau-ext-vm",
+        }
         self.assertEqual(
             {name for name in roots if name.startswith("tau-ext-")},
             set(expected) | nix_only,
