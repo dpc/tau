@@ -575,6 +575,18 @@ fn plain_submission_does_not_request_a_second_redraw() {
     assert_eq!(handle.redraw_request_count(), before + 1);
 }
 
+/// Typing without a completion menu only needs the raw input redraw.
+#[test]
+fn plain_typing_does_not_request_a_second_redraw() {
+    let (mut term, handle, input_tx) = new_test_term(Vec::new());
+    let before = handle.redraw_request_count();
+
+    type_text(&mut term, &input_tx, "a");
+
+    assert_eq!(handle.get_buffer(), "a");
+    assert_eq!(handle.redraw_request_count(), before + 1);
+}
+
 /// Printed output must wake once, explicit redraws must remain independent, and
 /// a suppressed burst must release only its one coalesced wake.
 #[test]

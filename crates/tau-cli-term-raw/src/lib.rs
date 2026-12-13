@@ -54,6 +54,10 @@ const INPUT_HISTORY_MAX_ENTRIES: usize = 1000;
 /// Maximum primary UTF-8 text retained for one terminal attachment's drafts.
 const INPUT_HISTORY_MAX_BYTES: usize = 16 * 1024 * 1024;
 const STALL_WARNING_INTERVAL: Duration = Duration::from_secs(5);
+/// How long a real-terminal helper polls for a complete input event.
+const REAL_READER_SLICE: Duration = Duration::from_millis(25);
+/// How soon to retry admission once the helper has reported its result.
+const REAL_READER_RETIRE_RETRY: Duration = Duration::from_millis(1);
 /// Maximum retained ordinary events during one bounded handoff attempt.
 const HANDOFF_INPUT_MAX_EVENTS: usize = 4096;
 /// Maximum staged paste/event bytes, plus the single event crossing the cap.
@@ -3157,10 +3161,8 @@ impl Term {
             let wait = deadline
                 .map(|deadline| deadline.saturating_duration_since(path_std_time::Instant::now()));
             let wait = if self.owns_raw_mode {
-                Some(
-                    wait.unwrap_or(Duration::from_millis(25))
-                        .min(Duration::from_millis(25)),
-                )
+                let limit = self.real_reader_wait_limit();
+                Some(wait.map_or(limit, |remaining| remaining.min(limit)))
             } else {
                 wait
             };
@@ -3215,6 +3217,23 @@ impl Term {
                     continue;
                 }
             };
+        }
+    }
+
+    /// Recheck termination promptly if the retained helper no longer reads
+    /// input.
+    fn real_reader_wait_limit(&self) -> Duration {
+        if self.real_reader.borrow().is_some()
+            && !self
+                .real_read_in_flight
+                .load(path_std_sync_atomic::Ordering::Acquire)
+        {
+            // A result can reach us before the thread exits. Until it does, no
+            // replacement can read, and nothing on the channel signals its
+            // exit.
+            REAL_READER_RETIRE_RETRY
+        } else {
+            REAL_READER_SLICE
         }
     }
 
@@ -4616,7 +4635,7 @@ fn read_real_raw_event(
 /// Cooperatively ends one helper after 25ms without a complete event. Poll
 /// precedes every filtered read, including mouse and key-release events.
 fn read_real_raw_event_slice() -> io::Result<Option<RawEvent>> {
-    let deadline = path_std_time::Instant::now() + Duration::from_millis(25);
+    let deadline = path_std_time::Instant::now() + REAL_READER_SLICE;
     match read_real_raw_event(
         || {
             let remaining = deadline.saturating_duration_since(path_std_time::Instant::now());

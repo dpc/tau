@@ -7501,6 +7501,50 @@ fn clipboard_handoff_staging_is_fifo_and_overflow_never_drops_keys() {
     ));
 }
 
+/// An idle result can arrive before the reader has exited. Service other wakes,
+/// but retry reader admission sooner than a full poll slice.
+#[test]
+fn reported_reader_uses_shorter_wait_until_it_exits() {
+    let (term, _, _input) = Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
+    let tx = term.handle.input_tx.clone();
+    let (release_tx, release_rx) = path_std_sync::mpsc::channel();
+    term.real_read_in_flight
+        .store(true, path_std_sync_atomic::Ordering::Release);
+    let helper = thread::spawn(move || {
+        tx.send(InputMessage::RealIdle).expect("report idle");
+        tx.send(InputMessage::RefreshCompletion)
+            .expect("send completion wake");
+        let _ = release_rx.recv();
+    });
+    let helper_id = helper.thread().id();
+    *term.real_reader.borrow_mut() = Some(helper);
+
+    assert_eq!(term.real_reader_wait_limit(), REAL_READER_SLICE);
+    assert!(matches!(
+        term.next_raw().expect("completion wake after idle"),
+        Some(RawEvent::CompletionRefresh)
+    ));
+    term.start_real_reader();
+    assert_eq!(
+        term.real_reader
+            .borrow()
+            .as_ref()
+            .expect("retain original helper")
+            .thread()
+            .id(),
+        helper_id
+    );
+    assert_eq!(term.real_reader_wait_limit(), Duration::from_millis(1));
+    release_tx.send(()).expect("release helper");
+    // The test owns this helper and knows it has been released.
+    term.real_reader
+        .borrow_mut()
+        .take()
+        .expect("released helper still retained")
+        .join()
+        .expect("helper exits");
+}
+
 /// A failed helper cannot leave an orphaned admission marker that silently
 /// wedges input or turns missing ownership acknowledgment into success.
 #[test]

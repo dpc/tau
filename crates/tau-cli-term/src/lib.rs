@@ -871,8 +871,10 @@ impl HighTerm {
             self.handle.redraw_sync();
             return NextEventStep::Return(Event::BufferChanged);
         }
-        self.sync_menu_block();
-        self.handle.redraw();
+        // Raw input already requested a redraw for the edit itself.
+        if self.sync_menu_block() {
+            self.handle.redraw();
+        }
         NextEventStep::Return(Event::BufferChanged)
     }
 
