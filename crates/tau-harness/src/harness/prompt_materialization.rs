@@ -2585,7 +2585,7 @@ impl Harness {
                     {
                         shell_alias = Some(alias);
                     }
-                    Some(crate::codemode::signature(alias, spec))
+                    Some(self.exec_signature(alias, spec))
                 })
                 .collect();
             catalog.sort_unstable();
@@ -2986,7 +2986,10 @@ impl Harness {
             .map(|spec| ToolDefinition {
                 name: spec.name.clone(),
                 model_visible_name: spec.model_visible_name.clone(),
-                description: spec.description.clone(),
+                description: spec.description.clone().map(|mut description| {
+                    self.append_delegate_roles(&spec.name, &mut description);
+                    description
+                }),
                 tool_type: spec.tool_type,
                 parameters: spec.parameters.clone(),
                 format: spec.format.clone(),
@@ -3166,7 +3169,7 @@ impl Harness {
     ) -> Vec<tau_proto::ToolSpec> {
         let model_info = model.and_then(|model| self.provider_runtime.model_info.get(model));
         let supported_tool_types = model_info.map(|info| info.supported_tool_types.as_slice());
-        let mut specs: Vec<_> = providers
+        providers
             .iter()
             .copied()
             .filter(|provider| {
@@ -3203,27 +3206,20 @@ impl Harness {
                     )
             })
             .map(|provider| provider.tool.clone())
-            .collect();
-        self.decorate_agent_start_descriptions(&mut specs);
-        specs
+            .collect()
     }
 
-    /// Add currently visible, model-available delegate role names to cloned
-    /// `agent_start` specs in an effective provider-facing snapshot.
-    pub(super) fn decorate_agent_start_descriptions(&self, specs: &mut [tau_proto::ToolSpec]) {
+    /// Present the same available roles in direct definitions and Python.
+    pub(super) fn append_delegate_roles(&self, name: &ToolName, text: &mut String) {
+        if name.as_str() != "agent_start" {
+            return;
+        }
         let role_names = self.visible_available_delegate_role_names();
         if role_names.is_empty() {
             return;
         }
-        let suffix = format!(". Roles: {}", role_names.join(", "));
-        for spec in specs
-            .iter_mut()
-            .filter(|spec| spec.name.as_str() == "agent_start")
-        {
-            if let Some(description) = &mut spec.description {
-                description.push_str(&suffix);
-            }
-        }
+        text.push_str(". Roles: ");
+        text.push_str(&role_names.join(", "));
     }
 
     pub(super) fn tool_model_visible_name<'a>(

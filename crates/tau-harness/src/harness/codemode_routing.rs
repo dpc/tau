@@ -8,10 +8,14 @@ use crate::codemode::{Admission, Intent};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
 
 const SKILL_TOOL_NAME: &str = "skill";
+const AGENT_START: &str = "agent_start";
 
 /// Only audited handlers may run with runtime-only child ownership.
 fn supports_internal_exec(name: &ToolName) -> bool {
-    matches!(name.as_str(), MESSAGE_TOOL_NAME | SKILL_TOOL_NAME)
+    matches!(
+        name.as_str(),
+        MESSAGE_TOOL_NAME | SKILL_TOOL_NAME | AGENT_START | "agent_list" | "agent_watch"
+    )
 }
 
 /// Only the shell's signed patch declaration has a custom text adapter.
@@ -50,12 +54,36 @@ pub(crate) struct Target {
 
 impl Target {
     /// Signature of this authorized target under the calling prompt's name.
-    pub(crate) fn signature(&self, visible: &ToolName) -> String {
-        crate::codemode::signature(visible, &self.spec)
+    pub(crate) fn signature(&self, harness: &Harness, visible: &ToolName) -> String {
+        harness.exec_signature(visible, &self.spec)
     }
 }
 
 impl Harness {
+    /// Add role hints only to the rendered catalog and signature, leaving the
+    /// frozen declaration identical to its authorized backing.
+    pub(super) fn exec_signature(&self, visible: &ToolName, spec: &tau_proto::ToolSpec) -> String {
+        let mut signature = crate::codemode::signature(visible, spec);
+        self.append_delegate_roles(&spec.name, &mut signature);
+        signature
+    }
+
+    /// Only the harness's own delegation handler may resolve an exec child.
+    /// Keep the existing direct-call lookup for configured extensions.
+    pub(super) fn delegate_call_owner(
+        &self,
+        source: &ConnectionId,
+        call: &ToolCallId,
+    ) -> Option<&AgentId> {
+        if let Some(owner) = self.tool_routing.tool_runtime.tool_agents.get(call) {
+            return Some(owner);
+        }
+        if source != super::harness_connection_id() {
+            return None;
+        }
+        self.live_exec_internal_owner(call, AGENT_START)
+    }
+
     /// Peer continuations can outlive dispatch. Only model calls and an actual
     /// admitted internal message may use the sender's agent authority here.
     /// Once started, the child can settle even if its Python worker exits.

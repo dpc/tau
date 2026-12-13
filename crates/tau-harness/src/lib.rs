@@ -12,6 +12,14 @@
 //! Event publication/replay and durable session behavior are specified by
 //! `SPEC-tau-harness-event-processing` and `SPEC-tau-harness-session-state`.
 
+// The downstream handlers normally link the non-test harness. Compile the
+// actual implementation against this test harness for real worker workflows.
+#[cfg(all(test, feature = "codemode-integration-tests"))]
+extern crate self as tau_harness;
+#[cfg(all(test, feature = "codemode-integration-tests"))]
+#[path = "../../tau-harness-tools/src/lib.rs"]
+mod worker_builtins;
+
 mod discovery_tool_display;
 pub mod message_arguments;
 mod message_tool_display;

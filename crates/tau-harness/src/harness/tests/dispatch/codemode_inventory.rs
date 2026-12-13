@@ -11,11 +11,8 @@ use super::*;
 // exec_signature and the routing allowlist so omissions fail the test.
 const DIRECT_ONLY: &[&str] = &[
     "agent_compact",
-    "agent_list",
-    "agent_start",
     "agent_trace_export",
     "agent_trace_summary",
-    "agent_watch",
     "cancel",
     "channel_action",
     "compact",
@@ -179,6 +176,8 @@ fn exec_inventory_matches_granted_direct_backings() {
         assert_eq!(direct.contains_key("shell_command"), main, "{direct:?}");
         assert_eq!(direct.contains_key("skill"), main, "{direct:?}");
         assert_eq!(direct.contains_key("dir_lock"), main);
+        assert_eq!(direct.contains_key("agent_start"), main);
+        assert!(direct.contains_key("agent_list") && direct.contains_key("agent_watch"));
         assert!(direct.contains_key("message"));
         assert!(direct.contains_key("read"));
         assert_eq!(direct["workdir"].as_str(), "workdir");
@@ -256,7 +255,7 @@ fn exec_inventory_matches_granted_direct_backings() {
                     .frozen_tool_spec_for_prompt(&visible, &prompt.agent_prompt_id)
                     .expect("frozen");
                 assert_eq!(spec.name, backing);
-                expected.push(target.signature(&visible));
+                expected.push(target.signature(&h, &visible));
                 if visible != backing {
                     assert!(h.exec_target(&cid, &outer, &backing).is_err());
                 }

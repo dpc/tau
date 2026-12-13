@@ -194,7 +194,7 @@ impl Harness {
             let target = self.exec_target(&key.0, &outer, &visible)?;
             let Some(arguments) = arguments else {
                 if reflect {
-                    return Ok(Some(json!({"ok":target.signature(&visible)})));
+                    return Ok(Some(json!({"ok":target.signature(self, &visible)})));
                 }
                 return Ok(Some(json!({"ok":true})));
             };

@@ -2234,7 +2234,10 @@ fn skill_tool_spec() -> ToolSpec {
 
 fn agent_start_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: None,
+        exec_signature: Some(
+            "(*, role: str, prompt: str) -> {sub_agent_id: str}; automatically watches the child"
+                .into(),
+        ),
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_START_TOOL_NAME),
@@ -2268,7 +2271,7 @@ fn message_tool_spec() -> ToolSpec {
 
 fn agent_watch_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: None,
+        exec_signature: Some("(*, agent_id: str, enable: bool) -> {provider_status?: str}; toggle response and event notifications".into()),
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_WATCH_TOOL_NAME),
@@ -2313,7 +2316,12 @@ fn session_list_tool_spec() -> ToolSpec {
 
 fn agent_list_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: None,
+        exec_signature: Some(concat!(
+            "(*, query: str = ..., role: str = ..., group: str = ..., ",
+            "state: 'pending' | 'idle' | 'running' | 'restored_unavailable' | 'stopped' = ..., ",
+            "limit: int = ...) -> {agents: list[{agent_id: str, role: str, group: str, state: str, self: bool}], ",
+            "truncated: bool}; current session, up to 50 agents"
+        ).into()),
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_LIST_TOOL_NAME),

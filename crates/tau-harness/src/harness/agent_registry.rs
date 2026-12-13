@@ -605,6 +605,7 @@ impl Harness {
 
     pub(super) fn resolve_start_agent_parent_cid(
         &self,
+        source_id: &tau_proto::ConnectionId,
         query: &tau_proto::StartAgentRequest,
     ) -> Result<Option<AgentId>, String> {
         let explicit = query
@@ -624,7 +625,7 @@ impl Harness {
         let tool_parent = query
             .tool_call_id
             .as_ref()
-            .and_then(|call_id| self.tool_routing.tool_runtime.tool_agents.get(call_id))
+            .and_then(|call_id| self.delegate_call_owner(source_id, call_id))
             .cloned();
         if let (Some(explicit), Some(tool_parent)) = (&explicit, &tool_parent)
             && explicit != tool_parent
@@ -797,7 +798,7 @@ impl Harness {
         // tool-backed requests derive their parent from the conversation that
         // owns the triggering tool call; non-tool requests use an explicit
         // `parent_agent` when provided; otherwise they start with no parent.
-        let parent_cid = self.resolve_start_agent_parent_cid(&query)?;
+        let parent_cid = self.resolve_start_agent_parent_cid(source_id, &query)?;
         let persistence = parent_cid
             .as_ref()
             .and_then(|cid| self.agent_runtime.agent_registry.agents.get(cid))
