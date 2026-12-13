@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.42 removes the intent field from native `Admit` and `Reconcile`.
+Both sides require 29.42 for these operations and their pinned acceptance.
+The harness rejects these requests from older clients before arbitration so
+an older lookup cannot create input. Other routing remains available under
+minor version skew.
+See [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md).
+
 Protocol 29.41 adds the optional `dispatch_to_first_semantic_us` field to
 reports and canonical events for ordinary response completion and attempt
 failure. Older writers omit the field; older readers ignore it. See
@@ -22,9 +29,9 @@ Older readers may ignore the field. If it is absent, the projection has no
 record of the original address. Peer authentication, routing, and
 acknowledgement stay the same.
 
-Both client and harness require protocol 29.38 for
-`ChannelRouteOperation::Admit` and its `Denied` outcome. In 29.38, a native
-route change that names the issuer as the target denotes inbound denial.
+Protocol 29.38 introduced `ChannelRouteOperation::Admit` and `Denied`. In
+29.38, a native route change that names the issuer as the target denotes
+inbound denial.
 Subscribers below 29.38 skip those changes. Older selection operations return
 `Inactive` for fresh input that matches a denial. Canonical acceptance and
 receipts stay the same.
@@ -190,10 +197,11 @@ acceptance replies on older revisions omit the optional witness. Cold replay
 restores the facts. It does not restore authority to publish a mutation or
 confirm another outbound effect.
 
-Protocol 29.15 adds directed native-create reconciliation and a correlation
-for pinned acceptance. Both sides check the negotiated revision before using
-either. Earlier journals lack the optional canonical source binding. Reading
-an old record cannot establish a verified reconciliation receipt.
+Protocol 29.15 introduced directed native-create reconciliation and a
+correlation for pinned acceptance. Both sides check the negotiated revision
+before using either. Earlier journals lack the optional canonical source
+binding, so reading an old record cannot establish a verified reconciliation
+receipt.
 
 Protocol 29.14 adds private native dispatch for opted-in bridges. Both sides
 check the negotiated revision before sending outbound requests or invocations.

@@ -94,13 +94,17 @@ impl ProtocolVersion {
     pub const fn supports_directed_message_facts(self) -> bool {
         self.major == 29 && self.minor >= 16
     }
+    /// Whether a subscriber understands inbound denial assignments.
+    pub const fn supports_native_denials(self) -> bool {
+        self.major == 29 && self.minor >= 38
+    }
     /// Whether bridges can request native admission with explicit denial.
     pub const fn supports_native_admission(self) -> bool {
-        self.major == 29 && self.minor >= 38
+        self.major == 29 && self.minor >= 42
     }
     /// Whether both sides can arbitrate a stable native occurrence.
     pub const fn supports_native_reconciliation(self) -> bool {
-        self.major == 29 && self.minor >= 15
+        self.major == 29 && self.minor >= 42
     }
     /// Whether the connection understands private, actor-attributed native
     /// dispatch.

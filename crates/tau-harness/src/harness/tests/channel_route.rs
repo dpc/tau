@@ -8,6 +8,7 @@ mod drafts;
 mod facts;
 mod handoff;
 mod intake;
+mod native_retry;
 mod outbound;
 mod reconciliation;
 
@@ -134,6 +135,15 @@ fn publish_receipt(
     reconciliation: Option<ReconciliationPin>,
     id: tau_proto::MessageFactId,
 ) -> tau_proto::MessageAcceptanceResult {
+    let report = native_report(resource, endpoint, id);
+    submit_report(h, sink, connection, endpoint, reconciliation, report)
+}
+
+fn native_report(
+    resource: &RouteResource,
+    endpoint: &RouteEndpoint,
+    id: tau_proto::MessageFactId,
+) -> tau_proto::MessageDelivered<tau_proto::RawMessagePublisherId> {
     let mut report = tau_proto::MessageDelivered::new(
         tau_proto::RawMessagePublisherId::new("ignored"),
         tau_proto::MessageAgentTarget::new(endpoint.member.agent.as_str()),
@@ -149,7 +159,7 @@ fn publish_receipt(
     );
     report.source_locator = Some(resource.locator.clone());
     report.delivery_delay = Some(Duration::MAX);
-    submit_report(h, sink, connection, endpoint, reconciliation, report)
+    report
 }
 
 fn submit_report(

@@ -1,8 +1,6 @@
 //! Directed canonical acceptance; no journal barrier or independent tombstone.
 
-use tau_proto::channel_route::{
-    ChannelRouteOutcome, NativeBaseKind, NativeBaseWitness, RouteEndpoint,
-};
+use tau_proto::channel_route::{ChannelRouteOutcome, NativeBaseKind, NativeBaseWitness};
 use tau_proto::{
     MessageAcceptanceMode, MessageAcceptanceOutcome as Outcome, MessageAcceptanceRequest,
     MessageAcceptanceResult,
@@ -14,7 +12,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct PendingMessageAcceptance {
     /// Original native receiving endpoint and optional delegation generation.
-    authority: Option<(RouteEndpoint, Option<tau_proto::ObservationId>)>,
+    authority: Option<super::channel_route::SelectionAuthority>,
     /// Immutable submitted fact, including opaque CBOR which lacks reflexive
     /// equality.
     pub(super) original: Box<Event>,
@@ -141,7 +139,7 @@ impl Harness {
         admission: ExtensionFrameAdmission,
         endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
         binding: Option<tau_proto::channel_route::NativeAcceptanceBinding>,
-        authority: Option<(RouteEndpoint, Option<tau_proto::ObservationId>)>,
+        authority: Option<super::channel_route::SelectionAuthority>,
     ) {
         let refusal = |reason: &str| Outcome::Rejected {
             reason: reason.to_owned(),
@@ -254,15 +252,6 @@ impl Harness {
                 }) {
             Some("acceptance authority is no longer current")
         } else if let Event::MessageDelivered(message) = event {
-            if !self.native_binding_is_current(message) {
-                self.finish_message_acceptance(
-                    pending,
-                    Outcome::Unknown {
-                        reason: "original native evidence no longer identifies one base".into(),
-                    },
-                );
-                return false;
-            }
             let target = message.agent_id.as_str().parse::<AgentId>().ok();
             if !target.as_ref().is_some_and(|target| {
                 let registry = &self.agent_runtime.agent_registry;
@@ -286,22 +275,33 @@ impl Harness {
                     },
                 );
                 return false;
-            } else if let Some((matches, _)) = target
+            }
+            let tree = target
                 .as_ref()
-                .and_then(|target| self.session_runtime.agent_store.agent(target))
-                .and_then(|tree| tree.message_acceptance_matches(message))
-            {
+                .and_then(|id| self.session_runtime.agent_store.agent(id));
+            let existing = tree.and_then(|tree| tree.message_acceptance_matches(message));
+            if !self.native_binding_is_current(
+                message,
+                pending.authority.as_ref().map(|a| a.selection),
+                existing.is_some(),
+            ) {
+                self.finish_message_acceptance(
+                    pending,
+                    Outcome::Unknown {
+                        reason: "original native evidence no longer identifies one base".into(),
+                    },
+                );
+                return false;
+            }
+            if let Some((matches, _)) = existing {
                 let native_matches = message.native_binding.as_ref().is_none_or(|binding| {
-                    target
-                        .as_ref()
-                        .and_then(|target| self.session_runtime.agent_store.agent(target))
-                        .is_some_and(|tree| {
-                            tree.has_native_acceptance(
-                                &message.publisher_extension_id,
-                                &message.message_id,
-                                binding,
-                            )
-                        })
+                    tree.is_some_and(|tree| {
+                        tree.has_native_acceptance(
+                            &message.publisher_extension_id,
+                            &message.message_id,
+                            binding,
+                        )
+                    })
                 });
                 let outcome = if !native_matches {
                     Outcome::Unknown {
@@ -374,11 +374,12 @@ impl Harness {
         } else {
             false
         };
-        if accepted && let Some((_, Some(generation))) = &pending.authority {
-            self.record_route_hit(*generation);
+        if accepted && let Some(generation) = pending.authority.as_ref().and_then(|a| a.generation)
+        {
+            self.record_route_hit(generation);
         }
         let witness = match (accepted, event, &pending.endpoint, &pending.authority) {
-            (true, Event::MessageDelivered(m), Some(endpoint), Some((authority, _))) => self
+            (true, Event::MessageDelivered(m), Some(endpoint), Some(authority)) => self
                 .issue_live_base(
                     NativeBaseWitness {
                         observation: append.observation_id,
@@ -389,7 +390,7 @@ impl Harness {
                         connection: pending.source.clone(),
                         endpoint: endpoint.clone(),
                     },
-                    authority,
+                    &authority.issuer,
                     append.seq,
                 ),
             _ => None,

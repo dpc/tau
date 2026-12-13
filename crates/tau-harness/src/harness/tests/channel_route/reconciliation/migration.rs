@@ -6,19 +6,17 @@ fn resolve(
     lane: &RouteResource,
     id: &str,
     ns: u8,
-    intent: ReconciliationIntent,
 ) -> ChannelRouteOutcome {
     rpc(
         h,
         sink,
-        ChannelRouteOperation::Reconcile {
+        ChannelRouteOperation::Admit {
             resource: lane.clone(),
             occurrence: NativeOccurrence {
                 message_id: tau_proto::MessageFactId::new(id),
                 namespace: [ns; 32],
                 content: [1; 32],
             },
-            intent,
         },
     )
 }
@@ -101,14 +99,11 @@ fn legacy_only_history_blocks_first_selection_live_and_cold() {
                     .agent_history_is_evicted(&main)
             );
         }
-        use ReconciliationIntent::{PositivesOnly, ProvenFirst};
-        let resolve = |h: &mut Harness, sink: &_, id: &str, ns, intent| {
-            resolve(h, sink, &lane, id, ns, intent)
-        };
+        let resolve = |h: &mut Harness, sink: &_, id: &str, ns| resolve(h, sink, &lane, id, ns);
         let check = |h: &mut Harness, sink: &_, new_id: &str| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                match resolve(h, sink, new_id, 1, ProvenFirst) {
+                match resolve(h, sink, new_id, 1) {
                     ChannelRouteOutcome::Reconciled {
                         owner: ReconciledOwner::Selected { .. },
                         ..
@@ -117,25 +112,18 @@ fn legacy_only_history_blocks_first_selection_live_and_cold() {
                         std::thread::sleep(Duration::from_millis(1))
                     }
                     other => panic!(
-                        "unrelated proven-first input after backfill: {other:?}, session_only={session_only}"
+                        "unrelated input after backfill: {other:?}, session_only={session_only}"
                     ),
                 }
             }
             for ns in [1, 2] {
                 for key in ["legacy", "during-read"] {
-                    assert_eq!(
-                        resolve(h, sink, key, ns, ProvenFirst),
-                        ChannelRouteOutcome::Unknown
-                    );
+                    assert_eq!(resolve(h, sink, key, ns), ChannelRouteOutcome::Unknown);
                 }
             }
-            assert_eq!(
-                resolve(h, sink, "possible-lost-selection", 1, PositivesOnly),
-                ChannelRouteOutcome::Unknown
-            );
         };
         assert_eq!(
-            resolve(&mut h, &sink, "legacy", 1, ProvenFirst),
+            resolve(&mut h, &sink, "legacy", 1),
             ChannelRouteOutcome::Unknown
         );
         report(&mut h, target, "during-read");
@@ -149,10 +137,13 @@ fn legacy_only_history_blocks_first_selection_live_and_cold() {
         .expect("fixture");
         let sink = connect(&mut h);
         check(&mut h, &sink, "new-cold");
-        assert_eq!(
-            resolve(&mut h, &sink, "new-live", 1, PositivesOnly),
-            ChannelRouteOutcome::Unknown
-        );
+        assert!(matches!(
+            resolve(&mut h, &sink, "new-live", 1),
+            ChannelRouteOutcome::Reconciled {
+                owner: ReconciledOwner::Selected { .. },
+                ..
+            }
+        ));
     }
 }
 
@@ -167,7 +158,7 @@ fn settled(
     let publisher = tau_proto::MessagePublisherId::parse("bridge").expect("publisher");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let result = resolve(h, sink, lane, id, 1, ReconciliationIntent::ProvenFirst);
+        let result = resolve(h, sink, lane, id, 1);
         if !h.native_backfill_outstanding(&publisher) {
             return result;
         }
@@ -199,14 +190,7 @@ fn uncovered_accepted_delivery_stays_indeterminate_after_writeback() {
     owner.pause_frame_writes_for_test(true);
     report(&mut h, main.as_str(), "not-written");
     assert_eq!(
-        resolve(
-            &mut h,
-            &sink,
-            &lane,
-            "fresh",
-            1,
-            ReconciliationIntent::ProvenFirst
-        ),
+        resolve(&mut h, &sink, &lane, "fresh", 1),
         ChannelRouteOutcome::Unknown
     );
     owner.pause_frame_writes_for_test(false);
@@ -323,14 +307,7 @@ fn retired_snapshot_requires_agreement_with_every_imported_branch() {
                     }
                 ));
                 assert_eq!(
-                    resolve(
-                        &mut h,
-                        &sink,
-                        &lane,
-                        "fork-a",
-                        1,
-                        ReconciliationIntent::PositivesOnly
-                    ),
+                    resolve(&mut h, &sink, &lane, "fork-a", 1),
                     ChannelRouteOutcome::Unknown
                 );
                 continue;
@@ -496,14 +473,7 @@ fn retired_native_collision_requires_project_admission_at_both_cuts() {
     let mut h = resume();
     let sink = connect(&mut h);
     assert_eq!(
-        resolve(
-            &mut h,
-            &sink,
-            &lane,
-            "fresh",
-            1,
-            ReconciliationIntent::ProvenFirst
-        ),
+        resolve(&mut h, &sink, &lane, "fresh", 1),
         ChannelRouteOutcome::Unknown
     );
 }

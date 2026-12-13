@@ -55,27 +55,22 @@ pub enum ChannelRouteOperation {
         /// Exact receipt; cannot retire a replacement.
         base: Box<super::NativeBaseWitness>,
     },
-    /// Admit an actual native create after bridge policy checks (29.38).
-    /// A denial counts as one attempt. On Reconciled, publish the pinned
-    /// report exactly as for Reconcile.
+    /// Admit an actual native create or retry after bridge policy checks
+    /// (29.42). A denial counts as one attempt. On Reconciled, publish the
+    /// pinned report; only acceptance confirms delivery.
     Admit {
         /// Native binding and ordinary recipient before local routing.
         resource: RouteResource,
         /// Publisher-wide occurrence and immutable evidence.
         occurrence: super::NativeOccurrence,
-        /// Independent evidence required to admit a new occurrence.
-        intent: super::ReconciliationIntent,
     },
-    /// Resolve or reserve one exact native occurrence under the current
-    /// binding.
+    /// Look up retained or live ownership without selecting on a miss (29.42).
     Reconcile {
         /// Resource authorized by the native bridge.
         resource: RouteResource,
         /// Identity and immutable content evidence, independent of delivery
         /// attempt.
         occurrence: super::NativeOccurrence,
-        /// Independent evidence for selecting a first recipient on a miss.
-        intent: super::ReconciliationIntent,
     },
     /// Volatile native dispatch operations, gated on protocol 29.14.
     Outbound {

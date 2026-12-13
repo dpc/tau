@@ -22,6 +22,7 @@ mod handoff;
 pub(super) use facts::DirectedBasis;
 mod outbound;
 mod reconciliation;
+pub(super) use reconciliation::SelectionAuthority;
 
 /// All non-durable policy and resource advertisements for one bridge
 /// connection.
@@ -274,35 +275,27 @@ impl Harness {
             }
             return selection;
         }
-        if let Op::Admit {
-            occurrence, intent, ..
-        } = &req.operation
-        {
+        if let Op::Admit { occurrence, .. } = &req.operation {
             if !self
                 .runtime_io
                 .bus
                 .protocol_version(source)
                 .is_some_and(tau_proto::ProtocolVersion::supports_native_admission)
             {
-                return rejected("native admission requires protocol 29.38");
+                return rejected("native admission requires protocol 29.42");
             }
-            return self
-                .reconcile_occurrence(source, &instance, resource, occurrence, *intent, true);
+            return self.reconcile_occurrence(source, &instance, resource, occurrence, true);
         }
-        if let Op::Reconcile {
-            occurrence, intent, ..
-        } = &req.operation
-        {
+        if let Op::Reconcile { occurrence, .. } = &req.operation {
             if !self
                 .runtime_io
                 .bus
                 .protocol_version(source)
                 .is_some_and(tau_proto::ProtocolVersion::supports_native_reconciliation)
             {
-                return rejected("native reconciliation requires protocol 29.15");
+                return rejected("native reconciliation requires protocol 29.42");
             }
-            return self
-                .reconcile_occurrence(source, &instance, resource, occurrence, *intent, false);
+            return self.reconcile_occurrence(source, &instance, resource, occurrence, false);
         }
         if self.main_agent_id() != Some(&resource.ordinary)
             || self.route_endpoint(&resource.ordinary).is_none()

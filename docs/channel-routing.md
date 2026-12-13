@@ -1,7 +1,7 @@
 # Channel routing and connection handoff
 
 Protocol 29.13 adds routing for fresh input. Protocol 29.14 adds opt-in
-outbound native operations. With protocol 29.15, bridges can opt in to
+outbound native operations. With protocol 29.42, bridges can opt in to
 reconcile native creates. Protocol 29.16 adds directed native mutations and
 `Sent` facts for confirmed text-only sends. Protocol 29.18 requires a connection
 for ordinary peer messages. Protocol 29.19 lets you hand off an existing idle
@@ -192,13 +192,10 @@ guard against replacement or distinguish resources with the same display
 locator. Deleting the denial exposes the next broader rule, not the replaced
 assignment.
 
-With protocol 29.38, bridges can use `Admit` instead of `Reconcile` after
-an incoming message passes native admission. `Denied` ends the attempt; the
-bridge decides whether to respond upstream. On `Reconciled`, submit the
-pinned report as usual. For fresh input that matches a denial, legacy
-`SelectFresh` and `Reconcile` return `Inactive` without incrementing the
-denial counter. `Reconcile` still returns the original ownership for live
-or retained pins.
+After native policy checks, `Admit` counts each fresh attempt that matches a
+denial and returns `Denied`. End the attempt; the bridge decides whether to
+respond upstream. `SelectFresh` returns `Inactive` without counting a hit.
+`Reconcile` checks only existing ownership, never denial policy.
 Ordinary reports and bridges that bypass routing are exempt from these denials.
 
 After a route change commits, the main sends each affected worker a normal local
@@ -231,30 +228,35 @@ identity and any native thread or quote metadata are separate.
 
 ## Native create retries
 
-If your bridge can receive the same native input twice, use `Reconcile` instead
+If your bridge can receive the same native input twice, use `Admit` instead
 of `SelectFresh`. Freeze the publisher-local base ID and the fingerprints for
 the verified native namespace and immutable content. Compare content using the
 native destination, excluding reconnect handles, route assignment, the printable
 locator, and attempt IDs. Tau supplies the configured instance and session.
 
-`PositivesOnly` finds a surviving, uniquely bound canonical or the same live
-selection. `ProvenFirst` also allows recipient selection if the bridge has
-independent proof that it could not have submitted this native occurrence
-before. A recently opened socket, a cache miss, a cursor that hasn't advanced,
-or a missing journal entry cannot supply that proof. If the bridge loses a
-selection and restarts, it may need to return `Unknown` for that input
-indefinitely.
+Use protocol 29.42 on both sides. Send `Admit { resource, occurrence }` for
+an authorized create or redelivery. For lookup only, send `Reconcile` with the
+same fields. Even after reassignment, both operations return the original
+recipient for a surviving matching fact or the same live selection on its
+owning connection. On a clean miss, `Reconcile` returns `Unknown`; only `Admit`
+can select under current policy. Conflicts and unavailable original recipients
+block selection.
+
+If the connection closes or the endpoint unloads before publication, a retry
+can select someone else. Losing an unsynced tail or ephemeral history can
+repeat work, possibly at a different recipient. Tau does not resend; without a
+retry, input can be lost.
 
 Only `Reconciled` supplies an endpoint and connection. Recheck native consent,
 charge that endpoint, then submit the frozen report with `accept_pinned` and
 `owner.pin()`. An `Unknown` or lost result never authorizes fallback; a reconnect
 cannot revive a live pin. Verify the host version before opting in.
 
-For a retained observation, use `ExistingOnly`. Only the directed acceptance
-result confirms equivalent canonical content; a lookup does not count as
-acceptance. A legacy base lacking namespace,
-original destination, or session evidence cannot authorize a new selection or a
-duplicate receipt.
+Use `AcceptNew` for a live selection and `ExistingOnly` for a retained
+observation. Only the directed acceptance result confirms equivalent canonical
+content; a lookup does not count as acceptance. A legacy base lacking namespace,
+original destination, or session evidence cannot authorize a new selection or
+a duplicate receipt.
 
 Keep existing publisher-wide canonical IDs. For new formats that reuse native
 IDs across realms, `NativeOccurrence::scoped` derives a stable public reference
@@ -262,22 +264,19 @@ from a verified namespace and local ID. Keep existing mappings unchanged on
 retry.
 
 Tau indexes canonical creates for enrolled publishers. When a bridge first
-calls `Reconcile` after ordinary deliveries from its configured publisher,
+calls `Admit` or `Reconcile` after ordinary deliveries from its configured publisher,
 Tau starts one bounded read of the omitted history off the main loop.
 Requests return `Unknown` until Tau verifies the history against the accepted
 journal cut. Tau merges verified collision IDs with deliveries it observed
 during the read. A legacy unmarked ID blocks selection across the publisher’s
-namespaces without confirming acceptance. A miss still requires independent
-`ProvenFirst` evidence. Unavailable, incomplete, memory-only, or over-budget
+namespaces without confirming acceptance. Unavailable, incomplete, memory-only, or over-budget
 history can leave the publisher indeterminate for the session generation.
 Retries do not start another scan.
 
 Committed evidence grows with accepted journal facts and has no cap. Each
-publisher can hold up to 1,024 live pins across up to 1,024
-installation/namespace groups with outstanding or lost selections. A successful
-commit releases its reservation. After a group accumulates more than 1,024 lost
-keys, new selections in that group return `Unknown`, but the bridge can still
-verify retained inputs. Ordinary message reporting is unchanged.
+publisher can hold up to 1,024 live pins. Commit, connection loss and endpoint
+unload release pins. At capacity, fresh selections return `Unknown`. Recycle
+the bridge connection if abandoned attempts exhaust the budget.
 
 ## Sending and invoking native operations
 

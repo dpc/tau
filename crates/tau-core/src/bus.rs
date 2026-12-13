@@ -148,7 +148,7 @@ impl ConnectionEntry {
                             .assignment
                             .as_ref()
                             .is_none_or(|a| !a.denies_inbound())
-                            || v.supports_native_admission())
+                            || v.supports_native_denials())
                 });
             }
             tau_proto::Event::MessageMoved(_) | tau_proto::Event::MessageMovedReported(_) => {

@@ -33,17 +33,6 @@ impl NativeOccurrence {
     }
 }
 
-/// What a source knows about an occurrence when it requests arbitration.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReconciliationIntent {
-    /// An absent canonical or pending entry cannot establish first use.
-    #[default]
-    PositivesOnly,
-    /// The source independently proves no prior submission was possible.
-    ProvenFirst,
-}
-
 /// Evidence stamped on a canonical create; never a live delivery grant.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NativeAcceptanceBinding {

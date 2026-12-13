@@ -43,19 +43,26 @@ provides no backward wire or journal compatibility.
 
 ### Native admission
 
-An authenticated, configured bridge may use `Admit` (29.38) instead of
-`Reconcile` for actual inbound attempts that pass native policy checks.
-Reconcile retained and live ownership before considering a fresh selection.
-Apply inbound denial only to an eligible fresh selection. Use the most
-specific whole native lineage within the same configured instance,
-installation, and lifetime. Missing evidence does not establish a fresh
-occurrence.
+An authenticated, configured bridge uses `Admit` for inbound creates and
+redeliveries after native checks. `Reconcile` is lookup only. Both require
+protocol 29.42. For a given session, publisher and base ID, the harness checks
+installation, namespace and immutable content before returning a retained
+original member (`ExistingOnly`) or a live pin on the owning connection
+(`AcceptNew`). A conflict, legacy collision, unavailable original endpoint or
+known incomplete history blocks reselection.
+
+Only `Admit` may select on a clean miss in surviving history and live pins.
+The harness applies inbound denial and assignment by the most specific whole
+native lineage in the same configured instance, installation and lifetime.
+Reassignment preserves outstanding selections. Commit, disconnect or endpoint
+unload releases the pin. New publication requires the original selection nonce
+at commit. A retry can select a different recipient if neither the pin nor a
+canonical fact survived.
 
 `Denied` is a terminal policy refusal. Count each denied attempt without
 reserving the occurrence or storing retry evidence, so a later attempt can
 succeed after a policy change. `Reconciled` still requires ordinary pinned
-acceptance.
-`Unknown` or a lost reply does not authorize fallback.
+acceptance. `Unknown` or a lost reply does not authorize fallback.
 
 ### Opt-in canonical acceptance
 

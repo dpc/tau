@@ -32,12 +32,10 @@ fn native_denial_counts_attempts_and_preserves_live_and_retained_owners() {
     };
     let admit = |id| Op::Admit {
         occurrence: occurrence(id),
-        intent: ReconciliationIntent::ProvenFirst,
         resource: child.clone(),
     };
     let probe = |id| Op::Reconcile {
         occurrence: occurrence(id),
-        intent: ReconciliationIntent::ProvenFirst,
         resource: child.clone(),
     };
     for r in [&parent, &child] {
@@ -62,7 +60,9 @@ fn native_denial_counts_attempts_and_preserves_live_and_retained_owners() {
         &main,
         serde_json::json!({"operation":"deny","source":parent.locator}),
     );
-    let pin = rpc(&mut h, &sink, probe("native-42"));
+    assert_eq!(rpc(&mut h, &sink, probe("native-42")), Out::Unknown);
+    let pin = rpc(&mut h, &sink, admit("native-42"));
+    assert_eq!(rpc(&mut h, &sink, probe("native-42")), pin);
     assert_eq!(rpc(&mut h, &sink, admit("native-42")), pin);
     let Out::Reconciled {
         endpoint,
@@ -90,11 +90,13 @@ fn native_denial_counts_attempts_and_preserves_live_and_retained_owners() {
         ),
         tau_proto::MessageAcceptanceOutcome::Accepted { duplicate: false }
     );
+    let retained = rpc(&mut h, &sink, probe("native-42"));
+    assert_eq!(retained, rpc(&mut h, &sink, admit("native-42")));
     let Out::Reconciled {
         endpoint,
         owner: ReconciledOwner::Retained { .. },
         ..
-    } = rpc(&mut h, &sink, admit("native-42"))
+    } = retained
     else {
         panic!("retained owner")
     };
@@ -116,13 +118,17 @@ fn native_denial_counts_attempts_and_preserves_live_and_retained_owners() {
         ),
         Out::Inactive
     );
-    assert_eq!(rpc(&mut h, &sink, probe("noise")), Out::Inactive);
+    assert_eq!(rpc(&mut h, &sink, probe("noise")), Out::Unknown);
     let bridge = crate::test_connection_id("bridge");
     h.runtime_io
         .bus
-        .set_protocol_version(&bridge, tau_proto::ProtocolVersion::new(29, 37));
+        .set_protocol_version(&bridge, tau_proto::ProtocolVersion::new(29, 41));
     assert!(matches!(
         rpc(&mut h, &sink, admit("noise")),
+        Out::Rejected { .. }
+    ));
+    assert!(matches!(
+        rpc(&mut h, &sink, probe("native-42")),
         Out::Rejected { .. }
     ));
     h.runtime_io

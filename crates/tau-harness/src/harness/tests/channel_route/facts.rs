@@ -41,18 +41,17 @@ fn directed_edits_follow_the_committed_base_until_retirement() {
     let sink = connect(&mut h);
     let resource = resource(&main, &["infra"], RouteLifetime::Stable);
     let id = tau_proto::MessageFactId::new("edited-id");
-    let reconcile = |h: &mut Harness, sink: &_, intent| {
+    let reconcile = |h: &mut Harness, sink: &_| {
         rpc(
             h,
             sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: resource.clone(),
                 occurrence: NativeOccurrence {
                     message_id: id.clone(),
                     namespace: [1; 32],
                     content: [2; 32],
                 },
-                intent,
             },
         )
     };
@@ -75,7 +74,7 @@ fn directed_edits_follow_the_committed_base_until_retirement() {
         endpoint,
         connection,
         owner,
-    } = reconcile(&mut h, &sink, ReconciliationIntent::ProvenFirst)
+    } = reconcile(&mut h, &sink)
     else {
         panic!("live selection")
     };
@@ -113,9 +112,7 @@ fn directed_edits_follow_the_committed_base_until_retirement() {
         &main,
         serde_json::json!({"operation":"clear","generation":delegation.generation}),
     );
-    let ChannelRouteOutcome::Reconciled { owner, .. } =
-        reconcile(&mut h, &sink, ReconciliationIntent::PositivesOnly)
-    else {
+    let ChannelRouteOutcome::Reconciled { owner, .. } = reconcile(&mut h, &sink) else {
         panic!("retained selection")
     };
     let duplicate = publish_receipt(
@@ -259,14 +256,13 @@ fn directed_edits_recheck_original_runtimes_after_interception() {
         } = rpc(
             &mut h,
             &sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: resource.clone(),
                 occurrence: NativeOccurrence {
                     message_id: id.clone(),
                     namespace: [3; 32],
                     content: [4; 32],
                 },
-                intent: ReconciliationIntent::ProvenFirst,
             },
         )
         else {

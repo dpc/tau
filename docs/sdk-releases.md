@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.42 removes `ReconciliationIntent` from both `Admit` and `Reconcile`.
+Check `supports_native_admission()` on the live Configure version before
+sending creates or retries with `Admit { resource, occurrence }`. Use
+`Reconcile` for lookup only. Upgrade both sides together for [native retries](channel-routing.md#native-create-retries).
+
 Protocol 29.41 adds optional `dispatch_to_first_semantic_us` to
 `ProviderResponseFinished`, `ProviderAttemptFailed` and their `Report` types.
 Use `None` in Rust literals unless the provider measured the ordinary
@@ -15,7 +20,7 @@ Protocol 29.39 adds optional `peer_address` to `AgentMessageSent` and
 local Rust literals. Older readers can ignore the field. Use `recipient` on
 sends and `recipient_id` on receives to identify who received the message.
 
-Protocol 29.38 adds `ChannelRouteOperation::Admit` for [native denials](channel-routing.md#route-control-and-fresh-input).
+Protocol 29.38 introduced `ChannelRouteOperation::Admit` for [native denials](channel-routing.md#route-control-and-fresh-input).
 Check `supports_native_admission()` before calling `Admit`. Treat
 `ChannelRouteOutcome::Denied` as a terminal policy refusal. On `Reconciled`,
 use the usual pinned acceptance flow.
@@ -131,7 +136,8 @@ native registration. See [channel routing](channel-routing.md).
 Client and proto 0.59.0 and skills 0.16.0 support protocol 29.15.
 Add `native_binding: None` to `MessageDelivered` literals and
 `reconciliation: None` to existing `PinnedMessageAcceptance` literals. Bridges
-that opt in use `Reconcile` before submitting a pinned report.
+that opted in at this revision used `Reconcile` before submitting a pinned
+report.
 
 Client and proto 0.58.0 and skills 0.15.0 support protocol 29.14. Native
 outbound dispatch requires a negotiated 29.14 connection and a bridge offer.

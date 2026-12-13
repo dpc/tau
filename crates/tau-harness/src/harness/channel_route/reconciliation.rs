@@ -1,7 +1,7 @@
 //! Per-key arbitration on the harness thread. Only canonical records survive
 //! restart.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use tau_proto::{MessageAcceptanceMode, MessageFactId, MessagePublisherId, ObservationId};
 
@@ -33,17 +33,17 @@ struct Selection {
     binding: NativeAcceptanceBinding,
 }
 
-/// A miss is not proof of first use. Neither lookup nor replay publishes.
+/// Surviving session history plus outstanding native selections.
 #[derive(Default)]
 pub(super) struct Evidence {
     /// Census only: older deliveries for this not-yet-enrolled publisher were
     /// not indexed. Never manufacture a complete historical negative from that.
     omitted_legacy: HashMap<MessagePublisherId, HistoricalCut>,
-    /// Only an explicit reconciled canonical or a live Reconcile enrolls a
-    /// publisher.
+    /// Only an explicit reconciled canonical or an arbitration request enrolls
+    /// a publisher.
     publishers: HashMap<MessagePublisherId, Domain>,
     /// All roster journals were available at the current restore cut. Even then
-    /// a miss is partial historical evidence and cannot prove first use.
+    /// a miss says nothing about attempts that left no surviving fact.
     restored: bool,
 }
 
@@ -53,21 +53,17 @@ struct Domain {
     retained: HashMap<MessageFactId, Candidate>,
     /// Backpressure on exhaustion; never evict an unresolved selection.
     live: HashMap<MessageFactId, Selection>,
-    /// Space reserved for live and lost selections only. Ordinary commits
-    /// release it.
-    uncertain: HashMap<ScopeKey, ScopeReservations>,
 }
 
-type ScopeKey = ([u8; 32], [u8; 32]);
-
-#[derive(Default)]
-struct ScopeReservations {
-    /// Outstanding first selections in this installation and namespace.
-    live: usize,
-    /// Lost, unpublished keys. Saturation closes only this namespace to new
-    /// keys.
-    lost: HashSet<MessageFactId>,
-    closed: bool,
+/// Volatile authority frozen through canonical interception.
+#[derive(Clone)]
+pub(in crate::harness) struct SelectionAuthority {
+    /// Exact live selection, even if a replacement has identical content.
+    pub(in crate::harness) selection: ObservationId,
+    /// Native receiving endpoint before local delegation.
+    pub(in crate::harness) issuer: RouteEndpoint,
+    /// Original policy for accounting, if delegated.
+    pub(in crate::harness) generation: Option<ObservationId>,
 }
 
 impl Harness {
@@ -164,8 +160,7 @@ impl Harness {
         instance: &tau_proto::ExtensionName,
         resource: &RouteResource,
         occurrence: &NativeOccurrence,
-        intent: ReconciliationIntent,
-        intake: bool,
+        admit: bool,
     ) -> ChannelRouteOutcome {
         use ChannelRouteOutcome as Out;
         if occurrence.message_id.as_str().is_empty() || occurrence.message_id.as_str().len() > 256 {
@@ -223,14 +218,11 @@ impl Harness {
             }
             return selected(s);
         }
-        if intent != ReconciliationIntent::ProvenFirst
-            || evidence.live.len() >= 1024
-            || !evidence.can_reserve((installation, occurrence.namespace), &key)
-        {
+        if !admit || evidence.live.len() >= 1024 {
             return Out::Unknown;
         }
         let (endpoint, delegation) =
-            match self.select_native_channel(source, instance, resource, intake) {
+            match self.select_native_channel(source, instance, resource, true) {
                 Out::Ordinary { endpoint, .. } => (endpoint, None),
                 Out::Assigned {
                     target,
@@ -259,7 +251,8 @@ impl Harness {
             .publishers
             .get_mut(&publisher)
             .expect("enrolled")
-            .reserve(key, s);
+            .live
+            .insert(key, s);
         result
     }
 
@@ -269,7 +262,7 @@ impl Harness {
         &self,
         key: &Key,
         pin: &ReconciliationPin,
-    ) -> Option<(RouteEndpoint, Option<ObservationId>)> {
+    ) -> Option<SelectionAuthority> {
         let ReconciliationPin::Selected { selection } = pin else {
             return None;
         };
@@ -281,9 +274,13 @@ impl Harness {
             .get(&key.0)?
             .live
             .get(&key.1)?;
-        (original.selection == *selection).then(|| match &original.delegation {
-            Some(d) => (d.issuer.clone(), Some(d.generation)),
-            None => (original.endpoint.clone(), None),
+        (original.selection == *selection).then(|| SelectionAuthority {
+            selection: *selection,
+            issuer: original
+                .delegation
+                .as_ref()
+                .map_or_else(|| original.endpoint.clone(), |d| d.issuer.clone()),
+            generation: original.delegation.as_ref().map(|d| d.generation),
         })
     }
 
@@ -346,6 +343,8 @@ impl Harness {
     pub(in crate::harness) fn native_binding_is_current(
         &self,
         m: &tau_proto::MessageDelivered,
+        selection: Option<ObservationId>,
+        existing_acceptance: bool,
     ) -> bool {
         let Some(b) = &m.native_binding else {
             return true;
@@ -358,9 +357,12 @@ impl Harness {
         store.restored
             && !store.omitted_legacy.contains_key(&m.publisher_extension_id)
             && match e.retained.get(key) {
-                Some(Candidate::Bound(_, existing)) => existing == b,
+                Some(Candidate::Bound(_, existing)) => existing_acceptance && existing == b,
                 Some(Candidate::Unverifiable) => false,
-                None => e.live.get(key).is_some_and(|s| &s.binding == b),
+                None => e
+                    .live
+                    .get(key)
+                    .is_some_and(|s| Some(s.selection) == selection && &s.binding == b),
             }
     }
 }
@@ -385,48 +387,8 @@ fn conflict() -> ChannelRouteOutcome {
 }
 
 impl Domain {
-    fn can_reserve(&self, scope: ScopeKey, id: &MessageFactId) -> bool {
-        self.uncertain
-            .get(&scope)
-            .map_or(self.uncertain.len() < 1024, |state| {
-                !state.closed && !state.lost.contains(id)
-            })
-    }
-    fn reserve(&mut self, key: MessageFactId, s: Selection) {
-        let scope = (s.binding.installation, s.binding.namespace);
-        self.uncertain.entry(scope).or_default().live += 1;
-        self.live.insert(key, s);
-    }
-    /// A dead pin releases live capacity, but its key cannot become fresh
-    /// again.
-    fn retire_where(&mut self, retire: impl Fn(&Selection) -> bool) {
-        self.live.retain(|id, s| {
-            if !retire(s) {
-                return true;
-            }
-            let state = self
-                .uncertain
-                .get_mut(&(s.binding.installation, s.binding.namespace))
-                .expect("reserved scope");
-            state.live -= 1;
-            if !state.closed && state.lost.len() < 1024 {
-                state.lost.insert(id.clone());
-            } else {
-                state.closed = true;
-                state.lost.clear();
-            }
-            false
-        });
-    }
     fn observe(&mut self, key: MessageFactId, candidate: Candidate) {
-        if let Some(s) = self.live.remove(&key) {
-            let scope = (s.binding.installation, s.binding.namespace);
-            let state = self.uncertain.get_mut(&scope).expect("reserved scope");
-            state.live -= 1;
-            if state.live == 0 && !state.closed && state.lost.is_empty() {
-                self.uncertain.remove(&scope);
-            }
-        }
+        self.live.remove(&key);
         self.retained
             .entry(key)
             .and_modify(|old| {
@@ -504,12 +466,12 @@ impl Evidence {
 
     pub(super) fn disconnect(&mut self, connection: &ConnectionId) {
         for d in self.publishers.values_mut() {
-            d.retire_where(|s| &s.connection == connection);
+            d.live.retain(|_, s| &s.connection != connection);
         }
     }
     pub(super) fn unload(&mut self, agent: &AgentId) {
         for d in self.publishers.values_mut() {
-            d.retire_where(|s| &s.endpoint.member.agent == agent);
+            d.live.retain(|_, s| &s.endpoint.member.agent != agent);
         }
     }
 }

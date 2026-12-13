@@ -5,8 +5,7 @@ use tau_proto::MessageAcceptanceOutcome as Accepted;
 use super::*;
 
 /// Dropping a selection result, clearing policy and losing an ACK never sends a
-/// second create. A cold miss, including a selected-but-uncommitted input,
-/// remains indeterminate until the native source proves first use separately.
+/// second create. A cold miss for an uncommitted attempt can select again.
 #[test]
 fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
     let dir = TempDir::new().expect("state directory");
@@ -17,23 +16,21 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
         h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
     let sink = connect(&mut h);
     let resource = resource(&main, &["infra"], RouteLifetime::Stable);
-    let resolve = |h: &mut Harness, sink: &_, id: &str, content: u8, intent| {
+    let resolve = |h: &mut Harness, sink: &_, id: &str, content: u8| {
         rpc(
             h,
             sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: resource.clone(),
                 occurrence: NativeOccurrence {
                     message_id: tau_proto::MessageFactId::new(id),
                     namespace: [4; 32],
                     content: [content; 32],
                 },
-                intent,
             },
         )
     };
     use ChannelRouteOutcome as Out;
-    use ReconciliationIntent::{PositivesOnly, ProvenFirst};
     assert_eq!(
         rpc(
             &mut h,
@@ -58,11 +55,7 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
     ) else {
         panic!("assignment")
     };
-    assert_eq!(
-        resolve(&mut h, &sink, "native-42", 1, PositivesOnly),
-        Out::Unknown
-    );
-    let selection = resolve(&mut h, &sink, "native-42", 1, ProvenFirst);
+    let selection = resolve(&mut h, &sink, "native-42", 1);
     let Out::Reconciled {
         ref endpoint,
         ref owner,
@@ -78,12 +71,9 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
         &main,
         serde_json::json!({"operation":"clear","generation":generation}),
     );
-    assert_eq!(
-        resolve(&mut h, &sink, "native-42", 1, PositivesOnly),
-        selection
-    );
+    assert_eq!(resolve(&mut h, &sink, "native-42", 1), selection);
     assert!(matches!(
-        resolve(&mut h, &sink, "native-42", 2, ProvenFirst),
+        resolve(&mut h, &sink, "native-42", 2),
         Out::Rejected { .. }
     ));
     control(
@@ -164,14 +154,14 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
     }
     h.observe_imported_native_history(&foreign_member);
     assert!(matches!(
-        resolve(&mut h, &sink, "native-42", 1, PositivesOnly),
+        resolve(&mut h, &sink, "native-42", 1),
         Out::Reconciled {
             owner: ReconciledOwner::Retained { .. },
             ..
         }
     ));
     assert!(matches!(
-        resolve(&mut h, &sink, "lost-selection", 1, ProvenFirst),
+        resolve(&mut h, &sink, "lost-selection", 1),
         Out::Reconciled { .. }
     ));
     h.shutdown().expect("flush and stop");
@@ -180,15 +170,11 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
         quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
             .expect("fixture");
     let sink = connect(&mut h);
-    assert_eq!(
-        resolve(&mut h, &sink, "lost-selection", 1, PositivesOnly),
-        Out::Unknown
-    );
     let Out::Reconciled {
         endpoint: new_endpoint,
         connection: new_connection,
         owner: new_owner,
-    } = resolve(&mut h, &sink, "genuinely-new", 1, ProvenFirst)
+    } = resolve(&mut h, &sink, "lost-selection", 1)
     else {
         panic!("first after clean native boundary")
     };
@@ -201,12 +187,12 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
             &new_connection,
             &new_endpoint,
             Some(new_owner.pin()),
-            tau_proto::MessageFactId::new("genuinely-new")
+            tau_proto::MessageFactId::new("lost-selection")
         ),
         Accepted::Accepted { duplicate: false }
     );
     assert!(matches!(
-        resolve(&mut h, &sink, "native-42", 2, PositivesOnly),
+        resolve(&mut h, &sink, "native-42", 2),
         Out::Rejected { .. }
     ));
     let Out::Reconciled {
@@ -214,7 +200,7 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
         connection,
         owner: owner @ ReconciledOwner::Retained { .. },
         ..
-    } = resolve(&mut h, &sink, "native-42", 1, PositivesOnly)
+    } = resolve(&mut h, &sink, "native-42", 1)
     else {
         panic!("cold retained owner")
     };
@@ -262,14 +248,13 @@ fn installation_local_ids_remain_distinct_and_resource_bound() {
     .expect("fixture");
     let oa = NativeOccurrence::scoped([1; 32], "42", [9; 32]);
     let ob = NativeOccurrence::scoped([2; 32], "42", [9; 32]);
-    let resolve = |h: &mut Harness, r: &RouteResource, o: &NativeOccurrence, intent| {
+    let resolve = |h: &mut Harness, r: &RouteResource, o: &NativeOccurrence| {
         rpc(
             h,
             &sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: r.clone(),
                 occurrence: o.clone(),
-                intent,
             },
         )
     };
@@ -278,7 +263,7 @@ fn installation_local_ids_remain_distinct_and_resource_bound() {
             endpoint,
             connection,
             owner,
-        } = resolve(&mut h, r, o, ReconciliationIntent::ProvenFirst)
+        } = resolve(&mut h, r, o)
         else {
             panic!("first in tenant")
         };
@@ -295,20 +280,14 @@ fn installation_local_ids_remain_distinct_and_resource_bound() {
             Accepted::Accepted { duplicate: false }
         );
     }
-    assert_eq!(
-        resolve(&mut h, &b, &oa, ReconciliationIntent::PositivesOnly),
-        ChannelRouteOutcome::Unknown
-    );
-    assert_eq!(
-        resolve(&mut h, &a, &ob, ReconciliationIntent::PositivesOnly),
-        ChannelRouteOutcome::Unknown
-    );
+    assert_eq!(resolve(&mut h, &b, &oa), ChannelRouteOutcome::Unknown);
+    assert_eq!(resolve(&mut h, &a, &ob), ChannelRouteOutcome::Unknown);
     for (r, o) in [(&a, &oa), (&b, &ob)] {
         let ChannelRouteOutcome::Reconciled {
             endpoint,
             connection,
             owner: owner @ ReconciledOwner::Retained { .. },
-        } = resolve(&mut h, r, o, ReconciliationIntent::PositivesOnly)
+        } = resolve(&mut h, r, o)
         else {
             panic!("unique retained")
         };
@@ -330,8 +309,7 @@ fn installation_local_ids_remain_distinct_and_resource_bound() {
 mod migration;
 
 /// A known positive remains verifiable when the per-publisher evidence budget
-/// fills. Vacating the original live connection frees slots without making its
-/// selected-but-uncommitted keys fresh again.
+/// fills. Disconnect frees slots and lets uncommitted keys select again.
 #[test]
 fn capacity_and_retirement_preserve_known_outcomes() {
     let dir = TempDir::new().expect("state directory");
@@ -344,14 +322,13 @@ fn capacity_and_retirement_preserve_known_outcomes() {
         rpc(
             h,
             &sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: lane.clone(),
                 occurrence: NativeOccurrence {
                     message_id: tau_proto::MessageFactId::new(id),
                     namespace: [2; 32],
                     content: [1; 32],
                 },
-                intent: ReconciliationIntent::ProvenFirst,
             },
         )
     };
@@ -382,7 +359,10 @@ fn capacity_and_retirement_preserve_known_outcomes() {
     }
     assert_eq!(resolve(&mut h, "new"), ChannelRouteOutcome::Unknown);
     h.extensions.channel_routes.disconnect(&connection);
-    assert_eq!(resolve(&mut h, "pending-0"), ChannelRouteOutcome::Unknown);
+    assert!(matches!(
+        resolve(&mut h, "pending-0"),
+        ChannelRouteOutcome::Reconciled { .. }
+    ));
     assert!(matches!(
         resolve(&mut h, "new"),
         ChannelRouteOutcome::Reconciled { .. }
@@ -428,11 +408,14 @@ fn capacity_and_retirement_preserve_known_outcomes() {
         Accepted::Accepted { duplicate: true }
     );
     h.extensions.channel_routes.disconnect(&connection);
-    assert_eq!(resolve(&mut h, "pending-0"), ChannelRouteOutcome::Unknown);
-    assert_eq!(
+    assert!(matches!(
+        resolve(&mut h, "pending-0"),
+        ChannelRouteOutcome::Reconciled { .. }
+    ));
+    assert!(matches!(
         resolve(&mut h, "never-submitted"),
-        ChannelRouteOutcome::Unknown
-    );
+        ChannelRouteOutcome::Reconciled { .. }
+    ));
     assert!(matches!(
         resolve(&mut h, "native-42"),
         ChannelRouteOutcome::Reconciled {
@@ -444,10 +427,9 @@ fn capacity_and_retirement_preserve_known_outcomes() {
         rpc(
             &mut h,
             &sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: lane.clone(),
                 occurrence: NativeOccurrence::scoped([3; 32], "unrelated", [1; 32]),
-                intent: ReconciliationIntent::ProvenFirst
             }
         ),
         ChannelRouteOutcome::Reconciled {
@@ -460,7 +442,7 @@ fn capacity_and_retirement_preserve_known_outcomes() {
 }
 
 /// Main membership survives runtime teardown. Its dead pins stop consuming the
-/// live budget without letting a retried base move to another ordinary member.
+/// live budget so a retry can select the current ordinary member.
 #[test]
 fn main_runtime_loss_retires_pins_without_a_membership_unload() {
     let dir = TempDir::new().expect("state dir");
@@ -474,14 +456,13 @@ fn main_runtime_loss_retires_pins_without_a_membership_unload() {
         rpc(
             h,
             &sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: resource(ordinary, &["native"], RouteLifetime::Stable),
                 occurrence: NativeOccurrence {
                     namespace: [2; 32],
                     content: [1; 32],
                     message_id: tau_proto::MessageFactId::new(id),
                 },
-                intent: ReconciliationIntent::ProvenFirst,
             },
         )
     };
@@ -494,9 +475,8 @@ fn main_runtime_loss_retires_pins_without_a_membership_unload() {
     assert_eq!(select(&mut h, &other, "new"), ChannelRouteOutcome::Unknown);
     h.remove_agent(&main);
     assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&main));
-    assert_eq!(
-        select(&mut h, &other, "pending-0"),
-        ChannelRouteOutcome::Unknown
+    assert!(
+        matches!(select(&mut h,&other,"pending-0"),ChannelRouteOutcome::Reconciled{endpoint,..} if endpoint.member.agent==other)
     );
     assert!(
         matches!(select(&mut h,&other,"new"),ChannelRouteOutcome::Reconciled{endpoint,..} if endpoint.member.agent==other)
@@ -545,14 +525,13 @@ fn route_stats_count_commits_and_expire_without_changing_policy() {
         } = rpc(
             &mut h,
             &sink,
-            ChannelRouteOperation::Reconcile {
+            ChannelRouteOperation::Admit {
                 resource: resource.clone(),
                 occurrence: NativeOccurrence {
                     message_id: tau_proto::MessageFactId::new("native-42"),
                     namespace: [4; 32],
                     content: [1; 32],
                 },
-                intent: ReconciliationIntent::ProvenFirst,
             },
         )
         else {

@@ -52,14 +52,14 @@ impl ChannelRouteClient {
             && !configured_version.is_some_and(ProtocolVersion::supports_native_admission)
         {
             return Err(ClientError::handler(
-                "native admission requires protocol 29.38",
+                "native admission requires protocol 29.42",
             ));
         }
         if matches!(operation, ChannelRouteOperation::Reconcile { .. })
             && !configured_version.is_some_and(ProtocolVersion::supports_native_reconciliation)
         {
             return Err(ClientError::handler(
-                "native reconciliation requires protocol 29.15",
+                "native reconciliation requires protocol 29.42",
             ));
         }
         if matches!(operation, ChannelRouteOperation::Outbound { .. })
@@ -125,7 +125,7 @@ fn validate_pin(
         && !configured_version.is_some_and(ProtocolVersion::supports_native_reconciliation)
     {
         return Err(ClientError::handler(
-            "native reconciliation requires protocol 29.15",
+            "native reconciliation requires protocol 29.42",
         ));
     }
     if !configured_version.is_some_and(ProtocolVersion::supports_channel_routes) {
