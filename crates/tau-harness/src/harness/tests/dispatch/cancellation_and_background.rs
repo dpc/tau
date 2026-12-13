@@ -7717,6 +7717,225 @@ fn resumed_completed_background_result_can_be_consumed_by_no_arg_wait() {
     h.shutdown().expect("shutdown");
 }
 
+/// Only a canonical completion receipt removes a restored source from a new
+/// wait, even when the receipt is durable in a partially finished tool round.
+#[test]
+fn resumed_wait_reconstructs_consumption_from_canonical_receipts() {
+    use tau_proto::ToolCompletionOutcome::Completed;
+
+    let receipt = |id: &str| tau_proto::tool_completion_receipt(&id.into(), Completed);
+    let plural = |ids: &[&str]| {
+        CborValue::Map(vec![(
+            "results".into(),
+            CborValue::Array(ids.iter().map(|id| receipt(id)).collect()),
+        )])
+    };
+    let exact_args = CborValue::Map(vec![("tool_call_id".into(), "a".into())]);
+    let plural_args = CborValue::Map(vec![(
+        "tool_call_ids".into(),
+        CborValue::Array(vec!["b".into(), "a".into()]),
+    )]);
+    for (cut, args, terminal, native, sibling, sources, expected) in [
+        (
+            "before",
+            exact_args.clone(),
+            None,
+            true,
+            false,
+            &["a", "b"][..],
+            plural(&["a", "b"]),
+        ),
+        (
+            "interrupted",
+            exact_args.clone(),
+            Some(CborValue::Map(vec![
+                ("interrupted".into(), "partial_tool_output".into()),
+                ("cause".into(), "a".into()),
+            ])),
+            true,
+            false,
+            &["a", "b"],
+            plural(&["a", "b"]),
+        ),
+        (
+            "unattributed receipt",
+            exact_args.clone(),
+            Some(receipt("a")),
+            false,
+            false,
+            &["a", "b"],
+            plural(&["a", "b"]),
+        ),
+        (
+            "committed",
+            exact_args.clone(),
+            Some(receipt("a")),
+            true,
+            false,
+            &["a", "b"],
+            receipt("b"),
+        ),
+        (
+            "partial round",
+            exact_args,
+            Some(receipt("a")),
+            true,
+            true,
+            &["a", "b"],
+            receipt("b"),
+        ),
+        (
+            "plural",
+            plural_args,
+            Some(plural(&["b", "a"])),
+            true,
+            false,
+            &["a", "b", "c"],
+            receipt("c"),
+        ),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        for source in sources {
+            seed_background_placeholder(&state, source, "slow_bg");
+            seed_background_result(&state, source, "slow_bg", "background output");
+        }
+
+        {
+            let mut store = project_agent_fixture(&state);
+            let mut response = store
+                .agent_events("main")
+                .expect("read source journal")
+                .into_iter()
+                .find_map(|record| match record.event {
+                    Event::ProviderResponseFinished(response) => Some(response),
+                    _ => None,
+                })
+                .expect("source tool response fixture");
+            response.agent_prompt_id = test_agent_prompt_id("prior-wait-prompt");
+            let mut calls = vec![("prior-wait", "wait", args)];
+            if sibling {
+                calls.push(("open-sibling", "slow_bg", CborValue::Map(Vec::new())));
+            }
+            response.output_items = calls
+                .into_iter()
+                .map(|(id, name, arguments)| {
+                    ContextItem::ToolCall(ToolCallItem {
+                        call_id: id.into(),
+                        name: ToolName::new(name),
+                        tool_type: tau_proto::ToolType::Function,
+                        arguments,
+                        raw_arguments_json: None,
+                        responses_envelope: None,
+                    })
+                })
+                .collect();
+            let declaration = store
+                .append_agent_event("main", None, Event::ProviderResponseFinished(response))
+                .expect("seed wait declaration");
+            if native {
+                store
+                    .append_agent_event(
+                        "main",
+                        None,
+                        Event::AgentToolWaitObserved(tau_proto::AgentToolWaitObserved {
+                            wait_call: tau_proto::ToolCallRef {
+                                declaration: declaration.observation_id,
+                                item_index: 0,
+                            },
+                            mode: if sources.len() == 3 {
+                                tau_proto::ToolWaitMode::ExactAllUnresolved
+                            } else {
+                                tau_proto::ToolWaitMode::ExactUnresolved
+                            },
+                        }),
+                    )
+                    .expect("seed native wait attribution");
+            }
+            if let Some(result) = terminal {
+                store
+                    .append_agent_event(
+                        "main",
+                        None,
+                        Event::ProviderToolResult(ToolResult {
+                            captured_output: None,
+                            presentation: Default::default(),
+                            call_id: "prior-wait".into(),
+                            tool_name: ToolName::new("wait"),
+                            tool_type: tau_proto::ToolType::Function,
+                            result,
+                            provider_content: Vec::new(),
+                            kind: tau_proto::ToolResultKind::Final,
+                            originator: tau_proto::PromptOriginator::User,
+                            display: None,
+                        }),
+                    )
+                    .expect("seed canonical terminal without a settlement observation");
+            }
+        }
+
+        let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            &state,
+            tau_proto::SessionStartReason::Resume,
+            crate::HarnessStorageMode::Durable,
+            sibling.then(|| {
+                let hook: crate::harness::BeforeSessionInitHook = Box::new(|h| {
+                    connect_test_tool(h, "repair-interceptor");
+                    h.handle_extension_event(
+                        "repair-interceptor",
+                        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                            selectors: vec![EventSelector::Exact(
+                                tau_proto::EventName::PROVIDER_TOOL_ERROR,
+                            )],
+                            priority: InterceptionPriority::new(0),
+                        })),
+                    )
+                    .expect("hold sibling repair");
+                });
+                hook
+            }),
+        )
+        .expect("resume");
+        if sibling {
+            assert!(
+                h.session_runtime
+                    .agent_store
+                    .agent("main")
+                    .and_then(|tree| tree.pending_terminal_tool_result(&"prior-wait".into()))
+                    .is_some(),
+                "the wait terminal must still be in the open round after receipt recovery",
+            );
+            h.handle_extension_event(
+                "repair-interceptor",
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(None),
+                })),
+            )
+            .expect("release sibling repair");
+        }
+        h.submit_user_prompt(test_session_id("s1"), "collect unread receipts".to_owned())
+            .expect("submit after restore");
+        let prompt = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            "post-restore-wait",
+            "wait",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("dispatch bare wait");
+        assert!(
+            event_log_contains_any_source(&h, |event| matches!(
+                event,
+                Event::ToolResult(result)
+                    if result.call_id.as_str() == "post-restore-wait" && result.result == expected
+            )),
+            "unexpected receipt after restore cut: {cut}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Cold restore preserves exact source declaration and terminal identities.
 #[test]
 fn resumed_completed_background_result_preserves_exact_wait_correlation() {

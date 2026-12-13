@@ -190,6 +190,12 @@ Unload, final shutdown, and cold restart drop the runtime reservation. Cold
 restart does not recreate the wait and uses ordinary interrupted-tool repair,
 while every member terminal remains recoverable by its original owner.
 
+Cold restore treats a background receipt as consumed when a successful singular
+or plural native `wait` result on the owner's selected branch identifies its
+earlier terminal unambiguously. The wait invocation observation establishes
+native attribution; only the canonical result establishes consumption. If
+attribution is missing or the wait was interrupted, the receipt stays available.
+
 The foreground wait keeps `AgentTurnState::ToolsRunning`; it introduces no
 suspended lifecycle state, watcher idle notification, or idle/running watch
 edge. Live UI reconnect does not

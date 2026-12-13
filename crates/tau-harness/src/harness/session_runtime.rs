@@ -12,6 +12,8 @@ use super::prompt_runtime_state::{
 use super::*;
 use crate::agent::{DeliverySchedule, PendingMessageIdentity};
 
+mod restored_wait_receipts;
+
 pub(super) const RESTORE_NOTICE_BODY_PREFIX: &str =
     "Previous session was interrupted and restored.";
 
@@ -1323,33 +1325,27 @@ impl Harness {
         &self,
         cid: &AgentId,
     ) -> Vec<tau_core::BackgroundToolCallState> {
-        let Some(head) = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .map(|conv| conv.identity.head)
-        else {
-            return Vec::new();
-        };
-        let Some(agent_id) = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .and_then(|conv| conv.identity.agent_id.as_deref())
-        else {
-            return Vec::new();
-        };
+        self.restored_agent_tool_history(cid)
+            .map(|(tree, head, events)| tree.background_tool_calls_from(head, &events))
+            .unwrap_or_default()
+    }
+
+    fn restored_agent_tool_history(
+        &self,
+        cid: &AgentId,
+    ) -> Option<(
+        &tau_core::AgentTree,
+        Option<tau_core::NodeId>,
+        Vec<tau_core::PersistedAgentEvent>,
+    )> {
+        let conv = self.agent_runtime.agent_registry.agents.get(cid)?;
+        let agent_id = conv.identity.agent_id.as_deref()?;
         let Ok(events) = self.session_runtime.agent_store.agent_events(agent_id) else {
             tracing::warn!(target: "tau_harness", %agent_id, "failed to load restored agent events");
-            return Vec::new();
+            return None;
         };
-        self.session_runtime
-            .agent_store
-            .agent(agent_id)
-            .map(|tree| tree.background_tool_calls_from(head, &events))
-            .unwrap_or_default()
+        let tree = self.session_runtime.agent_store.agent(agent_id)?;
+        Some((tree, conv.identity.head, events))
     }
 
     pub(super) fn restored_agent_ids(&self, session_id: &SessionId) -> Vec<AgentId> {
@@ -1373,7 +1369,13 @@ impl Harness {
             .restore_background_notices
             .retain(|(queued, _), _| queued != session_id);
         for cid in self.restored_agent_ids(session_id) {
-            for state in self.restored_background_tool_states_for_agent(&cid) {
+            let Some((tree, head, events)) = self.restored_agent_tool_history(&cid) else {
+                continue;
+            };
+            let states = tree.background_tool_calls_from(head, &events);
+            let consumed =
+                restored_wait_receipts::consumed_background_calls(tree, head, &events, &states);
+            for state in states {
                 let call = state.placeholder;
                 let call_id = call.call_id.clone();
                 if let Some(call_ref) = state.call_ref {
@@ -1416,6 +1418,9 @@ impl Harness {
                     }
                 }
                 self.remember_completed_tool_call(call_id.as_str(), Some(&cid));
+                if consumed.contains(&call_id) {
+                    self.consume_wait_background_completion(&cid, &call_id);
+                }
             }
         }
     }
