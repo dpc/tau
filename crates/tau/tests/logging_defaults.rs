@@ -1,17 +1,19 @@
 //! Subprocess coverage for bundled component logging-filter ownership.
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use tau_proto::{HarnessOutputMessage, HarnessOutputWriter};
 
 /// Run one configured dummy component with an exact TAU_LOG environment state.
 fn dummy_stderr(filter: Option<&str>) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
+    let root = tempfile::tempdir().expect("create isolated Tau root");
+    let mut command = support::isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path());
     command
         .arg("component")
         .arg("ext-test-dummy")
-        .env_remove("TAU_LOG")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

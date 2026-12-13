@@ -1,5 +1,6 @@
+mod support;
+
 use std::collections::BTreeSet;
-use std::process::Command;
 
 /// Guards the production `tau` wrapper's component registry against drifting
 /// away from the harness built-in extension suffixes that launch
@@ -8,8 +9,8 @@ use std::process::Command;
 /// resolves it successfully.
 #[test]
 fn bundled_extension_components_are_discoverable() {
-    let tau_bin = std::env::var("CARGO_BIN_EXE_tau").expect("CARGO_BIN_EXE_tau");
-    let output = Command::new(tau_bin)
+    let root = tempfile::tempdir().expect("create isolated Tau root");
+    let output = support::isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path())
         .arg("component")
         .arg("__missing_component_for_discovery_test__")
         .output()

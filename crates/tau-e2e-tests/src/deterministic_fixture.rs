@@ -700,11 +700,19 @@ impl DeterministicFixture {
         };
         let tools = if core_shell_enabled {
             let tau_bin = exact_tau_binary()?;
+            // Embedded turns bypass the daemon's component alias cleanup.
             extensions.insert(
                 "core-shell".to_owned(),
                 serde_json::json!({
                     "enable": true,
-                    "command": [tau_bin],
+                    "command": [
+                        exact_path_command("env")?,
+                        "-u",
+                        tau_config::settings::TAU_MODEL_ALIASES_ENV,
+                        "-u",
+                        tau_config::settings::TAU_PROVIDER_ALIASES_ENV,
+                        tau_bin
+                    ],
                     "suffix": ["component", "ext-shell"],
                     "role": "tool",
                     "require": true,
