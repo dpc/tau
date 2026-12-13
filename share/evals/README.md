@@ -55,6 +55,22 @@ Keep cached input separate from uncached input when reporting costs. For
 unpriced local routes, report time and tokens instead of nominal dollar
 estimates. Note failures and missing capabilities alongside the aggregates.
 
-Run `bash check-trial` with a C compiler (`${CC:-cc}`) in this directory to
-verify runner options and artifacts without a provider.
+## Offline checks
+
+Before the first review or paid pilot of a new or changed multi-case suite,
+run the standalone grader smoke check and the runner's cancellation check.
+Run both from this directory without a provider:
+
+```bash
+bash parallel/wait/check   # Wait grader with synthetic trial artifacts
+bash check-trial           # Runner options, artifacts, and cancellation
+```
+
+`check-trial` needs a C compiler (`${CC:-cc}`). The wait-suite cancellation
+check sends `INT` and `TERM` only to the runner PID while a stub CLI is
+active. The runner should join the current CLI and any alert controller
+before exiting with status 130 for `INT` or 143 for `TERM`. Confirm that no
+later case starts and no child remains running. Keep this coverage when you
+add another serial suite so canceling a run cannot start another paid trial.
+
 To check the skills grader offline, run `bash parallel/check-skills`.
