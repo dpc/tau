@@ -1045,64 +1045,40 @@ impl<'a> InternalToolHost<'a> {
             .pending_tools
             .get(&started.call_id)
             .map(|pending| pending.internal_name.as_str());
-        if internal == Some("channel_action")
+        let native = internal == Some("channel_action")
             || internal == Some("message")
                 && tau_proto::cbor_text_field(&started.arguments, "recipient_id")
-                    .is_some_and(|s| crate::Harness::native_message_address(&s))
-        {
-            if let Some(owner) = self.agent_owned_internal_started_call(started) {
-                self.harness.run_outbound_call(
-                    &owner.conversation_id,
-                    &owner.call,
-                    owner.visible_tool_name,
-                );
-            } else if let Some((cid, call, name)) = self.internal_started_call(started) {
-                self.finish_tool_with_error(
-                    &cid,
-                    call.id,
-                    name,
-                    call.tool_type,
-                    "native dispatch requires an agent-owned call".into(),
-                    None,
-                );
-            }
-            return true;
-        }
-        let session_connect = internal == Some("session_connect");
-        if !session_connect
-            && !self
-                .harness
-                .tool_routing
-                .tool_runtime
-                .pending_tools
-                .get(&started.call_id)
-                .is_some_and(|pending| pending.internal_name.as_str() == "route")
-        {
+                    .is_some_and(|s| crate::Harness::native_message_address(&s));
+        if !native && !matches!(internal, Some("session_connect" | "route")) {
             return false;
         }
-        if let Some(owner) = self.agent_owned_internal_started_call(started) {
-            if session_connect {
-                self.harness.session_connect_control(
-                    &owner.conversation_id,
-                    &owner.call,
-                    owner.visible_tool_name,
-                );
+        let Some((cid, call, visible)) = self.internal_started_call(started) else {
+            return true;
+        };
+        if self
+            .harness
+            .live_internal_call_owner(&call.id, call.name.as_str())
+            != Some(&cid)
+        {
+            let reason = if native {
+                "native dispatch requires an agent-owned call"
             } else {
-                self.harness.channel_route_control(
-                    &owner.conversation_id,
-                    &owner.call,
-                    owner.visible_tool_name,
-                );
-            }
-        } else if let Some((cid, call, name)) = self.internal_started_call(started) {
+                "route requires an agent-owned call"
+            };
             self.finish_tool_with_error(
                 &cid,
                 call.id,
-                name,
+                visible,
                 call.tool_type,
-                "route requires an agent-owned call".into(),
+                reason.into(),
                 None,
             );
+        } else if native {
+            self.harness.run_outbound_call(&cid, &call, visible);
+        } else if call.name.as_str() == "session_connect" {
+            self.harness.session_connect_control(&cid, &call, visible);
+        } else {
+            self.harness.channel_route_control(&cid, &call, visible);
         }
         true
     }

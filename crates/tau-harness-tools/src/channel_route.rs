@@ -4,6 +4,7 @@ use tau_proto::{BackgroundSupport, ToolName, ToolSpec, ToolType};
 pub(super) fn session_connect_spec() -> ToolSpec {
     let mut spec = tool_spec();
     spec.name = ToolName::new("session_connect");
+    spec.exec_signature = Some("(*, operation: 'offer' | 'accept' | 'inspect' | 'list' | 'revoke', peer: str = ..., generation: str = ...) -> list | dict; main manages peer consent".into());
     spec.description = Some("Manage local consent to a peer session. Offer a connection, accept a peer's offer, inspect both live decisions, list local decisions, or revoke one local generation.".into());
     spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
         "operation":{"type":"string","enum":["offer","accept","inspect","list","revoke"]},
@@ -15,6 +16,7 @@ pub(super) fn session_connect_spec() -> ToolSpec {
 pub(super) fn action_spec() -> ToolSpec {
     let mut spec = tool_spec();
     spec.name = ToolName::new("channel_action");
+    spec.exec_signature = Some("(*, destination: str, operation: str, options: dict = ...) -> object; use 'describe' on !bridge/room for authorized actions, options and attachment modes".into());
     spec.description = Some("Describe the operations you can perform on an exact bridge resource, or run a named control or read. Send to the same resource with message.".into());
     spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
         "destination":{"type":"string","description":"Native address, e.g. !bridge/room"}, "operation":{"type":"string"}, "options":{"type":"object"}
@@ -36,7 +38,7 @@ pub(super) fn tool_spec() -> ToolSpec {
         "additionalProperties": false
     });
     ToolSpec {
-        exec_signature: None,
+        exec_signature: Some("(*, operation: 'list' | 'assign' | 'forward' | 'deny' | 'delete' | 'clear' | 'notify' = ..., source: str = ..., target: str = ..., purpose: str = ..., current: str = ..., generation: str = ...) -> dict | str; main manages bridge and peer routes; include purpose for new assignments, forwards and targeted denials".into()),
         name: ToolName::new("route"),
         model_visible_name: None,
         description: Some("List routes (default; stats count native denials and committed peer and reconciled bridge ingress since restart or rule change). Forward a source to a loaded local target with a purpose. Use !bridge/room, &B/@bob for two-way access to Bob, or &B for all B senders (send access only to B's main). Most specific source wins. Deny blocks inbound messages; deny with target blocks that worker sending to an exact peer actor. Delete one source rule with optional generation, clear by generation, or retry a worker notice with notify. Clear conflicting rules first.".into()),

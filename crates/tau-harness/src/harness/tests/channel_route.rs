@@ -12,7 +12,7 @@ mod native_retry;
 mod outbound;
 mod reconciliation;
 
-fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+pub(super) fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let sink =
         connect_ready_configured_extension(h, "bridge", "bridge", tau_proto::ClientKind::Tool);
     h.extensions
@@ -23,7 +23,7 @@ fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
         .insert(tau_proto::PeerCapability::MessageBridge);
     sink
 }
-fn rpc(
+pub(super) fn rpc(
     h: &mut Harness,
     sink: &Arc<Mutex<Vec<RoutedFrame>>>,
     operation: ChannelRouteOperation,
@@ -82,7 +82,7 @@ pub(super) fn terminal_display(h: &Harness, call: &ToolCallId) -> tau_proto::Too
         .expect("route terminal display")
 }
 
-fn resource(main: &AgentId, path: &[&str], lifetime: RouteLifetime) -> RouteResource {
+pub(super) fn resource(main: &AgentId, path: &[&str], lifetime: RouteLifetime) -> RouteResource {
     RouteResource {
         locator: format!("bridge/{}", path.join("/"))
             .parse()

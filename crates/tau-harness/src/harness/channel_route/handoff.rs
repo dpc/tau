@@ -428,7 +428,7 @@ impl Harness {
             }
             (None, _) => "native control no longer current; inspect slot, do not replay".into(),
         };
-        if self.tool_routing.tool_runtime.tool_agents.get(&p.call) == Some(&b.issuer.member.agent) {
+        if self.live_internal_call_owner(&p.call, "route") == Some(&b.issuer.member.agent) {
             let display = p.display.finished(None, Some(&reason));
             self.finish_harness_owned_tool_with_display_error(
                 &b.issuer.member.agent,

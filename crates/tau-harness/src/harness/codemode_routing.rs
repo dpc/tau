@@ -17,6 +17,9 @@ fn supports_internal_exec(name: &ToolName) -> bool {
     matches!(
         name.as_str(),
         MESSAGE_TOOL_NAME
+            | "channel_action"
+            | "route"
+            | "session_connect"
             | SKILL_TOOL_NAME
             | AGENT_START
             | "agent_list"
@@ -100,11 +103,28 @@ impl Harness {
     /// admitted internal message may use the sender's agent authority here.
     /// Once started, the child can settle even if its Python worker exits.
     pub(super) fn live_message_call_owner(&self, call: &ToolCallId) -> Option<&AgentId> {
+        self.live_internal_call_owner(call, MESSAGE_TOOL_NAME)
+    }
+
+    /// Authenticate a direct model call or the matching internal exec child.
+    /// Configured peers may also have an agent context, but never this proof.
+    pub(crate) fn live_internal_call_owner(
+        &self,
+        call: &ToolCallId,
+        expected: &str,
+    ) -> Option<&AgentId> {
         self.tool_routing
             .tool_runtime
             .tool_agents
             .get(call)
-            .or_else(|| self.live_exec_internal_owner(call, MESSAGE_TOOL_NAME))
+            .or_else(|| self.live_exec_internal_owner(call, expected))
+    }
+
+    /// Peer lane control and consent changes share publication and worker
+    /// notices.
+    pub(super) fn live_route_control_owner(&self, call: &ToolCallId) -> Option<&AgentId> {
+        self.live_internal_call_owner(call, "route")
+            .or_else(|| self.live_exec_internal_owner(call, "session_connect"))
     }
 
     /// Check owner-read continuations without making nested calls targets of
@@ -382,13 +402,6 @@ impl Harness {
             tau_proto::json_to_cbor(&args)
         };
         validate_tool_arguments(&target.spec, &arguments).map_err(|_| "invalid tool arguments")?;
-        if target.internal
-            && target.spec.name.as_str() == MESSAGE_TOOL_NAME
-            && tau_proto::cbor_text_field(&arguments, "recipient_id")
-                .is_some_and(|id| id.starts_with("!cli-") || Self::native_message_address(&id))
-        {
-            return Err("nested message accepts only agent or session recipients");
-        }
         Ok(ToolRequest {
             call_id: format!("exec-{:032x}", rand::random::<u128>()).into(),
             tool_name: visible.clone(),

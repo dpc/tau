@@ -18,7 +18,7 @@ use crate::event::HarnessCommand;
 use crate::harness::subagents_tool::ExternalMessageToolCompletion;
 
 /// Seed local authority without starting or contacting a remote endpoint.
-fn seed_test_peer(
+pub(super) fn seed_test_peer(
     h: &mut Harness,
     session: &tau_proto::SessionId,
     delegate: Option<&AgentId>,

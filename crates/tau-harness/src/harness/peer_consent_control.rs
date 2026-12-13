@@ -268,8 +268,7 @@ impl Harness {
     fn pending_consent_live(&self, p: &Controller) -> bool {
         p.generation == self.session_runtime.current_session_generation
             && self.live_consent_owner(&p.owner.member.agent).as_ref() == Some(&p.owner)
-            && self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
-                == Some(&p.owner.member.agent)
+            && self.live_route_control_owner(&p.call.0) == Some(&p.owner.member.agent)
     }
 
     /// Resume a content-free lookup only for its original tool incarnation.
@@ -438,8 +437,7 @@ impl Harness {
 
     fn resolve_peer_control(&mut self, p: Controller, result: Result<CborValue, &'static str>) {
         if self.session_runtime.current_session_generation != p.generation
-            || self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
-                != Some(&p.owner.member.agent)
+            || self.live_route_control_owner(&p.call.0) != Some(&p.owner.member.agent)
         {
             return;
         }

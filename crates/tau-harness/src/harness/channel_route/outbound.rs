@@ -217,8 +217,14 @@ impl Harness {
                         .entries
                         .get(source)
                         .is_some_and(|entry| entry.instance_id == a.instance)
-                    && self.tool_routing.tool_runtime.tool_agents.get(&a.call)
-                        == Some(&a.grant.actor.member.agent)
+                    && self.live_internal_call_owner(
+                        &a.call,
+                        if a.operation == "message" {
+                            "message"
+                        } else {
+                            "channel_action"
+                        },
+                    ) == Some(&a.grant.actor.member.agent)
                     && self
                         .tool_routing
                         .tool_runtime

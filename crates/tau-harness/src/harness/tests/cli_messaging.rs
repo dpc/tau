@@ -194,7 +194,7 @@ fn cli_message_ephemeral_routes_do_not_leak_to_debug_log() {
 }
 
 /// Admit a real local socket, retaining its output rather than a fake agent.
-fn caller(
+pub(super) fn caller(
     h: &mut Harness,
 ) -> (
     tau_proto::ConnectionId,
@@ -227,7 +227,12 @@ fn caller(
 }
 
 /// Submit through production client dispatch with no sender session callback.
-fn deliver(h: &mut Harness, connection: &tau_proto::ConnectionId, agent: AgentId, wait: bool) {
+pub(super) fn deliver(
+    h: &mut Harness,
+    connection: &tau_proto::ConnectionId,
+    agent: AgentId,
+    wait: bool,
+) {
     h.handle_client_message(
         connection,
         HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {

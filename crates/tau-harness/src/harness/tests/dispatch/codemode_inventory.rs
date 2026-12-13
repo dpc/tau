@@ -9,16 +9,7 @@ use super::*;
 
 // Remove each exception when its adapter lands. Keep this independent of
 // exec_signature and the routing allowlist so omissions fail the test.
-const DIRECT_ONLY: &[&str] = &[
-    "agent_compact",
-    "cancel",
-    "channel_action",
-    "compact",
-    "route",
-    "session_connect",
-    "shutdown",
-    "wait",
-];
+const DIRECT_ONLY: &[&str] = &["agent_compact", "cancel", "compact", "shutdown", "wait"];
 
 fn install_inventory(h: &mut Harness, mode: Codemode) {
     h.config.accepted_harness_settings.startup.codemode = mode;

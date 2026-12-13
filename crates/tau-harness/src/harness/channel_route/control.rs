@@ -454,7 +454,7 @@ impl Harness {
                     && self.main_agent_is_eligible(&p.owner.member.agent)
                     && self.agent_runtime.agent_registry.roster_valid
                     && self.route_endpoint(&p.owner.member.agent).as_ref() == Some(&p.owner)
-                    && self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
+                    && self.live_internal_call_owner(&p.call.0, "route")
                         == Some(&p.owner.member.agent)
                     && p.target
                         .as_ref()

@@ -342,7 +342,7 @@ impl Harness {
             return;
         };
         let (call, name, ty) = batch.call;
-        if self.tool_routing.tool_runtime.tool_agents.get(&call) != Some(&batch.owner) {
+        if self.live_route_control_owner(&call) != Some(&batch.owner) {
             return;
         }
         let outcomes = batch.outcomes.into_inner().expect("notice outcomes");
