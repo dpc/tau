@@ -32,6 +32,9 @@ if [[ $case_name != skills ]]; then
     fixture=$fixture/$case_name
     cp "$fixture/probe" "$trial/"
     chmod u+x "$trial/probe"
+else
+    # Keep the default harness warnings available to the skills grader.
+    unset TAU_LOG
 fi
 cp -r "$fixture/work" "$trial/"
 chmod -R u+w "$trial/work"

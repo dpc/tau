@@ -9,10 +9,10 @@ runner checks for an executable `tau-codemode-worker` beside that binary.
 Use Bash, jq, GNU coreutils, and GNU tar. If tools differ by route, check the tool
 declarations and use the shell entry named for that route.
 
-Record any tools that strict codemode cannot reach. For example, use the
-`incident` parallel case for paired timing: the default case requires four
-`skill` calls, which strict codemode cannot make. Use `parallel/trial … pages`
-to compare how the two modes reduce data from dependent lookups.
+Record any tools that strict codemode cannot reach. On builds that support
+`tools.skill`, apply the same grading criteria to the four exact skill loads
+in each mode of the default parallel case. Use `incident` to compare lookup
+overlap and `pages` to compare reduction across dependent lookups.
 
 For a paired comparison, hold the binary, worker, provider route, case or
 variant, and extra flags such as `--scope` fixed. From this directory:
@@ -57,3 +57,4 @@ estimates. Note failures and missing capabilities alongside the aggregates.
 
 Run `bash check-trial` with a C compiler (`${CC:-cc}`) in this directory to
 verify runner options and artifacts without a provider.
+To check the skills grader offline, run `bash parallel/check-skills`.

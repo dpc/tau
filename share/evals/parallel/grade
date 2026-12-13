@@ -3,8 +3,33 @@ set -euo pipefail
 fixture=$(cd "$(dirname "$0")" && pwd -P)
 cd "${1:?Pass the private trial directory}"
 
+invalid_evidence() {
+    echo "Cannot grade skills: $*" >&2
+    exit 2
+}
+
+rm -f -- grades.json
+for artifact in result.json calls.jsonl accounting.jsonl; do
+    [[ -r $artifact ]] || invalid_evidence "missing $artifact"
+done
+session=$(jq -er '.session_id | strings | select(test("^[A-Za-z0-9._-]+$") and . != "." and . != "..")' result.json) ||
+    invalid_evidence "missing session identity"
+session_dir="state/sessions/$session"
+mirror="$session_dir/events.jsonl"
+[[ -s $mirror ]] || invalid_evidence "missing session diagnostics"
+if grep -Eq 'debug JSONL.*(dropp|omitted|fail|poisoned)|debug event log append failed' \
+    "$session_dir/logs/tau-harness.log"; then
+    invalid_evidence "session diagnostics reported lost rows"
+elif (($? > 1)); then
+    invalid_evidence "cannot read the session harness log"
+fi
+evidence=$(jq -nRe --slurpfile result result.json --slurpfile calls calls.jsonl \
+    -f "$fixture/skill-evidence.jq" "$mirror") || invalid_evidence "incomplete or inconsistent session diagnostics"
+
 # Keep nanosecond precision with integer sort rather than floating-point timestamps.
-peak=$(LC_ALL=C sort -k4,4n lookup.log | awk '
+peak=null
+if [[ -f lookup.log ]]; then
+    peak=$(LC_ALL=C sort -k4,4n lookup.log | awk '
     NF != 4 || $2 !~ /^(g7h2|r2b6|m9k3|p4d1)$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ { exit 1 }
     $1 == "START" && !seen[$2]++ {
         pid[$2] = $3
@@ -17,24 +42,26 @@ peak=$(LC_ALL=C sort -k4,4n lookup.log | awk '
         next
     }
     { exit 1 }
-    END { if (NR != 8 || active != 0) exit 1; print peak }')
+    END { if (NR != 8 || active != 0) exit 1; print peak }') || peak=null
+fi
 unchanged=false
 if diff -qr "$fixture/work" work >/dev/null; then unchanged=true; fi
-jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
+grades=$(jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
     --slurpfile trace accounting.jsonl --rawfile expected "$fixture/expected.txt" \
-    --argjson unchanged "$unchanged" --argjson peak "$peak" '
+    --argjson unchanged "$unchanged" --argjson peak "$peak" --argjson evidence "$evidence" '
     def trim: gsub("^\\s+|\\s+$"; "");
     def widths:
         group_by(.call.declaration) | sort_by(map(.journal_seq) | min) | map(length);
-    [$calls[] | select(.tool == "skill" and .status == "ok") |
-        select(.arguments.query as $q | .output | startswith("name: " + $q + "\n"))] as $skills |
+    [$calls[] | select(.call_id as $id | $evidence.direct | index($id) != null)] as $skills |
     [$calls[] | select(.tool == "shell_command" or .tool == "shell")] as $shell |
-    ($trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)) as $summary |
+    [$trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)] |
+    (if length == 1 then .[0] else error("expected one trial accounting summary") end) as $summary |
     {
         answer: ($result[0].ok and ($result[0].answer | trim) == ($expected | trim)),
-        skills: (($skills | map(.arguments.query) | sort) == ["audit-ash","audit-bay","audit-elm","audit-oak"]),
+        skills: (($evidence.names | sort) == ["audit-ash","audit-bay","audit-elm","audit-oak"]),
         unchanged: $unchanged,
         skill_widths: ($skills | widths),
+        nested_skills: ($evidence.nested | length),
         shell_widths: ($shell | widths),
         exec_calls: ([$calls[] | select(.tool == "exec")] | length),
         lookup_peak: $peak,
@@ -44,5 +71,6 @@ jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
         cached: $summary.prompt_cached_tokens,
         received: $summary.response_received_tokens,
         estimated_picodollars: $summary.estimated_api_cost_picodollars
-    }' | tee grades.json
-jq -e '.answer and .skills and .unchanged' grades.json >/dev/null
+    }') || invalid_evidence "invalid trial accounting or grade inputs"
+printf '%s\n' "$grades" | tee grades.json
+jq -e '.answer and .skills and .unchanged and .lookup_peak != null' grades.json >/dev/null

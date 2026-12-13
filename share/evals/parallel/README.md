@@ -18,16 +18,44 @@ diff, GNU coreutils, and GNU tar available. See [Compare tool modes](../README.m
 For the system-prompt comparison below, keep the route and build mode fixed
 across arms. Compare token counts and cache hits alongside elapsed time.
 
-To compare tool modes, use [incident](incident/README.md) for lookup overlap
-or [pages](pages/README.md) for bulk reduction.
+The default skills case uses the same task, fixture, and grading criteria in
+all three tool modes. The eval sets up the isolated agent with the fixture's
+four skills, which the agent discovers in its copy of `work/.agents/skills`.
+For other tool-mode comparisons, use
+[incident](incident/README.md) for lookup overlap or [pages](pages/README.md)
+for bulk reduction.
 
-The runner prints a private trial path. Isolated startup does not isolate the filesystem. Keep the directory private, especially `state`, `calls.jsonl` and logs, and delete it after analysis. Run `bash grade /absolute/path/to/trial` to inspect an existing trial of the default skills case. The grader fails the run for missing artifacts, invalid lookup pairs, incorrect skill names, a changed file tree or an incorrect answer. Review failures separately so you don't mistake skipped work for a speedup.
+The runner prints a private trial path. Isolated startup does not isolate the
+filesystem, so keep the trial directory private, especially `state`,
+`calls.jsonl`, and the logs. Delete the directory after analysis. To inspect an
+existing trial of the default skills case, run
+`bash grade /absolute/path/to/trial`. Exit code 1 means the recorded task failed.
+Exit code 2 means the grader skipped grading because the skill record was
+missing or inconsistent. Keep the accounting for both outcomes. The grader
+checks the best-effort session diagnostics against the outer call trace and
+rejects known log drops, though some dropped rows may go undetected.
 
 ## Interpret grades
 
-- `answer` checks the four lines after trimming only surrounding whitespace. `skills` checks four successful calls by exact name. Review `calls.jsonl` privately to confirm the interfaces used, skill results, retries or failed commands. The fixture observes behavior; it isn't tamperproof.
-- `skill_widths` and `shell_widths` count calls in each response that used that tool, in order. `[4]` is one batch; `[1,1,1,1]` means four responses. These arrays don't show whether different tool types shared a response. A shell chain or an `exec` snippet may contain several operations. `exec_calls` counts wrappers only.
-- `lookup_peak` measures overlap from paired helper starts and ends. The helper sleeps 300 ms to make overlap observable. One shell call with peak 1 can conceal serial reads. Peak 4 can come from four direct calls, one concurrent shell command, or one `exec` that starts all handles before waiting. Inspect arguments to distinguish these. Don't extrapolate the sleep cost to real workloads.
+- `answer` checks the four lines after trimming only surrounding whitespace.
+  `skills` requires exactly one successful load per requested name, counting
+  both direct calls and children of `exec`. To verify nested calls, match
+  starts to terminal results in `state/sessions/<session>/events.jsonl`.
+  `calls.jsonl` records only provider declarations. The fixture observes
+  behavior but isn't tamperproof.
+- `skill_widths` counts successful exact-name direct loads by response;
+  `shell_widths` counts declared direct shell calls. `[4]` means four in
+  one response; `[1,1,1,1]` means one in each of four
+  responses. These arrays don't show whether different tool types shared a
+  response. `exec_calls` counts wrappers, and `nested_skills` counts
+  successful exact-name loads inside them.
+- `lookup_peak` measures overlap using paired helper starts and ends. It's
+  `null` if those pairs are missing or invalid. The helper sleeps 300 ms so
+  you can see the overlap. A single shell call with peak 1 can hide serial
+  reads. Peak 4 can come from four direct calls, one concurrent shell
+  command, or one `exec` that starts all handles before waiting. Check the
+  call arguments to tell them apart. The helper's sleep doesn't represent
+  the cost of real workloads.
 - `prompts` counts provider prompts, including the prompt that produces the final answer. `invocation_us` includes harness shutdown and accounting export and excludes offline grading. Sent tokens include cached tokens. Tau estimates cost.
 
 ## Example comparison

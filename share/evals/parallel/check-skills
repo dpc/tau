@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(mktemp -d)
+trap 'rm -rf -- "$trial"' EXIT
+cd "$trial"
+cp -r "$fixture/work" .
+mkdir -p state/sessions/trial/logs
+mirror=state/sessions/trial/events.jsonl
+harness_log=state/sessions/trial/logs/tau-harness.log
+jq -n --rawfile answer "$fixture/expected.txt" \
+    '{ok:true, agent_id:"main", session_id:"trial", answer:$answer}' >result.json
+echo '{"record_type":"agent_summary","agent_id":"main"}' >accounting.jsonl
+for key in g7h2 r2b6 m9k3 p4d1; do
+    printf 'START %s 12 1734486500000000000\nEND %s 12 1734486500000000001\n' "$key" "$key"
+done >lookup.log
+
+# Model the diagnostic shapes captured in isolated trials. Finish the wrapper
+# before its children and reverse their terminal order to exercise the join.
+generate() {
+    local direct=$1
+    : >"$harness_log"
+    jq -nc --argjson direct "$direct" '
+        def call($id; $tool; $args):
+            {record_type:"call", agent_id:"main", call_id:$id, tool:$tool,
+             arguments:$args, status:"ok", terminal_resolution:"resolved",
+             call:{declaration:"batch"}, journal_seq:1};
+        ["ash","bay","elm","oak"][:$direct][] |
+        call(.; "skill"; {query:("audit-" + .)})' >calls.jsonl
+    jq -nc --argjson direct "$direct" '
+        if $direct < 4 then {record_type:"call", agent_id:"main", call_id:"vm",
+            tool:"exec", arguments:{code:"not evidence"}, status:"ok", terminal_resolution:"resolved"} else empty end
+    ' >>calls.jsonl
+    jq -nc --argjson direct "$direct" '
+        def row($event; $payload):
+            {type:"published", event_name:$event, event:{event:$event,payload:$payload}};
+        def start($id; $tool; $args): row("tool.started";
+            {agent_id:"main",call_id:$id,tool_name:$tool,arguments:$args});
+        def result($id; $tool; $value): row("tool.result";
+            {call_id:$id,tool_name:$tool,kind:"final",result:$value});
+        ["ash","bay","elm","oak"] as $names |
+        (if $direct < 4 then start("vm"; "exec"; {code:"not evidence"}) else empty end),
+        ($names[:$direct][] | start(.; "skill"; {query:("audit-" + .)})),
+        ($names[$direct:][] | start(.; "skill"; {query:("audit-" + .)}) | .event.payload.parent_call_id = "vm"),
+        (if $direct < 4 then result("vm"; "exec"; "done") else empty end),
+        row("action.result"; "<omitted>"),
+        row("provider.tool_result"; {tool_name:"skill", call_id:"ash", result:{name:"audit-ash"}}),
+        ($names | reverse[] | result(.; "skill"; {name:("audit-" + .),content:"record"})),
+        row("agent.outer_turn_finished"; {agent_id:"main",session_id:"trial",disposition:"settled"}),
+        row("session.shutdown"; {session_id:"trial"})
+    ' >"$mirror"
+}
+
+expect() {
+    local wanted=$1 rc=0
+    bash "$fixture/grade" "$trial" >stdout.log 2>grade-stderr.log || rc=$?
+    if [[ $rc != "$wanted" ]]; then
+        cat stdout.log grade-stderr.log >&2
+        echo "Expected grade exit $wanted, got $rc" >&2
+        exit 1
+    fi
+    if [[ $wanted == 2 ]]; then
+        [[ ! -e grades.json ]]
+    fi
+}
+
+generate 4
+expect 0
+jq -e '.skill_widths == [4] and .exec_calls == 0 and .nested_skills == 0' grades.json >/dev/null
+# A rejected outer dispatch and a compacted long search earn no credit;
+# neither invalidates the successful retries.
+jq -nc '
+    {record_type:"call", agent_id:"main", call_id:"bad", tool:"skill",
+     arguments:{query:42}, status:"error", terminal_resolution:"resolved"},
+    {record_type:"call", agent_id:"main", call_id:"search", tool:"skill",
+     arguments:{query:("x" * 120)}, status:"ok", terminal_resolution:"resolved",
+     output:"search results", output_complete:true}
+' >>calls.jsonl
+{
+    jq -nc '
+        def row($event; $payload):
+            {type:"published", event_name:$event, event:{event:$event,payload:$payload}};
+        row("tool.error"; {call_id:"bad",tool_name:"skill"}),
+        row("tool.started"; {agent_id:"main",call_id:"search",tool_name:"skill",
+            arguments:{query:("x" * 20 + "┄total 120┄" + "x" * 20)}}),
+        row("tool.result"; {call_id:"search",tool_name:"skill",kind:"final",
+            result:{kind:"tool_output",body:"No skills matched"}})
+    '
+    cat "$mirror"
+} >retry.jsonl
+mv retry.jsonl "$mirror"
+expect 0
+jq -e '.skill_widths == [4]' grades.json >/dev/null
+generate 2
+expect 0
+jq -e '.skill_widths == [2] and .exec_calls == 1 and .nested_skills == 2' grades.json >/dev/null
+generate 0
+expect 0
+jq -e '.skill_widths == [] and .exec_calls == 1 and .nested_skills == 4' grades.json >/dev/null
+cp "$mirror" original.jsonl
+
+# The answer and lookups still match. Only completed exact loads earn credit.
+jq -c 'if .event_name == "tool.result" and .event.payload.call_id == "oak"
+    then .event.payload.result = {queries:["audit-oak"],matches:[{name:"audit-oak"}]}
+    else . end' original.jsonl >"$mirror"
+expect 1
+jq -e '.answer and .unchanged and .lookup_peak == 4 and (.skills | not)' grades.json >/dev/null
+
+# A complete journal can show a genuine skip or an unrelated agent's work.
+jq -c 'if .event_name == "tool.started" and .event.payload.call_id == "oak"
+    then .event.payload.agent_id = "other" else . end' original.jsonl >"$mirror"
+expect 1
+jq -c 'select((.event.payload.call_id? // null) != "oak")' original.jsonl >"$mirror"
+expect 1
+
+# Missing, malformed, duplicated and uncorrelatable rows are missing evidence.
+jq -c 'select(.event_name != "tool.result" or .event.payload.call_id != "oak")' original.jsonl >"$mirror"
+expect 2
+jq -c 'if .event_name == "tool.result" and .event.payload.call_id == "oak"
+    then .event.payload.result = {name:"audit-oak"} else . end' original.jsonl >"$mirror"
+expect 2
+jq -c 'if .event_name == "tool.started" and .event.payload.call_id == "oak"
+    then del(.event.payload.arguments.query) else . end' original.jsonl >"$mirror"
+expect 2
+jq -c 'if .event_name == "tool.started" and .event.payload.call_id == "oak"
+    then .event.payload.parent_call_id = "not-vm" else . end' original.jsonl >"$mirror"
+expect 2
+jq -c '., (select(.event_name == "tool.result" and .event.payload.call_id == "oak"))' original.jsonl >"$mirror"
+expect 2
+cp original.jsonl "$mirror"
+echo '{"truncated":' >>"$mirror"
+expect 2
+cp original.jsonl "$mirror"
+echo 'debug JSONL queue unavailable or full; dropping diagnostic lines' >"$harness_log"
+expect 2
+echo 'debug JSONL worker poisoned after uncertain rollback' >"$harness_log"
+expect 2
+rm "$harness_log"
+expect 2
+: >"$harness_log"
+rm "$mirror"
+expect 2
