@@ -91,6 +91,149 @@ fn nested_workdir_returns_the_shell_instances_path() {
     h.shutdown().expect("shutdown");
 }
 
+#[test]
+fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    enable_worker(&mut h, Codemode::ExecOnly);
+    let holder = start_exec_prompt(&mut h, true);
+    assert_eq!(holder.tools.len(), 1);
+    assert_eq!(holder.tools[0].name.as_str(), "exec");
+    let catalog_line = holder
+        .system_prompt
+        .lines()
+        .find(|line| line.starts_with("dir_lock("))
+        .expect("lock in the Python catalog");
+    batch(
+        &mut h,
+        &holder,
+        &[(
+            "hold",
+            "main",
+            r#"lock = tools.dir_lock
+assert signature(lock) == signature(import_tool("functions", "dir_lock"))
+r = wait(lock(command="update", directory="."))
+assert r == {}, r
+signature(lock)"#,
+        )],
+    );
+    assert_eq!(
+        snippet_result_for(&mut h, "hold").as_text(),
+        Some(catalog_line)
+    );
+    let holder_next = read_nth_prompt_created(&h, 1);
+
+    let waiter_id = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    finish_test_agent_context_wait(&mut h, &waiter_id);
+    h.dispatch_prompt_for_agent(&waiter_id, PendingPrompt::user("wait for the lock".into()))
+        .expect("start second agent");
+    let waiter = read_nth_prompt_created(&h, 2);
+    batch(
+        &mut h,
+        &waiter,
+        &[(
+            "interrupted",
+            "main",
+            r#"pending = tools.dir_lock(command="update", directory=".")
+_, event = select([pending])
+blocker = event["update"]["message"]
+wait(pending)"#,
+        )],
+    );
+    // Call, select the real extension's progress, then wait for the grant.
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let [child]: [ToolCallId; 1] = nested_calls(&h, "interrupted", "dir_lock")
+        .try_into()
+        .expect("one pending lock");
+    h.publish_tool_cancel_request_for(&waiter_id, None, "interrupted".into())
+        .expect("cancel snippet waiting for the lock");
+    h.process_tool_cancellation_deadlines(Instant::now());
+    lock_loss::pump_until(&mut h, |h| {
+        event_log_contains_any_source(
+            h,
+            |event| matches!(event, Event::ToolCancelled(r) if r.call_id.as_str() == "interrupted"),
+        )
+    });
+    assert!(!event_log_contains_any_source(
+        &h,
+        |event| matches!(event, Event::ToolCancelled(r) if r.call_id == child)
+    ));
+    let waiter_recovery = read_nth_prompt_created(&h, 3);
+
+    batch(
+        &mut h,
+        &holder_next,
+        &[(
+            "release",
+            "main",
+            r#"assert wait(lock(command="unlock", directory=".")) == {}
+"released""#,
+        )],
+    );
+    assert_eq!(
+        snippet_result_for(&mut h, "release").as_text(),
+        Some("released")
+    );
+    batch(
+        &mut h,
+        &waiter_recovery,
+        &[(
+            "recover",
+            "main",
+            r#"assert "waiting for directory lock" in blocker
+assert wait(pending) == {}
+assert wait(tools.dir_lock(command="unlock", directory=".")) == {}
+blocker"#,
+        )],
+    );
+    let recovered = snippet_result_for(&mut h, "recover");
+    assert!(
+        recovered
+            .as_text()
+            .expect("blocker snapshot")
+            .contains(holder.agent_id.as_str())
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_lock_requires_a_role_grant_even_when_shell_locking_is_enabled() {
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    enable_worker(&mut h, Codemode::ExecOnly);
+    let role = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("configured role");
+    role.enable_tools.retain(|tool| tool.as_str() != "dir_lock");
+    role.disable_tools.push(ToolName::new("dir_lock"));
+    let prompt = start_exec_prompt(&mut h, true);
+    assert!(
+        !prompt
+            .system_prompt
+            .lines()
+            .any(|line| line.starts_with("dir_lock("))
+    );
+    assert_snippet(
+        &mut h,
+        &prompt,
+        r#"try:
+    import_tool("functions", "dir_lock")
+    assert False
+except RuntimeError:
+    denied = "not granted"
+denied"#,
+        "not granted",
+    );
+    h.shutdown().expect("shutdown");
+}
+
 fn real_shell_harness(state: &std::path::Path, mode: Codemode) -> Harness {
     let mut h = quiet_provider_with_tools(
         "s1",
@@ -484,21 +627,22 @@ fn exec_requires_an_explicit_tool_grant() {
 fn callback(h: &mut Harness) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let evt = h
-            .runtime_io
-            .rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("worker callback");
-        if let HarnessEvent::Command(cmd) = evt {
-            let found = matches!(cmd, crate::event::HarnessCommand::ExecCallback(_));
-            assert!(
-                !matches!(cmd, crate::event::HarnessCommand::ExecCompleted(_)),
-                "worker returned before expected callback"
-            );
-            h.handle_harness_command(cmd).expect("command");
-            if found {
-                return;
-            }
+        let evt = h.recv_event_until(deadline).expect("worker callback");
+        let found = matches!(
+            evt,
+            HarnessEvent::Command(crate::event::HarnessCommand::ExecCallback(_))
+        );
+        assert!(
+            !matches!(
+                evt,
+                HarnessEvent::Command(crate::event::HarnessCommand::ExecCompleted(_))
+            ),
+            "worker returned before expected callback"
+        );
+        h.handle_runtime_event(evt, &mut 0)
+            .expect("runtime ingress");
+        if found {
+            return;
         }
     }
 }

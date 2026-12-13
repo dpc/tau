@@ -239,6 +239,10 @@ impl Harness {
                 "shell:exec:generic" | "shell:exec:shell_command"
             )
         });
+        // Directory locks report semantic progress and ordinary terminal data;
+        // their direct-call source stream is not a shell command capture.
+        let projects_streamed_tool =
+            shell || spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
         ((provider.kind == tau_core::ToolProviderKind::Extension
             || spec.name.as_str() == MESSAGE_TOOL_NAME)
             && provider.tool == *spec
@@ -247,7 +251,8 @@ impl Harness {
             && spec.tool_type == ToolType::Function
             && !spec.tags.iter().any(|tag| {
                 tag.as_str() == "provider-content:image"
-                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG && !shell)
+                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG
+                        && !projects_streamed_tool)
             }))
         .then_some(shell)
     }

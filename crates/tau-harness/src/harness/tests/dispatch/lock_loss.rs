@@ -2,7 +2,7 @@
 //! cut.
 use super::*;
 
-fn boot(state: &Path, reason: tau_proto::SessionStartReason) -> Harness {
+pub(super) fn boot_locking_shell(state: &Path, reason: tau_proto::SessionStartReason) -> Harness {
     quiet_provider_with_tools(
         "s1",
         state,
@@ -52,7 +52,7 @@ fn boot(state: &Path, reason: tau_proto::SessionStartReason) -> Harness {
     .expect("boot real shell and quiet provider")
 }
 
-fn pump_until(h: &mut Harness, mut done: impl FnMut(&Harness) -> bool) {
+pub(super) fn pump_until(h: &mut Harness, mut done: impl FnMut(&Harness) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(h) {
         let event = h
@@ -66,7 +66,7 @@ fn pump_until(h: &mut Harness, mut done: impl FnMut(&Harness) -> bool) {
 /// Cut at a real foreground shell call, with or without a preceding clean
 /// unlock.
 fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCreated) {
-    let mut h = boot(state, tau_proto::SessionStartReason::Initial);
+    let mut h = boot_locking_shell(state, tau_proto::SessionStartReason::Initial);
     let cid = h.create_durable_user_agent(
         h.session_runtime.current_session_id.clone(),
         &h.config.selected_role.clone(),
@@ -126,7 +126,7 @@ fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCrea
     h.shutdown().expect("stop initial harness");
     drop(h);
     interrupted_inference::install_agent_crash_cut(state, first.agent_id.as_str(), &cut);
-    let mut h = boot(state, tau_proto::SessionStartReason::Resume);
+    let mut h = boot_locking_shell(state, tau_proto::SessionStartReason::Resume);
     pump_until(&mut h, |h| {
         event_log_contains_any_source(h, |e| matches!(e, Event::AgentPromptCreated(_)))
     });
@@ -196,7 +196,7 @@ fn lost_lock_reaches_first_automatic_shell_repair_prompt() {
     h.shutdown().expect("stop before lost-ack cut");
     drop(h);
     interrupted_inference::install_agent_crash_cut(state, recovery.agent_id.as_str(), &ack_cut);
-    let mut h = boot(state, tau_proto::SessionStartReason::Resume);
+    let mut h = boot_locking_shell(state, tau_proto::SessionStartReason::Resume);
     pump_until(&mut h, |h| {
         event_log_contains_any_source(h, |e| matches!(e, Event::AgentMetadataUnset(_)))
     });

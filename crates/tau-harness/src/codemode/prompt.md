@@ -10,6 +10,8 @@ Python's `wait` takes handles from this VM, not outer Tau call IDs. `r = wait(h)
 
 Snippets on the same named VM run in order and share globals. A wait consumes the selected terminal events and leaves sibling calls' results available. Save returned values for reuse. Unread terminals survive across snippets within retention limits; an evicted terminal yields an error.
 
+If your catalog includes `dir_lock`, save the `update` handle in a VM global. Response barriers apply only to direct calls, so wait for acquisition before starting protected work and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Wait on the saved handle in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.
+
 `select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Reading an update leaves the terminal available; reading a terminal consumes it. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python.
 {{#if capabilities.tools.exec_shell}}
 

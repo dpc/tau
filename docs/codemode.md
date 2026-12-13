@@ -62,6 +62,8 @@ The harness applies the invocation policy to every tool call. For an explicit to
 
 Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subsequent `wait` or `select` calls in an active snippet. An active child can finish independently; a later snippet on the same VM can still wait for it.
 
+If your Python tool catalog includes `dir_lock`, sequence the calls with `wait`: response barriers apply only to direct calls. Save the `update` handle in a VM global, wait for acquisition before starting protected work, and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. To recover the result, wait on the saved handle in a later snippet on the same VM. If you acquired the lock, call `unlock` when you're done.
+
 The harness allows up to 5 VMs per agent and 128 per session. Each VM
 can queue up to 8 snippets, with a 32 KiB limit per snippet. The harness
 admits at most 1,024 live nested calls per VM and per session. Each VM
