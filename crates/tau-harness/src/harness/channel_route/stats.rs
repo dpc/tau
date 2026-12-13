@@ -7,12 +7,12 @@ use super::*;
 
 const WINDOW: usize = 60;
 
-/// One second of committed ingress, tagged to expire without a timer.
+/// One second of observed ingress, tagged to expire without a timer.
 #[derive(Clone, Copy, Default)]
 struct Bucket {
     /// Monotonic second since observation started.
     second: u64,
-    /// Commits in that second.
+    /// Hits in that second.
     hits: u64,
 }
 
@@ -93,7 +93,8 @@ impl Harness {
         self.route_counter(generation, Some(Instant::now()));
     }
 
-    /// Attribute only a new, committed receive to its original selection.
+    /// Count a fresh filter decision or attribute a committed receive to its
+    /// original selection.
     pub(in crate::harness) fn record_route_hit(&mut self, generation: ObservationId) {
         if let Some(counter) = self.route_counter(generation, None) {
             counter.hit(Instant::now());

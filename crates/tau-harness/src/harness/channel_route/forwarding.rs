@@ -47,7 +47,7 @@ impl Forwarding {
         }
     }
 
-    /// Provider-owned handoffs and outbound denials have no Tau delivery pin.
+    /// Provider-owned handoffs and peer denials have no Tau delivery pin.
     pub(super) fn counts_ingress(&self) -> bool {
         self.worker.is_none() && !self.denied
     }
@@ -66,9 +66,10 @@ impl Forwarding {
         if let Some(seq) = a.current {
             row["current"] = seq.to_string().into();
         }
-        if self.denied {
+        if self.denied || a.denies_inbound() {
             row["operation"] = "deny".into();
-            if a.issuer == a.target {
+            if a.denies_inbound() {
+                row["direction"] = "inbound".into();
                 row["target"] = serde_json::Value::Null;
             }
         }

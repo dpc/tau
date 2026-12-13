@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.38 adds `ChannelRouteOperation::Admit` for [native denials](channel-routing.md#route-control-and-fresh-input).
+Check `supports_native_admission()` before calling `Admit`. Treat
+`ChannelRouteOutcome::Denied` as a terminal policy refusal. On `Reconciled`,
+use the usual pinned acceptance flow.
+
 Protocol 29.37 adds the optional `RouteAssignment.current` field. It identifies
 the inbound message to hand off to a local worker when assigning a route. Set it
 to `None` to route future messages only. Older wire readers ignore it.

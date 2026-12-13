@@ -32,7 +32,9 @@ impl Harness {
             .map(|f| {
                 let mut row = f.row();
                 if !f.denied {
-                    row["operation"] = "forward".into();
+                    if !f.assignment.denies_inbound() {
+                        row["operation"] = "forward".into();
+                    }
                     if f.counts_ingress() {
                         row["stats"] = self
                             .extensions
@@ -101,6 +103,11 @@ impl Harness {
             _ => return Err("invalid operation"),
         };
         let retry = op == "forward" && tau_proto::cbor_field(args, "generation").is_some();
+        let native_deny = op == "deny"
+            && tau_proto::cbor_text_field(args, "source").is_some_and(|s| !s.starts_with('&'));
+        if (native_deny || op == "delete") && tau_proto::cbor_field(args, "target").is_some() {
+            return Err("native deny and delete take no target");
+        }
         let purpose = match (
             if retry { "retry" } else { op.as_str() },
             tau_proto::cbor_field(args, "purpose"),
@@ -108,7 +115,10 @@ impl Harness {
             ("assign" | "forward" | "deny", Some(CborValue::Text(text))) => {
                 Some(RoutePurpose::try_from(text.clone())?)
             }
-            ("assign" | "forward" | "deny", _) => return Err("route rule requires a purpose"),
+            (_, None) if native_deny => None,
+            ("assign" | "forward" | "deny", _) => {
+                return Err("route rule requires a purpose");
+            }
             (_, Some(_)) => return Err("only route assignment or denial takes a purpose"),
             (_, None) => None,
         };
@@ -276,8 +286,43 @@ impl Harness {
         if self.extensions.channel_routes.pending.is_some() {
             return Err("another stable route mutation is pending");
         }
-        let (change, target, resource) = match (op.as_str(), source, target, generation) {
-            ("assign" | "forward", Some(source), Some(target), None) => {
+        let (op, source, generation) = if op == "delete" {
+            let locator: RouteLocator = source.ok_or("delete requires a source")?.parse()?;
+            if generation.is_none() && tau_proto::cbor_field(args, "generation").is_some() {
+                return Err("invalid route generation");
+            }
+            let stable = self
+                .stable_routes()
+                .iter()
+                .filter_map(|r| Some((&r.locator, r.assignment.as_ref()?)));
+            let live = self
+                .extensions
+                .channel_routes
+                .catalogs
+                .values()
+                .flat_map(|c| c.live.values().map(|(l, a)| (l, a)));
+            let mut matches = stable.chain(live).filter(|(l, a)| {
+                **l == locator
+                    && generation
+                        .as_ref()
+                        .is_none_or(|g| *g == a.generation.to_string())
+            });
+            let id = matches
+                .next()
+                .ok_or("no matching route at this source")?
+                .1
+                .generation;
+            if matches.next().is_some() {
+                return Err("ambiguous source; include the generation from route list");
+            }
+            ("clear", None, Some(id.to_string()))
+        } else {
+            (op.as_str(), source, generation)
+        };
+        let (change, target, resource) = match (op, source, target, generation) {
+            ("assign" | "forward" | "deny", Some(source), target, None)
+                if native_deny || target.is_some() =>
+            {
                 let locator: RouteLocator = source.parse()?;
                 let (connection, resource) = self
                     .extensions
@@ -321,15 +366,19 @@ impl Harness {
                 if resource.ordinary != *caller {
                     return Err("main is not the ordinary receiver");
                 }
-                let target = AgentId::parse_reference(target).map_err(|_| "invalid worker")?;
-                let endpoint = self
-                    .route_endpoint(&target)
-                    .filter(|e| e.member != owner.member)
-                    .ok_or("exact worker is unavailable")?;
+                let endpoint = if native_deny {
+                    owner.clone()
+                } else {
+                    let target = AgentId::parse_reference(target.ok_or("missing target")?)
+                        .map_err(|_| "invalid worker")?;
+                    self.route_endpoint(&target)
+                        .filter(|e| e.member != owner.member)
+                        .ok_or("exact worker is unavailable")?
+                };
                 let assignment = RouteAssignment {
                     current,
                     request: request.as_ref().map(|r| r.id),
-                    purpose: Some(purpose.expect("validated assign")),
+                    purpose,
                     issuer: owner.member.clone(),
                     target: endpoint.member.clone(),
                     generation: tau_proto::ObservationId::random(),

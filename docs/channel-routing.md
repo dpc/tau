@@ -158,6 +158,31 @@ routes. For every `assign`, supply a `source`, a `target`, and a nonblank
 `purpose` of at most 4096 UTF-8 bytes. Use the assignment's `generation` to
 `clear` it.
 
+To refuse new input at an advertised native source, use `deny` with an optional
+`purpose` and no `target`:
+
+```json
+{"operation":"deny","source":"zulip-work/infra"}
+```
+
+The denial replaces any assignment at that exact scope. A more specific
+forward takes precedence. At the denied scope, workers cannot use a broader
+delegation, but main keeps its own grants. Check `route list` for the count of
+denied attempts, including repeats. Use `delete` with the same `source` to
+remove the denial even if the bridge is offline. Include `generation` to
+guard against replacement or distinguish resources with the same display
+locator. Deleting the denial exposes the next broader rule, not the replaced
+assignment.
+
+With protocol 29.38, bridges can use `Admit` instead of `Reconcile` after
+an incoming message passes native admission. `Denied` ends the attempt; the
+bridge decides whether to respond upstream. On `Reconciled`, submit the
+pinned report as usual. For fresh input that matches a denial, legacy
+`SelectFresh` and `Reconcile` return `Inactive` without incrementing the
+denial counter. `Reconcile` still returns the original ownership for live
+or retained pins.
+Ordinary reports and bridges that bypass routing are exempt from these denials.
+
 After a route change commits, the main sends each affected worker a normal local
 message that wakes it if idle. The message names the source, assignment
 generation, and purpose. Reassigning the route to the same worker sends one

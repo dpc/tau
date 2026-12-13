@@ -242,6 +242,7 @@ impl Harness {
             }
             Op::Advertise { resource }
             | Op::Withdraw { resource }
+            | Op::Admit { resource, .. }
             | Op::Reconcile { resource, .. }
             | Op::SelectFresh { resource } => resource,
         };
@@ -273,6 +274,21 @@ impl Harness {
             }
             return selection;
         }
+        if let Op::Admit {
+            occurrence, intent, ..
+        } = &req.operation
+        {
+            if !self
+                .runtime_io
+                .bus
+                .protocol_version(source)
+                .is_some_and(tau_proto::ProtocolVersion::supports_native_admission)
+            {
+                return rejected("native admission requires protocol 29.38");
+            }
+            return self
+                .reconcile_occurrence(source, &instance, resource, occurrence, *intent, true);
+        }
         if let Op::Reconcile {
             occurrence, intent, ..
         } = &req.operation
@@ -285,7 +301,8 @@ impl Harness {
             {
                 return rejected("native reconciliation requires protocol 29.15");
             }
-            return self.reconcile_occurrence(source, &instance, resource, occurrence, *intent);
+            return self
+                .reconcile_occurrence(source, &instance, resource, occurrence, *intent, false);
         }
         if self.main_agent_id() != Some(&resource.ordinary)
             || self.route_endpoint(&resource.ordinary).is_none()
@@ -324,6 +341,16 @@ impl Harness {
         instance: &tau_proto::ExtensionName,
         resource: &RouteResource,
     ) -> ChannelRouteOutcome {
+        self.select_native_channel(source, instance, resource, false)
+    }
+
+    fn select_native_channel(
+        &mut self,
+        source: &ConnectionId,
+        instance: &tau_proto::ExtensionName,
+        resource: &RouteResource,
+        intake: bool,
+    ) -> ChannelRouteOutcome {
         use ChannelRouteOutcome as Out;
         let stable = self
             .stable_routes()
@@ -356,6 +383,13 @@ impl Harness {
                 .route_endpoint(&a.target.agent)
                 .filter(|e| e.member == a.target)
         {
+            if a.denies_inbound() {
+                if !intake {
+                    return Out::Inactive;
+                }
+                self.record_route_hit(generation);
+                return Out::Denied;
+            }
             return Out::Assigned {
                 connection: source.clone(),
                 issuer,

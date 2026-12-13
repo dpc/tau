@@ -50,11 +50,18 @@ pub struct RouteAssignment {
     pub request: Option<ObservationId>,
     /// Immutable identity of the ordinary owner authorizing this assignment.
     pub issuer: RouteMember,
-    /// Exact delegate; never a role, display name or alias.
+    /// Exact delegate, or the issuer for an inbound denial.
     pub target: RouteMember,
     /// Fresh identity for this assignment, including reassignments to the same
     /// worker.
     pub generation: ObservationId,
+}
+
+impl RouteAssignment {
+    /// No delegate: the main refuses incoming messages on this scope.
+    pub fn denies_inbound(&self) -> bool {
+        self.target == self.issuer
+    }
 }
 
 /// Stable session policy change. Replay folds this record without contacting a

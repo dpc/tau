@@ -434,12 +434,12 @@ impl SessionMembership {
             if self.main_agent_id.is_none()
                 || change.assignment.as_ref().is_some_and(|a| {
                     self.main_agent_id.as_ref() != Some(&a.issuer.agent)
-                        || a.target.agent == a.issuer.agent
+                        || (a.target.agent == a.issuer.agent
+                            && (!a.denies_inbound() || a.current.is_some() || a.request.is_some()))
                 })
             {
                 return Err(SessionStoreError::InvalidEvent {
-                    message: "route requires an exact canonical main and a different delegate"
-                        .into(),
+                    message: "invalid canonical main, delegate or native filter".into(),
                 });
             }
             if change.assignment.is_some()

@@ -136,10 +136,15 @@ impl ConnectionEntry {
                     .protocol_version
                     .is_some_and(|v| v.supports_peer_consent());
             }
-            tau_proto::Event::SessionChannelRouteChanged(_) => {
-                return self
-                    .protocol_version
-                    .is_some_and(|v| v.supports_channel_routes());
+            tau_proto::Event::SessionChannelRouteChanged(change) => {
+                return self.protocol_version.is_some_and(|v| {
+                    v.supports_channel_routes()
+                        && (change
+                            .assignment
+                            .as_ref()
+                            .is_none_or(|a| !a.denies_inbound())
+                            || v.supports_native_admission())
+                });
             }
             tau_proto::Event::MessageMoved(_) | tau_proto::Event::MessageMovedReported(_) => {
                 return self

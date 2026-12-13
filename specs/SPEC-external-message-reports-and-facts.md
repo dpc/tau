@@ -41,6 +41,22 @@ provides no backward wire or journal compatibility.
 
 ## Protocol schema
 
+### Native admission
+
+An authenticated, configured bridge may use `Admit` (29.38) instead of
+`Reconcile` for actual inbound attempts that pass native policy checks.
+Reconcile retained and live ownership before considering a fresh selection.
+Apply inbound denial only to an eligible fresh selection. Use the most
+specific whole native lineage within the same configured instance,
+installation, and lifetime. Missing evidence does not establish a fresh
+occurrence.
+
+`Denied` is a terminal policy refusal. Count each denied attempt without
+reserving the occurrence or storing retry evidence, so a later attempt can
+succeed after a policy change. `Reconciled` still requires ordinary pinned
+acceptance.
+`Unknown` or a lost reply does not authorize fallback.
+
 ### Opt-in canonical acceptance
 
 The directed `MessageAcceptanceRequest` is a separate opt-in operation for an

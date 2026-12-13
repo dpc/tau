@@ -48,6 +48,13 @@ impl ChannelRouteClient {
                 "directed native facts require protocol 29.16",
             ));
         }
+        if matches!(operation, ChannelRouteOperation::Admit { .. })
+            && !configured_version.is_some_and(ProtocolVersion::supports_native_admission)
+        {
+            return Err(ClientError::handler(
+                "native admission requires protocol 29.38",
+            ));
+        }
         if matches!(operation, ChannelRouteOperation::Reconcile { .. })
             && !configured_version.is_some_and(ProtocolVersion::supports_native_reconciliation)
         {

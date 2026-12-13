@@ -55,6 +55,17 @@ pub enum ChannelRouteOperation {
         /// Exact receipt; cannot retire a replacement.
         base: Box<super::NativeBaseWitness>,
     },
+    /// Admit an actual native create after bridge policy checks (29.38).
+    /// A denial counts as one attempt. On Reconciled, publish the pinned
+    /// report exactly as for Reconcile.
+    Admit {
+        /// Native binding and ordinary recipient before local routing.
+        resource: RouteResource,
+        /// Publisher-wide occurrence and immutable evidence.
+        occurrence: super::NativeOccurrence,
+        /// Independent evidence required to admit a new occurrence.
+        intent: super::ReconciliationIntent,
+    },
     /// Resolve or reserve one exact native occurrence under the current
     /// binding.
     Reconcile {
@@ -111,6 +122,8 @@ pub struct RouteEndpoint {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ChannelRouteOutcome {
+    /// Terminal local policy refusal. Native responses are up to the bridge.
+    Denied,
     /// Canonical publication succeeded on the original endpoint.
     Published {
         /// Newly appended observation, distinct from its base.

@@ -24,6 +24,10 @@ routing policy for stable native resources. The session projection is
 independent of agent branches. Replay restores assignments without selecting
 recipients or delivering messages. Live resources are connection-local.
 
+A native route that names the issuer as its target denies inbound messages
+and carries neither a current occurrence nor a request. Tau records no event
+or retry marker for a denied attempt.
+
 After a route change commits, each affected worker receives a separate local
 `agent.message_received` with ordinary activation. The `RouteAssignment` value
 identifies the notice by assignment generation for a grant or edit and by a

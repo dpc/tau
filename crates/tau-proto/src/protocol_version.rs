@@ -89,6 +89,10 @@ impl ProtocolVersion {
     pub const fn supports_directed_message_facts(self) -> bool {
         self.major == 29 && self.minor >= 16
     }
+    /// Whether bridges can request native admission with explicit denial.
+    pub const fn supports_native_admission(self) -> bool {
+        self.major == 29 && self.minor >= 38
+    }
     /// Whether both sides can arbitrate a stable native occurrence.
     pub const fn supports_native_reconciliation(self) -> bool {
         self.major == 29 && self.minor >= 15

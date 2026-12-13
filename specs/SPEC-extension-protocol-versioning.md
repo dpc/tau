@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Both client and harness require protocol 29.38 for
+`ChannelRouteOperation::Admit` and its `Denied` outcome. In 29.38, a native
+route change that names the issuer as the target denotes inbound denial.
+Subscribers below 29.38 skip those changes. Older selection operations return
+`Inactive` for fresh input that matches a denial. Canonical acceptance and
+receipts stay the same.
+
 Protocol 29.37 lets a route assignment identify an optional message occurrence
 in the issuer's journal. Older readers may ignore the field. Copying the message
 to a local worker requires no new peer exchange or native delivery.

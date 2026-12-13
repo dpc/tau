@@ -165,6 +165,7 @@ impl Harness {
         resource: &RouteResource,
         occurrence: &NativeOccurrence,
         intent: ReconciliationIntent,
+        intake: bool,
     ) -> ChannelRouteOutcome {
         use ChannelRouteOutcome as Out;
         if occurrence.message_id.as_str().is_empty() || occurrence.message_id.as_str().len() > 256 {
@@ -228,16 +229,17 @@ impl Harness {
         {
             return Out::Unknown;
         }
-        let (endpoint, delegation) = match self.select_fresh_channel(source, instance, resource) {
-            Out::Ordinary { endpoint, .. } => (endpoint, None),
-            Out::Assigned {
-                target,
-                issuer,
-                generation,
-                ..
-            } => (target, Some(SelectedDelegation { issuer, generation })),
-            other => return other,
-        };
+        let (endpoint, delegation) =
+            match self.select_native_channel(source, instance, resource, intake) {
+                Out::Ordinary { endpoint, .. } => (endpoint, None),
+                Out::Assigned {
+                    target,
+                    issuer,
+                    generation,
+                    ..
+                } => (target, Some(SelectedDelegation { issuer, generation })),
+                other => return other,
+            };
         let s = Selection {
             route_origin: self.route_origin(source, resource, &endpoint.member),
             delegation,
