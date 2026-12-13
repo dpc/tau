@@ -1241,26 +1241,33 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
 fn exec_vm_limit_and_teardown_follow_the_agent_lifetime() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
+    let agent = ensure_test_user_agent(&mut h);
+    // Model the other supervisors without starting 128 child processes.
+    let _slots: Vec<_> = (0..126)
+        .map(|_| {
+            h.runtime_io
+                .codemode
+                .acquire_slots(&agent)
+                .expect("VM slot")
+        })
+        .collect();
     batch(
         &mut h,
         &prompt,
         &[
             ("first", "a", "x=7"),
-            ("second", "b", "1"),
-            ("third", "c", "1"),
-            ("fourth", "d", "1"),
-            ("fifth", "e", "1"),
-            ("limit", "f", "1"),
+            ("last", "b", "1"),
+            ("limit", "c", "1"),
         ],
     );
-    drive(&mut h, 5);
+    drive(&mut h, 2);
     assert!(event_log_contains_any_source(
         &h,
-        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "fifth")
+        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "last")
     ));
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ProviderToolError(r) if r.call_id.as_str() == "limit"
-            && r.message == "exec VM limit reached (5 per agent); reuse an existing vm_id"
+            && r.message == "exec VM limit reached (128 per agent); reuse an existing vm_id"
     )));
     let continuation = read_nth_prompt_created(&h, 1);
     batch(&mut h, &continuation, &[("reuse", "a", "x")]);
@@ -1376,21 +1383,23 @@ fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
     let mut runtime = Runtime::default();
     let agent = AgentId::parse("retiring").expect("valid slot fixture");
     let other = AgentId::parse("new").expect("valid slot fixture");
-    let slots: Vec<_> = (0..5)
+    let slots: Vec<_> = (0..128)
         .map(|_| runtime.acquire_slots(&agent).expect("valid slot fixture"))
         .collect();
     runtime.retire_agent(&agent);
-    let agent_limit = "exec VM limit reached (5 per agent); reuse an existing vm_id";
+    let agent_limit = "exec VM limit reached (128 per agent); reuse an existing vm_id";
     assert_eq!(
         runtime
             .acquire_slots(&agent)
             .expect_err("agent at capacity"),
         agent_limit
     );
-    let extra: Vec<_> = (5..128)
+    let extra: Vec<_> = (128..512)
         .map(|i| {
             runtime
-                .acquire_slots(&AgentId::parse(format!("other-{i}")).expect("valid slot fixture"))
+                .acquire_slots(
+                    &AgentId::parse(format!("other-{}", i / 128)).expect("valid slot fixture"),
+                )
                 .expect("valid slot fixture")
         })
         .collect();
@@ -1405,7 +1414,7 @@ fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
         runtime
             .acquire_slots(&other)
             .expect_err("session at capacity"),
-        "exec VM limit reached (128 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
+        "exec VM limit reached (512 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
     );
     drop(slots);
     assert!(runtime.acquire_slots(&agent).is_ok());
@@ -1418,11 +1427,13 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     let mut h = real_shell_harness(td.path(), Codemode::ExecOnly);
     let prompt = start_exec_prompt(&mut h, true);
     assert_eq!(prompt.tools.len(), 1);
-    let mut slots: Vec<_> = (0..128)
+    let mut slots: Vec<_> = (0..512)
         .map(|i| {
             h.runtime_io
                 .codemode
-                .acquire_slots(&AgentId::parse(format!("slot-owner-{i}")).expect("slot owner"))
+                .acquire_slots(
+                    &AgentId::parse(format!("slot-owner-{}", i / 128)).expect("slot owner"),
+                )
                 .expect("session slot")
         })
         .collect();
@@ -1437,7 +1448,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     assert_eq!(
         event_log_count(&h, |e| matches!(e,
             Event::ProviderToolError(r) if r.call_id.as_str() == "first"
-                && r.message == "exec VM limit reached (128 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
+                && r.message == "exec VM limit reached (512 per session); reuse an existing VM or ask the operator to unload an idle VM owner"
         )),
         1
     );
