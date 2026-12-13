@@ -31,6 +31,15 @@ wins, and at most one standalone compaction starts. Status conditions are
 optional. If the frozen prompt does not permit status trailers, open turns match
 `working` and settled turns match `done` for this purpose.
 
+`when: { at: idle, idle: 5 minutes, statuses: [done] }` waits five minutes
+after a matching outer-turn finish. Only `at: idle` accepts and requires a
+positive `when.idle` delay. The shortest eligible delay sets the sole deadline.
+When Tau checks it, the lowest threshold among matching rules that are due wins.
+New work, another compaction, a branch or model change, unloading or restarting
+cancels the timer. Idle compaction can spend
+provider tokens without further input. It starts no ordinary inference, and
+the timer doesn't keep the session alive.
+
 `when.at: outer_turn_starting` compacts before a new turn's first inference,
 not same-turn continuations or merely queued work. Status filters use the last
 runtime status, lost on reload. If the prompt does not permit status trailers,

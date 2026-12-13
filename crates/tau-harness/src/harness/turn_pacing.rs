@@ -1,4 +1,4 @@
-//! Minimum response-to-request interval, scoped to a live agent incarnation.
+//! Ordered release of turn pacing and idle compaction after queued ingress.
 
 use super::*;
 
@@ -33,11 +33,21 @@ impl Harness {
             .is_some_and(|agent| agent.dispatch.turn_not_before.is_some())
     }
 
-    /// Earliest live-agent pacing deadline.
-    pub(super) fn next_turn_floor(&self) -> Option<Instant> {
+    /// Both pacing and idle compaction must yield to input that has reached
+    /// the FIFO or the component ingress slot, even on a busy harness. Share
+    /// one marker so subsequent traffic cannot starve either deadline.
+    pub(super) fn next_turn_release_deadline(&self) -> Option<Instant> {
         if self.runtime_io.turn_floor_release.is_some() {
             return None;
         }
+        self.next_turn_floor()
+            .into_iter()
+            .chain(self.next_idle_compaction_deadline())
+            .min()
+    }
+
+    /// Earliest live-agent pacing deadline.
+    pub(super) fn next_turn_floor(&self) -> Option<Instant> {
         self.agent_runtime
             .agent_registry
             .agents
@@ -87,6 +97,7 @@ impl Harness {
             })
             .map(|(cid, _)| cid.clone())
             .collect();
+        let released_floor = !due.is_empty();
         for cid in due {
             // A continuation can already own a wake. Fold through its normal
             // publication path while checkpoint selection is still held,
@@ -126,7 +137,10 @@ impl Harness {
                 self.checkpoint_or_send_prompt(&cid, cut);
             }
         }
-        self.drain_publish_idle_dispatches();
-        self.try_advance_queue();
+        if released_floor {
+            self.drain_publish_idle_dispatches();
+            self.try_advance_queue();
+        }
+        self.expire_idle_compactions(now, Instant::now().max(now));
     }
 }

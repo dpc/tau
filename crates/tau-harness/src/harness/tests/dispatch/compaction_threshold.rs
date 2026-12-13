@@ -116,6 +116,7 @@ fn reserve_policy_uses_dispatch_time_context_window_after_model_update() {
             threshold: path_tau_config_settings::CompactionPolicyThreshold::Reserve(10),
             enable: true,
             when: path_tau_config_settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                 statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
             },
@@ -391,6 +392,7 @@ fn zero_named_policy_does_not_suppress_positive_before_inference_sibling() {
                 threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(threshold),
                 enable: true,
                 when: path_tau_config_settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::BeforeInference,
                     statuses: None,
                 },
@@ -447,6 +449,7 @@ fn zero_named_policy_does_not_suppress_positive_outer_turn_sibling() {
                 threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(threshold),
                 enable: true,
                 when: path_tau_config_settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                     statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
                 },

@@ -25,6 +25,7 @@ fn install_policy(
             threshold: CompactionPolicyThreshold::Tokens(100),
             enable: true,
             when: ContextPolicyWhen {
+                idle: None,
                 at: point,
                 statuses,
             },

@@ -6,6 +6,8 @@
 //!
 //! Uses the `config` crate for layered YAML loading.
 
+mod compaction_idle;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU64};
@@ -14,6 +16,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 use std::{fmt, io as path_std_io};
 
+pub use compaction_idle::CompactionIdle;
 use indexmap::IndexMap;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -2684,10 +2687,11 @@ impl HarnessSettings {
                 if !matches!(
                     alert.when.at,
                     ContextPolicyPoint::AfterResponse | ContextPolicyPoint::OuterTurnFinished
-                ) {
+                ) || alert.when.idle.is_some()
+                {
                     return Err(SettingsError::Config(config::ConfigError::Message(
                         format!(
-                            "role `{role_name}` context-size alert `{alert_name}` only supports after_response or outer_turn_finished"
+                            "role `{role_name}` context-size alert `{alert_name}` only supports after_response or outer_turn_finished without idle"
                         ),
                     )));
                 }
@@ -2700,15 +2704,21 @@ impl HarnessSettings {
                         ),
                     )));
                 }
+                if let Err(error) = policy.when.validate_idle() {
+                    return Err(SettingsError::Config(config::ConfigError::Message(
+                        format!("role `{role_name}` compaction policy `{policy_name}` {error}"),
+                    )));
+                }
                 if !matches!(
                     policy.when.at,
-                    ContextPolicyPoint::BeforeInference
+                    ContextPolicyPoint::Idle
+                        | ContextPolicyPoint::BeforeInference
                         | ContextPolicyPoint::OuterTurnStarting
                         | ContextPolicyPoint::OuterTurnFinished
                 ) {
                     return Err(SettingsError::Config(config::ConfigError::Message(
                         format!(
-                            "role `{role_name}` compaction policy `{policy_name}` only supports before_inference, outer_turn_starting or outer_turn_finished"
+                            "role `{role_name}` compaction policy `{policy_name}` only supports before_inference, outer_turn_starting, outer_turn_finished or idle"
                         ),
                     )));
                 }
@@ -3344,41 +3354,53 @@ pub enum ContextPolicyPoint {
     OuterTurnStarting,
     /// After the durable outer-turn finish has committed.
     OuterTurnFinished,
+    /// After a continuous idle period following a committed outer-turn finish.
+    Idle,
 }
 
 /// Shared lifecycle and logical-status selector for context policies.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "ContextPolicyWhenPatch")]
 pub struct ContextPolicyWhen {
     /// Lifecycle point at which this policy is evaluated.
     pub at: ContextPolicyPoint,
+    /// Positive delay required only for idle compaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<CompactionIdle>,
     /// Logical work phases accepted by the policy; `None` accepts every phase.
-    #[serde(deserialize_with = "deserialize_optional_nonempty_statuses")]
     pub statuses: Option<Vec<tau_proto::AgentWorkStatusPhase>>,
 }
 
 impl Default for ContextPolicyWhen {
     fn default() -> Self {
         Self {
+            idle: None,
             at: ContextPolicyPoint::BeforeInference,
             statuses: None,
         }
     }
 }
 
-fn deserialize_optional_nonempty_statuses<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<tau_proto::AgentWorkStatusPhase>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let statuses = Option::<Vec<tau_proto::AgentWorkStatusPhase>>::deserialize(deserializer)?;
-    if statuses.as_ref().is_some_and(Vec::is_empty) {
-        return Err(D::Error::custom(
-            "context policy statuses must be null or a nonempty list",
-        ));
+impl ContextPolicyWhen {
+    /// Check only the effective condition: partial patches may inherit either
+    /// field.
+    fn validate_idle(&self) -> Result<(), &'static str> {
+        if (self.at == ContextPolicyPoint::Idle) != self.idle.is_some() {
+            return Err("requires `when.idle` exactly when `when.at` is idle");
+        }
+        Ok(())
     }
-    Ok(statuses)
+}
+
+impl TryFrom<ContextPolicyWhenPatch> for ContextPolicyWhen {
+    type Error = &'static str;
+
+    fn try_from(patch: ContextPolicyWhenPatch) -> Result<Self, Self::Error> {
+        let mut when = Self::default();
+        patch.apply_to(&mut when, Self::default());
+        when.validate_idle()?;
+        Ok(when)
+    }
 }
 
 /// Threshold used by one harness-scheduled standalone compaction policy.
@@ -3664,6 +3686,9 @@ struct ContextPolicyWhenPatch {
     /// Replacement point; null restores the action-specific default point.
     #[serde(deserialize_with = "present_option")]
     at: Option<Option<ContextPolicyPoint>>,
+    /// Null clears the inherited idle delay.
+    #[serde(deserialize_with = "present_option")]
+    idle: Option<Option<CompactionIdle>>,
     /// Replacement status matcher; null accepts every phase.
     #[serde(deserialize_with = "present_optional_nonempty_statuses")]
     statuses: Option<Option<Vec<tau_proto::AgentWorkStatusPhase>>>,
@@ -3674,6 +3699,9 @@ impl ContextPolicyWhenPatch {
     fn apply_to(&self, when: &mut ContextPolicyWhen, default: ContextPolicyWhen) {
         if let Some(at) = self.at {
             when.at = at.unwrap_or(default.at);
+        }
+        if let Some(idle) = self.idle {
+            when.idle = idle;
         }
         if let Some(statuses) = &self.statuses {
             when.statuses.clone_from(statuses);
@@ -3802,6 +3830,7 @@ impl ContextSizeAlert {
 
 fn context_size_alert_when_default() -> ContextPolicyWhen {
     ContextPolicyWhen {
+        idle: None,
         at: ContextPolicyPoint::AfterResponse,
         statuses: None,
     }

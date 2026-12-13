@@ -988,6 +988,7 @@ fn outer_turn_finished_done_policy_persists_and_starts_one_compaction() {
                 ),
                 enable: true,
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                     statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
                 },
@@ -1126,6 +1127,7 @@ fn role_threshold_update_preserves_named_compaction_siblings() {
             threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(90_000),
             enable: false,
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                 statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
             },
@@ -1137,6 +1139,7 @@ fn role_threshold_update_preserves_named_compaction_siblings() {
             threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(160_000),
             enable: true,
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                 statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
             },
@@ -1165,6 +1168,7 @@ fn role_threshold_update_preserves_named_compaction_siblings() {
     assert_eq!(
         role.compactions["default"].when,
         tau_config::settings::ContextPolicyWhen {
+            idle: None,
             at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
             statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
         }
@@ -6658,6 +6662,7 @@ fn inline_compaction_response_resets_context_size_alerts_without_injection() {
                 enable: true,
                 message: "stale compact advice".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },
@@ -6733,6 +6738,7 @@ fn inline_compaction_discards_other_queued_context_size_alerts() {
                 enable: true,
                 message: message.to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },

@@ -290,6 +290,8 @@ pub(crate) struct InternalSelfCompactionPolicy {
     pub threshold: Option<tau_proto::TokenCount>,
     /// Lifecycle point at which the policy checks its threshold.
     pub at: tau_config::settings::ContextPolicyPoint,
+    /// Delay from the committed finish for idle policies.
+    pub idle: Option<tau_config::settings::CompactionIdle>,
     /// Work statuses accepted by the policy, or every status when absent.
     pub statuses: Option<Vec<tau_proto::AgentWorkStatusPhase>>,
     /// Effective policy state.
@@ -404,6 +406,7 @@ impl Harness {
                     name: name.clone(),
                     threshold,
                     at: policy.when.at,
+                    idle: policy.when.idle,
                     statuses: policy.when.statuses.clone(),
                     state,
                 }

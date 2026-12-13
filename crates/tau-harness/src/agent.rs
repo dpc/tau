@@ -16,6 +16,7 @@ mod dispatch_state;
 mod execution_state;
 mod foreground_tool_round;
 mod identity_state;
+mod idle_compaction;
 mod loop_guard;
 mod prompt_triggers;
 mod turn_runtime_state;
@@ -29,6 +30,7 @@ pub(crate) use dispatch_state::{AgentDispatchState, ProviderDispatch};
 pub(crate) use execution_state::AgentExecutionState;
 pub(crate) use foreground_tool_round::ForegroundToolRound;
 pub(crate) use identity_state::{AgentIdentityState, ContextModelSelection, PreparedAgentContext};
+pub(crate) use idle_compaction::IdleCompaction;
 pub(crate) use loop_guard::{LoopCycleState, LoopGuardState, LoopGuardTrigger, LoopTurnSignature};
 use tau_core::{AgentPersistenceMode, NodeId};
 use tau_proto::{
@@ -950,7 +952,8 @@ impl Agent {
                 work_status: WorkStatus::default(),
                 terminal_status_was_available: false,
                 terminal_notice_eligible: false,
-                terminal_notice_outer_turn_id: None,
+                terminal_outer_turn_id: None,
+                idle_compaction: None,
                 terminal_context_size_alerts: BTreeMap::new(),
                 automatic_compaction: Default::default(),
                 outer_turn: OuterTurnRuntimeState::None,

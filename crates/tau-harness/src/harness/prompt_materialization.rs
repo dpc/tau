@@ -479,7 +479,7 @@ impl Harness {
                 agent.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::Active(turn_id);
                 agent.turn.terminal_status_was_available = false;
                 agent.turn.terminal_notice_eligible = false;
-                agent.turn.terminal_notice_outer_turn_id = None;
+                agent.turn.terminal_outer_turn_id = None;
                 agent.turn.terminal_context_size_alerts.clear();
             }
             return;
@@ -514,7 +514,7 @@ impl Harness {
                 agent.turn.work_status.reset_working_reminder_rounds();
                 agent.turn.terminal_status_was_available = false;
                 agent.turn.terminal_notice_eligible = false;
-                agent.turn.terminal_notice_outer_turn_id = None;
+                agent.turn.terminal_outer_turn_id = None;
                 agent.turn.terminal_context_size_alerts.clear();
                 Some(tau_proto::AgentOuterTurnStarted {
                     agent_id: durable_agent_id,

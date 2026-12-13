@@ -438,6 +438,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
                     threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(1),
                     enable: true,
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                         statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Working]),
                     },

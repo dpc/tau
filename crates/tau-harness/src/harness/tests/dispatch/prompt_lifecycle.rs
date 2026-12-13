@@ -256,6 +256,7 @@ fn invalid_context_size_alert_template_rejects_prompt_surface() {
                 enable: true,
                 message: "{{missing.value}}".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },
@@ -2889,6 +2890,7 @@ fn named_context_size_alerts_queue_once_per_usage_crossing() {
             enable: true,
             message: "compact soon".to_owned(),
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                 statuses: None,
             },
@@ -2902,6 +2904,7 @@ fn named_context_size_alerts_queue_once_per_usage_crossing() {
             enable: true,
             message: "compact now".to_owned(),
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                 statuses: None,
             },
@@ -2915,6 +2918,7 @@ fn named_context_size_alerts_queue_once_per_usage_crossing() {
             enable: false,
             message: "must not appear".to_owned(),
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                 statuses: None,
             },
@@ -3002,6 +3006,7 @@ fn context_size_alert_uses_prompt_owned_role_snapshot() {
                 enable: true,
                 message: "original {{role.name}} alert".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },
@@ -3020,6 +3025,7 @@ fn context_size_alert_uses_prompt_owned_role_snapshot() {
                 enable: true,
                 message: "{{#if (eq role.name \"never\")}}must not appear{{/if}}".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },
@@ -3048,6 +3054,7 @@ fn context_size_alert_uses_prompt_owned_role_snapshot() {
             enable: true,
             message: "replacement role alert".to_owned(),
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                 statuses: None,
             },

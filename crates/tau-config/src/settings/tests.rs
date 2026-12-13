@@ -7280,6 +7280,7 @@ compactions:
     assert_eq!(
         role.compactions["eager"].when,
         ContextPolicyWhen {
+            idle: None,
             at: ContextPolicyPoint::OuterTurnFinished,
             statuses: Some(vec![
                 tau_proto::AgentWorkStatusPhase::Done,
@@ -7510,6 +7511,7 @@ agents:
             threshold: CompactionPolicyThreshold::Tokens(180_000),
             enable: true,
             when: ContextPolicyWhen {
+                idle: None,
                 at: ContextPolicyPoint::OuterTurnFinished,
                 statuses: None,
             },
@@ -7590,6 +7592,7 @@ profiles:
                 threshold: CompactionPolicyThreshold::Tokens(40_000),
                 enable: true,
                 when: ContextPolicyWhen {
+                    idle: None,
                     at: ContextPolicyPoint::BeforeInference,
                     statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Working]),
                 },
@@ -7600,6 +7603,7 @@ profiles:
         assert_eq!(
             role.compactions["any"].when,
             ContextPolicyWhen {
+                idle: None,
                 at: ContextPolicyPoint::OuterTurnFinished,
                 statuses: None,
             }
@@ -7626,4 +7630,68 @@ fn disabled_compaction_without_inherited_threshold_fails_closed() {
         error.to_string().contains("requires a threshold"),
         "unexpected error: {error}"
     );
+}
+
+/// Idle policy delays inherit independently and can be cleared on a point
+/// switch.
+#[test]
+fn idle_compaction_validates_effective_conditions() {
+    let td = TempDir::new().expect("tempdir");
+    let load = |body: &str| {
+        std::fs::write(td.path().join("harness.yaml"), format!("agents:\n{body}\n"))
+            .expect("write");
+        load_harness_settings_in(&dirs_with_config(td.path()))
+    };
+    let settings = load(
+        r#"  compactions:
+    lazy: { threshold: 100000, when: { at: idle, idle: 5 minutes } }
+  role_groups:
+    custom:
+      roles:
+        reviewer:
+          compactions:
+            lazy: { when: { statuses: [done] } }
+        coder:
+          compactions:
+            lazy: { when: { at: outer_turn_starting, idle: null } }"#,
+    )
+    .expect("load");
+    let policy = &settings.roles["reviewer"].compactions["lazy"];
+    assert_eq!(policy.when.at, ContextPolicyPoint::Idle);
+    assert_eq!(
+        policy.when.idle.expect("delay").duration(),
+        Duration::from_secs(300)
+    );
+    assert_eq!(
+        policy.when.statuses,
+        Some(vec![tau_proto::AgentWorkStatusPhase::Done])
+    );
+    assert_eq!(settings.roles["coder"].compactions["lazy"].when.idle, None);
+    let yaml = serde_yaml_ng::to_string(policy).expect("serialize");
+    assert_eq!(
+        serde_yaml_ng::from_str::<CompactionPolicy>(&yaml).expect("roundtrip"),
+        *policy
+    );
+    for when in [
+        "at: idle",
+        "at: idle, idle: 0s",
+        "at: idle, idle: -1 minute",
+        "at: idle, idle: 18446744073709551615s",
+        "at: idle, idle: soon",
+        "at: before_inference, idle: 5m",
+    ] {
+        serde_yaml_ng::from_str::<ContextPolicyWhen>(&format!("{{ {when} }}")).expect_err(when);
+        let error = load(&format!(
+            "  compactions:\n    lazy: {{ threshold: 100, when: {{ {when} }} }}"
+        ))
+        .expect_err(when);
+        assert!(error.to_string().contains("idle"), "{error}");
+    }
+    for point in ["idle", "after_response"] {
+        let error = load(&format!("  context_size_alerts:\n    lazy: {{ threshold: 100, message: compact, when: {{ at: {point}, idle: 5m }} }}")).expect_err(point);
+        assert!(
+            error.to_string().contains("only supports after_response"),
+            "{error}"
+        );
+    }
 }

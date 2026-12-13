@@ -2528,6 +2528,7 @@ fn automatic_policy_terminal_matrix_commits_owned_suffix_once() {
                         threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(1),
                         enable: true,
                         when: tau_config::settings::ContextPolicyWhen {
+                            idle: None,
                             at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                             statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
                         },
@@ -2699,6 +2700,7 @@ fn outer_finish_alert_uses_terminal_snapshot_and_retains_hysteresis() {
         enable: true,
         message: "captured finish alert".to_owned(),
         when: tau_config::settings::ContextPolicyWhen {
+            idle: None,
             at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
             statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
         },
@@ -2707,7 +2709,7 @@ fn outer_finish_alert_uses_terminal_snapshot_and_retains_hysteresis() {
         agent.execution.context_input_tokens = Some(tau_proto::TokenCount::new(200));
         agent.turn.terminal_status_was_available = false;
         agent.turn.terminal_notice_eligible = true;
-        agent.turn.terminal_notice_outer_turn_id = Some(outer_turn_id.clone());
+        agent.turn.terminal_outer_turn_id = Some(outer_turn_id.clone());
         agent
             .turn
             .terminal_context_size_alerts

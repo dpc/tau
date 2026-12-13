@@ -426,6 +426,32 @@ standalone compaction using the lowest resolved matching threshold. Omitted
 not authorize status trailers, Tau treats an open turn as `working` and its
 settled finish as `done` for policy matching only.
 
+To leave time for follow-ups on the existing context, use an idle policy:
+
+```yaml
+agents:
+  compactions:
+    compact-after-done:
+      threshold: 150000
+      when: { at: idle, idle: 5 minutes, statuses: [done] }
+```
+
+Only `at: idle` accepts and requires `when.idle`. Set it to a positive whole
+number of seconds, minutes, hours, days or weeks. You can abbreviate the units
+as `s`, `m`, `h`, `d` or `w` (for example, `5m`). Set `idle: null` to clear an
+inherited delay when switching to a checkpoint other than `idle`.
+
+Tau starts one timer when it commits the outer-turn finish. The shortest
+eligible delay sets the deadline. When Tau checks the timer, it uses the lowest
+threshold among matching rules that are due. New work, a branch or model
+change, another compaction, unloading or restarting cancels the timer. A later
+finish can arm a new timer.
+
+Compaction may reuse and extend the life of a provider cache, but cache hits
+aren't guaranteed. The timer doesn't keep the session alive, and compaction can
+incur provider costs even if you never return. Once compaction starts, Tau
+applies the usual recovery rules. Idle compaction starts no ordinary inference.
+
 For lazy task-boundary compaction, select `outer_turn_starting` instead of
 `outer_turn_finished`. It runs only when admitted work will start a new outer
 turn, before its first ordinary inference, never during same-turn tool or other

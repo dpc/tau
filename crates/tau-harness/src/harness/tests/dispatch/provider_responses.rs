@@ -2686,6 +2686,7 @@ fn finished_response_injects_crossed_context_size_alert() {
                 enable: true,
                 message: "compact after this task".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },
@@ -2771,6 +2772,7 @@ fn failed_response_does_not_inject_context_size_alert() {
                 enable: true,
                 message: "must not continue".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },

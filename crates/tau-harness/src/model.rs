@@ -396,6 +396,7 @@ pub(crate) fn role_infos(
                                 .iter()
                                 .map(|(name, policy)| {
                                     let point = match policy.when.at {
+                                        ContextPolicyPoint::Idle => "idle",
                                         ContextPolicyPoint::AfterResponse => "after_response",
                                         ContextPolicyPoint::BeforeInference => "before_inference",
                                         ContextPolicyPoint::OuterTurnStarting => {
@@ -405,6 +406,11 @@ pub(crate) fn role_infos(
                                             "outer_turn_finished"
                                         }
                                     };
+                                    let delay = policy
+                                        .when
+                                        .idle
+                                        .map(|delay| format!(":{}s", delay.duration().as_secs()))
+                                        .unwrap_or_default();
                                     let statuses = policy.when.statuses.as_ref().map_or_else(
                                         || "any".to_owned(),
                                         |statuses| {
@@ -416,7 +422,7 @@ pub(crate) fn role_infos(
                                         },
                                     );
                                     format!(
-                                        "{name}={}@{point}[{statuses}]{}",
+                                        "{name}={}@{point}{delay}[{statuses}]{}",
                                         match policy.threshold {
                                             CompactionPolicyThreshold::ProviderDefault =>
                                                 "provider_default".to_owned(),

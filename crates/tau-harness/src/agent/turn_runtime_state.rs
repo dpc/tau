@@ -102,8 +102,10 @@ pub(crate) struct AgentTurnRuntimeState {
     pub(crate) terminal_status_was_available: bool,
     /// Whether the accepted terminal may create an outer-finish notice.
     pub(crate) terminal_notice_eligible: bool,
-    /// Exact outer turn owning the current runtime-only notice candidate.
-    pub(crate) terminal_notice_outer_turn_id: Option<tau_proto::AgentOuterTurnId>,
+    /// Pending idle policy, discarded with this loaded agent.
+    pub(crate) idle_compaction: Option<super::IdleCompaction>,
+    /// Exact outer turn whose live terminal may arm finish-time policies.
+    pub(crate) terminal_outer_turn_id: Option<tau_proto::AgentOuterTurnId>,
     /// Alert policy frozen with the final accepted prompt of that turn.
     pub(crate) terminal_context_size_alerts:
         BTreeMap<String, tau_config::settings::ContextSizeAlert>,

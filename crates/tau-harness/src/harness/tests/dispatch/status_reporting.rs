@@ -654,6 +654,7 @@ fn after_response_alert_prefers_frozen_status_absence_over_stale_terminal_state(
             enable: true,
             message: "working-only".to_owned(),
             when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                 statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Working]),
             },
@@ -1876,6 +1877,7 @@ fn self_info_uses_prompt_authority_and_current_runtime_status() {
             threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(750),
             enable: true,
             when: path_tau_config_settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                 statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Working]),
             },

@@ -267,6 +267,9 @@ impl Harness {
             self.fail_initial_prompt_preflight(correlation);
             return Ok(());
         }
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(agent_id) {
+            agent.turn.idle_compaction = None;
+        }
         if self.coalesce_before_ordinary_prompt(agent_id, &prompt, trace_prompt_acceptance) {
             return Ok(());
         }

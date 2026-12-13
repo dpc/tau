@@ -5976,6 +5976,7 @@ fn context_size_alert_waits_for_tool_round_completion() {
                 enable: true,
                 message: "compact after tools".to_owned(),
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
                     statuses: None,
                 },
@@ -8028,6 +8029,7 @@ fn assert_post_tool_automatic_policy_crash_cut_repairs_owed_suffix_once(cut_name
                     threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(100),
                     enable: true,
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                         statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
                     },

@@ -46,6 +46,7 @@ fn automatic_reservation_sequence(cut: &str, canceled: bool, ordinary_first: boo
                 threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(100),
                 enable: true,
                 when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
                     at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                     statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
                 },

@@ -1179,6 +1179,7 @@ impl Harness {
                 .contains(&canceled_prompt_id);
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                 agent.turn.terminal_status_was_available = status_was_available;
+                agent.turn.terminal_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
                 agent.turn.terminal_notice_eligible = false;
             }
             let automatic_compaction_decision = self
@@ -1278,6 +1279,7 @@ impl Harness {
             .contains(&canceled_prompt_id);
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.turn.terminal_status_was_available = status_was_available;
+            agent.turn.terminal_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
             agent.turn.terminal_notice_eligible = false;
         }
         let cancellation_decision = self
@@ -1928,6 +1930,7 @@ impl Harness {
             .agents
             .get_mut(&cid)
             .expect("selected agent remains loaded");
+        conv.turn.idle_compaction = None;
         conv.identity.model_override = Some(select.model.clone());
         *conv.identity.context_model.get_mut() = Some(crate::agent::ContextModelSelection {
             requested: select.model.clone(),

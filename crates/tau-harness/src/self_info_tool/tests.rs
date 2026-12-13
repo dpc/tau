@@ -157,6 +157,15 @@ fn operational_records_are_concise_and_applicable() {
         overflow: true,
         named: vec![
             InternalSelfCompactionPolicy {
+                idle: Some("5 minutes".to_owned().try_into().expect("delay")),
+                name: "delayed".to_owned(),
+                threshold: Some(tau_proto::TokenCount::new(6_000)),
+                at: tau_config::settings::ContextPolicyPoint::Idle,
+                statuses: None,
+                state: "enabled",
+            },
+            InternalSelfCompactionPolicy {
+                idle: None,
                 name: "finish".to_owned(),
                 threshold: Some(tau_proto::TokenCount::new(7_500)),
                 at: tau_config::settings::ContextPolicyPoint::OuterTurnFinished,
@@ -167,6 +176,7 @@ fn operational_records_are_concise_and_applicable() {
                 state: "enabled",
             },
             InternalSelfCompactionPolicy {
+                idle: None,
                 name: "dormant".to_owned(),
                 threshold: None,
                 at: tau_config::settings::ContextPolicyPoint::BeforeInference,
@@ -195,6 +205,7 @@ fn operational_records_are_concise_and_applicable() {
     assert!(output.contains("compaction: threshold=8000"));
     assert!(output.contains("compaction: on_context_overflow"));
     assert!(output.contains("compaction: threshold=7500 at=outer_turn_finished"));
+    assert!(output.contains("compaction: threshold=6000 at=idle idle=300s"));
     assert!(output.contains("provider_quota_usage: 12.34% resets_seconds=345600"));
     assert!(!output.contains("cached"));
     assert!(!output.contains("dormant"));

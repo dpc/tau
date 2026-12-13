@@ -496,12 +496,8 @@ impl Harness {
                 let plan = self.plan_manual_boundary(cid, &key, owner);
                 self.apply_manual_boundary(cid, plan)
             }
-            BoundaryChoice::Ordinary(owner) => {
-                if self.schedule_standalone_auto_compaction_at(
-                    cid,
-                    owner.is_some(),
-                    path_tau_config_settings::ContextPolicyPoint::BeforeInference,
-                ) {
+            BoundaryChoice::Ordinary(_) => {
+                if self.schedule_before_inference_compaction(cid) {
                     BoundaryOutcome::StartSubmitted
                 } else {
                     BoundaryOutcome::Ordinary

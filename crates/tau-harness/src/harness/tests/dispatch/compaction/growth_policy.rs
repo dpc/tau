@@ -96,6 +96,7 @@ fn compaction_growth_policy_terminal_uses_real_usage_and_finishes_once() {
                         threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(100),
                         enable: true,
                         when: tau_config::settings::ContextPolicyWhen {
+                            idle: None,
                             at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                             statuses: None,
                         },

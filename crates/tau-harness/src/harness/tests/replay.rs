@@ -4332,6 +4332,7 @@ fn resumed_harness_replays_context_size_alert_at_delivery_position() {
                     enable: true,
                     message: alert_text.to_owned(),
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: ContextPolicyPoint::AfterResponse,
                         statuses: None,
                     },
@@ -4375,6 +4376,7 @@ fn resumed_harness_replays_context_size_alert_at_delivery_position() {
                     enable: true,
                     message: steered_alert_text.to_owned(),
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: ContextPolicyPoint::AfterResponse,
                         statuses: None,
                     },

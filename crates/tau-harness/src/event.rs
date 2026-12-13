@@ -29,7 +29,8 @@ pub(crate) const SUPERVISED_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 
 /// Commands that mutate harness-owned state from inside the central loop.
 pub(crate) enum HarnessCommand {
-    /// Release due turn floors after input already queued on the runtime FIFO.
+    /// Release due turn floors and idle compactions behind already queued
+    /// input.
     ReleaseTurnFloors(Instant),
     /// Respond to a bounded callback by one exact exec VM.
     ExecCallback(Box<crate::codemode::Callback>),

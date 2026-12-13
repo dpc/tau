@@ -711,9 +711,10 @@ selected exact `TokenCount` threshold. The durable start
 records the exact provider prompt, count, threshold, and threshold source. Core
 reconstructs and validates that evidence on replay. Transcript growth,
 replacement output, serialized bytes, image dimensions, and local summaries
-never supply or extend token authority. Missing or zero provider usage therefore
-runs ordinary inference. A proactive success also runs inference; it never
-remeasures locally or independently schedules a second pass.
+never supply or extend token authority. Tau does not block ordinary inference
+when provider usage is missing or zero. After successful proactive compaction,
+Tau resumes any owed inference; it does not remeasure usage locally or
+schedule a second pass on its own.
 Exact serialized transcript-growth bytes remain independent telemetry.
 Explicit manual recovery without a queued request uses the `manual` trigger.
 
@@ -766,6 +767,22 @@ matches `working`.
 Queued or coalesced work becomes eligible only when it actually starts a new
 outer turn. Existing admission, cancellation, rejected-publication, and recovery
 ownership applies unchanged; a dispatch attempt is not a new turn.
+
+An opt-in `idle` policy uses the committed live outer-turn finish and its
+logical status (`done` when trailers were unavailable). The harness sets an
+agent-local monotonic deadline from the shortest eligible positive delay.
+At expiry it rechecks exact usage, status and eligibility, then combines due
+matches into one compaction at the lowest threshold. Intervening work
+(including queued input), a head or model change, competing compaction or
+recovery, unload or restart discards the opportunity. The harness records no
+durable finish decision, keeps no session alive for the timer, and does not
+catch up on missed deadlines.
+
+The protected threshold-evidence start carries no inference obligation. If
+publication rejects the start, the harness owes no retry. Once the start
+commits, the usual standalone recovery rules apply and later input queues as
+usual.
+
 `outer_turn_finished` policies that match the logical terminal status coalesce
 into one `automatic_compaction_decision` on the final canonical
 `provider.response_finished`, or on the harness-authored canceled

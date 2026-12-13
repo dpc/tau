@@ -579,6 +579,7 @@ fn explicit_response_continuation_preserves_compaction_interleaving() {
             threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(10),
             enable: true,
             when: path_tau_config_settings::ContextPolicyWhen {
+                idle: None,
                 at: path_tau_config_settings::ContextPolicyPoint::BeforeInference,
                 statuses: None,
             },

@@ -1977,6 +1977,7 @@ impl Harness {
         {
             return;
         }
+        agent.turn.idle_compaction = None;
         let activation = tau_proto::ObservationId::random();
         agent
             .dispatch
@@ -3035,6 +3036,18 @@ impl Harness {
         if let Some(sync) = sync_head_for.as_ref()
             && let Some(c) = self.agent_runtime.agent_registry.agents.get_mut(&sync.cid)
         {
+            if matches!(
+                &event,
+                Event::AgentHeadMoved(_)
+                    | Event::AgentOuterTurnStarted(_)
+                    | Event::AgentStandaloneCompactionStarted(_)
+                    | Event::AgentManualCompactionRequested(_)
+            ) || append_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.folded_node_id.is_some())
+            {
+                c.turn.idle_compaction = None;
+            }
             if let Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
                 submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
                 trusted_internal_spans,

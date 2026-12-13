@@ -233,6 +233,7 @@ fn format_headers(info: &InternalSelfInfo) -> String {
         use tau_config::settings::ContextPolicyPoint;
 
         let at = match policy.at {
+            ContextPolicyPoint::Idle => "idle",
             ContextPolicyPoint::AfterResponse => "after_response",
             ContextPolicyPoint::BeforeInference => "before_inference",
             ContextPolicyPoint::OuterTurnStarting => "outer_turn_starting",
@@ -244,6 +245,9 @@ fn format_headers(info: &InternalSelfInfo) -> String {
                 "\ncompaction: threshold={} at={at}",
                 threshold.get()
             );
+            if let Some(delay) = policy.idle {
+                let _ = write!(output, " idle={}s", delay.duration().as_secs());
+            }
         }
     }
     append_provider_quota(&mut output, provider_quota.as_ref());

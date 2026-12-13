@@ -169,6 +169,7 @@ fn complete_preparation_projects_continuation_cursor_into_automatic_decision() {
                     enable: true,
                     threshold: CompactionPolicyThreshold::Tokens(50),
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: ContextPolicyPoint::OuterTurnFinished,
                         statuses: None,
                     },
@@ -389,6 +390,7 @@ fn automatic_compaction_preparation_is_read_only_and_matches_attachment() {
                     enable: true,
                     threshold: CompactionPolicyThreshold::Tokens(tokens),
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: ContextPolicyPoint::OuterTurnFinished,
                         statuses: None,
                     },

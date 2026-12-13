@@ -3589,6 +3589,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                     threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(1),
                     enable: true,
                     when: tau_config::settings::ContextPolicyWhen {
+                        idle: None,
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
                         statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
                     },

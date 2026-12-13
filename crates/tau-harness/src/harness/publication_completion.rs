@@ -3526,6 +3526,14 @@ impl Harness {
             && let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(finished.agent_id.as_str()))
         {
+            let live_terminal = self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(&cid)
+                .is_some_and(|agent| {
+                    agent.turn.terminal_outer_turn_id.as_ref() == Some(&finished.outer_turn_id)
+                });
             self.queue_outer_turn_finished_context_size_alerts(&cid, &finished.outer_turn_id);
             let eager = self
                 .session_runtime
@@ -3539,8 +3547,11 @@ impl Harness {
             }) = eager
             {
                 self.start_eager_automatic_compaction(&cid, decision, cut);
-            } else {
-                self.try_start_queued_ui_compaction(&cid);
+            } else if self.try_start_queued_ui_compaction(&cid)
+                == provider_closed_boundary::BoundaryOutcome::NoRequest
+                && live_terminal
+            {
+                self.arm_idle_compaction(&cid, Instant::now());
             }
         }
         if let Event::AgentStandaloneCompactionStarted(started) = event {

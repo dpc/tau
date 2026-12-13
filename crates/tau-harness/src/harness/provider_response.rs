@@ -881,7 +881,7 @@ impl Harness {
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
         {
             agent.turn.terminal_notice_eligible = successful;
-            agent.turn.terminal_notice_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
+            agent.turn.terminal_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
             agent.turn.terminal_context_size_alerts = context_size_alerts.clone();
         }
         self.apply_automatic_compaction_preparation(&cid, automatic);
@@ -2951,13 +2951,13 @@ impl Harness {
             return;
         };
         if !agent.turn.terminal_notice_eligible
-            || agent.turn.terminal_notice_outer_turn_id.as_ref() != Some(outer_turn_id)
+            || agent.turn.terminal_outer_turn_id.as_ref() != Some(outer_turn_id)
         {
             return;
         }
         let alerts = std::mem::take(&mut agent.turn.terminal_context_size_alerts);
         agent.turn.terminal_notice_eligible = false;
-        agent.turn.terminal_notice_outer_turn_id = None;
+        agent.turn.terminal_outer_turn_id = None;
         let Some(input_tokens) = agent.execution.context_input_tokens else {
             return;
         };
