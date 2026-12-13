@@ -15,6 +15,8 @@ the request.
 publishes configured, locally credential-usable models. Publication does not prove
 remote authentication, entitlement, or available quota. See `docs/providers.md`
 for profile schemas and route-specific detail.
+See `docs/renference.md` for the local Renference engine's compatibility,
+optional eval metrics, and why normal Tau use stays on the shared provider path.
 
 ## Profiles and setup
 

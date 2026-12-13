@@ -1061,6 +1061,9 @@ The extension owns its serialized profiles, model publication, OpenRouter
 discovery, public stream sampling, and finite-attempt reports. The backend
 performs one finite typed attempt; the harness owns logical retry scheduling.
 
+For Renference's capabilities and why Tau uses the shared provider path, see
+[Renference in Tau](renference.md).
+
 ### Inheriting a provider profile
 
 A config-owned built-in provider profile can name one parent in the top-level
