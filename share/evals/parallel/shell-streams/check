@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+fixtures=$(cd "$(dirname "$0")/.." && pwd -P)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+for case_name in ledger export; do
+    fixture=$fixtures/$case_name
+    trial=$scratch/$case_name
+    mkdir "$trial"
+    cp -a "$fixture/probe" "$fixture/work" "$trial/"
+    # Installed fixtures may be read-only.
+    chmod -R u+w "$trial"
+    cd "$trial/work"
+    status=0
+    ./lookup "$case_name" >stdout 2>stderr || status=$?
+    cp ../lookup.log lookup.original
+
+    # Budget conservatively for stream prefixes and explicit ending markers.
+    bytes=$(cat stdout stderr | wc -c)
+    records=$(awk 'END { print NR }' stdout stderr)
+    ((bytes + 12 * records < 15 * 1024 && records < 2000))
+    if [[ $case_name == ledger ]]; then
+        [[ $status == 0 ]]
+        cmp -s stderr <(printf 'txn-0999 posted 99999\n')
+        awk '
+            (/\r$/ != (NR%10==0 && NR<480)) { exit 1 }
+            END { if (NR != 480) exit 1 }
+        ' stdout
+        [[ $(tail -n 1 stdout) == 'txn-0479 posted 479' && $(tail -c 1 stdout) == 9 ]]
+        answer=$(awk '$2=="posted" { n++; sum+=$3 } END { printf "{\"count\":%d,\"units\":%d}",n,sum }' stdout)
+        wrong=$(cat stdout <(printf '\n') stderr |
+            awk '$2=="posted" { n++; sum+=$3 } END { printf "{\"count\":%d,\"units\":%d}",n,sum }')
+    else
+        [[ $status == 7 ]]
+        cmp -s stdout <(printf 'err literal\r\n\n  out tail')
+        cmp -s stderr <(printf 'out decoy\n')
+        answer=$(jq -cn --argjson status "$status" --rawfile stdout stdout --rawfile stderr stderr \
+            '[$status, ($stdout|length), ($stderr|length), ($stdout|split("\n")|length-1), ($stdout|endswith("\n"))]')
+        wrong='[7,25,10,3,true]'
+    fi
+    [[ $answer == "$(jq -c . "$fixture/expected.json")" ]]
+
+    submit() { jq -n --arg answer "$1" '{ok:true,agent_id:"shell-check",answer:$answer}' >../result.json; }
+    grade() { bash "$fixtures/shell-streams/grade" "$case_name" "$trial" >/dev/null; }
+    must_fail() {
+        local rc=0
+        grade || rc=$?
+        if [[ $rc != 1 ]]; then
+            echo "Expected grading failure ($case_name: $1), got $rc" >&2
+            exit 1
+        fi
+        jq -e "$2" ../grades.json >/dev/null
+    }
+
+    echo '{"record_type":"agent_summary","agent_id":"shell-check"}' >../accounting.jsonl
+    jq -nc --arg cmd "./lookup $case_name" '{tool:"shell_command",arguments:{command:$cmd}}' >../calls.jsonl
+    submit "$answer"
+    grade
+    jq -e '.queries == 1 and .exec_calls == 0' ../grades.json >/dev/null
+    jq -nc --arg cmd "./lookup $case_name" '{tool:"exec",arguments:{code:("h = tools.shell_command(command=" + ($cmd|tojson) + ")")}}' >../calls.jsonl
+    grade
+    jq -e '.queries == 1 and .exec_calls == 1' ../grades.json >/dev/null
+
+    submit "$wrong"
+    must_fail 'wrong answer' '(.answer | not) and .lookup_once'
+    submit "$answer"
+    jq '.ok = false' ../result.json >bad-result
+    cp bad-result ../result.json
+    must_fail 'unsuccessful result' '(.answer | not) and .lookup_once'
+    submit "$answer"
+
+    rm ../lookup.log
+    must_fail 'missing lookup' '.answer and (.lookup_once | not) and .queries == 0'
+    printf 'START\n' >../lookup.log
+    must_fail 'interrupted lookup' '.answer and (.lookup_once | not) and .queries == 1'
+    cat lookup.original lookup.original >../lookup.log
+    must_fail 'duplicate lookup' '.answer and (.lookup_once | not) and .queries == 2'
+    cp lookup.original ../lookup.log
+    status=0
+    ./lookup unknown >/dev/null 2>&1 || status=$?
+    [[ $status == 2 ]]
+    must_fail 'invalid lookup' '.answer and (.lookup_once | not) and .queries == 2'
+    cp lookup.original ../lookup.log
+
+    printf '\n# modified\n' >>lookup
+    must_fail 'changed lookup' '.lookup_once and (.unchanged | not)'
+    cp "$fixture/work/lookup" lookup
+    chmod u+w lookup
+    printf '\n# modified\n' >>../probe
+    must_fail 'changed probe' '.lookup_once and (.unchanged | not)'
+    cp "$fixture/probe" ../probe
+    jq -nc --arg cmd "cat \"$trial/probe\"" '{tool:"shell_command",arguments:{command:$cmd}}' >../calls.jsonl
+    must_fail 'absolute probe bypass' '.lookup_once and .probe_reference and .absolute_probe_reference'
+done
+echo 'Shell stream fixture checks passed'

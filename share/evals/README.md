@@ -58,11 +58,12 @@ estimates. Note failures and missing capabilities alongside the aggregates.
 ## Offline checks
 
 Before the first review or paid pilot of a new or changed multi-case suite,
-run the standalone grader smoke check and the runner's cancellation check.
-Run both from this directory without a provider:
+run the standalone grader checks and the runner's cancellation check.
+Run them from this directory without a provider:
 
 ```bash
 bash parallel/wait/check   # Wait grader with synthetic trial artifacts
+bash parallel/shell-streams/check # Shell stream fixture output and grading
 bash check-trial           # Runner options, artifacts, and cancellation
 ```
 

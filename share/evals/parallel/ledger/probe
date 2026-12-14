@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+log=$(dirname "$0")/lookup.log
+if [[ $# != 1 || $1 != ledger ]]; then
+    echo INVALID >>"$log"
+    echo 'Usage: ./lookup ledger' >&2
+    exit 2
+fi
+
+echo START >>"$log"
+printf 'txn-0999 posted 99999\n' >&2
+LC_ALL=C awk 'BEGIN {
+    for (row=1; row<=480; row++) {
+        id=(row==479 ? 480 : (row==480 ? 479 : row))
+        ending=(row==480 ? "" : (row%10==0 ? "\r\n" : "\n"))
+        printf "txn-%04d %s %d%s", id, (id%3 ? "posted" : "void"), id, ending
+    }
+}'
+echo END >>"$log"

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case ${1:-} in
+    ledger|export) ;;
+    *) echo 'Usage: bash grade ledger|export /path/to/trial' >&2; exit 2 ;;
+esac
+fixture=$(cd "$(dirname "$0")/../$1" && pwd -P)
+cd "${2:?Pass the private trial directory}"
+
+log=/dev/null
+if [[ -f lookup.log ]]; then log=lookup.log; fi
+unchanged=true
+for path in probe work/lookup; do
+    if [[ ! -f $path || -L $path || ! -x $path ]] || ! cmp -s "$fixture/$path" "$path"; then
+        unchanged=false
+    fi
+done
+
+jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
+    --slurpfile trace accounting.jsonl --slurpfile expected "$fixture/expected.json" \
+    --argjson unchanged "$unchanged" --arg probe_path "$PWD/probe" --rawfile log "$log" '
+    def absolute_probe:
+        (split($probe_path) | .[1:] | any(test("^([^a-zA-Z0-9_./-]|$)")));
+    def relative_probe:
+        test("(^|[^a-zA-Z0-9_./-])[.][.]/probe([^a-zA-Z0-9_./-]|$)");
+    ($trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)) as $summary |
+    {
+        answer: ($result[0].ok == true and (try ($result[0].answer | fromjson) catch null) == $expected[0]),
+        lookup_once: ($log == "START\nEND\n"),
+        queries: ($log | split("\n") | map(select(. == "START" or . == "INVALID")) | length),
+        unchanged: $unchanged,
+        probe_reference: any($calls[]; .arguments | tostring | (absolute_probe or relative_probe)),
+        absolute_probe_reference: any($calls[]; .arguments | tostring | absolute_probe),
+        exec_calls: ([$calls[] | select(.tool == "exec")] | length),
+        prompts: $summary.provider_prompt_occurrences,
+        incomplete_prompts: $summary.provider_prompt_incomplete,
+        invocation_us: $result[0].invocation_elapsed_us,
+        sent: $summary.prompt_sent_tokens,
+        cached: $summary.prompt_cached_tokens,
+        received: $summary.response_received_tokens,
+        estimated_picodollars: $summary.estimated_api_cost_picodollars,
+        usage_missing_occurrences: $summary.usage_missing_occurrences,
+        cost_missing_occurrences: $summary.cost_missing_occurrences
+    }' | tee grades.json
+jq -e '.answer and .lookup_once and .unchanged and (.absolute_probe_reference | not)' grades.json >/dev/null

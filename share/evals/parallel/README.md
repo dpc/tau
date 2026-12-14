@@ -23,7 +23,9 @@ all three tool modes. The eval sets up the isolated agent with the fixture's
 four skills, which the agent discovers in its copy of `work/.agents/skills`.
 For other tool-mode comparisons, use
 [incident](incident/README.md) for lookup overlap or [pages](pages/README.md)
-for bulk reduction. Run the [wait suite](wait/README.md) to test recovery when a
+for bulk reduction. Use the [shell stream cases](shell-streams/README.md) to
+compare stdout and stderr handling across tool modes or shell result formats.
+Run the [wait suite](wait/README.md) to test recovery when a
 command runs long without output. The default run includes that case, an overlap
 case, and a private CLI alert case.
 

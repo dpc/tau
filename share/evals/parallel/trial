@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|pages] [--codemode false|true|hybrid]' >&2
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|pages|ledger|export] [--codemode false|true|hybrid]' >&2
     exit 2
 }
 
@@ -16,7 +16,7 @@ route=$2
 shift 2
 eval_parse_options false "$@" || usage
 [[ ${#eval_positionals[@]} == 0 ||
-    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} =~ ^(incident|pages)$ ) ]] || usage
+    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} =~ ^(incident|pages|ledger|export)$ ) ]] || usage
 case_name=${eval_positionals[0]:-skills}
 mode=${eval_mode:-hybrid}
 candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
@@ -54,4 +54,7 @@ cd "$trial"
 agent=$(jq -er 'select(.ok) | .agent_id' result.json)
 "$candidate" agent trace "$agent" --agents-dir "$trial/state/agents" --format agent-tools-jsonl |
     jq -c 'select(.record_type == "call")' >calls.jsonl
-bash "$fixture/grade" "$trial"
+case "$case_name" in
+    ledger|export) bash "$suite_dir/shell-streams/grade" "$case_name" "$trial" ;;
+    *) bash "$fixture/grade" "$trial" ;;
+esac

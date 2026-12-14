@@ -18,6 +18,11 @@ route='mock/a "quoted" model'
 cat >"$TAU_EVAL_TEST_SCRIPT" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ ${1:-} == agent && -n ${TEST_STREAM_CASE:-} ]]; then
+    [[ $2 == trace && $3 == stream-test ]]
+    printf '{"record_type":"call","tool":"exec","arguments":{}}\n'
+    exit 0
+fi
 [[ $1 == --harness-config-file && ! -v TAU_MODEL_ALIASES ]]
 trial=${2%/*}
 [[ -s $trial/run.json && -s $trial/nested.yaml ]]
@@ -32,6 +37,18 @@ cmp -s - "$trial/task.txt"
 touch "$trial/launched"
 if [[ ${TEST_UNWRITABLE_STATUS:-} == 1 ]]; then
     mkdir "$trial/runner-exit-status"
+fi
+if [[ -n ${TEST_STREAM_CASE:-} ]]; then
+    status=0
+    ./lookup "$TEST_STREAM_CASE" >/dev/null 2>&1 || status=$?
+    case "$TEST_STREAM_CASE:$status" in
+        ledger:0) answer='{"count":320,"units":76800}' ;;
+        export:7) answer='[7,24,10,2,false]' ;;
+        *) exit 99 ;;
+    esac
+    printf '{"record_type":"agent_summary","agent_id":"stream-test"}\n' >"$trial/accounting.jsonl"
+    jq -n --arg answer "$answer" '{ok:true,agent_id:"stream-test",answer:$answer}'
+    exit 0
 fi
 exit 23
 EOF
@@ -93,10 +110,10 @@ check_trial() {
     if [[ $suite == status && $case_name == hint ]]; then
         cat "$fixtures/status/task.txt" "$fixtures/status/hint.txt" | cmp -s - "$trial/task.txt"
     fi
-    if [[ $suite == parallel && $case_name == pages ]]; then
-        cmp -s "$fixtures/parallel/pages/task.txt" "$trial/task.txt"
-        cmp -s "$fixtures/parallel/pages/probe" "$trial/probe"
-        cmp -s "$fixtures/parallel/pages/work/lookup" "$trial/work/lookup"
+    if [[ $suite == parallel && $case_name =~ ^(pages|ledger|export)$ ]]; then
+        cmp -s "$fixtures/parallel/$case_name/task.txt" "$trial/task.txt"
+        cmp -s "$fixtures/parallel/$case_name/probe" "$trial/probe"
+        cmp -s "$fixtures/parallel/$case_name/work/lookup" "$trial/work/lookup"
         [[ -x $trial/probe && -x $trial/work/lookup && ! -e $trial/expected.json && ! -e $trial/work/expected.json ]]
     fi
     binary_hash=$(sha256sum <"$scratch/bin/tau")
@@ -128,7 +145,16 @@ for mode in false true hybrid; do
     check_trial coding repair "$json_mode" 0.5 120s false repair --codemode "$mode"
     check_trial parallel incident "$json_mode" 0.5 120s false --codemode "$mode" incident
     check_trial parallel pages "$json_mode" 0.5 120s false --codemode "$mode" pages
+    check_trial parallel ledger "$json_mode" 0.5 120s false --codemode "$mode" ledger
+    check_trial parallel export "$json_mode" 0.5 120s false --codemode "$mode" export
     check_trial status hint "$json_mode" 0.5 60s true --scope hint --codemode "$mode"
+done
+for stream_case in ledger export; do
+    TEST_STREAM_CASE=$stream_case bash "$fixtures/parallel/trial" "$scratch/tau" "$route" "$stream_case" \
+        --codemode true >"$scratch/output" 2>&1
+    stream_trial=$(sed -n 's/^private trial: //p' "$scratch/output")
+    [[ $(<"$stream_trial/runner-exit-status") == 0 ]]
+    jq -e '.answer and .lookup_once and .exec_calls == 1' "$stream_trial/grades.json" >/dev/null
 done
 TEST_UNWRITABLE_STATUS=1 check_trial parallel incident true 0.5 120s false incident --codemode true
 TEST_UNWRITABLE_STATUS=1 check_trial status hint true 0.5 60s true hint --codemode true --scope
@@ -206,5 +232,6 @@ check_wait_cancel TERM 143 interrupt
 mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
 reject coding repair --codemode true
 bash "$fixtures/parallel/pages/check"
+bash "$fixtures/parallel/shell-streams/check"
 bash "$fixtures/parallel/wait/check"
 echo 'Eval trial checks passed'
