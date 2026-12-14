@@ -53,7 +53,7 @@ The Python catalog lists the tools you can call from `exec`: supported extension
 
 If you have an `apply_patch` grant, pass the Codex patch text as a keyword argument: `wait(tools.apply_patch(patch=patch_text))`. Direct calls still take the same Freeform input. Both forms follow the same authorization, file mutation, and locking rules. On success, `wait` returns the changed-file summary as text. If a hunk fails after earlier changes, look for the partial changes in `ToolError.details`.
 
-Use `wait(tools.skill(query="project-guide"))` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The 64 KiB result limit counts metadata and JSON escaping, so a valid skill can still produce a `ToolError`. If `wait` returns a large result successfully, print slices sized to fit in the VM.
+Use `wait(tools.skill(query="project-guide"))` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The skill tool reads at most 64 KiB of source content per skill and returns at most 50 ranked matches. For large results, print slices to stay within the display limit.
 
 To send a Tau blob reference without uploading its bytes, use `wait(tools.message(recipient_id="@worker", attachments=[{"blob": key}]))`. For a native destination, use `wait(tools.channel_action(destination="!bridge/room", operation="describe"))` to discover supported options and attachment modes. Set `attachment_mode` explicitly when sending native attachments. Use a supplied one-shot CLI address only for the final text reply.
 
@@ -67,7 +67,7 @@ A group can contain up to 1,024 handles. `wait` raises `ValueError` before waiti
 
 An `update` event carries semantic messages or numeric progress, never UI display state. Shell source updates carry `text`, `sequence` and `omitted_bytes` under `update`. Progress is best effort: the VM drops updates for handles omitted from `select`, drops all updates during `wait` or while idle, and evicts the oldest updates on overflow. A queued snippet can use `select` to read its predecessor’s unread updates. The VM keeps unread terminals, including sibling results, across selective waits and idle gaps, subject to the retention limits below.
 
-In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. The terminal result’s `body` contains the bounded capture with stdout/stderr labels, including output from earlier updates. `shell_process_facts` reports the observed exit code or signal, and `output_retention` describes truncation or saved output. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
+In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. If the tool supplies an aggregate capture, the harness uses it as the terminal result’s `body`. If output was streamed or marked truncated but the tool supplies no aggregate capture, `exec` reports `missing aggregate shell output`. For a returned result, `shell_process_facts` reports the observed exit code or signal, and `output_retention` describes truncation or saved output. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 
 The harness applies the invocation policy to every tool call. For an explicit
 tool output other than shell, the harness selects the producer's machine data
@@ -76,6 +76,12 @@ no machine data. Ordinary JSON values retain their shape. `wait` and a
 terminal `select` return the same aggregate even if you consumed updates.
 Inner results do not become model tool responses or wait receipts. Print or
 return only the data the model needs.
+
+You can observe child reports live through the usual publication and
+interception paths. A child can outlast the snippet that launched it, and a
+later snippet in the same VM can read the retained terminal result. A restart
+does not restore the VM, its handles, or its unread results, and does not rerun
+the child.
 
 `papercut_list` returns the full listing as a Python string, with `generation:` and `count:` headers even when the list is empty. Pass the generation value as `expected_generation` to read or archive that snapshot.
 
@@ -91,9 +97,10 @@ Tau tells it which VMs lost their Python state.
 
 Each VM can queue up to 8 snippets, with a 32 KiB limit per snippet. The harness
 admits at most 1,024 live nested calls per VM and per session. Each VM
-has separate budgets for updates and terminals, each capped at 1,024
-entries and 4 MiB of compact JSON. To stay within the terminal limits,
-the VM evicts the oldest unread completion first. For a missing handle
+has separate budgets for updates and unread terminals: 1,024 entries each,
+with up to 4 MiB for updates and 8 MiB for unread terminals. Both byte limits
+count event fields and escaping in compact JSON. To stay within the terminal
+limits, the VM evicts the oldest unread completion first. For a missing handle
 outside the retention window, `wait` returns `ToolError` and `select`
 raises `RuntimeError`.
 
@@ -104,7 +111,29 @@ ask the operator to unload an idle agent that owns one. The supervisor
 frees the slot when it reaps the worker. In `hybrid` mode, you can still
 call standard tools directly at the session cap.
 
-The harness caps ordinary producer values at 64 KiB of compact JSON before projection. For `apply_patch` failures, the same cap applies to the selected receipt. If the diagnostic body would push the receipt over the cap, the harness substitutes an omission notice and returns the receipt, including `partial_changes`, if it fits. For shell, the harness replaces the stream tail with the aggregate before applying a 128 KiB cap to the projected record. The higher cap gives JSON escaping room to preserve control bytes. Exceeding the applicable cap yields a terminal error. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget.
+The harness caps each selected tool result or selected error detail at 1 MiB,
+counting UTF-8 bytes for strings and compact JSON bytes for other values.
+Tool-specific limits still apply. Error messages and semantic progress each
+have a separate 64 KiB compact JSON cap.
+
+For shell, the 1 MiB limit counts the UTF-8 bytes of the selected `body`
+(the aggregate capture if supplied) before JSON escaping. The rest of the
+record has a separate 256 KiB compact JSON cap. This ceiling does not enlarge
+the shell extension's existing bounded output preview.
+For `apply_patch` failures, the 1 MiB compact JSON cap covers the entire selected
+receipt. If the diagnostic body would put the receipt over the cap, the harness
+replaces the body with an omission notice and returns the receipt, including
+`partial_changes`, if it fits. If a projected terminal result exceeds its
+applicable limit, the harness returns an error rather than a partial value.
+
+The worker accepts event replies up to 6,656 KiB, allowing for JSON escaping
+and reply fields. Control replies have a separate 200 KiB cap. These transport
+limits are separate from the selected-value and queue budgets.
+
+The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator
+limit, 250 ms of interpreter execution time per feed, and a three-second
+watchdog covering active feed work outside checkpoints. A host wait does not
+consume this compute budget.
 
 The `exec` worker limits each display to 16 KiB of UTF-8, including printed text, the expression value or error, and any omission notices. When space runs out, the worker gives priority to the print omission notice, then the outcome, then the print preview. It marks a shortened outcome. An expression value that exceeds 16 KiB on its own yields an error. The harness applies a separate 8 KiB capture limit to background completions. Clipping at that limit does not trigger a save in the VM.
 
