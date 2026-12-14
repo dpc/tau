@@ -12,8 +12,11 @@ run that case. Both cases accept `--codemode false` and `--codemode hybrid`.
   leading spaces, an unterminated final line, and strings that look like
   stream labels.
 
-The grader checks the exact JSON value, one completed invocation, unchanged
-fixture files, and references to the absolute probe path. Inspect `calls.jsonl`
+In both cases, the agent writes `answer.json` in its working directory in a
+separate step from the lookup. In every tool mode, the grader compares the
+parsed JSON value from the retained trial's `work/answer.json` and ignores the
+final chat response. It also checks for one completed invocation, unchanged fixture
+files, and references to the absolute probe path. Inspect `calls.jsonl`
 to distinguish direct result handling from shell-side redirection, wrapping,
 or probe inspection. Inspect reported relative probe references in light of
 the working directory, which determines where they point. When comparing

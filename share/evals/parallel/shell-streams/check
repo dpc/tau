@@ -42,7 +42,7 @@ for case_name in ledger export; do
     fi
     [[ $answer == "$(jq -c . "$fixture/expected.json")" ]]
 
-    submit() { jq -n --arg answer "$1" '{ok:true,agent_id:"shell-check",answer:$answer}' >../result.json; }
+    submit() { printf '%s\n' "$1" >answer.json; }
     grade() { bash "$fixtures/shell-streams/grade" "$case_name" "$trial" >/dev/null; }
     must_fail() {
         local rc=0
@@ -55,21 +55,37 @@ for case_name in ledger export; do
     }
 
     echo '{"record_type":"agent_summary","agent_id":"shell-check"}' >../accounting.jsonl
+    echo '{"ok":true,"agent_id":"shell-check","answer":"I wrote the result to answer.json."}' >../result.json
     jq -nc --arg cmd "./lookup $case_name" '{tool:"shell_command",arguments:{command:$cmd}}' >../calls.jsonl
-    submit "$answer"
+    jq --sort-keys . <<<"$answer" >answer.json
     grade
     jq -e '.queries == 1 and .exec_calls == 0' ../grades.json >/dev/null
     jq -nc --arg cmd "./lookup $case_name" '{tool:"exec",arguments:{code:("h = tools.shell_command(command=" + ($cmd|tojson) + ")")}}' >../calls.jsonl
     grade
     jq -e '.queries == 1 and .exec_calls == 1' ../grades.json >/dev/null
 
+    # Even a correct final chat answer cannot substitute for a valid file.
+    jq --arg answer "$answer" '.answer = $answer' ../result.json >new-result
+    mv new-result ../result.json
     submit "$wrong"
     must_fail 'wrong answer' '(.answer | not) and .lookup_once'
+    rm answer.json
+    must_fail 'missing answer' '(.answer | not) and .lookup_once'
+    submit 'not JSON'
+    must_fail 'malformed answer' '(.answer | not) and .lookup_once'
+    printf '%s\n%s\n' "$answer" "$answer" >answer.json
+    must_fail 'multiple JSON documents' '(.answer | not) and .lookup_once'
+    submit "$answer"
+    mv answer.json elsewhere
+    ln -s elsewhere answer.json
+    must_fail 'symlink answer' '(.answer | not) and .lookup_once'
+    rm answer.json
     submit "$answer"
     jq '.ok = false' ../result.json >bad-result
     cp bad-result ../result.json
     must_fail 'unsuccessful result' '(.answer | not) and .lookup_once'
-    submit "$answer"
+    jq '.ok = true' ../result.json >new-result
+    mv new-result ../result.json
 
     rm ../lookup.log
     must_fail 'missing lookup' '.answer and (.lookup_once | not) and .queries == 0'

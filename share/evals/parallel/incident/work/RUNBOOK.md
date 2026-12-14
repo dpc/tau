@@ -14,6 +14,6 @@ Compare `./lookup job JOB-ID` for the triggering and healthy jobs. Use each job'
 
 ## Handoff format
 
-Return one JSON object with these fields. Use identifiers as strings, counts as integers, and the changed config key as written in the delta.
+Write one JSON object with the fields below to `answer.json`. Use identifiers as strings, counts as integers, and the changed config key as written in the delta.
 
     {"build":"...","changed_key":"...","trigger":"...","retries":0,"healthy":"...","healthy_retries":0,"ledger":"...","lost":0}

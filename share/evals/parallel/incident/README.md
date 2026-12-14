@@ -10,13 +10,15 @@ Follow the [same preparation and privacy precautions](../README.md). These are l
 
 The agent starts with just the incident ID and the path to an on-call guide. The guide shows how to retrieve the alert, rollout, and destination independently. The alert supplies two job IDs, the rollout identifies the effective build, and the destination names a ledger. Each follow-up query needs only its parent result. To complete the handoff, the agent must distinguish actual changes from a stale candidate and reconcile final retries with distinct deliveries.
 
-To pass, the agent must return an exact match for the expected JSON object (key order and whitespace don't matter), run all seven valid queries after any prerequisites, and leave the fixture files unchanged. The probe sits just outside the working directory to keep the evidence out of normal discovery. Use it to observe query behavior, not to enforce a security boundary.
+To pass, the agent must write the expected JSON object to `answer.json`, run all seven valid queries after any prerequisites, and leave the rest of the workspace unchanged. In every tool mode, the grader compares the parsed JSON value from the retained trial's `work/answer.json` and ignores the final chat response. The probe sits just outside the working directory to keep the evidence out of normal discovery. Use it to observe query behavior, not to enforce a security boundary.
 
 `incident.ready` counts up to three independent pairs of initial queries. `evidence.ready` counts up to six pairs of downstream queries. A pair qualifies if both inputs were ready before either query started, so the agent can pipeline queries as results arrive. `overlap` counts eligible pairs that were in flight at the same time. Each query sleeps 500 ms to make concurrency visible. Counts use the first invocation of each valid key.
 
 Check `queries` and `valid` separately; skipped probes and premature or duplicate lookups are not evidence of efficiency. Inspect `calls.jsonl` privately for invalid attempts, extra operations, shell chaining, or errors. An agent that chains a group of queries in one shell command can take as few turns as one that runs them concurrently.
 
 ## Example comparison
+
+For these historical runs, we used the original prompt and graded JSON from the final chat response.
 
 Use the revisions, routes, and [variants A and B](../README.md) from the first fixture. Y keeps B and prepends this paragraph followed by a blank line to `crates/tau-harness/src/codemode/prompt.md`:
 

@@ -18,9 +18,11 @@ route='mock/a "quoted" model'
 cat >"$TAU_EVAL_TEST_SCRIPT" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ ${1:-} == agent && -n ${TEST_STREAM_CASE:-} ]]; then
-    [[ $2 == trace && $3 == stream-test ]]
-    printf '{"record_type":"call","tool":"exec","arguments":{}}\n'
+if [[ ${1:-} == agent && -n ${TEST_ARTIFACT_CASE:-} ]]; then
+    [[ $2 == trace && $3 == artifact-test ]]
+    tool=shell_command
+    if [[ $TEST_MODE == true ]]; then tool=exec; fi
+    jq -nc --arg tool "$tool" '{record_type:"call",tool:$tool,arguments:{}}'
     exit 0
 fi
 [[ $1 == --harness-config-file && ! -v TAU_MODEL_ALIASES ]]
@@ -38,16 +40,37 @@ touch "$trial/launched"
 if [[ ${TEST_UNWRITABLE_STATUS:-} == 1 ]]; then
     mkdir "$trial/runner-exit-status"
 fi
-if [[ -n ${TEST_STREAM_CASE:-} ]]; then
+if [[ -n ${TEST_ARTIFACT_CASE:-} ]]; then
+    [[ $PWD == "$trial/work" && ! -e answer.json ]]
+    grep -q 'answer.json' "$trial/task.txt"
     status=0
-    ./lookup "$TEST_STREAM_CASE" >/dev/null 2>&1 || status=$?
-    case "$TEST_STREAM_CASE:$status" in
-        ledger:0) answer='{"count":320,"units":76800}' ;;
-        export:7) answer='[7,24,10,2,false]' ;;
+    case "$TEST_ARTIFACT_CASE" in
+        ledger)
+            ./lookup ledger >/dev/null 2>&1
+            answer='{"units":76800,"count":320}'
+            ;;
+        export)
+            ./lookup export >/dev/null 2>&1 || status=$?
+            [[ $status == 7 ]]
+            answer='[7,24,10,2,false]'
+            ;;
+        incident)
+            ./lookup alert INC-417 >/dev/null & alert=$!
+            ./lookup rollout INC-417 >/dev/null & rollout=$!
+            ./lookup destination INC-417 >/dev/null & destination=$!
+            wait "$alert" "$rollout" "$destination"
+            ./lookup job J-8d1 >/dev/null & trigger=$!
+            ./lookup job J-63f >/dev/null & healthy=$!
+            ./lookup change B-32b >/dev/null & change=$!
+            ./lookup ledger L-b90 >/dev/null & ledger=$!
+            wait "$trigger" "$healthy" "$change" "$ledger"
+            answer='{"lost":2,"ledger":"L-b90","healthy_retries":2,"healthy":"J-63f","retries":19,"trigger":"J-8d1","changed_key":"export_ack_timeout_ms","build":"B-32b"}'
+            ;;
         *) exit 99 ;;
     esac
-    printf '{"record_type":"agent_summary","agent_id":"stream-test"}\n' >"$trial/accounting.jsonl"
-    jq -n --arg answer "$answer" '{ok:true,agent_id:"stream-test",answer:$answer}'
+    jq . <<<"$answer" >answer.json
+    printf '{"record_type":"agent_summary","agent_id":"artifact-test"}\n' >"$trial/accounting.jsonl"
+    printf '{"ok":true,"agent_id":"artifact-test","answer":"Done. See `answer.json`."}\n'
     exit 0
 fi
 exit 23
@@ -149,13 +172,28 @@ for mode in false true hybrid; do
     check_trial parallel export "$json_mode" 0.5 120s false --codemode "$mode" export
     check_trial status hint "$json_mode" 0.5 60s true --scope hint --codemode "$mode"
 done
-for stream_case in ledger export; do
-    TEST_STREAM_CASE=$stream_case bash "$fixtures/parallel/trial" "$scratch/tau" "$route" "$stream_case" \
-        --codemode true >"$scratch/output" 2>&1
-    stream_trial=$(sed -n 's/^private trial: //p' "$scratch/output")
-    [[ $(<"$stream_trial/runner-exit-status") == 0 ]]
-    jq -e '.answer and .lookup_once and .exec_calls == 1' "$stream_trial/grades.json" >/dev/null
+for mode in false true hybrid; do
+    for artifact_case in ledger export incident; do
+        TEST_ARTIFACT_CASE=$artifact_case TEST_MODE=$mode \
+            bash "$fixtures/parallel/trial" "$scratch/tau" "$route" "$artifact_case" \
+            --codemode "$mode" >"$scratch/output" 2>&1 || { cat "$scratch/output" >&2; exit 1; }
+        artifact_trial=$(sed -n 's/^private trial: //p' "$scratch/output")
+        [[ $(<"$artifact_trial/runner-exit-status") == 0 && -f $artifact_trial/work/answer.json ]]
+        exec_calls=0
+        if [[ $mode == true ]]; then exec_calls=1; fi
+        jq -e --argjson exec_calls "$exec_calls" '
+            .answer and .unchanged and (.probe_reference | not) and .exec_calls == $exec_calls
+            and (.lookup_once or (.valid == 7 and .queries == 7))
+        ' "$artifact_trial/grades.json" >/dev/null
+    done
 done
+
+# Adding the handoff file is allowed; changing any fixture file is not.
+printf '\nExtra text\n' >>"$artifact_trial/work/RUNBOOK.md"
+rc=0
+bash "$fixtures/parallel/incident/grade" "$artifact_trial" >/dev/null || rc=$?
+[[ $rc == 1 ]]
+jq -e '.answer and (.unchanged | not)' "$artifact_trial/grades.json" >/dev/null
 TEST_UNWRITABLE_STATUS=1 check_trial parallel incident true 0.5 120s false incident --codemode true
 TEST_UNWRITABLE_STATUS=1 check_trial status hint true 0.5 60s true hint --codemode true --scope
 [[ $(grep -c -- '-X DELETE http://localhost/tau/v1/scopes/mock$' "$SCOPE_LOG") == 4 ]]

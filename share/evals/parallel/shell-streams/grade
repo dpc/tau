@@ -6,6 +6,9 @@ case ${1:-} in
 esac
 fixture=$(cd "$(dirname "$0")/../$1" && pwd -P)
 cd "${2:?Pass the private trial directory}"
+# shellcheck source=../grade-artifact
+source "$fixture/../grade-artifact"
+answer=$(answer_matches "$fixture/expected.json")
 
 log=/dev/null
 if [[ -f lookup.log ]]; then log=lookup.log; fi
@@ -17,7 +20,7 @@ for path in probe work/lookup; do
 done
 
 jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
-    --slurpfile trace accounting.jsonl --slurpfile expected "$fixture/expected.json" \
+    --slurpfile trace accounting.jsonl --argjson answer "$answer" \
     --argjson unchanged "$unchanged" --arg probe_path "$PWD/probe" --rawfile log "$log" '
     def absolute_probe:
         (split($probe_path) | .[1:] | any(test("^([^a-zA-Z0-9_./-]|$)")));
@@ -25,7 +28,7 @@ jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
         test("(^|[^a-zA-Z0-9_./-])[.][.]/probe([^a-zA-Z0-9_./-]|$)");
     ($trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)) as $summary |
     {
-        answer: ($result[0].ok == true and (try ($result[0].answer | fromjson) catch null) == $expected[0]),
+        answer: ($result[0].ok == true and $answer),
         lookup_once: ($log == "START\nEND\n"),
         queries: ($log | split("\n") | map(select(. == "START" or . == "INVALID")) | length),
         unchanged: $unchanged,

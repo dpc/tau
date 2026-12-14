@@ -46,6 +46,10 @@ including local edits, or to compare installed or copied fixtures.
 Check `tau-exit-status` for Tau's return code if Tau ran, and
 `runner-exit-status` for the runner's return code, which also covers setup and
 grading failures. Keep the status files with the grader and accounting outputs.
+Keep `work/answer.json` from `parallel` trials of `ledger`, `export`, and
+`incident` so you can regrade them. In every tool mode, the grader requires a
+successful Tau invocation, compares the parsed JSON value, and ignores the
+final chat response.
 
 Example report layout (placeholders, not results):
 

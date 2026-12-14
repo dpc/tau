@@ -1,0 +1,12 @@
+# shellcheck shell=bash
+# Source from the trial directory. Report a boolean even for a missing or
+# malformed answer, so the grader can still report evidence and usage.
+answer_matches() {
+    local answer=work/answer.json
+    if [[ ! -f $answer || -L $answer ]]; then
+        printf 'false\n'
+        return
+    fi
+    jq -n --rawfile answer "$answer" --slurpfile expected "$1" \
+        '(try ($answer | fromjson) catch null) == $expected[0]'
+}
