@@ -288,6 +288,16 @@ UTF-8 shell form, including `out` / `err` prefixes, line-ending and UTF-8
 markers, and inserted record separators. They are not raw stdout/stderr byte
 counts.
 
+For `exec` children, compare the output of `read`, `grep`, `find`, `ls`, and
+coordinate `edit` mismatch recovery with the output of direct calls. Check that
+`exec` retains long `grep` headings, matches, and context, as well as dense
+`read` output that direct preview limits would cut. Verify that strings of
+exactly 1 MiB produce no saved file and that hitting a request limit alone
+produces none. On overflow, check that notices and mismatch diagnostics count
+toward the string limit, that `ls` and `find` keep path records whole, and that
+the selected string includes a usable recovery notice (complete, partial, or
+unavailable). The preview rules below apply to direct calls.
+
 When output is truncated due to line number limit, first and last 1000 lines
 should be shown with `...` line separating them, instead of usual line prefix.
 If a single line would exceed the native byte budget for ext-shell `read`,

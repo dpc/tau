@@ -79,12 +79,45 @@ struct GrepSink<'a> {
     heading: &'a mut Option<String>,
 }
 
+impl GrepStreamResult {
+    fn push_direct(&mut self, text: &str) {
+        // Direct preview needs the tail as well as the head. Each direct
+        // record is already limited to 500 bytes and counts are bounded.
+        if self.total_output_lines != 0 {
+            self.prefix.push('\n');
+        }
+        self.prefix.push_str(text);
+        self.total_bytes = self.prefix.len();
+        self.total_output_lines += 1;
+    }
+
+    fn push_exec(&mut self, label: &str, bytes: &[u8]) {
+        use crate::tools::exec_text::append;
+        if self.total_output_lines != 0 {
+            append(&mut self.prefix, &mut self.total_bytes, "\n");
+        }
+        self.total_output_lines += 1;
+        append(&mut self.prefix, &mut self.total_bytes, label);
+        // Match from_utf8_lossy without allocating an expanded malformed line.
+        for chunk in bytes.utf8_chunks() {
+            append(&mut self.prefix, &mut self.total_bytes, chunk.valid());
+            if !chunk.invalid().is_empty() {
+                append(&mut self.prefix, &mut self.total_bytes, "\u{fffd}");
+            }
+        }
+    }
+}
+
 impl GrepSink<'_> {
     fn record(&mut self, lineno: u64, separator: char, bytes: &[u8]) {
         if self.heading.as_deref() != Some(self.path.as_str()) {
-            let (line, truncated) = render_grep_heading(&self.path);
-            self.result.lines_truncated |= truncated;
-            self.result.result_lines.push(line);
+            if self.result.mode == crate::tools::TextMode::Exec {
+                self.result.push_exec("", self.path.as_bytes());
+            } else {
+                let (line, truncated) = render_grep_heading(&self.path);
+                self.result.lines_truncated |= truncated;
+                self.result.push_direct(&line);
+            }
             *self.heading = Some(self.path.clone());
         }
         let bytes = if let Some(line) = bytes.strip_suffix(b"\r\n") {
@@ -92,13 +125,18 @@ impl GrepSink<'_> {
         } else {
             bytes.strip_suffix(b"\n").unwrap_or(bytes)
         };
+        if self.result.mode == crate::tools::TextMode::Exec {
+            self.result
+                .push_exec(&format!("{lineno}{separator}"), bytes);
+            return;
+        }
         // Lossy conversion only touches the visible prefix. Leave enough bytes
         // for replacement characters at the clipping boundary.
         let prefix = &bytes[..bytes.len().min(512)];
         let text = String::from_utf8_lossy(prefix);
         let (line, truncated) = render_grep_line(lineno, separator, &text);
         self.result.lines_truncated |= truncated || prefix.len() < bytes.len();
-        self.result.result_lines.push(line);
+        self.result.push_direct(&line);
     }
 
     fn check(&self) -> io::Result<()> {
@@ -155,6 +193,7 @@ impl Sink for GrepSink<'_> {
 
 /// Searches one root, returning `None` only for a genuine cancellation.
 pub(super) fn search(
+    mode: crate::tools::TextMode,
     options: &GrepOptions,
     cancel_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<Option<GrepStreamResult>, ToolFailure> {
@@ -207,7 +246,10 @@ pub(super) fn search(
         );
     }
     let mut result = GrepStreamResult {
-        result_lines: Vec::new(),
+        mode,
+        prefix: String::new(),
+        total_bytes: 0,
+        total_output_lines: 0,
         match_count: 0,
         lines_truncated: false,
         match_limit_reached: false,

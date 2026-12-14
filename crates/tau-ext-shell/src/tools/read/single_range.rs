@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use super::{LineEndingKind, ReadLineRange, render_line_into};
+#[cfg(test)]
 use crate::shell_output_spool::MAX_SAVED_OUTPUT_BYTES;
 use crate::truncate::{
     TRUNCATED_OUTPUT_HEAD_LINES, TRUNCATED_OUTPUT_TAIL_LINES, Truncated,
@@ -124,15 +125,7 @@ impl<'a> Prepared<'a> {
     }
 
     fn append_prefix(&mut self, text: &str) {
-        // Once any bytes were omitted, later pieces must not fill a UTF-8 gap.
-        if self.prefix.len() == self.rendered_bytes {
-            let mut end = text.len().min(MAX_SAVED_OUTPUT_BYTES - self.prefix.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.prefix.push_str(&text[..end]);
-        }
-        self.rendered_bytes += text.len();
+        crate::tools::exec_text::append(&mut self.prefix, &mut self.rendered_bytes, text);
     }
 
     /// Apply the shared visible-output policy with the original selected

@@ -114,7 +114,7 @@ fn native_output_limit_ui_keeps_recovery_without_output_duplication() {
         CborValue::Text("pattern".into()),
         CborValue::Text("*.txt".into()),
     ));
-    let found = find::run_find(&search_args).expect("find");
+    let found = find::run_find(crate::tools::TextMode::Direct, &search_args).expect("find");
     let CborValue::Map(entries) = &mut search_args else {
         unreachable!()
     };
@@ -126,19 +126,33 @@ fn native_output_limit_ui_keeps_recovery_without_output_duplication() {
     let outputs = [
         (
             "read",
-            read::read_file(&file_args, &mut ShellWorld::real()).expect("read"),
+            read::read_file(
+                crate::tools::TextMode::Direct,
+                &file_args,
+                &mut ShellWorld::real(),
+            )
+            .expect("read"),
         ),
         (
             "ls",
-            ls::run_ls(&list_args, &mut ShellWorld::real()).expect("ls"),
+            ls::run_ls(
+                crate::tools::TextMode::Direct,
+                &list_args,
+                &mut ShellWorld::real(),
+            )
+            .expect("ls"),
         ),
         ("find", found),
-        ("grep", grep::run_grep(&search_args).expect("grep")),
+        (
+            "grep",
+            grep::run_grep(crate::tools::TextMode::Direct, &search_args).expect("grep"),
+        ),
     ];
     let mut fixtures = Vec::new();
     let invalid_path = directory.path().join("invalid.txt");
     std::fs::write(&invalid_path, [b'a', 0xff]).expect("invalid UTF-8 fixture");
     let invalid = read::read_file(
+        crate::tools::TextMode::Direct,
         &CborValue::Map(vec![(
             CborValue::Text("path".into()),
             CborValue::Text(invalid_path.display().to_string()),

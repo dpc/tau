@@ -13,6 +13,7 @@ pub(crate) const DEFAULT_LS_LIMIT: usize = 500;
 const MAX_LS_LIMIT: usize = MAX_OUTPUT_LINES + 1;
 
 pub(crate) fn run_ls(
+    mode: super::TextMode,
     arguments: &CborValue,
     world: &mut ShellWorld,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -50,10 +51,15 @@ pub(crate) fn run_ls(
         entries.push(render_entry_name(&entry.name, entry.is_dir));
     }
 
-    Ok(render_listing(entries, limit, display_args))
+    Ok(render_listing(mode, entries, limit, display_args))
 }
 
-fn render_listing(mut entries: Vec<LsEntry>, limit: usize, display_args: String) -> ToolOutput {
+fn render_listing(
+    mode: super::TextMode,
+    mut entries: Vec<LsEntry>,
+    limit: usize,
+    display_args: String,
+) -> ToolOutput {
     entries.sort_by_key(|entry| entry.sort_key());
 
     if entries.is_empty() {
@@ -84,9 +90,17 @@ fn render_listing(mut entries: Vec<LsEntry>, limit: usize, display_args: String)
         .map(String::as_str)
         .collect::<Vec<_>>();
     let displayed_line_count = limited_lines.len();
+    let limit_reached = displayed_line_count < observed_entries;
+    if mode == super::TextMode::Exec {
+        return super::exec_text::listing(
+            &limited_lines,
+            limit_reached.then(|| format!("{limit} entries limit reached.")),
+            display_args,
+            super::exec_text::Listing::Entries,
+        );
+    }
     let displayed_bytes = line_oriented_len(limited_lines.iter().copied());
     let full_output_text = limited_lines.join("\n");
-    let limit_reached = displayed_line_count < observed_entries;
     let truncated =
         truncate_line_oriented_lines(limited_lines, displayed_line_count, displayed_bytes);
     let output_text = truncated.content;

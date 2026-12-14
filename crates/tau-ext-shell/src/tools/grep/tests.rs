@@ -25,7 +25,7 @@ fn search_file(
             .iter()
             .map(|(key, value)| (CborValue::Text((*key).into()), value.clone())),
     );
-    run_grep(&CborValue::Map(entries))
+    run_grep(crate::tools::TextMode::Direct, &CborValue::Map(entries))
 }
 
 fn result_text(output: &ToolOutput) -> &str {
@@ -52,7 +52,7 @@ fn search_dir(
             .iter()
             .map(|(key, value)| (CborValue::Text((*key).into()), value.clone())),
     );
-    run_grep(&CborValue::Map(entries))
+    run_grep(crate::tools::TextMode::Direct, &CborValue::Map(entries))
 }
 
 /// Recursion includes hidden files, respects ignore rules and permits a
@@ -250,10 +250,16 @@ fn grep_pattern_defaults() {
 /// default directory or dropping the glob.
 #[test]
 fn grep_rejects_wrong_type_optional_strings() {
-    let path_err = run_grep(&args(("path", CborValue::Integer(1.into()))))
-        .expect_err("integer path should be rejected");
-    let glob_err = run_grep(&args(("glob", CborValue::Integer(1.into()))))
-        .expect_err("integer glob should be rejected");
+    let path_err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args(("path", CborValue::Integer(1.into()))),
+    )
+    .expect_err("integer path should be rejected");
+    let glob_err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args(("glob", CborValue::Integer(1.into()))),
+    )
+    .expect_err("integer glob should be rejected");
 
     assert_eq!(path_err.explanation(), "argument `path` must be a string");
     assert_eq!(glob_err.explanation(), "argument `glob` must be a string");
@@ -263,8 +269,11 @@ fn grep_rejects_wrong_type_optional_strings() {
 /// giving callers an actionable argument error.
 #[test]
 fn grep_rejects_wrong_type_limit() {
-    let err = run_grep(&args(("limit", CborValue::Text("10".to_owned()))))
-        .expect_err("string limit should be rejected");
+    let err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args(("limit", CborValue::Text("10".to_owned()))),
+    )
+    .expect_err("string limit should be rejected");
 
     assert_eq!(err.explanation(), "argument `limit` must be an integer");
 }
@@ -273,8 +282,11 @@ fn grep_rejects_wrong_type_limit() {
 /// zero context lines.
 #[test]
 fn grep_rejects_negative_context() {
-    let err = run_grep(&args(("context", CborValue::Integer((-1).into()))))
-        .expect_err("negative context should be rejected");
+    let err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args(("context", CborValue::Integer((-1).into()))),
+    )
+    .expect_err("negative context should be rejected");
 
     assert_eq!(err.explanation(), "context must be >= 0");
 }
@@ -283,8 +295,11 @@ fn grep_rejects_negative_context() {
 /// one match.
 #[test]
 fn grep_rejects_zero_limit() {
-    let err = run_grep(&args(("limit", CborValue::Integer(0.into()))))
-        .expect_err("zero limit should be rejected");
+    let err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args(("limit", CborValue::Integer(0.into()))),
+    )
+    .expect_err("zero limit should be rejected");
 
     assert_eq!(err.explanation(), "limit must be >= 1");
 }
@@ -293,10 +308,13 @@ fn grep_rejects_zero_limit() {
 /// vectors beyond the documented display capacity.
 #[test]
 fn grep_rejects_limit_above_output_cap() {
-    let err = run_grep(&args((
-        "limit",
-        CborValue::Integer((MAX_GREP_LIMIT as i64 + 1).into()),
-    )))
+    let err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args((
+            "limit",
+            CborValue::Integer((MAX_GREP_LIMIT as i64 + 1).into()),
+        )),
+    )
     .expect_err("limit over cap");
 
     assert_eq!(
@@ -318,10 +336,13 @@ fn grep_max_limit_notice_asks_to_refine() {
 /// unbounded number of rendered JSON records before final truncation.
 #[test]
 fn grep_rejects_context_above_cap() {
-    let err = run_grep(&args((
-        "context",
-        CborValue::Integer((MAX_GREP_CONTEXT as i64 + 1).into()),
-    )))
+    let err = run_grep(
+        crate::tools::TextMode::Direct,
+        &args((
+            "context",
+            CborValue::Integer((MAX_GREP_CONTEXT as i64 + 1).into()),
+        )),
+    )
     .expect_err("context over cap");
 
     assert_eq!(
@@ -348,7 +369,8 @@ fn grep_cancellable_stops_on_early_cancel_request() {
     let (cancel_tx, cancel_rx) = mpsc::channel();
     cancel_tx.send(()).expect("send cancel");
 
-    let result = run_grep_cancellable(&args, Some(cancel_rx)).expect("grep result");
+    let result = run_grep_cancellable(crate::tools::TextMode::Direct, &args, Some(cancel_rx))
+        .expect("grep result");
 
     assert!(matches!(result, CancellableToolRun::Cancelled));
 }

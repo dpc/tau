@@ -20,14 +20,18 @@ use crate::truncate::{
 pub(crate) const DEFAULT_FIND_LIMIT: usize = 1000;
 const MAX_FIND_LIMIT: usize = MAX_OUTPUT_LINES;
 
-pub(crate) fn run_find(arguments: &CborValue) -> Result<ToolOutput, ToolFailure> {
-    match run_find_cancellable(arguments, None)? {
+pub(crate) fn run_find(
+    mode: super::TextMode,
+    arguments: &CborValue,
+) -> Result<ToolOutput, ToolFailure> {
+    match run_find_cancellable(mode, arguments, None)? {
         CancellableToolRun::Finished(output) => Ok(*output),
         CancellableToolRun::Cancelled => Err(ToolFailure::identifier("cancelled")),
     }
 }
 
 pub(crate) fn run_find_cancellable(
+    mode: super::TextMode,
     arguments: &CborValue,
     cancel_rx: Option<&mpsc::Receiver<()>>,
 ) -> Result<CancellableToolRun, ToolFailure> {
@@ -39,7 +43,7 @@ pub(crate) fn run_find_cancellable(
     };
 
     Ok(CancellableToolRun::Finished(Box::new(render_find_output(
-        request, matches,
+        mode, request, matches,
     ))))
 }
 
@@ -180,7 +184,11 @@ fn collect_find_matches(
     Ok(Some(matches))
 }
 
-fn render_find_output(request: FindRequest, matches: Vec<String>) -> ToolOutput {
+fn render_find_output(
+    mode: super::TextMode,
+    request: FindRequest,
+    matches: Vec<String>,
+) -> ToolOutput {
     if matches.is_empty() {
         let mut display = crate::display::ok_display(request.display_args);
         display.stats.matches = Some(0);
@@ -198,6 +206,15 @@ fn render_find_output(request: FindRequest, matches: Vec<String>) -> ToolOutput 
     let observed_matches = matches.len();
     let displayed: Vec<String> = matches.into_iter().take(request.limit).collect();
     let limit_reached = observed_matches > displayed.len();
+    if mode == super::TextMode::Exec {
+        let records = displayed.iter().map(String::as_str).collect::<Vec<_>>();
+        return super::exec_text::listing(
+            &records,
+            limit_reached.then(|| limit_reached_notice(request.limit)),
+            request.display_args,
+            super::exec_text::Listing::Matches,
+        );
+    }
     let full_output_text = displayed.join("\n");
     let mut notices = Vec::new();
     if limit_reached {

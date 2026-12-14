@@ -932,7 +932,9 @@ fn run_grep_counts_matches_across_directory() {
     fs::write(tempdir.path().join("b.txt"), "alpha\n").expect("write b");
 
     let args = grep_args("alpha", &tempdir.path().display().to_string(), vec![]);
-    let result = run_grep(&args).expect("grep").result;
+    let result = run_grep(crate::tools::TextMode::Direct, &args)
+        .expect("grep")
+        .result;
 
     assert_eq!(cbor_int_field(&result, "matches"), Some(3));
 }
@@ -943,7 +945,7 @@ fn run_grep_no_matches_uses_plain_ok_status() {
     fs::write(tempdir.path().join("a.txt"), "alpha\n").expect("write a");
 
     let args = grep_args("beta", &tempdir.path().display().to_string(), vec![]);
-    let output = run_grep(&args).expect("grep");
+    let output = run_grep(crate::tools::TextMode::Direct, &args).expect("grep");
 
     assert_eq!(output.display.status_text, "ok");
     assert_eq!(output.display.stats.matches, Some(0));
@@ -958,7 +960,9 @@ fn run_grep_counts_matches_in_single_file() {
     fs::write(&file, "alpha\nbeta\nalpha\ngamma\nalpha\n").expect("write");
 
     let args = grep_args("alpha", &file.display().to_string(), vec![]);
-    let result = run_grep(&args).expect("grep").result;
+    let result = run_grep(crate::tools::TextMode::Direct, &args)
+        .expect("grep")
+        .result;
 
     assert_eq!(cbor_int_field(&result, "matches"), Some(3));
     let output = cbor_map_text(&result, "output").expect("output");
@@ -993,7 +997,9 @@ fn run_grep_with_context_counts_only_match_lines() {
             CborValue::Integer(1.into()),
         )],
     );
-    let result = run_grep(&args).expect("grep").result;
+    let result = run_grep(crate::tools::TextMode::Direct, &args)
+        .expect("grep")
+        .result;
 
     // Two matches; surrounding context lines are present in output
     // but must not inflate the count.
@@ -1533,7 +1539,9 @@ fn run_find_double_star_matches_top_level_files() {
             CborValue::Text(tempdir.path().display().to_string()),
         ),
     ]);
-    let result = run_find(&args).expect("find").result;
+    let result = run_find(crate::tools::TextMode::Direct, &args)
+        .expect("find")
+        .result;
 
     assert_eq!(cbor_int_field(&result, "matches"), Some(2));
     let output = cbor_map_text(&result, "output").expect("output");
@@ -1572,7 +1580,7 @@ fn run_find_returns_matching_files() {
             CborValue::Text(tempdir.path().display().to_string()),
         ),
     ]);
-    let tool_output = run_find(&args).expect("find");
+    let tool_output = run_find(crate::tools::TextMode::Direct, &args).expect("find");
     assert_eq!(tool_output.display.stats.matches, Some(2));
     let result = tool_output.result;
 
@@ -1603,7 +1611,7 @@ fn run_find_no_matches_uses_plain_ok_status() {
             CborValue::Text(tempdir.path().display().to_string()),
         ),
     ]);
-    let output = run_find(&args).expect("find");
+    let output = run_find(crate::tools::TextMode::Direct, &args).expect("find");
 
     assert_eq!(output.display.status_text, "ok");
     assert_eq!(output.display.stats.matches, Some(0));
@@ -1624,7 +1632,9 @@ fn run_ls_lists_directory_contents() {
         CborValue::Text(tempdir.path().display().to_string()),
     )]);
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let result = run_ls(&args, &mut world).expect("ls").result;
+    let result = run_ls(crate::tools::TextMode::Direct, &args, &mut world)
+        .expect("ls")
+        .result;
 
     assert!(cbor_map_field(&result, "path").is_none());
     assert_eq!(cbor_int_field(&result, "entries"), Some(3));
@@ -2053,4 +2063,172 @@ fn read_file_truncates_large_output() {
     assert!(cbor_map_field(&result, "start_line").is_none());
     assert!(cbor_map_field(&result, "end_line").is_none());
     assert_eq!(cbor_int_field(&result, "total_lines"), Some(3000));
+}
+
+/// Exercise parent selection and the same cancellable dispatch used by
+/// searches.
+fn exec_text_result(name: &str, args: CborValue) -> tau_proto::ToolOutput {
+    let Event::ToolStarted(mut call) = tool_started("text", name, args, "main") else {
+        unreachable!()
+    };
+    call.parent_call_id = Some("exec".into());
+    let (_sender, receiver) = path_std_sync::mpsc::channel();
+    let path_crate_tools::CancellableToolOutcome::Finished(events) =
+        path_crate_tools::execute_cancellable_tool(
+            call,
+            path_crate_tools_world::ShellWorld::real(),
+            receiver,
+        )
+    else {
+        panic!("unexpected cancellation")
+    };
+    let value = match events.as_slice() {
+        [Event::ToolResult(result)] => &result.result,
+        [Event::ToolError(error)] if name == EDIT_TOOL_NAME => {
+            error.details.as_ref().expect("mismatch details")
+        }
+        _ => panic!("unexpected terminal: {events:?}"),
+    };
+    tau_proto::ToolOutput::from_cbor(value).expect("text output")
+}
+
+#[test]
+fn exec_text_read_and_edit_include_recovery_inside_the_selected_budget() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("input");
+    let read = || {
+        exec_text_result(
+            READ_TOOL_NAME,
+            cbor_text_map(vec![("path", path.to_str().expect("UTF-8 path"))]),
+        )
+    };
+    let cap = tau_proto::MAX_EXEC_CAPTURE_BYTES;
+    for size in [cap - 1, cap, cap + 1] {
+        let content = format!("{}é", "a".repeat(size - 4));
+        fs::write(&path, format!("{content}\n")).expect("write fixture");
+        let result = read();
+        if size <= cap {
+            assert!(result.retention().is_none());
+            assert_eq!(result.body_text(), format!("1 {content}"));
+        } else {
+            let edit = exec_text_result(
+                EDIT_TOOL_NAME,
+                edit_arguments(&path, vec![context_line_edit(1, 1, "replacement", "wrong")]),
+            );
+            assert!(edit.body_text().starts_with("context_line wrong"));
+            for output in [result, edit] {
+                let body = output.body_text();
+                assert!(body.len() <= cap);
+                let (_, recovery) = body
+                    .split_once("[1 MiB output limit reached.]\n")
+                    .expect("recovery notice");
+                let saved = recovery
+                    .lines()
+                    .find_map(|line| line.strip_prefix("full_output_path: "))
+                    .expect("saved path in selected string");
+                assert_eq!(
+                    fs::read_to_string(saved).expect("saved rendering"),
+                    format!("1 {content}")
+                );
+            }
+        }
+    }
+    fs::write(
+        &path,
+        format!("{}middle\r\n{}", "a\n".repeat(2000), "b\n".repeat(2000)),
+    )
+    .expect("write fixture");
+    let dense = read();
+    assert!(dense.body_text().contains("2001(crlf) middle\n"));
+    assert_eq!(dense.body_text().lines().count(), 4001);
+    assert!(dense.retention().is_none());
+    let repeated = exec_text_result(
+        READ_TOOL_NAME,
+        cbor_map(vec![
+            ("path", path.to_str().expect("UTF-8 path").into()),
+            (
+                "ranges",
+                CborValue::Array(vec![read_range(2001, 2001), read_range(1, 4001)]),
+            ),
+        ]),
+    );
+    assert_eq!(
+        repeated.body_text(),
+        format!("2001(crlf) middle\n\n{}", dense.body_text())
+    );
+    assert!(repeated.retention().is_none());
+}
+
+#[test]
+fn exec_text_grep_keeps_long_matches_and_dense_context_under_request_limit() {
+    let dir = TempDir::new().expect("tempdir");
+    let deep = dir
+        .path()
+        .join("d".repeat(200))
+        .join("e".repeat(200))
+        .join("f".repeat(200));
+    fs::create_dir_all(&deep).expect("write fixture");
+    let path = deep.join("input");
+    let long = "é".repeat(8000);
+    let input = format!("hit{long}\r\n{long}\n{}", "hit\ncontext\n".repeat(1100));
+    fs::write(&path, input).expect("write fixture");
+    let result = exec_text_result(
+        "grep",
+        grep_args(
+            "hit",
+            path.to_str().expect("UTF-8 path"),
+            vec![("context".into(), 1.into()), ("limit".into(), 1100.into())],
+        ),
+    );
+    assert!(
+        result
+            .body_text()
+            .contains(&format!("1:hit{long}\n2-{long}\n"))
+    );
+    assert!(
+        result
+            .body_text()
+            .starts_with(path.to_str().expect("UTF-8 path"))
+    );
+    assert!(result.body_text().contains("2200-context"));
+    assert!(!result.body_text().contains("2201:hit"));
+    assert!(result.body_text().contains("1100 matches limit reached"));
+    assert!(result.retention().is_none());
+}
+
+#[test]
+fn exec_text_grep_counts_past_a_partial_saved_record() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("input");
+    let cap = crate::shell_output_spool::MAX_SAVED_OUTPUT_BYTES;
+    let heading = path.to_str().expect("UTF-8 path");
+    let first = format!("hit{}", "é".repeat(4 * 1024 * 1024));
+    let overhead = heading.len() + "\n1:\n2:hit".len() + first.len();
+    // Leave only two bytes for the three-byte replacement. Neither the
+    // following ASCII nor a later match can fill the gap.
+    let mut bytes = format!("{first}\nhit{}", "x".repeat(cap - overhead - 2)).into_bytes();
+    bytes.extend_from_slice(b"\xffa\nhit\n");
+    fs::write(&path, bytes).expect("write fixture");
+    let result = exec_text_result(
+        "grep",
+        grep_args("hit", path.to_str().expect("UTF-8 path"), vec![]),
+    );
+    assert!(result.body_text().len() <= tau_proto::MAX_EXEC_CAPTURE_BYTES);
+    assert!(result.body_text().contains("saved_output_truncated: true"));
+    let saved = result
+        .body_text()
+        .lines()
+        .find_map(|line| line.strip_prefix("saved_output_path: "))
+        .expect("partial saved path");
+    let prefix = fs::read_to_string(saved).expect("saved rendering");
+    assert_eq!(prefix.len(), cap - 2);
+    assert!(prefix.ends_with("xxx"));
+    let headers = result.headers();
+    assert!(headers.iter().any(|h| h.key == "matches" && h.value == "3"));
+    let total = cap - 2 + "\u{fffd}a\n3:hit".len();
+    assert!(
+        headers
+            .iter()
+            .any(|h| h.key == "total_bytes" && h.value == total.to_string())
+    );
 }

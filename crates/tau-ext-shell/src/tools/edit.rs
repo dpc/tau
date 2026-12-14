@@ -19,6 +19,7 @@ const MAX_EDITS_PER_CALL: usize = 100;
 const CONTEXT_LINE_MISMATCH_CONTEXT_LINES: usize = 10;
 
 pub(crate) fn edit_file(
+    mode: super::TextMode,
     arguments: &CborValue,
     world: &mut ShellWorld,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -45,6 +46,7 @@ pub(crate) fn edit_file(
 
     validate_non_overlapping(&replacements, &display_args)?;
     validate_context_lines(
+        mode,
         &replacements,
         &original_bytes,
         &original_lines,
@@ -371,6 +373,7 @@ fn validate_non_overlapping(
 }
 
 fn validate_context_lines(
+    mode: super::TextMode,
     replacements: &[LineReplacement<'_>],
     original_bytes: &[u8],
     original_lines: &LineIndex,
@@ -386,6 +389,7 @@ fn validate_context_lines(
         let current_context_line_invalid_utf8 =
             original_lines.has_line(replacement.start_line) && actual_context_line.is_none();
         return Err(context_line_mismatch_failure(
+            mode,
             replacement,
             original_bytes,
             display_args,
@@ -396,6 +400,7 @@ fn validate_context_lines(
 }
 
 fn context_line_mismatch_failure(
+    mode: super::TextMode,
     replacement: &LineReplacement<'_>,
     original_bytes: &[u8],
     display_args: &str,
@@ -413,22 +418,6 @@ fn context_line_mismatch_failure(
         end_line: Some(context_end_line),
     }];
     let rendered = slice_line_ranges(original_bytes, &ranges);
-    let truncated = truncate_line_oriented(&rendered.content);
-    let mut details = tau_proto::ToolOutput::new()
-        .body(truncated.content.clone())
-        .custom_header("context_line_number", context_line_number.to_string());
-    if !rendered.valid_utf8 {
-        details = details.custom_header("valid_utf8", "false");
-    }
-    if truncated.was_truncated {
-        details = crate::shell_output_spool::append_metadata(details, &rendered.content);
-    }
-    if truncated.was_truncated || truncated.content.is_empty() {
-        details = details
-            .custom_header("total_lines", rendered.total_lines.to_string())
-            .custom_header("total_bytes", original_bytes.len().to_string());
-    }
-
     let message = if current_context_line_invalid_utf8 {
         format!(
             "context_line wrong - current line {context_line_number} is not valid UTF-8, so no context_line string can match it; see current content in the response"
@@ -442,6 +431,40 @@ fn context_line_mismatch_failure(
             "context_line wrong - must equal current line {context_line_number}, see current content in the response"
         )
     };
+    // ToolFailure::with_details prepends this diagnostic and a blank line.
+    let headers = |mut output: tau_proto::ToolOutput| {
+        output = output.custom_header("context_line_number", context_line_number.to_string());
+        if !rendered.valid_utf8 {
+            output = output.custom_header("valid_utf8", "false");
+        }
+        output
+    };
+    let mut details = match mode {
+        super::TextMode::Exec => {
+            let total = rendered.content.len();
+            headers(super::exec_text::render(
+                rendered.content,
+                total,
+                String::new(),
+                message.len() + 2,
+            ))
+        }
+        super::TextMode::Direct => {
+            let truncated = truncate_line_oriented(&rendered.content);
+            let output = headers(tau_proto::ToolOutput::new().body(truncated.content));
+            if truncated.was_truncated {
+                crate::shell_output_spool::append_metadata(output, &rendered.content)
+            } else {
+                output
+            }
+        }
+    };
+    if details.retention().is_some() || details.body_text().is_empty() {
+        details = details
+            .custom_header("total_lines", rendered.total_lines.to_string())
+            .custom_header("total_bytes", original_bytes.len().to_string());
+    }
+    let stats = text_stats(details.body_text());
     let mut failure = ToolFailure::new(message)
         .with_args(display_args.to_owned())
         .with_details(
@@ -449,7 +472,7 @@ fn context_line_mismatch_failure(
                 .into_cbor()
                 .expect("valid context mismatch diagnostic"),
         );
-    failure.display.stats = text_stats(&truncated.content);
+    failure.display.stats = stats;
     failure
 }
 

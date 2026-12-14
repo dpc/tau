@@ -141,7 +141,16 @@ ordinary shell commands and the terminal's temporary-file path header. Existing
 best-effort compaction transcript archives support historical inspection of
 accepted text; neither route recovers omitted raw bytes or expired files.
 
-Inspection/edit-recovery/user-command surfaces cap visible output at 10 KiB;
+Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
+recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
+preview limits. Count request-limit notices and the mismatch diagnostic toward
+that limit. Input, range, match, entry, and context limits still apply.
+`grep` keeps long headings and lines; `find` and `ls` keep path records whole.
+Only overflow of the selected string triggers a request for a temporary file.
+On overflow, the string contains a prefix and saved-output metadata with the
+path or a notice that saved output is unavailable.
+
+Direct inspection/edit-recovery/user-command surfaces cap visible output at 10 KiB;
 model `shell`/`shell_command` additionally cap their producer-side aggregate at
 15 KiB and, where applicable, 2,000 lines. The harness's bounded final source
 capture is separate from that aggregate.

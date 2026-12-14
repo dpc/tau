@@ -69,6 +69,7 @@ fn read_rejects_files_over_input_cap() {
     let mut world = ShellWorld::real();
 
     let err = read_file(
+        crate::tools::TextMode::Direct,
         &map(vec![("path", CborValue::Text(path.display().to_string()))]),
         &mut world,
     )
@@ -92,6 +93,7 @@ fn read_missing_path_suggestion_is_bounded() {
     let mut world = ShellWorld::real();
 
     let err = read_file(
+        crate::tools::TextMode::Direct,
         &map(vec![(
             "path",
             CborValue::Text(temp.path().join("target_fiel.rs").display().to_string()),
@@ -111,6 +113,7 @@ fn read_missing_path_suggestion_is_bounded() {
     }
     let mut world = ShellWorld::real();
     let err = read_file(
+        crate::tools::TextMode::Direct,
         &map(vec![(
             "path",
             CborValue::Text(temp.path().join("target_fiel.rs").display().to_string()),
@@ -145,6 +148,7 @@ fn read_rejects_multi_range_render_expansion_over_cap() {
     let mut world = ShellWorld::real();
 
     let err = read_file(
+        crate::tools::TextMode::Direct,
         &map(vec![
             ("path", CborValue::Text(path.display().to_string())),
             ("ranges", CborValue::Array(ranges)),
@@ -195,8 +199,12 @@ fn read_dense_single_ranges_preserve_output_and_saved_prefix() {
     ] {
         let mut args = vec![("path", CborValue::Text(path.display().to_string()))];
         args.extend(extra);
-        let output =
-            read_file(&map(args), &mut ShellWorld::real()).expect("read accepted single range");
+        let output = read_file(
+            crate::tools::TextMode::Direct,
+            &map(args),
+            &mut ShellWorld::real(),
+        )
+        .expect("read accepted single range");
         let result = &output.result;
         assert_eq!(
             result_field(result, "truncated"),
@@ -261,8 +269,12 @@ fn read_single_range_preserves_validation_and_metadata_presence() {
             ("start_line", CborValue::Integer(start)),
         ])
     };
-    let output =
-        read_file(&args(2.into()), &mut ShellWorld::real()).expect("read valid selected line");
+    let output = read_file(
+        crate::tools::TextMode::Direct,
+        &args(2.into()),
+        &mut ShellWorld::real(),
+    )
+    .expect("read valid selected line");
     assert_eq!(
         result_field(&output.result, "valid_utf8"),
         Some(&CborValue::Text("false".to_owned()))
@@ -281,7 +293,12 @@ fn read_single_range_preserves_validation_and_metadata_presence() {
     ] {
         assert!(result_field(&output.result, field).is_none(), "{field}");
     }
-    let error = read_file(&args(3.into()), &mut ShellWorld::real()).expect_err("reject past EOF");
+    let error = read_file(
+        crate::tools::TextMode::Direct,
+        &args(3.into()),
+        &mut ShellWorld::real(),
+    )
+    .expect_err("reject past EOF");
     assert!(
         error
             .explanation()

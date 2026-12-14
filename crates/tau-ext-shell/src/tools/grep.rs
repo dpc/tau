@@ -21,14 +21,18 @@ pub(crate) const GREP_MAX_LINE_LENGTH: usize = 500;
 const MAX_GREP_LIMIT: usize = MAX_OUTPUT_LINES;
 const MAX_GREP_CONTEXT: usize = 20;
 
-pub(crate) fn run_grep(arguments: &CborValue) -> Result<ToolOutput, ToolFailure> {
-    match run_grep_cancellable(arguments, None)? {
+pub(crate) fn run_grep(
+    mode: super::TextMode,
+    arguments: &CborValue,
+) -> Result<ToolOutput, ToolFailure> {
+    match run_grep_cancellable(mode, arguments, None)? {
         CancellableToolRun::Finished(output) => Ok(*output),
         CancellableToolRun::Cancelled => Err(ToolFailure::identifier("cancelled")),
     }
 }
 
 pub(crate) fn run_grep_cancellable(
+    mode: super::TextMode,
     arguments: &CborValue,
     cancel_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<CancellableToolRun, ToolFailure> {
@@ -36,7 +40,7 @@ pub(crate) fn run_grep_cancellable(
     let display_args = options.display_args();
     let with_args = |f: ToolFailure| f.with_args(display_args.clone());
 
-    let stream = match search::search(&options, cancel_rx).map_err(with_args)? {
+    let stream = match search::search(mode, &options, cancel_rx).map_err(with_args)? {
         Some(stream) => stream,
         None => return Ok(CancellableToolRun::Cancelled),
     };
@@ -173,13 +177,16 @@ fn render_grep_output(
     limit: usize,
 ) -> ToolOutput {
     let GrepStreamResult {
-        result_lines,
+        mode,
+        prefix,
+        total_bytes,
+        total_output_lines,
         match_count,
         lines_truncated,
         match_limit_reached,
     } = stream;
 
-    if result_lines.is_empty() {
+    if total_output_lines == 0 {
         let mut display = crate::display::ok_display(display_args.clone());
         display.stats.matches = Some(0);
         return ToolOutput {
@@ -189,8 +196,35 @@ fn render_grep_output(
         };
     }
 
-    let total_output_lines = result_lines.len();
-    let full_output_text = result_lines.join("\n");
+    if mode == super::TextMode::Exec {
+        let notice = if match_limit_reached {
+            format!("\n\n[{}]", limit_reached_notice(limit))
+        } else {
+            String::new()
+        };
+        let mut output = super::exec_text::render(prefix, total_bytes, notice, 0);
+        if output.retention().is_some() {
+            output = output
+                .custom_header("total_lines", total_output_lines.to_string())
+                .custom_header("total_bytes", total_bytes.to_string());
+        }
+        if match_limit_reached {
+            output = output.custom_header("limit_reached", "true");
+        }
+        let mut display = crate::display::ok_display(display_args);
+        display.stats = text_stats(output.body_text());
+        display.stats.matches = Some(match_count as u64);
+        let result = grep_headers(output, status, match_count)
+            .into_cbor()
+            .expect("valid grep output");
+        crate::display::describe_output_limits(&mut display, &result);
+        return ToolOutput {
+            result,
+            display,
+            provider_content: Vec::new(),
+        };
+    }
+    let full_output_text = prefix;
 
     // Apply byte-level truncation to the assembled output.
     let byte_truncated = truncate_head(&full_output_text);
@@ -224,7 +258,7 @@ fn render_grep_output(
         let output = tau_proto::ToolOutput::from_cbor(&result)
             .expect("explicit grep output")
             .custom_header("total_lines", total_output_lines.to_string())
-            .custom_header("total_bytes", full_output_text.len().to_string());
+            .custom_header("total_bytes", total_bytes.to_string());
         result = crate::shell_output_spool::append_metadata(output, &full_output_text)
             .into_cbor()
             .expect("valid grep retention");
@@ -271,8 +305,14 @@ fn limit_reached_notice(limit: usize) -> String {
 
 /// Accumulated, bounded per-line search rendering.
 struct GrepStreamResult {
-    /// Path headings and line bodies.
-    result_lines: Vec<String>,
+    /// Apply direct per-line shortening only for direct calls.
+    mode: super::TextMode,
+    /// Joined records, bounded by the saved-output cap for exec.
+    prefix: String,
+    /// Bytes including separators, even beyond the saved prefix.
+    total_bytes: usize,
+    /// Heading, match and context records before clipping.
+    total_output_lines: usize,
     /// Number of rendered matching lines.
     match_count: usize,
     /// Whether an individual heading or body exceeded its display bound.
@@ -285,14 +325,27 @@ struct GrepStreamResult {
 /// Call context such as `pattern`, `path`, and `glob` is already available to
 /// callers from the tool invocation; repeating it in the result wastes tokens.
 pub(crate) fn grep_result_map(status: i32, matches: usize, output_text: String) -> CborValue {
-    tau_proto::ToolOutput::new()
+    grep_headers(
+        tau_proto::ToolOutput::new().body(output_text),
+        status,
+        matches,
+    )
+    .into_cbor()
+    .expect("valid grep output")
+}
+
+fn grep_headers(
+    output: tau_proto::ToolOutput,
+    status: i32,
+    matches: usize,
+) -> tau_proto::ToolOutput {
+    let lines = output.body_text().lines().count();
+    let bytes = output.body_text().len();
+    output
         .status(status.to_string())
         .custom_header("matches", matches.to_string())
-        .custom_header("output_lines", output_text.lines().count().to_string())
-        .custom_header("output_bytes", output_text.len().to_string())
-        .body(output_text)
-        .into_cbor()
-        .expect("valid grep output")
+        .custom_header("output_lines", lines.to_string())
+        .custom_header("output_bytes", bytes.to_string())
 }
 
 /// Render a per-file path heading line, capping over-long paths at the

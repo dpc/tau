@@ -215,14 +215,14 @@ fn read_file(
     arguments: &CborValue,
 ) -> Result<crate::display::ToolOutput, crate::display::ToolFailure> {
     let mut world = path_crate_tools_world::ShellWorld::real();
-    read_file_with_world(arguments, &mut world)
+    read_file_with_world(crate::tools::TextMode::Direct, arguments, &mut world)
 }
 
 fn edit_file(
     arguments: &CborValue,
 ) -> Result<crate::display::ToolOutput, crate::display::ToolFailure> {
     let mut world = path_crate_tools_world::ShellWorld::real();
-    edit_file_with_world(arguments, &mut world)
+    edit_file_with_world(crate::tools::TextMode::Direct, arguments, &mut world)
 }
 
 type TestExtensionReader = EventReader<BufReader<DeadlineSocket>>;

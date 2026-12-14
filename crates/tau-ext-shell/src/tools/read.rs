@@ -21,6 +21,7 @@ const MAX_READ_RANGE_RENDERED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PATH_SUGGESTION_SIBLINGS: usize = 64;
 
 pub(crate) fn read_file(
+    mode: super::TextMode,
     arguments: &CborValue,
     world: &mut ShellWorld,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -43,46 +44,64 @@ pub(crate) fn read_file(
         })?;
     let file_bytes = bytes.len();
     validate_range_render_budget(&bytes, &request.ranges, &display_args)?;
-    let (total_lines, valid_utf8, truncated, saved_prefix, incomplete) =
+    let (total_lines, valid_utf8, prefix, rendered_bytes, preview) =
         if let [range] = request.ranges.as_slice() {
             let prepared = single_range::Prepared::new(&bytes, range);
             validate_ranges_with_total(&request.ranges, prepared.total_lines, &display_args)?;
-            let truncated = prepared.truncate();
-            let incomplete = prepared.prefix.len() < prepared.rendered_bytes;
+            let preview = (mode == super::TextMode::Direct).then(|| prepared.truncate());
             (
                 prepared.total_lines,
                 prepared.valid_utf8,
-                truncated,
                 prepared.prefix,
-                incomplete,
+                prepared.rendered_bytes,
+                preview,
             )
         } else {
             let sliced = slice_line_ranges(&bytes, &request.ranges);
             validate_ranges_with_total(&request.ranges, sliced.total_lines, &display_args)?;
-            let truncated = truncate_line_oriented(&sliced.content);
+            let preview =
+                (mode == super::TextMode::Direct).then(|| truncate_line_oriented(&sliced.content));
+            let total = sliced.content.len();
             (
                 sliced.total_lines,
                 sliced.valid_utf8,
-                truncated,
                 sliced.content,
-                false,
+                total,
+                preview,
             )
         };
-    let mut output = tau_proto::ToolOutput::new().body(truncated.content.clone());
-    if !valid_utf8 {
-        output = output.custom_header("valid_utf8", "false");
-    }
-    if truncated.was_truncated || total_lines == 0 {
-        output = output
-            .custom_header("total_lines", total_lines.to_string())
-            .custom_header("total_bytes", file_bytes.to_string());
-    }
-    if truncated.was_truncated {
-        output =
-            crate::shell_output_spool::append_prefix_metadata(output, &saved_prefix, incomplete);
-    }
+    let headers = |mut output: tau_proto::ToolOutput, truncated: bool| {
+        if !valid_utf8 {
+            output = output.custom_header("valid_utf8", "false");
+        }
+        if truncated || total_lines == 0 {
+            output = output
+                .custom_header("total_lines", total_lines.to_string())
+                .custom_header("total_bytes", file_bytes.to_string());
+        }
+        output
+    };
+    let output = if let Some(preview) = preview {
+        let output = headers(
+            tau_proto::ToolOutput::new().body(preview.content),
+            preview.was_truncated,
+        );
+        if preview.was_truncated {
+            crate::shell_output_spool::append_prefix_metadata(
+                output,
+                &prefix,
+                prefix.len() < rendered_bytes,
+            )
+        } else {
+            output
+        }
+    } else {
+        let output = super::exec_text::render(prefix, rendered_bytes, String::new(), 0);
+        let truncated = output.retention().is_some();
+        headers(output, truncated)
+    };
     let mut display = ok_display(display_args);
-    display.stats = text_stats(&truncated.content);
+    display.stats = text_stats(output.body_text());
     let result = output.into_cbor().expect("valid read output");
     crate::display::describe_output_limits(&mut display, &result);
     Ok(ToolOutput {

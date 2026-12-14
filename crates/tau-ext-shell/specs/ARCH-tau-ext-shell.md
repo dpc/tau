@@ -151,11 +151,20 @@ targets, retain pipe capture and closed stdin.
 See
 [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md).
 
-The `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
+Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
+recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
+preview limits. The limit includes request-limit notices and the mismatch
+diagnostic. Input, range, match, entry, and context limits still apply.
+`grep` keeps long headings and lines; `find` and `ls` keep path records whole.
+Only overflow of the selected string triggers a request for a temporary file.
+On overflow, the string contains a prefix and saved-output metadata with the
+path or a notice that saved output is unavailable.
+
+Direct `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
 use a 10 KiB visible bound. Model `shell` / `shell_command` uses a 15 KiB
 native `output` body bound. Small result metadata is deliberately outside that
 budget, which does not cap fully rendered provider text. Each preserves its
-native rendering and metadata. For `exec` children, the shell also collects
+native rendering and metadata. For `exec` command children, the shell also collects
 the split streams defined by
 [SPEC-terminal-tool-reports-and-canonical-outcomes](../../../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md).
 For these calls, ext-shell spools output only when the split streams exceed

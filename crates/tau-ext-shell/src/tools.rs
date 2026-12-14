@@ -11,6 +11,7 @@ use crate::display::{ToolFailure, ToolOutput};
 
 pub(crate) mod apply_patch;
 pub(crate) mod edit;
+mod exec_text;
 pub(crate) mod find;
 pub(crate) mod grep;
 pub(crate) mod ls;
@@ -63,6 +64,23 @@ impl ShellSurface {
     }
 }
 
+/// Select the producer budget independently of request limits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextMode {
+    Direct,
+    Exec,
+}
+
+impl TextMode {
+    fn for_call(invoke: &tau_proto::ToolStarted) -> Self {
+        if invoke.parent_call_id.is_some() {
+            Self::Exec
+        } else {
+            Self::Direct
+        }
+    }
+}
+
 /// Execute a tool and return the response event(s).
 pub(crate) fn execute_tool(invoke: tau_proto::ToolStarted, world: world::ShellWorld) -> Vec<Event> {
     #[cfg(any(test, feature = "echo-agent"))]
@@ -90,11 +108,16 @@ pub(crate) fn execute_tool(invoke: tau_proto::ToolStarted, world: world::ShellWo
         unreachable!("workdir is dispatched through the metadata transaction path");
     }
 
+    let mode = TextMode::for_call(&invoke);
     if invoke.tool_name == READ_TOOL_NAME {
-        return wrap_pure(invoke, world, read::read_file);
+        return wrap_pure(invoke, world, |args, world| {
+            read::read_file(mode, args, world)
+        });
     }
     if invoke.tool_name == EDIT_TOOL_NAME {
-        return wrap_pure(invoke, world, edit::edit_file);
+        return wrap_pure(invoke, world, |args, world| {
+            edit::edit_file(mode, args, world)
+        });
     }
     if invoke.tool_name == REPLACE_TOOL_NAME {
         return wrap_pure(invoke, world, replace::replace_file);
@@ -103,13 +126,17 @@ pub(crate) fn execute_tool(invoke: tau_proto::ToolStarted, world: world::ShellWo
         return wrap_pure(invoke, world, apply_patch::apply_patch);
     }
     if invoke.tool_name == GREP_TOOL_NAME {
-        return wrap_pure(invoke, world, |arguments, _world| grep::run_grep(arguments));
+        return wrap_pure(invoke, world, |arguments, _world| {
+            grep::run_grep(mode, arguments)
+        });
     }
     if invoke.tool_name == FIND_TOOL_NAME {
-        return wrap_pure(invoke, world, |arguments, _world| find::run_find(arguments));
+        return wrap_pure(invoke, world, |arguments, _world| {
+            find::run_find(mode, arguments)
+        });
     }
     if invoke.tool_name == LS_TOOL_NAME {
-        return wrap_pure(invoke, world, ls::run_ls);
+        return wrap_pure(invoke, world, |args, world| ls::run_ls(mode, args, world));
     }
 
     if invoke.tool_name == SHELL_TOOL_NAME || invoke.tool_name == GPT_SHELL_TOOL_NAME {
@@ -133,10 +160,11 @@ pub(crate) fn execute_cancellable_tool(
     world: world::ShellWorld,
     cancel_rx: mpsc::Receiver<()>,
 ) -> CancellableToolOutcome {
+    let mode = TextMode::for_call(&invoke);
     let result = if invoke.tool_name == GREP_TOOL_NAME {
-        grep::run_grep_cancellable(&invoke.arguments, Some(cancel_rx))
+        grep::run_grep_cancellable(mode, &invoke.arguments, Some(cancel_rx))
     } else if invoke.tool_name == FIND_TOOL_NAME {
-        find::run_find_cancellable(&invoke.arguments, Some(&cancel_rx))
+        find::run_find_cancellable(mode, &invoke.arguments, Some(&cancel_rx))
     } else {
         return CancellableToolOutcome::Finished(execute_tool(invoke, world));
     };
