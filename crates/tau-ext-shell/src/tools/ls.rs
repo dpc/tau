@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use tau_proto::{CborValue, ToolUseStats};
 
+use super::exec_text::Listing;
 use crate::argument::{optional_argument_int_strict, optional_argument_text};
 use crate::display::{ToolFailure, ToolOutput, ok_display, text_stats};
 use crate::tools::world::ShellWorld;
@@ -96,7 +97,7 @@ fn render_listing(
             &limited_lines,
             limit_reached.then(|| format!("{limit} entries limit reached.")),
             display_args,
-            super::exec_text::Listing::Entries,
+            Listing::Entries,
         );
     }
     let displayed_bytes = line_oriented_len(limited_lines.iter().copied());

@@ -14,7 +14,7 @@ use std::{fmt, sync as path_std_sync};
 
 use tau_config::settings as path_tau_config_settings;
 use tau_config::settings::{
-    BuiltinComponentIdentity, ExtensionCliOverride, ExtensionEntry, ExtensionSecretEntry,
+    BuiltinComponentIdentity, Codemode, ExtensionCliOverride, ExtensionEntry, ExtensionSecretEntry,
     HarnessConfigCliOverride, HarnessConfigSource, HarnessSettings, ProfileSelection,
     RoleCliOverride, SettingsError,
 };
@@ -393,7 +393,7 @@ fn prepare_extension_entries(
             if let Some(config) = entry.config.as_object_mut() {
                 config.insert(
                     tau_config::settings::PROVIDER_CODEMODE_KEY.into(),
-                    (settings.startup.codemode != tau_config::settings::Codemode::Disabled).into(),
+                    (settings.startup.codemode != Codemode::Disabled).into(),
                 );
             }
         }

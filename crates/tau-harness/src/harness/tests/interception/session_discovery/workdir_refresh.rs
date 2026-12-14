@@ -1,5 +1,7 @@
 //! Source-local refresh, degraded recovery, and stable initialization oracles.
 
+use tau_config::settings::Codemode;
+
 use super::*;
 use crate::harness::interception::PostCommitContinuation;
 use crate::harness::tests::dispatch::{
@@ -1166,8 +1168,7 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
     ] {
         let tmp = TempDir::new().expect("tempdir");
         let mut h = echo_harness(tmp.path()).expect("harness");
-        h.config.accepted_harness_settings.startup.codemode =
-            tau_config::settings::Codemode::ExecOnly;
+        h.config.accepted_harness_settings.startup.codemode = Codemode::ExecOnly;
         h.provider_runtime
             .model_info
             .get_mut(&"echo/model".into())

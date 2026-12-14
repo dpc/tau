@@ -1,4 +1,5 @@
 use super::*;
+use crate::event::HarnessCommand;
 
 fn setup_info(td: &TempDir) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(td.path()).expect("harness");
@@ -125,8 +126,8 @@ fn pending_info_reads_settle_after_outer_completion_and_unload() {
         let event = h.recv_event_until(deadline).expect("pending read");
         match event {
             HarnessEvent::Command(
-                cmd @ (crate::event::HarnessCommand::TraceCompleted(_)
-                | crate::event::HarnessCommand::SessionDiscoveryCompleted(_)),
+                cmd @ (HarnessCommand::TraceCompleted(_)
+                | HarnessCommand::SessionDiscoveryCompleted(_)),
             ) => replies.push(cmd),
             other => h.handle_runtime_event(other, &mut 0).expect("event"),
         }

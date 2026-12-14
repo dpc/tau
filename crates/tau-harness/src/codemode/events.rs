@@ -162,7 +162,7 @@ impl Events {
             .into_boxed_slice();
         let bytes = payload.len();
         let lane = usize::from(terminal);
-        if bytes > max_bytes || self.limits.max_entries == 0 {
+        if max_bytes < bytes || self.limits.max_entries == 0 {
             if terminal {
                 self.expired_through = self.expired_through.max(handle);
             }

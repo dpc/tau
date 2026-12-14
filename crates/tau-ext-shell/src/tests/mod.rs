@@ -36,7 +36,7 @@ use crate::tools::shell::{
 };
 use crate::tools::{
     APPLY_PATCH_TOOL_NAME, EDIT_TOOL_NAME, FIND_TOOL_NAME, GPT_SHELL_TOOL_NAME, LS_TOOL_NAME,
-    READ_TOOL_NAME, REPLACE_TOOL_NAME, SHELL_TOOL_NAME, shell as path_crate_tools_shell,
+    READ_TOOL_NAME, REPLACE_TOOL_NAME, SHELL_TOOL_NAME, TextMode, shell as path_crate_tools_shell,
     world as path_crate_tools_world,
 };
 use crate::truncate::{
@@ -215,14 +215,14 @@ fn read_file(
     arguments: &CborValue,
 ) -> Result<crate::display::ToolOutput, crate::display::ToolFailure> {
     let mut world = path_crate_tools_world::ShellWorld::real();
-    read_file_with_world(crate::tools::TextMode::Direct, arguments, &mut world)
+    read_file_with_world(TextMode::Direct, arguments, &mut world)
 }
 
 fn edit_file(
     arguments: &CborValue,
 ) -> Result<crate::display::ToolOutput, crate::display::ToolFailure> {
     let mut world = path_crate_tools_world::ShellWorld::real();
-    edit_file_with_world(crate::tools::TextMode::Direct, arguments, &mut world)
+    edit_file_with_world(TextMode::Direct, arguments, &mut world)
 }
 
 type TestExtensionReader = EventReader<BufReader<DeadlineSocket>>;

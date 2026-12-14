@@ -16,6 +16,7 @@ use ignore::overrides::OverrideBuilder;
 
 use super::{GrepOptions, GrepPattern, GrepStreamResult, render_grep_heading, render_grep_line};
 use crate::display::ToolFailure;
+use crate::tools::TextMode;
 use crate::tools::find::render_path;
 
 const SEARCH_HEAP_LIMIT: usize = 16 * 1024 * 1024;
@@ -111,7 +112,7 @@ impl GrepStreamResult {
 impl GrepSink<'_> {
     fn record(&mut self, lineno: u64, separator: char, bytes: &[u8]) {
         if self.heading.as_deref() != Some(self.path.as_str()) {
-            if self.result.mode == crate::tools::TextMode::Exec {
+            if self.result.mode == TextMode::Exec {
                 self.result.push_exec("", self.path.as_bytes());
             } else {
                 let (line, truncated) = render_grep_heading(&self.path);
@@ -125,7 +126,7 @@ impl GrepSink<'_> {
         } else {
             bytes.strip_suffix(b"\n").unwrap_or(bytes)
         };
-        if self.result.mode == crate::tools::TextMode::Exec {
+        if self.result.mode == TextMode::Exec {
             self.result
                 .push_exec(&format!("{lineno}{separator}"), bytes);
             return;
@@ -193,7 +194,7 @@ impl Sink for GrepSink<'_> {
 
 /// Searches one root, returning `None` only for a genuine cancellation.
 pub(super) fn search(
-    mode: crate::tools::TextMode,
+    mode: TextMode,
     options: &GrepOptions,
     cancel_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<Option<GrepStreamResult>, ToolFailure> {

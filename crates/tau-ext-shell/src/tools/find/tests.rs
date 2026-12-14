@@ -1,6 +1,7 @@
 use std::sync as path_std_sync;
 
 use super::*;
+use crate::tools::TextMode;
 
 fn args(limit: CborValue) -> CborValue {
     CborValue::Map(vec![
@@ -43,11 +44,8 @@ fn fixed_width_paths(count: usize, suffix: &str) -> Vec<String> {
 /// default result cap.
 #[test]
 fn find_rejects_wrong_type_limit() {
-    let err = run_find(
-        crate::tools::TextMode::Direct,
-        &args(CborValue::Text("10".to_owned())),
-    )
-    .expect_err("string limit should be rejected");
+    let err = run_find(TextMode::Direct, &args(CborValue::Text("10".to_owned())))
+        .expect_err("string limit should be rejected");
 
     assert_eq!(err.explanation(), "argument `limit` must be an integer");
 }
@@ -67,8 +65,7 @@ fn find_rejects_wrong_type_path() {
         ),
     ]);
 
-    let err = run_find(crate::tools::TextMode::Direct, &args)
-        .expect_err("integer path should be rejected");
+    let err = run_find(TextMode::Direct, &args).expect_err("integer path should be rejected");
 
     assert_eq!(err.explanation(), "argument `path` must be a string");
 }
@@ -105,11 +102,8 @@ fn find_parse_retains_typed_root_and_display() {
 /// surprising positive default.
 #[test]
 fn find_rejects_non_positive_limit() {
-    let err = run_find(
-        crate::tools::TextMode::Direct,
-        &args(CborValue::Integer(0.into())),
-    )
-    .expect_err("zero limit should be rejected");
+    let err = run_find(TextMode::Direct, &args(CborValue::Integer(0.into())))
+        .expect_err("zero limit should be rejected");
 
     assert_eq!(err.explanation(), "limit must be >= 1");
 }
@@ -139,7 +133,7 @@ fn find_limit_bounds_collected_matches() {
         ),
     ]);
 
-    let tool_output = run_find(crate::tools::TextMode::Direct, &args).expect("find");
+    let tool_output = run_find(TextMode::Direct, &args).expect("find");
     assert_eq!(tool_output.display.stats.matches, Some(1));
     let result = tool_output.result;
     let output = map_text(&result, "output").expect("output");
@@ -163,7 +157,7 @@ fn find_limit_bounds_collected_matches() {
 #[test]
 fn find_rejects_limit_above_output_cap() {
     let err = run_find(
-        crate::tools::TextMode::Direct,
+        TextMode::Direct,
         &args(CborValue::Integer((MAX_FIND_LIMIT as i64 + 1).into())),
     )
     .expect_err("limit over cap");
@@ -203,8 +197,8 @@ fn find_cancellable_stops_on_early_cancel_request() {
     let (cancel_tx, cancel_rx) = path_std_sync::mpsc::channel();
     cancel_tx.send(()).expect("send cancel");
 
-    let result = run_find_cancellable(crate::tools::TextMode::Direct, &args, Some(&cancel_rx))
-        .expect("find result");
+    let result =
+        run_find_cancellable(TextMode::Direct, &args, Some(&cancel_rx)).expect("find result");
 
     assert!(matches!(result, CancellableToolRun::Cancelled));
 }
@@ -252,9 +246,7 @@ fn find_escapes_control_characters_in_paths() {
         ),
     ]);
 
-    let result = run_find(crate::tools::TextMode::Direct, &args)
-        .expect("find")
-        .result;
+    let result = run_find(TextMode::Direct, &args).expect("find").result;
     let output = map_text(&result, "output").expect("output");
 
     assert_eq!(output, "line\\nbreak.txt");
@@ -269,8 +261,7 @@ fn find_notice_overflow_preserves_whole_records_and_exact_blob() {
     let full_output = selected.join("\n");
     assert_eq!(full_output.len(), 10_199);
 
-    let rendered =
-        render_find_output(crate::tools::TextMode::Direct, find_request(100), matches).result;
+    let rendered = render_find_output(TextMode::Direct, find_request(100), matches).result;
     let output = map_text(&rendered, "output").expect("output");
     let visible_records = output
         .split_once("\n\n[")
@@ -308,8 +299,7 @@ fn find_native_output_at_notice_boundary_fits_without_sentinel() {
     let matches = fixed_width_paths(100, &"x".repeat(98));
     let expected = matches.join("\n");
 
-    let rendered =
-        render_find_output(crate::tools::TextMode::Direct, find_request(100), matches).result;
+    let rendered = render_find_output(TextMode::Direct, find_request(100), matches).result;
 
     assert_eq!(map_text(&rendered, "output"), Some(expected.as_str()));
     assert_eq!(map_bool(&rendered, "limit_reached"), None);
@@ -325,8 +315,7 @@ fn find_preexisting_overflow_preserves_native_recovery_output() {
     let expected = matches[..100].join("\n");
     assert!(MAX_OUTPUT_BYTES < expected.len());
 
-    let rendered =
-        render_find_output(crate::tools::TextMode::Direct, find_request(100), matches).result;
+    let rendered = render_find_output(TextMode::Direct, find_request(100), matches).result;
     let output = map_text(&rendered, "output").expect("output");
 
     assert!(output.len() <= MAX_OUTPUT_BYTES);
@@ -355,8 +344,7 @@ fn find_notice_overflow_preserves_multibyte_record_boundaries() {
     let selected = matches[..100].to_vec();
     assert_eq!(selected.join("\n").len(), 10_199);
 
-    let rendered =
-        render_find_output(crate::tools::TextMode::Direct, find_request(100), matches).result;
+    let rendered = render_find_output(TextMode::Direct, find_request(100), matches).result;
     let output = map_text(&rendered, "output").expect("output");
     let visible_records = output
         .split_once("\n\n[")
@@ -380,8 +368,7 @@ fn exec_text_find_reserves_notice_and_saves_only_requested_paths() {
         .collect::<Vec<_>>();
     let expected = matches[..1024].join("\n");
     assert_eq!(expected.len(), tau_proto::MAX_EXEC_CAPTURE_BYTES - 1);
-    let result =
-        render_find_output(crate::tools::TextMode::Exec, find_request(1024), matches).result;
+    let result = render_find_output(TextMode::Exec, find_request(1024), matches).result;
     let body = map_text(&result, "output").expect("selected paths");
     assert!(body.len() <= tau_proto::MAX_EXEC_CAPTURE_BYTES);
     let (paths, notice) = body.split_once("\n\n[").expect("notice");

@@ -60,8 +60,8 @@ fn many_prompt_snapshots_follow_exact_call_membership() {
             remaining[prompt_index] != 0
         );
     }
-    assert!(state.tool_call_prompts.is_empty());
-    assert!(state.tool_calls_by_prompt.is_empty());
+    assert!(state.calls.by_call.is_empty());
+    assert!(state.calls.by_prompt.is_empty());
     assert_eq!(state.tool_call_index_work(), PROMPTS * CALLS_PER_PROMPT * 2);
 
     let first = prompt_id(100);
@@ -105,6 +105,6 @@ fn many_prompt_snapshots_follow_exact_call_membership() {
 
     state.clear_prompt_tool_snapshot(&first);
     assert!(!state.backing_tool_connections.contains_key(&first));
-    assert!(state.tool_call_prompts.is_empty());
-    assert!(state.tool_calls_by_prompt.is_empty());
+    assert!(state.calls.by_call.is_empty());
+    assert!(state.calls.by_prompt.is_empty());
 }

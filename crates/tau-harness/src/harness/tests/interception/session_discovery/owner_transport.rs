@@ -1,6 +1,7 @@
 //! Real SDK producer with deliberately different file and reference namespaces.
 
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 
 use tau_proto::{HarnessInputReader, HarnessOutputWriter};
 use tau_skills::owned_catalog::OwnedCatalog;
@@ -57,7 +58,7 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
             .into_iter()
             .find(|s| s.name == "guide")
             .expect("guide");
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let owner = cid.clone();
         let child = call.clone();
         host.read_owner_skill(cid.clone(), call.clone(), &guide, move |host, result| {

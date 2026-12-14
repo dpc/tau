@@ -1,5 +1,7 @@
 //! Model-owned outer calls through the real optional worker binary.
 
+use std::os::unix::fs::symlink;
+
 use tau_config::settings::Codemode;
 
 use super::*;
@@ -190,7 +192,7 @@ fn nested_workdir_returns_the_shell_instances_path() {
     let cwd = h.session_runtime.project_root.display().to_string();
     let next = h.session_runtime.project_root.join("next");
     std::fs::create_dir(&next).expect("workdir");
-    std::os::unix::fs::symlink("next", h.session_runtime.project_root.join("alias")).expect("link");
+    symlink("next", h.session_runtime.project_root.join("alias")).expect("link");
     // A committed setter requires the real discovery source and its ACK.
     // The ordinary synthetic prompt helper skips that initial handshake.
     let cid = h.create_durable_user_agent(

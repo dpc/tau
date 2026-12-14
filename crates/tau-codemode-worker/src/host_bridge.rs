@@ -274,18 +274,18 @@ fn read_reply(
     let mut header = [0; 4];
     input.read_exact(&mut header)?;
     let mut size = u32::from_be_bytes(header) as usize;
-    if size > MAX_EVENT_REPLY {
+    if MAX_EVENT_REPLY < size {
         return Err(io::Error::other("oversized host reply"));
     }
     // Always read small frames so interrupts and callback errors take
     // precedence over memory pressure, even late in a grouped wait.
-    if size > MAX_CONTROL_REPLY {
+    if MAX_CONTROL_REPLY < size {
         let Some(replies) = replies else {
             return Err(io::Error::other("oversized host control reply"));
         };
         if !replies.admits_frame(size) {
             let mut scratch = [0; 8192];
-            while size > 0 {
+            while 0 < size {
                 let chunk = size.min(scratch.len());
                 input.read_exact(&mut scratch[..chunk])?;
                 size -= chunk;

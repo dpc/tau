@@ -1,12 +1,12 @@
 //! Exercise the real custom tool through the worker and shell extension.
 
+use tau_config::settings::ShellToolStyle;
 use tau_proto::{ToolFormat, ToolType};
 
 use super::*;
 
 fn select_codex_patch(h: &mut Harness) {
-    h.config.tool_policy.default_shell_tool_style =
-        Some(tau_config::settings::ShellToolStyle::Codex);
+    h.config.tool_policy.default_shell_tool_style = Some(ShellToolStyle::Codex);
     h.provider_runtime
         .model_info
         .get_mut(&"test/model".into())

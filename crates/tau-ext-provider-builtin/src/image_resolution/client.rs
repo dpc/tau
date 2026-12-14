@@ -1,5 +1,6 @@
 //! Finite worker-side downloads and typed prompt materialization.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -317,7 +318,7 @@ fn visit_images(
         Option<&mut tau_proto::ToolResponse>,
     ) -> Result<(), BlobError>,
 ) -> Result<(), BlobError> {
-    let mut exec = std::collections::HashSet::new();
+    let mut exec = HashSet::new();
     for block in &mut context.blocks {
         let items = match block {
             ContextBlock::ToolResults(block) => {

@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use super::{LineEndingKind, ReadLineRange, render_line_into};
 #[cfg(test)]
 use crate::shell_output_spool::MAX_SAVED_OUTPUT_BYTES;
+use crate::tools::exec_text;
 use crate::truncate::{
     TRUNCATED_OUTPUT_HEAD_LINES, TRUNCATED_OUTPUT_TAIL_LINES, Truncated,
     truncate_line_oriented_lines,
@@ -125,7 +126,7 @@ impl<'a> Prepared<'a> {
     }
 
     fn append_prefix(&mut self, text: &str) {
-        crate::tools::exec_text::append(&mut self.prefix, &mut self.rendered_bytes, text);
+        exec_text::append(&mut self.prefix, &mut self.rendered_bytes, text);
     }
 
     /// Apply the shared visible-output policy with the original selected

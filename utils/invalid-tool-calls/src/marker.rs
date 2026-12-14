@@ -193,7 +193,7 @@ pub(crate) fn read_log(root: &Path, path: &Path, window: Option<(Timestamp, Time
             .filter(|at| at.ends_with('Z') && at.contains('T'))
             .and_then(|at| at.parse::<Timestamp>().ok());
         if let (Some(at), Some((from, until))) = (timestamp, window)
-            && (at < from || at >= until)
+            && (at < from || until <= at)
         {
             continue;
         }

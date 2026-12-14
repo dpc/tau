@@ -4,6 +4,7 @@ use tau_proto::CborValue;
 
 use super::*;
 use crate::tools as path_crate_tools;
+use crate::tools::TextMode;
 
 fn ls_args(path: &std::path::Path) -> CborValue {
     CborValue::Map(vec![(
@@ -172,8 +173,7 @@ fn ls_vcr_records_world_ops_and_replays_through_tool_logic() {
     )
     .expect("recording world");
     let recorded =
-        path_crate_tools::ls::run_ls(crate::tools::TextMode::Direct, &args, &mut recording)
-            .expect("recorded ls");
+        path_crate_tools::ls::run_ls(TextMode::Direct, &args, &mut recording).expect("recorded ls");
     recording.finish().expect("record cassette");
     std::fs::remove_file(real_dir.path().join("beta")).expect("remove live file");
     std::fs::remove_dir(real_dir.path().join("alpha")).expect("remove live dir");
@@ -188,8 +188,8 @@ fn ls_vcr_records_world_ops_and_replays_through_tool_logic() {
         )),
     )
     .expect("replay world");
-    let replayed = path_crate_tools::ls::run_ls(crate::tools::TextMode::Direct, &args, &mut replay)
-        .expect("replayed ls");
+    let replayed =
+        path_crate_tools::ls::run_ls(TextMode::Direct, &args, &mut replay).expect("replayed ls");
     replay.finish().expect("consume replay ops");
 
     assert_eq!(replayed.result, recorded.result);
@@ -229,9 +229,8 @@ fn read_vcr_replays_file_bytes_through_read_logic() {
         )),
     )
     .expect("recording world");
-    let recorded =
-        path_crate_tools::read::read_file(crate::tools::TextMode::Direct, &args, &mut recording)
-            .expect("recorded read");
+    let recorded = path_crate_tools::read::read_file(TextMode::Direct, &args, &mut recording)
+        .expect("recorded read");
     recording.finish().expect("record cassette");
     std::fs::write(&file, b"changed").expect("change live file");
 
@@ -245,9 +244,8 @@ fn read_vcr_replays_file_bytes_through_read_logic() {
         )),
     )
     .expect("replay world");
-    let replayed =
-        path_crate_tools::read::read_file(crate::tools::TextMode::Direct, &args, &mut replay)
-            .expect("replayed read");
+    let replayed = path_crate_tools::read::read_file(TextMode::Direct, &args, &mut replay)
+        .expect("replayed read");
     replay.finish().expect("consume replay ops");
 
     assert_eq!(replayed.result, recorded.result);
@@ -301,9 +299,8 @@ fn edit_vcr_replay_asserts_write_without_mutating_live_file() {
         )),
     )
     .expect("recording world");
-    let recorded =
-        path_crate_tools::edit::edit_file(crate::tools::TextMode::Direct, &args, &mut recording)
-            .expect("recorded edit");
+    let recorded = path_crate_tools::edit::edit_file(TextMode::Direct, &args, &mut recording)
+        .expect("recorded edit");
     recording.finish().expect("record cassette");
     assert_eq!(
         std::fs::read(&file).expect("read recorded file"),
@@ -321,9 +318,8 @@ fn edit_vcr_replay_asserts_write_without_mutating_live_file() {
         )),
     )
     .expect("replay world");
-    let replayed =
-        path_crate_tools::edit::edit_file(crate::tools::TextMode::Direct, &args, &mut replay)
-            .expect("replayed edit");
+    let replayed = path_crate_tools::edit::edit_file(TextMode::Direct, &args, &mut replay)
+        .expect("replayed edit");
     replay.finish().expect("consume replay ops");
 
     assert_eq!(replayed.result, recorded.result);

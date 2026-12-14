@@ -2,6 +2,7 @@
 use tau_proto::channel_route::*;
 
 use super::*;
+use crate::harness::tests::main_agent::seed_test_peer;
 use crate::harness::tests::{channel_route as bridge, cli_messaging as cli};
 
 fn messaging(td: &TempDir) -> Harness {
@@ -234,7 +235,7 @@ fn offline_revocation_settles_after_worker_notice() {
         &h.config.selected_role.clone(),
     );
     let peer = "offline-peer".parse().expect("session");
-    crate::harness::tests::main_agent::seed_test_peer(&mut h, &peer, Some(&worker), false);
+    seed_test_peer(&mut h, &peer, Some(&worker), false);
     finish_test_agent_context_wait(&mut h, &main);
     h.dispatch_prompt_for_agent(&main, PendingPrompt::user("revoke".into()))
         .expect("dispatch");

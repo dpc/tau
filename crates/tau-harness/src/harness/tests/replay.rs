@@ -5,6 +5,7 @@ use tau_config::settings::ContextPolicyPoint;
 use super::dispatch::provider_text_response;
 use super::*;
 use crate::agent as path_crate_agent;
+use crate::harness::replay::project_agent_replay_event;
 
 /// Append one framed CBOR record to a semantic-store test journal.
 fn append_persisted_record<T: serde::Serialize>(path: &Path, record: &T) {
@@ -1932,14 +1933,14 @@ fn ui_replay_projects_provider_image_result_without_bytes() {
     };
     let event = Event::ToolBackgroundResult(background.clone());
     assert_eq!(
-        crate::harness::replay::project_agent_replay_event(event.clone(), true),
+        project_agent_replay_event(event.clone(), true),
         Event::ToolBackgroundResultDisplay(tau_proto::ToolBackgroundResultDisplay::from(
             &background
         ))
     );
     for projection in [
         crate::harness::event_without_provider_image_bytes(&event),
-        crate::harness::replay::project_agent_replay_event(event, false),
+        project_agent_replay_event(event, false),
     ] {
         assert!(
             matches!(projection, Event::ToolBackgroundResult(result) if result.provider_content.is_empty())
@@ -1953,15 +1954,12 @@ fn ui_replay_projects_provider_image_result_without_bytes() {
         projected_result.kind = kind;
         let expected = tau_proto::ToolResultDisplay::from(&projected_result);
         assert_eq!(
-            crate::harness::replay::project_agent_replay_event(
-                Event::ProviderToolResult(projected_result),
-                true,
-            ),
+            project_agent_replay_event(Event::ProviderToolResult(projected_result), true),
             Event::ToolResultDisplay(expected),
         );
     }
     assert!(matches!(
-        crate::harness::replay::project_agent_replay_event(
+        project_agent_replay_event(
             Event::ProviderToolResult(result),
             false,
         ),

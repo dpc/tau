@@ -26,7 +26,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     .ok_or("expected YYYY-MM-DD")
             };
             let (from, until) = (parse_date(from)?, parse_date(until)?);
-            if from >= until {
+            if until <= from {
                 return Err("FROM must be before UNTIL".into());
             }
             rollup::weekly(Path::new(root), from, until)?

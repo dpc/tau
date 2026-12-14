@@ -2,6 +2,7 @@
 //! pool.
 use std::time::SystemTime;
 
+use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tau_provider::retry_policy::{RetryClass, classify_error_code};
@@ -49,10 +50,10 @@ struct Create<'a> {
     generate: Option<bool>,
     /// Native inference controls are interpreted at the endpoints.
     parallel_tool_calls: Option<bool>,
-    reasoning: Option<serde::de::IgnoredAny>,
-    text: Option<serde::de::IgnoredAny>,
-    include: Option<serde::de::IgnoredAny>,
-    context_management: Option<serde::de::IgnoredAny>,
+    reasoning: Option<de::IgnoredAny>,
+    text: Option<de::IgnoredAny>,
+    include: Option<de::IgnoredAny>,
+    context_management: Option<de::IgnoredAny>,
     previous_response_id: Option<&'a str>,
 }
 #[derive(serde::Deserialize)]
@@ -81,7 +82,7 @@ struct Metadata<'a> {
 fn lite_marker<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     match <&str as serde::Deserialize>::deserialize(deserializer)? {
         "true" => Ok(true),
-        _ => Err(serde::de::Error::custom("invalid Lite marker")),
+        _ => Err(de::Error::custom("invalid Lite marker")),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Tests for filesystem tools behavior.
 
 use super::*;
+use crate::tools::TextMode;
 
 #[test]
 fn edit_adds_missing_line_ending_before_following_content() {
@@ -932,9 +933,7 @@ fn run_grep_counts_matches_across_directory() {
     fs::write(tempdir.path().join("b.txt"), "alpha\n").expect("write b");
 
     let args = grep_args("alpha", &tempdir.path().display().to_string(), vec![]);
-    let result = run_grep(crate::tools::TextMode::Direct, &args)
-        .expect("grep")
-        .result;
+    let result = run_grep(TextMode::Direct, &args).expect("grep").result;
 
     assert_eq!(cbor_int_field(&result, "matches"), Some(3));
 }
@@ -945,7 +944,7 @@ fn run_grep_no_matches_uses_plain_ok_status() {
     fs::write(tempdir.path().join("a.txt"), "alpha\n").expect("write a");
 
     let args = grep_args("beta", &tempdir.path().display().to_string(), vec![]);
-    let output = run_grep(crate::tools::TextMode::Direct, &args).expect("grep");
+    let output = run_grep(TextMode::Direct, &args).expect("grep");
 
     assert_eq!(output.display.status_text, "ok");
     assert_eq!(output.display.stats.matches, Some(0));
@@ -960,9 +959,7 @@ fn run_grep_counts_matches_in_single_file() {
     fs::write(&file, "alpha\nbeta\nalpha\ngamma\nalpha\n").expect("write");
 
     let args = grep_args("alpha", &file.display().to_string(), vec![]);
-    let result = run_grep(crate::tools::TextMode::Direct, &args)
-        .expect("grep")
-        .result;
+    let result = run_grep(TextMode::Direct, &args).expect("grep").result;
 
     assert_eq!(cbor_int_field(&result, "matches"), Some(3));
     let output = cbor_map_text(&result, "output").expect("output");
@@ -997,9 +994,7 @@ fn run_grep_with_context_counts_only_match_lines() {
             CborValue::Integer(1.into()),
         )],
     );
-    let result = run_grep(crate::tools::TextMode::Direct, &args)
-        .expect("grep")
-        .result;
+    let result = run_grep(TextMode::Direct, &args).expect("grep").result;
 
     // Two matches; surrounding context lines are present in output
     // but must not inflate the count.
@@ -1539,9 +1534,7 @@ fn run_find_double_star_matches_top_level_files() {
             CborValue::Text(tempdir.path().display().to_string()),
         ),
     ]);
-    let result = run_find(crate::tools::TextMode::Direct, &args)
-        .expect("find")
-        .result;
+    let result = run_find(TextMode::Direct, &args).expect("find").result;
 
     assert_eq!(cbor_int_field(&result, "matches"), Some(2));
     let output = cbor_map_text(&result, "output").expect("output");
@@ -1580,7 +1573,7 @@ fn run_find_returns_matching_files() {
             CborValue::Text(tempdir.path().display().to_string()),
         ),
     ]);
-    let tool_output = run_find(crate::tools::TextMode::Direct, &args).expect("find");
+    let tool_output = run_find(TextMode::Direct, &args).expect("find");
     assert_eq!(tool_output.display.stats.matches, Some(2));
     let result = tool_output.result;
 
@@ -1611,7 +1604,7 @@ fn run_find_no_matches_uses_plain_ok_status() {
             CborValue::Text(tempdir.path().display().to_string()),
         ),
     ]);
-    let output = run_find(crate::tools::TextMode::Direct, &args).expect("find");
+    let output = run_find(TextMode::Direct, &args).expect("find");
 
     assert_eq!(output.display.status_text, "ok");
     assert_eq!(output.display.stats.matches, Some(0));
@@ -1632,7 +1625,7 @@ fn run_ls_lists_directory_contents() {
         CborValue::Text(tempdir.path().display().to_string()),
     )]);
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let result = run_ls(crate::tools::TextMode::Direct, &args, &mut world)
+    let result = run_ls(TextMode::Direct, &args, &mut world)
         .expect("ls")
         .result;
 

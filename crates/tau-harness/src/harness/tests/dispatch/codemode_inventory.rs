@@ -1,7 +1,7 @@
 //! Compare provider definitions with the catalog and binding of a frozen
 //! exec-only prompt. No Python worker is needed to resolve a call.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use tau_config::settings::{Codemode, ShellToolStyle};
 
@@ -123,7 +123,7 @@ fn assert_live_authority(h: &mut Harness, cid: &tau_proto::AgentId, outer: &tau_
 
 #[test]
 fn exec_inventory_matches_granted_direct_backings() {
-    let mut gaps = std::collections::BTreeSet::new();
+    let mut gaps = BTreeSet::new();
     for (style, main) in [
         (ShellToolStyle::Codex, true),
         (ShellToolStyle::Replace, true),
@@ -193,13 +193,7 @@ fn exec_inventory_matches_granted_direct_backings() {
                 .iter()
                 .map(|spec| spec.name.as_str())
                 .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from([
-                "agent_compact",
-                "compact",
-                "exec",
-                "shutdown",
-                "wait"
-            ])
+            BTreeSet::from(["agent_compact", "compact", "exec", "shutdown", "wait"])
         );
         assert!(
             prompt

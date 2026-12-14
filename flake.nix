@@ -376,7 +376,10 @@
                 CARGO_TERM_QUIET = "true";
               };
             };
-            workspaceBuildCommand = "cargo build --profile $CARGO_PROFILE --locked --workspace --all-targets --features dpc-tau-codemode-worker/monty-worker";
+            # Keep the feature graph identical across the workspace build and
+            # every nextest invocation so filtered lanes reuse the same binaries.
+            testWorkspaceArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker,dpc-tau-harness/codemode-integration-tests,dpc-tau-e2e-tests/codemode-integration-tests";
+            workspaceBuildCommand = "cargo build --profile $CARGO_PROFILE --locked ${testWorkspaceArgs} --all-targets";
             workspaceCheckCommand = "cargo check --profile $CARGO_PROFILE --locked --workspace";
             workspaceDocsCommand = "cargo doc --profile $CARGO_PROFILE --workspace --locked --no-deps";
           in
@@ -421,7 +424,7 @@
 
             tests = craneLib.cargoNextest {
               cargoArtifacts = workspace;
-              cargoNextestExtraArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker,dpc-tau-harness/codemode-integration-tests,dpc-tau-e2e-tests/codemode-integration-tests ${nextestReporterArgs}";
+              cargoNextestExtraArgs = "${testWorkspaceArgs} ${nextestReporterArgs}";
               # PTY E2E fixtures execute the candidate universal binary for
               # their UI and component subprocesses. Nextest does not require
               # that executable, so fail if the workspace artifact omitted it
@@ -443,7 +446,7 @@
                 export TAU_VCR_DIR="$PWD/crates/tau-provider-codex/fixtures/provider-vcr"
                 export TAU_CURATED_VCR_LANE=1
                 cargo nextest run --locked \
-                   --workspace \
+                   ${testWorkspaceArgs} \
                    --cargo-profile $CARGO_PROFILE \
                    --no-tests=fail \
                    ${nextestReporterArgs} \
@@ -459,7 +462,7 @@
                   export TAU_HARNESS_CONFIG_OVERRIDES='[{"key":"agents.default_role","raw_value":"missing"}]'
                   export TAU_STARTUP_ROLE=missing
                    env 'TAU_SECRET_BAD@=poison' cargo nextest run --locked \
-                     --workspace \
+                     ${testWorkspaceArgs} \
                      --cargo-profile $CARGO_PROFILE \
                      --no-tests=fail \
                      ${nextestReporterArgs} \
@@ -479,7 +482,7 @@
                      > "$TAU_E2E_PROVIDER_CA_BUNDLE"
                    test -s "$TAU_E2E_PROVIDER_CA_BUNDLE"
                    env 'TAU_SECRET_BAD@=poison' cargo nextest run --locked \
-                      --workspace \
+                      ${testWorkspaceArgs} \
                       --cargo-profile $CARGO_PROFILE \
                       --no-tests=fail \
                       ${nextestReporterArgs} \
@@ -491,7 +494,7 @@
                  export TAU_E2E_TAU_BIN="$PWD/target/$CARGO_PROFILE/tau"
                   test -x "$TAU_E2E_TAU_BIN"
                   env 'TAU_SECRET_BAD@=poison' cargo nextest run --locked \
-                    --workspace \
+                    ${testWorkspaceArgs} \
                     --cargo-profile $CARGO_PROFILE \
                     --no-tests=fail \
                     ${nextestReporterArgs} \

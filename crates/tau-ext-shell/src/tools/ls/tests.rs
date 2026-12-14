@@ -1,7 +1,7 @@
 use std::ffi as path_std_ffi;
 
 use super::*;
-use crate::tools::world as path_crate_tools_world;
+use crate::tools::{TextMode, world as path_crate_tools_world};
 use crate::truncate::MAX_OUTPUT_BYTES;
 
 fn cbor_map_text<'a>(value: &'a CborValue, key: &str) -> Option<&'a str> {
@@ -31,8 +31,8 @@ fn ls_rejects_wrong_type_path() {
     )]);
     let mut world = path_crate_tools_world::ShellWorld::real();
 
-    let err = run_ls(crate::tools::TextMode::Direct, &args, &mut world)
-        .expect_err("integer path should be rejected");
+    let err =
+        run_ls(TextMode::Direct, &args, &mut world).expect_err("integer path should be rejected");
 
     assert_eq!(err.explanation(), "argument `path` must be a string");
 }
@@ -42,12 +42,7 @@ fn empty_ls_display_uses_zero_line_and_byte_stats() {
     let tempdir = tempfile::TempDir::new().expect("tempdir");
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(
-        crate::tools::TextMode::Direct,
-        &ls_args(tempdir.path()),
-        &mut world,
-    )
-    .expect("ls output");
+    let output = run_ls(TextMode::Direct, &ls_args(tempdir.path()), &mut world).expect("ls output");
 
     assert!(output.display.info_chips.is_empty());
     assert_eq!(output.display.stats.lines, Some(0));
@@ -64,12 +59,7 @@ fn ls_display_uses_line_and_byte_stats_instead_of_entry_chip() {
     std::fs::write(tempdir.path().join("beta"), "b").expect("write beta");
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(
-        crate::tools::TextMode::Direct,
-        &ls_args(tempdir.path()),
-        &mut world,
-    )
-    .expect("ls output");
+    let output = run_ls(TextMode::Direct, &ls_args(tempdir.path()), &mut world).expect("ls output");
 
     assert!(output.display.info_chips.is_empty());
     assert_eq!(output.display.stats.lines, Some(2));
@@ -93,12 +83,7 @@ fn ls_escapes_line_breaks_and_control_characters_in_names() {
     std::fs::create_dir(tempdir.path().join("dir\nname")).expect("create escaped dir");
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(
-        crate::tools::TextMode::Direct,
-        &ls_args(tempdir.path()),
-        &mut world,
-    )
-    .expect("ls output");
+    let output = run_ls(TextMode::Direct, &ls_args(tempdir.path()), &mut world).expect("ls output");
     let text = cbor_map_text(&output.result, "output").expect("output");
 
     assert_eq!(text.lines().count(), 6);
@@ -121,12 +106,7 @@ fn ls_marks_invalid_utf8_names_and_shows_replacement_characters() {
     std::fs::write(tempdir.path().join(invalid_name), "a").expect("write invalid name");
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(
-        crate::tools::TextMode::Direct,
-        &ls_args(tempdir.path()),
-        &mut world,
-    )
-    .expect("ls output");
+    let output = run_ls(TextMode::Direct, &ls_args(tempdir.path()), &mut world).expect("ls output");
     let text = cbor_map_text(&output.result, "output").expect("output");
 
     assert_eq!(text, "1(invalid-utf8) a�b");
@@ -147,8 +127,7 @@ fn ls_rejects_non_positive_limit() {
     ]);
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let failure =
-        run_ls(crate::tools::TextMode::Direct, &args, &mut world).expect_err("limit should fail");
+    let failure = run_ls(TextMode::Direct, &args, &mut world).expect_err("limit should fail");
 
     assert_eq!(failure.explanation(), "limit must be >= 1");
 }
@@ -168,8 +147,7 @@ fn ls_rejects_limit_above_output_cap() {
     ]);
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let failure =
-        run_ls(crate::tools::TextMode::Direct, &args, &mut world).expect_err("limit should fail");
+    let failure = run_ls(TextMode::Direct, &args, &mut world).expect_err("limit should fail");
 
     assert_eq!(
         failure.explanation(),
@@ -196,7 +174,7 @@ fn ls_limit_truncation_reports_limit_reached_without_exact_totals() {
     ]);
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(crate::tools::TextMode::Direct, &args, &mut world).expect("ls output");
+    let output = run_ls(TextMode::Direct, &args, &mut world).expect("ls output");
     let text = cbor_map_text(&output.result, "output").expect("output");
 
     assert_eq!(text, "1 alpha");
@@ -228,7 +206,7 @@ fn ls_limit_bounds_world_directory_collection() {
     ]);
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(crate::tools::TextMode::Direct, &args, &mut world).expect("ls output");
+    let output = run_ls(TextMode::Direct, &args, &mut world).expect("ls output");
     let text = cbor_map_text(&output.result, "output").expect("output");
 
     assert_eq!(text.lines().count(), 1);
@@ -259,7 +237,7 @@ fn ls_byte_budget_truncation_reports_standard_total_headers() {
     ]);
 
     let mut world = path_crate_tools_world::ShellWorld::real();
-    let output = run_ls(crate::tools::TextMode::Direct, &args, &mut world).expect("ls output");
+    let output = run_ls(TextMode::Direct, &args, &mut world).expect("ls output");
     let text = cbor_map_text(&output.result, "output").expect("output");
 
     assert!(text.len() <= MAX_OUTPUT_BYTES);
@@ -285,7 +263,7 @@ fn ls_line_count_truncation_keeps_head_tail_separator_and_totals() {
         })
         .collect();
     let output = render_listing(
-        crate::tools::TextMode::Direct,
+        TextMode::Direct,
         entries,
         MAX_LS_LIMIT,
         "fixture".to_owned(),
@@ -306,13 +284,7 @@ fn exec_text_ls_preserves_all_requested_entries_and_signals_the_sentinel() {
             flags: Vec::new(),
         })
         .collect();
-    let result = render_listing(
-        crate::tools::TextMode::Exec,
-        entries,
-        MAX_LS_LIMIT,
-        "fixture".into(),
-    )
-    .result;
+    let result = render_listing(TextMode::Exec, entries, MAX_LS_LIMIT, "fixture".into()).result;
     let output = tau_proto::ToolOutput::from_cbor(&result).expect("listing");
     let (body, notice) = output.body_text().split_once("\n\n[").expect("notice");
     assert_eq!(body.lines().count(), 2001);

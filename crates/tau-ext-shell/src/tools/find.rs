@@ -10,6 +10,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use tau_proto::CborValue;
 
+use super::exec_text::Listing;
 use crate::argument::{argument_text, optional_argument_int_strict, optional_argument_text};
 use crate::display::{ToolFailure, ToolOutput, text_stats};
 use crate::tools::CancellableToolRun;
@@ -212,7 +213,7 @@ fn render_find_output(
             &records,
             limit_reached.then(|| limit_reached_notice(request.limit)),
             request.display_args,
-            super::exec_text::Listing::Matches,
+            Listing::Matches,
         );
     }
     let full_output_text = displayed.join("\n");

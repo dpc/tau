@@ -52,7 +52,7 @@ fn render_selection(
             let mut end = 0;
             for (i, record) in records.iter().enumerate() {
                 let next = end + usize::from(i != 0) + record.len();
-                if next > remaining {
+                if remaining < next {
                     break;
                 }
                 end = next;

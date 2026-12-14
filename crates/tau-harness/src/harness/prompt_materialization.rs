@@ -13,6 +13,7 @@ use super::prompt_materialization_timing::{
 };
 use super::subagents_tool::WAIT_TOOL_NAME;
 use super::*;
+use crate::codemode::OutputMode;
 
 mod tool_backing;
 use tool_backing::{RankedBacking, select_backing, select_ordinary_backings};
@@ -2594,7 +2595,7 @@ impl Harness {
                         .resolve_provider(spec.name.as_str())?;
                     let projection = self.exec_eligible(spec, provider, agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
-                    if projection.output == crate::codemode::OutputMode::Shell
+                    if projection.output == OutputMode::Shell
                         && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
                         && shell_alias.is_none_or(|current| alias.as_str() < current.as_str())
                     {

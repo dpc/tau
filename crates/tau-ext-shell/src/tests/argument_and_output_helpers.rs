@@ -1,6 +1,7 @@
 //! Tests for argument and output helpers behavior.
 
 use super::*;
+use crate::tools::TextMode;
 
 #[test]
 fn run_grep_rejects_string_bool_argument() {
@@ -15,7 +16,7 @@ fn run_grep_rejects_string_bool_argument() {
             CborValue::Text("True".to_owned()),
         )],
     );
-    let err = run_grep(crate::tools::TextMode::Direct, &args).expect_err("string bool should fail");
+    let err = run_grep(TextMode::Direct, &args).expect_err("string bool should fail");
 
     assert_eq!(err.explanation(), "argument `ignoreCase` must be a boolean");
 }
