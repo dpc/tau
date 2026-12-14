@@ -1408,7 +1408,8 @@ pub struct ToolStarted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_visible_name: Option<ToolName>,
     /// Calling tool, when this invocation was started inside another tool.
-    /// Presentation correlation only; it grants no execution authority.
+    /// Since protocol 29.45, producers use its presence to select exec capture.
+    /// It grants no execution authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_call_id: Option<ToolCallId>,
     /// Stable id of the accepted tool call, copied from

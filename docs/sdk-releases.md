@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+With protocol 29.45, you can raise the machine capture budget to 1 MiB for
+an `exec` child when `ToolStarted.parent_call_id` is present. For shell process
+reports, use `.body(ordered_preview).stream_tail(unreported_text).shell_capture(streams)`.
+Keep the existing capture policy for direct calls. Upgrade the harness and
+extensions together. Older harnesses can lose split streams or reject larger
+results. Older producers omit the split fields.
+
 With protocol 29.44, return the same result and error details regardless of
 call mode. The harness selects the terminal view before interception. Use
 `ToolOutput::body` for complete text and `data` for an independent machine

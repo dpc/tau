@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+With protocol 29.45, producers can use a larger machine capture for `exec`
+children. They use `ToolStarted.parent_call_id` without a revision check.
+Upgrade the harness and extensions together. A 29.44 harness can ignore the new
+`shell_capture` alongside `aggregate_body`, but its lower limits may reject
+larger captures. Older producers omit split streams; absence does not mean
+the streams were empty.
+
 With protocol 29.44, the harness performs
 [terminal view selection](SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views)
 before interception. Producers supply the same result or error details

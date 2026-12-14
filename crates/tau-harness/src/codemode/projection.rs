@@ -13,7 +13,7 @@ use tau_proto::{
 use super::{OutputMode, Runtime};
 
 /// One selected string in UTF-8 bytes or one structured value in compact JSON.
-const RESULT_BYTES: usize = 1024 * 1024;
+const RESULT_BYTES: usize = tau_proto::MAX_EXEC_CAPTURE_BYTES;
 /// Sixfold JSON escaping plus metadata, leaving room in the 6656 KiB worker
 /// frame for the 64 KiB error message and wait/select envelopes.
 const TEXT_RECORD_BYTES: usize = 6400 * 1024;
@@ -53,14 +53,19 @@ fn selected(value: &CborValue) -> Option<Value> {
 
 /// Borrow only the shell metadata. The selected capture replaces the stream
 /// tail and is charged separately, before any escaping or copying.
-struct ShellMetadata<'a>(&'a [(CborValue, CborValue)]);
+struct ShellMetadata<'a> {
+    /// Explicit report after interception and commit.
+    fields: &'a [(CborValue, CborValue)],
+    /// Ordered preview charged to metadata only when streams are separate.
+    preview: &'a str,
+}
 
 impl Serialize for ShellMetadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut record = serializer.serialize_map(None)?;
-        for (key, value) in self.0 {
+        for (key, value) in self.fields {
             match key.as_text() {
-                Some("body") => record.serialize_entry(key, "")?,
+                Some("body") => record.serialize_entry(key, self.preview)?,
                 Some("data") if !matches!(value, CborValue::Null) => (),
                 _ => record.serialize_entry(key, value)?,
             }
@@ -73,17 +78,46 @@ fn shell(value: &CborValue, body: &CborValue, data: Option<&CborValue>) -> Optio
     let CborValue::Map(fields) = value else {
         return None;
     };
+    let Some(output) = explicit_output(value) else {
+        return bounded(value);
+    };
+    let streams = data.and_then(|data| tau_proto::cbor_field(data, "shell_capture"));
     let capture = match data {
         Some(data) => match tau_proto::cbor_field(data, "captured_output") {
             Some(text @ CborValue::Text(_)) => text,
+            _ if streams.is_some() => return None,
             // Unknown structured payloads get no escaping allowance.
             _ => return bounded(value),
         },
         None => body,
     };
+    let preview = if streams.is_some() {
+        capture.as_text()?
+    } else {
+        ""
+    };
     let mut record =
-        bounded_to::<{ TEXT_RECORD_BYTES - 6 * RESULT_BYTES }>(&ShellMetadata(fields))?;
-    record["body"] = selected(capture)?;
+        bounded_to::<{ TEXT_RECORD_BYTES - 6 * RESULT_BYTES }>(&ShellMetadata { fields, preview })?;
+    if let Some(streams) = streams {
+        // An interceptor can replace the selected data. Recheck the shared
+        // budget before copying either pipe, even for preselected reports.
+        output.process_facts()?;
+        let stdout = tau_proto::cbor_field(streams, "stdout")?.as_text()?;
+        let stderr = tau_proto::cbor_field(streams, "stderr")?.as_text()?;
+        if stdout.len() + stderr.len() > RESULT_BYTES {
+            return None;
+        }
+        record["truncated"] = tau_proto::cbor_field(streams, "truncated")?
+            .as_bool()?
+            .into();
+        record["valid_utf8"] = tau_proto::cbor_field(streams, "valid_utf8")?
+            .as_bool()?
+            .into();
+        record["stdout"] = stdout.into();
+        record["stderr"] = stderr.into();
+    } else {
+        record["body"] = selected(capture)?;
+    }
     Some(record)
 }
 

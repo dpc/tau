@@ -953,6 +953,10 @@ assert event['update'] == {'text': 'out first\n', 'sequence': 0, 'omitted_bytes'
 result = wait(handle)
 assert result['shell_process_facts']['exit_code'] == 5, result
 assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
+assert result['stdout'] == 'first\n' + ('\x1b' * 14000)
+assert result['stderr'] == 'replacement\n'
+assert result['valid_utf8'] and not result['truncated']
+assert 'data' not in result
 'stream then aggregate'
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
@@ -980,6 +984,12 @@ assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
     result.result = tau_proto::ToolOutput::new()
         .body(format!("out first\n{}err tail\n", "\x1b".repeat(14000)))
         .stream_tail(format!("{}err tail\n", "\x1b".repeat(7000)))
+        .shell_capture(tau_proto::ShellCapture {
+            stdout: format!("first\n{}", "\x1b".repeat(14000)),
+            stderr: "tail\n".into(),
+            valid_utf8: true,
+            truncated: false,
+        })
         .shell_process_facts(
             tau_proto::ShellProcessFacts::new(
                 tau_proto::ShellTerminationReason::Exit,
@@ -990,8 +1000,64 @@ assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
         )
         .into_cbor()
         .expect("valid shell result");
-    h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
-        .expect("report shell terminal");
+    connect_test_tool(&mut h, "interceptor");
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::TOOL_RESULT_REPORTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept reports");
+    for drop_report in [true, false] {
+        h.handle_extension_event_inner(&owner, Event::ToolResultReported(result.clone()))
+            .expect("report shell terminal");
+        let mut selected = h
+            .runtime_io
+            .publication
+            .pending_intercept
+            .as_ref()
+            .expect("pending report")
+            .event
+            .clone();
+        let Event::ToolResultReported(report) = &mut selected else {
+            unreachable!()
+        };
+        assert!(!tau_proto::ToolOutput::has_report_capture(&report.result));
+        let output = tau_proto::ToolOutput::from_cbor(&report.result).expect("selected output");
+        let data = output.machine_data().expect("aggregate");
+        let mut streams: tau_proto::ShellCapture = tau_proto::cbor_field(data, "shell_capture")
+            .expect("split capture")
+            .deserialized()
+            .expect("typed streams");
+        assert_eq!(streams.stderr, "tail\n");
+        let action = if drop_report {
+            InterceptAction::Drop
+        } else {
+            streams.stderr = "replacement\n".into();
+            let preview = tau_proto::cbor_field(data, "captured_output")
+                .expect("preview")
+                .clone();
+            report.result = output
+                .data(tau_proto::CborValue::Map(vec![
+                    ("captured_output".into(), preview),
+                    (
+                        "shell_capture".into(),
+                        tau_proto::CborValue::serialized(&streams).expect("streams"),
+                    ),
+                ]))
+                .into_cbor()
+                .expect("replacement");
+            InterceptAction::Pass(Some(Box::new(selected)))
+        };
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("resolve intercept");
+    }
     assert_snippet_result(&mut h, "stream then aggregate");
     h.shutdown().expect("shutdown");
 }
@@ -1003,7 +1069,9 @@ fn terminal_select_uses_capture_even_with_empty_tail_and_rejects_missing_capture
     let code = r#"
 good = tools.shell_fixture()
 bad = tools.shell_fixture()
-assert select([good])[1]['result']['body'] == 'complete'
+legacy = select([good])[1]['result']
+assert legacy['body'] == 'complete'
+assert 'stdout' not in legacy and 'stderr' not in legacy
 assert 'missing aggregate' in wait(bad).message
 'terminal views'
 "#;

@@ -6,6 +6,23 @@ use crate::{
     CborValue, OutputRetention, SavedArtifact, ShellProcessFacts, ToolResponse, ToolResponseHeader,
 };
 
+/// Combined decoded UTF-8 budget for an exec child's machine result.
+pub const MAX_EXEC_CAPTURE_BYTES: usize = 1024 * 1024;
+
+/// One shared prefix in decoder emission order, split by source pipe.
+/// The separate ordered rendering may have its own omissions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShellCapture {
+    /// Decoded stdout with original line endings.
+    pub stdout: String,
+    /// Decoded stderr with original line endings.
+    pub stderr: String,
+    /// Whether either pipe emitted text beyond the shared budget.
+    pub truncated: bool,
+    /// Whether both complete streams were valid UTF-8, including omitted bytes.
+    pub valid_utf8: bool,
+}
+
 /// Explicit producer presentation, separate from terminal outcome and image
 /// content.
 ///
@@ -25,6 +42,8 @@ pub struct ToolOutput {
     body: String,
     /// Complete bounded text when the presentation body is only a tail.
     aggregate_body: Option<String>,
+    /// Optional split streams accompanying the ordered shell preview.
+    shell_capture: Option<ShellCapture>,
     /// Independent tool-specific data, never implicitly rendered.
     data: Option<CborValue>,
     /// Process observations, without terminal source authority.
@@ -80,21 +99,33 @@ impl ToolReportView {
         }
     }
 
-    /// Lower a dual report to the corresponding pre-29.44 payload in place.
-    /// This consumes report-only text before ordinary observation; the
+    /// Lower a dual report to the selected payload in place.
+    /// This consumes report-only fields before ordinary observation; the
     /// selected payload remains subject to normal validation and rendering.
     pub fn select(self, value: &mut CborValue) -> Result<(), &'static str> {
         if !ToolOutput::has_report_capture(value) {
             return Ok(());
         }
         let mut output = ToolOutput::from_cbor(value)?;
+        let streams = output.shell_capture.take();
+        if crate::cbor_field(value, "shell_capture").is_some() && streams.is_none() {
+            return Err("missing shell capture");
+        }
         let capture = output
             .aggregate_body
             .take()
             .ok_or("missing tool output aggregate")?;
         if matches!(self, Self::Aggregate) {
             output.data = Some(if output.process.is_some() {
-                CborValue::Map(vec![("captured_output".into(), capture.into())])
+                let mut fields = vec![("captured_output".into(), capture.into())];
+                if let Some(streams) = streams {
+                    fields.push((
+                        "shell_capture".into(),
+                        CborValue::serialized(&streams)
+                            .map_err(|_| "shell capture serialization failed")?,
+                    ));
+                }
+                CborValue::Map(fields)
             } else {
                 capture.into()
             });
@@ -108,7 +139,8 @@ impl ToolOutput {
     /// Recognize the transient dual-view grammar without decoding the bodies.
     pub fn has_report_capture(value: &CborValue) -> bool {
         matches!(value, CborValue::Map(fields) if is_explicit_output(fields)
-            && crate::cbor_field(value, "aggregate_body").is_some())
+            && (crate::cbor_field(value, "aggregate_body").is_some()
+                || crate::cbor_field(value, "shell_capture").is_some()))
     }
 
     /// Start empty; an empty output renders no text.
@@ -122,6 +154,7 @@ impl ToolOutput {
     pub fn body(mut self, body: impl Into<String>) -> Self {
         self.body = body.into();
         self.aggregate_body = None;
+        self.shell_capture = None;
         self
     }
 
@@ -132,6 +165,15 @@ impl ToolOutput {
         self.aggregate_body
             .get_or_insert_with(|| std::mem::take(&mut self.body));
         self.body = tail.into();
+        self
+    }
+
+    /// Attach decoded exec streams to a process report. Call after
+    /// `.body(ordered_preview).stream_tail(unreported_text)`, even if the
+    /// two strings are identical. Direct selection discards both captures.
+    #[must_use]
+    pub fn shell_capture(mut self, streams: ShellCapture) -> Self {
+        self.shell_capture = Some(streams);
         self
     }
 
@@ -241,6 +283,14 @@ impl ToolOutput {
         if self.aggregate_body.is_some() && self.data.is_some() {
             return Err("tool output has two aggregate values");
         }
+        if let Some(streams) = &self.shell_capture {
+            if self.aggregate_body.is_none() || self.process.is_none() {
+                return Err("shell capture requires an ordered preview and process facts");
+            }
+            if streams.stdout.len() + streams.stderr.len() > MAX_EXEC_CAPTURE_BYTES {
+                return Err("shell capture exceeds exec budget");
+            }
+        }
         if self.custom_names.iter().any(|name| reserved_header(name)) {
             return Err("custom header conflicts with a standard tool output header");
         }
@@ -264,6 +314,7 @@ impl ToolOutput {
             headers: self.projected_headers(),
             body: self.body,
             aggregate_body: self.aggregate_body,
+            shell_capture: self.shell_capture,
             data: self.data,
             shell_process_facts: self.process,
             output_retention: self.retention,
@@ -285,6 +336,7 @@ impl ToolOutput {
         let mut output = Self {
             body: wire.body,
             aggregate_body: wire.aggregate_body,
+            shell_capture: wire.shell_capture,
             data: wire.data,
             process: wire.shell_process_facts,
             retention: wire.output_retention,
@@ -424,6 +476,9 @@ struct OutputWire {
     /// Protocol 29.44 report-only text, absent when the body is complete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aggregate_body: Option<String>,
+    /// Protocol 29.45 report-only split capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shell_capture: Option<ShellCapture>,
     /// Independent tool-specific payload.
     data: Option<CborValue>,
     /// Producer process observations.

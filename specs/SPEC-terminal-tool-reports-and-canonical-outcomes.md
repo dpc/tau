@@ -36,12 +36,26 @@ terminal tail can be empty and the aggregate can have its own omissions.
 The machine result does not depend on update delivery. Cancellation keeps
 its separate outcome and optional final source.
 
+With protocol 29.45, producers can use a larger machine capture budget when
+`ToolStarted.parent_call_id` identifies an `exec` child. In shell reports,
+`shell_capture` carries stdout and stderr alongside the ordered `aggregate_body`
+preview.
+The two streams share a single 1 MiB prefix of decoded UTF-8 in decoder
+emission order. At the first character that would exceed the budget, capture
+ends for both streams. `truncated` describes the prefix, `valid_utf8` covers
+both streams in full, and retention facts apply only to the separate ordered
+rendering.
+
 When it admits a report, the harness selects the view for the call mode and
 uses the existing direct or nested payload shape before interception,
 observation, and publication. Only nested calls retain a distinct aggregate
 alongside the tail. Replacements supply the selected payload for their
 destination. Selecting a view grants no authority; the harness still
 validates the report after commit. Report-only fields never enter replay.
+Live observers and interceptors see selected child data, including the
+preview and split capture in `data` when available. The VM receives the
+preview and split capture as `body`, `stdout`, `stderr`, `truncated`, and
+`valid_utf8`. Older captures omit the split fields.
 
 ## Downstream validation
 
@@ -164,6 +178,8 @@ cold-restart replay behavior, so a report committed immediately before a crash
 may have no canonical successor.
 
 The runtime event log retains committed reports and canonical projections.
+Automatic session debug JSONL omits `exec` child output, including late
+reports and interception replacements. Explicit VCR recordings are separate.
 Ordinary non-ephemeral debug JSONL observes attempted projections before
 semantic persistence, so a best-effort row may remain when the semantic store
 rejects the event and runtime publication does not occur. Result-report debug

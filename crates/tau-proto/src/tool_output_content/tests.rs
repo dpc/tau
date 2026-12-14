@@ -7,6 +7,51 @@ use crate::{
     write_provider_tool_result_text,
 };
 
+#[test]
+fn split_shell_capture_is_report_only_and_requires_one_valid_process_aggregate() {
+    let capture = ShellCapture {
+        stdout: "out\n".into(),
+        stderr: "err".into(),
+        truncated: false,
+        valid_utf8: true,
+    };
+    let report = ToolOutput::new()
+        .body("out out\nerr err")
+        .stream_tail("err err")
+        .shell_capture(capture.clone());
+    assert!(report.clone().into_cbor().is_err());
+    let facts = ShellProcessFacts::exited(2);
+    let report = report.shell_process_facts(facts);
+    assert!(report.clone().data(true.into()).into_cbor().is_err());
+    let mut direct = report.into_cbor().expect("valid capture");
+    let mut nested = direct.clone();
+    ToolReportView::Differential
+        .select(&mut direct)
+        .expect("direct");
+    assert_eq!(
+        direct,
+        ToolOutput::new()
+            .body("err err")
+            .shell_process_facts(facts)
+            .into_cbor()
+            .expect("direct output")
+    );
+    ToolReportView::Aggregate
+        .select(&mut nested)
+        .expect("nested");
+    assert!(!ToolOutput::has_report_capture(&nested));
+    let data = crate::cbor_field(&nested, "data").expect("selected data");
+    assert_eq!(
+        crate::cbor_field(data, "captured_output"),
+        Some(&"out out\nerr err".into())
+    );
+    let selected: ShellCapture = crate::cbor_field(data, "shell_capture")
+        .expect("split capture")
+        .deserialized()
+        .expect("typed split streams");
+    assert_eq!(selected, capture);
+}
+
 /// One producer payload must support both destinations, including prior
 /// harnesses that require the sender to select before writing the report.
 #[test]

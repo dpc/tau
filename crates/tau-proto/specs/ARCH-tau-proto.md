@@ -409,7 +409,9 @@ Terminal tool outcomes likewise use transient peer
 `tool.result_reported`, `tool.error_reported`, and
 `tool.cancelled_reported` inputs, distinct from protected harness-authored
 canonical terminal and provider projections. Reports and canonical facts reuse
-the existing full terminal payload DTOs. Provider progress and terminal reports
+the existing full terminal payload DTOs. Until the harness selects a view,
+`ToolOutput` carries report-only aggregate text and optional split shell capture.
+Provider progress and terminal reports
 are accepted only for its own routed ordinary calls under the same captured
 generation checks. Successful UI display events instead
 use dedicated payload-free DTOs, so `tool.result_display` and
