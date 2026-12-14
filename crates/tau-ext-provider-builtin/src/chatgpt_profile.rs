@@ -84,8 +84,10 @@ impl BuiltinProviderProfiles {
     /// reloads.
     pub(crate) fn apply_responses_mode(&mut self, mode: CodexMode) {
         for profile in self.providers.values_mut() {
-            if let BuiltinProviderProfile::Chatgpt(profile) = profile {
-                profile.responses = mode;
+            match profile {
+                BuiltinProviderProfile::Chatgpt(profile) => profile.responses = mode,
+                BuiltinProviderProfile::ForwardedChatgpt(profile) => profile.responses = mode,
+                _ => {}
             }
         }
     }

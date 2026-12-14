@@ -282,6 +282,9 @@ working. Processes with socket access share the grant and limits.
 
 To list providers for Chat Completions v1 or ChatGPT v1, run
 `tau --harness-config-dir "$TAU_FORWARDED_CONFIG_DIR" provider list`.
+For ChatGPT, check `lite_models` in
+`providers/provider-builtin/<export>.json` under that directory. The receiving
+Tau can use Lite in code mode for the models on that list.
 See `tau-self-knowledge-ext-provider-builtin` for HTTP and usage examples, and
 `docs/providers.md` for evaluation with independent configurations and scopes.
 

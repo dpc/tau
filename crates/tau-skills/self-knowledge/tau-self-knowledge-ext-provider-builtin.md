@@ -87,12 +87,12 @@ not effective `print-tools`/`print-prompt` output.
 
 Private `chatgpt` never falls back to HTTP/SSE or a paid API key. With harness
 `codemode: hybrid` or `codemode: true`, Tau selects Lite at startup for private
-GPT-5.6 Sol, Terra, and Luna across all roles. Other models and forwarded
-ChatGPT v1 stay on Standard.
-Remove the obsolete `responses_lite_compatibility` field from profiles. Codex
-uses raw Python for granted `exec` calls on either surface.
-Tau never changes modes as a retry
-fallback. Both modes omit provider-inline context management.
+GPT-5.6 Sol, Terra, and Luna across all roles. For a forwarded ChatGPT v1
+route, the generated profile must also list the exact model in `lite_models`.
+Other models and older grants stay on Standard. Remove the obsolete
+`responses_lite_compatibility` field from profiles. Codex uses raw Python for
+granted `exec` calls in both modes. Tau keeps the selected mode on retry.
+Both modes omit provider-inline context management.
 
 Set top-level `application_idle_timeout_secs: 900` in the credential-free
 ChatGPT provider JSON for a fifteen-minute application-message silence limit.
@@ -485,6 +485,8 @@ normal service tier. To re-export a model from `bench`, list
 `bench/gpt-5.6-sol` in the receiving Tau's `forward.inner`, enable
 `provider-builtin/inner` in its shell and select `inner/gpt-5.6-sol` in the
 next Tau. Only the root needs OAuth. Run tools in the receiving Tau.
+Each hop passes the Lite grant along for the models it re-exports, regardless
+of its own code mode. The receiving Tau selects the mode.
 Each hop checks every create against its own rolling request and concurrency
 limits. Processes that can reach a projected socket share the export's
 rolling limits, and retries can spend the allowance again.

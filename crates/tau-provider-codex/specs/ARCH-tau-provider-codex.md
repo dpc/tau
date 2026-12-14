@@ -320,7 +320,8 @@ anchor, while an exact match retains suffix-only incremental reuse.
 ## GPT-5.6 Responses modes
 
 At startup, Tau selects Lite for private GPT-5.6 Sol, Terra, and Luna when
-harness code mode is `hybrid` or `true`, and Standard otherwise. The choice
+harness code mode is `hybrid` or `true`, and Standard otherwise. On forwarded
+routes, Lite also requires a grant for that exact model at every hop. The choice
 applies to every role regardless of tool grants. In both modes, Tau sends the
 durable system prompt as a developer input message before transcript history,
 rather than as per-request `instructions`. Chaining omits the prefix only while

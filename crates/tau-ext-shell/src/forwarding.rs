@@ -239,13 +239,14 @@ impl Directory {
         } else if protocol == "chatgpt" && version == 1 {
             let chat: ChatGptDescriptor = serde_json::from_slice(&registration.descriptor)?;
             public["base_url"] = json!("http://localhost/v1");
-            Some(OwnedPath::publish(
-                &self.profile(export),
-                &json!({
+            let mut profile = json!({
                     "kind":"forwarded_chatgpt", "base_url":public["base_url"], "unix_socket":path,
                     "credential":{"kind":"none"}, "models":chat.models,
-                }),
-            )?)
+            });
+            if !chat.lite_models.is_empty() {
+                profile["lite_models"] = json!(chat.lite_models);
+            }
+            Some(OwnedPath::publish(&self.profile(export), &profile)?)
         } else {
             tracing::info!(%export, "unsupported Tau provider protocol; Unix socket only");
             None

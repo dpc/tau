@@ -47,7 +47,7 @@ pub struct ChatModel {
     pub compat: serde_json::Value,
 }
 
-/// Standard ChatGPT Responses WebSocket service, with no output-cap claim.
+/// ChatGPT Responses WebSocket service, with no output-cap claim.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatGptDescriptor {
@@ -57,4 +57,7 @@ pub struct ChatGptDescriptor {
     pub protocol: String,
     /// Exact wire names from the built-in standard Responses catalog.
     pub models: Vec<tau_proto::ModelName>,
+    /// Subset that also accepts Responses Lite. Older grants are Standard only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite_models: Vec<tau_proto::ModelName>,
 }

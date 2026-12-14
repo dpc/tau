@@ -1838,9 +1838,18 @@ pub fn models_for_provider_mode(
     provider: &ProviderName,
     mode: CodexMode,
 ) -> Vec<ProviderModelInfo> {
+    models_for_provider_modes(provider, |_| mode)
+}
+
+/// Publish a catalog with independently negotiated per-model surfaces.
+#[must_use]
+pub fn models_for_provider_modes(
+    provider: &ProviderName,
+    mode: impl Fn(&str) -> CodexMode,
+) -> Vec<ProviderModelInfo> {
     CHATGPT_MODELS
         .iter()
-        .map(|model| model_info(provider, model, effective_mode(model, mode)))
+        .map(|model| model_info(provider, model, effective_mode(model, mode(model))))
         .collect()
 }
 
@@ -1925,18 +1934,19 @@ pub fn resolved_config_for_provider_model(
     }
 }
 
-/// Resolve the standard keyless Responses client for a pinned Unix endpoint.
+/// Resolve a keyless Responses client for a pinned Unix endpoint.
 #[must_use]
 pub fn forwarded_config(
     model: &ModelId,
     base_url: String,
     socket: std::path::PathBuf,
+    mode: CodexMode,
 ) -> ResolvedConfig {
     let mut config = resolved_config_for_provider_model(
         &model.provider,
         &model.model,
         ResolvedCredentials::new(String::new(), None),
-        CodexMode::Standard,
+        mode,
     );
     config.inner.base_url = base_url;
     config.inner.forwarded_socket = Some(socket);
@@ -2131,8 +2141,14 @@ fn effective_context_window_for_model(model: &str) -> tau_proto::TokenCount {
     )
 }
 
+/// Whether the native client and relay support Lite for this wire ID.
+#[must_use]
+pub fn supports_lite(model: &str) -> bool {
+    is_gpt_5_6(model)
+}
+
 fn effective_mode(model: &str, requested: responses::ResponsesMode) -> responses::ResponsesMode {
-    if requested.is_lite_compatibility() && is_gpt_5_6(model) {
+    if requested.is_lite_compatibility() && supports_lite(model) {
         responses::ResponsesMode::LiteCompatibility
     } else {
         responses::ResponsesMode::Standard

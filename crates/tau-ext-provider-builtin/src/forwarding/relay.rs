@@ -202,7 +202,7 @@ fn admit(
     thread: &str,
     text: &str,
 ) -> Result<(String, Ticket), Failure> {
-    if let Some(model) = wire::create_model(text, thread) {
+    if let Some(model) = wire::create_model(text, thread, &native.lite_models) {
         return Ok((model.to_owned(), native.admit(scope, model, text.len())?));
     }
     let mut meter = native.meter.lock().expect("meter");

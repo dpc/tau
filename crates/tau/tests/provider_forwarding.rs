@@ -186,6 +186,17 @@ fn answer(mut stream: UnixStream, delta: Value, finish: &str) {
 // to the test. Hold their next sampling open while driving the next Tau.
 #[test]
 fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
+    chatgpt_chain(false);
+}
+
+#[test]
+fn chatgpt_reexports_lite_independently_of_publisher_code_mode() {
+    chatgpt_chain(true);
+}
+
+const LITE_MARKER: &str = "ws_request_header_x_openai_internal_codex_responses_lite";
+
+fn chatgpt_chain(lite_grant: bool) {
     let root = bounded_runtime_tempdir();
     let middle = bounded_runtime_tempdir();
     let leaf = bounded_runtime_tempdir();
@@ -196,7 +207,11 @@ fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
         .expect("nonblocking listener");
     let providers = root.path().join("providers/provider-builtin");
     fs::create_dir_all(&providers).expect("profiles");
-    fs::write(providers.join("private.json"),json!({"kind":"forwarded_chatgpt","credential":{"kind":"none"},"base_url":"http://localhost/scopes/fixed/v1","unix_socket":socket,"models":["gpt-5.6-sol"]}).to_string()).expect("root profile");
+    let mut grant = json!({"kind":"forwarded_chatgpt","credential":{"kind":"none"},"base_url":"http://localhost/scopes/fixed/v1","unix_socket":socket,"models":["gpt-5.6-sol"]});
+    if lite_grant {
+        grant["lite_models"] = json!(["gpt-5.6-sol"]);
+    }
+    fs::write(providers.join("private.json"), grant.to_string()).expect("root profile");
     let mut directory = root.path().to_owned();
     let mut parents = Vec::new();
     let mut endpoints = vec![];
@@ -207,7 +222,12 @@ fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
     ] {
         let model = format!("{source}/gpt-5.6-sol");
         let mut config = json!({"agents":{"model":model}});
-        if !export.is_empty() {
+        let leaf_client = export.is_empty();
+        let lite = leaf_client && lite_grant;
+        if leaf_client {
+            config["codemode"] = json!("hybrid");
+            config["agents"]["enable_tools"] = json!(["exec", "shell_command"]);
+        } else {
             config["extensions"] = json!({
                 "core-shell":{"config":{"forwarded_providers":[format!("provider-builtin/{export}")],"shell":{"command":"/bin/sh"}}},
                 "provider-builtin":{"config":{"forward":{(export):{
@@ -230,6 +250,26 @@ fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
         let (mut ws, key) = accept(&listener);
         let first = create(&mut ws, &key);
         assert!(first["input"].to_string().contains(source));
+        let marker = if lite { json!("true") } else { Value::Null };
+        assert_eq!(first["client_metadata"][LITE_MARKER], marker);
+        assert_eq!(first["parallel_tool_calls"], !lite);
+        let tools = if lite {
+            assert!(first.get("tools").is_none());
+            assert_eq!(first["input"][0]["type"], "additional_tools");
+            assert_eq!(first["input"][0]["role"], "developer");
+            &first["input"][0]["tools"]
+        } else {
+            &first["tools"]
+        };
+        if leaf_client {
+            assert!(
+                tools
+                    .as_array()
+                    .expect("tools")
+                    .iter()
+                    .any(|tool| tool["type"] == "custom" && tool["name"] == "exec")
+            );
+        }
         let command = if export.is_empty() {
             "printf leaf-tool-result".into()
         } else {
@@ -250,6 +290,14 @@ fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
         complete(&mut ws, &id);
         let second = create(&mut ws, &key);
         assert_eq!(second["previous_response_id"], id);
+        assert_eq!(second["client_metadata"][LITE_MARKER], marker);
+        assert!(
+            second["input"]
+                .as_array()
+                .expect("suffix")
+                .iter()
+                .all(|item| item["type"] != "additional_tools")
+        );
         let result = second["input"].to_string();
         if export.is_empty() {
             assert!(result.contains("leaf-tool-result"), "{result}");
@@ -266,6 +314,7 @@ fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
         )
         .expect("JSON");
         assert_eq!(profile["credential"], json!({"kind":"none"}));
+        assert_eq!(profile.get("lite_models"), grant.get("lite_models"));
         endpoints.push(profile["unix_socket"].as_str().expect("socket").to_owned());
         parents.push((child, ws));
     }
@@ -276,6 +325,7 @@ fn chatgpt_reexports_a_persistent_tool_chain_across_three_taus() {
         assert_eq!(sample["totals"]["input_tokens"], 7 * (3 - i));
         assert_eq!(sample["totals"]["output_tokens"], 3 * (3 - i));
     }
+    check_lite_rejections(&endpoints[1], lite_grant);
     exercise_native_pair(&listener, &endpoints);
     cancel_blocked_create(&listener, &endpoints[0]);
     // Remove only the scripted socket: already-open pairs still work, but a
@@ -434,6 +484,29 @@ fn request(endpoint: &str, body: Value) -> Value {
     let mut ws = probe(endpoint);
     event(&mut ws, body);
     read_json(&mut ws)
+}
+fn check_lite_rejections(endpoint: &str, lite_grant: bool) {
+    let mut body = probe_body();
+    body["parallel_tool_calls"] = json!(false);
+    body["input"] = json!([{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]}]);
+    assert_eq!(request(endpoint, body.clone())["status"], 400);
+    body["client_metadata"][LITE_MARKER] = json!("true");
+    if !lite_grant {
+        assert_eq!(request(endpoint, body)["status"], 400);
+        return;
+    }
+    for (path, value) in [
+        ("/input/0/tools/0/type", json!("web_search")),
+        ("/input/0/role", json!("user")),
+        ("/parallel_tool_calls", json!(true)),
+        ("/input", json!([])),
+    ] {
+        let mut invalid = body.clone();
+        *invalid.pointer_mut(path).expect("field") = value;
+        assert_eq!(request(endpoint, invalid)["status"], 400);
+    }
+    body["previous_response_id"] = json!("resp");
+    assert_eq!(request(endpoint, body)["status"], 400);
 }
 fn exercise_native_pair(listener: &UnixListener, endpoints: &[String]) {
     let inner = &endpoints[1];

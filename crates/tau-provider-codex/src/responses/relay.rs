@@ -1,7 +1,8 @@
-//! Preserve the standard product wire contract without entering the client
+//! Preserve the native product wire contract without entering the client
 //! pool.
 use std::time::SystemTime;
 
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tau_provider::retry_policy::{RetryClass, classify_error_code};
 use tokio_tungstenite::WebSocketStream;
@@ -32,12 +33,13 @@ struct Create<'a> {
     model: &'a str,
     /// Must match both handshake identities.
     prompt_cache_key: &'a str,
-    /// No Lite or private header injection.
+    /// Closed set of per-create routing metadata.
     client_metadata: Metadata<'a>,
     /// Standard session state stays on the dedicated connection.
     store: bool,
     /// Opaque replay items and local tool results.
-    input: Vec<Kind<'a>>,
+    #[serde(borrow)]
+    input: Vec<&'a RawValue>,
     /// Client-owned actions only.
     #[serde(default)]
     tools: Vec<Kind<'a>>,
@@ -51,7 +53,7 @@ struct Create<'a> {
     text: Option<serde::de::IgnoredAny>,
     include: Option<serde::de::IgnoredAny>,
     context_management: Option<serde::de::IgnoredAny>,
-    previous_response_id: Option<serde::de::IgnoredAny>,
+    previous_response_id: Option<&'a str>,
 }
 #[derive(serde::Deserialize)]
 struct Kind<'a> {
@@ -67,26 +69,86 @@ struct Metadata<'a> {
     /// No service tier or alternative route.
     #[serde(rename = "x-codex-routing-hint")]
     routing_hint: &'a str,
+    /// Only the native string marker is valid, including on chained turns.
+    #[serde(
+        default,
+        deserialize_with = "lite_marker",
+        rename = "ws_request_header_x_openai_internal_codex_responses_lite"
+    )]
+    lite: bool,
 }
 
-/// Return the requested model only for standard-mode native creates.
+fn lite_marker<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match <&str as serde::Deserialize>::deserialize(deserializer)? {
+        "true" => Ok(true),
+        _ => Err(serde::de::Error::custom("invalid Lite marker")),
+    }
+}
+
+/// Only a full Lite replay can introduce a new developer tool catalog.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdditionalTools<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    role: &'a str,
+    tools: Vec<Kind<'a>>,
+}
+
+fn local_tools(tools: &[Kind<'_>]) -> bool {
+    tools
+        .iter()
+        .all(|tool| matches!(tool.kind, Some("function" | "custom")))
+}
+
+impl Create<'_> {
+    fn valid_tools(&self, lite_models: &[tau_proto::ModelName]) -> Option<()> {
+        let mut history = self.input.iter();
+        if self.client_metadata.lite {
+            if !lite_models.iter().any(|model| model.as_str() == self.model)
+                || self.parallel_tool_calls != Some(false)
+                || !self.tools.is_empty()
+            {
+                return None;
+            }
+            if self.previous_response_id.is_none() {
+                let prefix: AdditionalTools<'_> =
+                    serde_json::from_str(history.next()?.get()).ok()?;
+                if prefix.kind != "additional_tools"
+                    || prefix.role != "developer"
+                    || !local_tools(&prefix.tools)
+                {
+                    return None;
+                }
+            }
+        } else {
+            local_tools(&self.tools).then_some(())?;
+        }
+        for item in history {
+            let item: Kind<'_> = serde_json::from_str(item.get()).ok()?;
+            if item.kind == Some("additional_tools") {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+/// Return the requested model only for native creates within the Lite grant.
 #[must_use]
-pub fn create_model<'a>(text: &'a str, thread: &str) -> Option<&'a str> {
+pub fn create_model<'a>(
+    text: &'a str,
+    thread: &str,
+    lite_models: &[tau_proto::ModelName],
+) -> Option<&'a str> {
     let body: Create<'_> = serde_json::from_str(text).ok()?;
     (body.kind == "response.create"
         && !body.store
         && body.prompt_cache_key == thread
         && body.client_metadata.originator == "tau"
         && body.client_metadata.routing_hint == format!("model={}", body.model)
-        && body
-            .input
-            .iter()
-            .all(|item| item.kind != Some("additional_tools"))
         && matches!(body.tool_choice, None | Some("auto" | "none"))
-        && body
-            .tools
-            .iter()
-            .all(|tool| matches!(tool.kind, Some("function" | "custom"))))
+        && body.valid_tools(lite_models).is_some())
     .then_some(body.model)
 }
 

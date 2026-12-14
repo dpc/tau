@@ -69,6 +69,8 @@ enum Source {
 pub(super) struct Native {
     /// All allowed IDs belong to one startup provider.
     pub(super) models: BTreeMap<String, ModelId>,
+    /// Same subset advertised to clients; checked on every create.
+    pub(super) lite_models: Vec<tau_proto::ModelName>,
     /// Fixed destination and authentication authority.
     source: Source,
     /// Maximum JSON payload of one response.create.
@@ -122,6 +124,7 @@ pub(super) fn plan(
         version: 1,
         protocol: export.protocol,
         models: vec![],
+        lite_models: vec![],
     };
     let mut models = BTreeMap::new();
     let catalog = tau_provider_codex::models_for_provider(&provider);
@@ -130,8 +133,15 @@ pub(super) fn plan(
         if id.provider != provider || !catalog.iter().any(|info| info.id == id) {
             return None;
         }
-        if let Source::Local(local) = &source {
-            local.config(&id)?;
+        let lite = match &source {
+            Source::Root(..) => tau_provider_codex::supports_lite(id.model.as_str()),
+            Source::Local(local) => {
+                local.config(&id)?;
+                local.allows_lite(id.model.as_str())
+            }
+        };
+        if lite {
+            public.lite_models.push(id.model.clone());
         }
         public.models.push(id.model.clone());
         if models.insert(id.model.as_str().to_owned(), id).is_some() {
@@ -144,6 +154,7 @@ pub(super) fn plan(
     }
     let route = Native {
         models,
+        lite_models: public.lite_models,
         source,
         pending: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
         bytes: export.limits.max_request_bytes,
@@ -221,8 +232,7 @@ impl Request {
                 profile.auth.access_token.clone(),
                 Some(account),
             ),
-            // Forwarding v1 is a Standard-only wire, independent of local
-            // prompts.
+            // Upgrade only. Each create selects its own mode in WS metadata.
             crate::CodexMode::Standard,
         )
         .with_application_idle_timeout_secs(profile.application_idle_timeout_secs);
