@@ -133,7 +133,9 @@ impl DaemonHandle {
         };
         let mut child = child.take().expect("owned one-shot child");
         let grace = if requested_shutdown {
-            Duration::from_secs(2)
+            // The harness's own extension cleanup window starts after it
+            // receives the request. Leave time for that watchdog and reaping.
+            REQUESTED_DAEMON_EXIT_WAIT
         } else {
             Duration::ZERO
         };

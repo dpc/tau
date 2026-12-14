@@ -42,6 +42,30 @@ fn resume_picker_preserves_unlocked_row_beyond_display_cap() {
     assert_eq!(visible[RESUME_PICKER_LIMIT - 1], RESUME_PICKER_LIMIT + 1);
 }
 
+/// The one-shot CLI must leave time for the harness's own two-second
+/// extension watchdog, which starts after the shutdown request.
+#[test]
+fn one_shot_reaper_waits_past_extension_watchdog() -> io::Result<()> {
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            "read -r request && test \"$request\" = shutdown && sleep 3",
+        ])
+        .stdin(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    let mut request = child.stdin.take().expect("fake harness shutdown input");
+    writeln!(request, "shutdown")?;
+    drop(request);
+
+    DaemonHandle::Owned {
+        child: Some(child),
+        harness_path: PathBuf::new(),
+        initial_ui: None,
+    }
+    .reap_one_shot(true)
+}
+
 /// Resume stderr setup must remain path-free until the harness reports
 /// lock-held readiness, so a deleted selection is not recreated by logging.
 #[test]
