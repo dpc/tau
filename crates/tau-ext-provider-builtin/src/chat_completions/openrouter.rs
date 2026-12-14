@@ -369,6 +369,7 @@ fn openrouter_model(entry: OpenRouterModelEntry) -> Option<ChatCompletionsModel>
             .collect(),
         input_modalities: Vec::new(),
         tool_result_modalities: Vec::new(),
+        image_limits: None,
         supports_parallel_tool_calls,
         local_summary_compaction: None,
         cache_contract: None,

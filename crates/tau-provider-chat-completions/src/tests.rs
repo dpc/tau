@@ -431,6 +431,7 @@ fn provider() -> TestProvider {
         models: vec![AttemptModel {
             id: ModelName::new("test-model"),
             supports_image_tool_results: false,
+            image_limits: None,
         }],
         max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
         extra_body: BTreeMap::new(),
@@ -466,6 +467,7 @@ fn resolved_provider(provider: &TestProvider) -> AttemptConfig {
         api_key: provider.api_key.clone(),
         max_output_tokens: provider.max_output_tokens,
         local_summary_compaction: None,
+        ordinary_image_policy: None,
         extra_body: provider.extra_body.clone(),
         compat: provider.compat,
     }
@@ -1963,6 +1965,7 @@ fn chat_request_exposes_provider_visible_identity_changes() {
     let changed_model = AttemptModel {
         id: ModelName::new("other-model"),
         supports_image_tool_results: false,
+        image_limits: None,
     };
     assert_ne!(
         serde_json::to_vec(&build_request(&config, &changed_model, &created)).expect("serialize"),
@@ -2597,6 +2600,7 @@ fn image_request_budget_enforces_independent_limits() {
     };
     let mut raw_exhausted = ImageRequestBudget {
         supports_image_tool_results: true,
+        route: None,
         image_bytes: MAX_REQUEST_IMAGE_BYTES,
         data_url_bytes: 0,
     };
@@ -2606,6 +2610,7 @@ fn image_request_budget_enforces_independent_limits() {
 
     let mut expanded_exhausted = ImageRequestBudget {
         supports_image_tool_results: true,
+        route: None,
         image_bytes: 0,
         data_url_bytes: MAX_REQUEST_IMAGE_DATA_URL_BYTES,
     };
@@ -2667,6 +2672,190 @@ fn image_request_budget_spans_tool_result_blocks() {
             }
         ])
     );
+}
+
+fn limited_vision_model(max_request_bytes: u32) -> AttemptModel {
+    let mut model = provider().models[0].clone();
+    model.supports_image_tool_results = true;
+    model.image_limits = Some(ImageLimits {
+        max_images: NonZeroU32::new(16).expect("positive count"),
+        max_request_bytes: NonZeroU32::new(max_request_bytes).expect("positive bytes"),
+        max_aspect_ratio: NonZeroU32::new(200).expect("positive ratio"),
+    });
+    model
+}
+
+/// Select across paired and background messages, not just within each result.
+#[test]
+fn image_request_budget_keeps_latest_sixteen_in_wire_order() {
+    let mut created = prompt();
+    for i in 0..15 {
+        created
+            .context
+            .blocks
+            .push(image_tool_results_block(&format!("call-{i}"), [i]));
+    }
+    let part = |byte, width, height| {
+        tau_proto::ToolResultContentPart::Image(tau_proto::ImageContent {
+            media_type: tau_proto::ImageMediaType::Png,
+            data: Arc::from([byte]),
+            width,
+            height,
+            detail: tau_proto::ImageDetail::High,
+        })
+    };
+    created
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: vec![
+                        part(15, 400, 2),
+                        part(16, 2, 400),
+                        part(17, 401, 2),
+                        part(18, 2, 401),
+                    ],
+                    role: ContextRole::ToolData,
+                    content: vec![ContentPart::Text {
+                        text: "timed envelope".into(),
+                    }],
+                    phase: None,
+                    responses_raw_json: None,
+                })],
+            },
+        ));
+    let config = resolved_provider(&provider());
+    let mut model = limited_vision_model(32 * 1024 * 1024);
+    let request = try_build_request(&config, &model, &created).expect("limited replay");
+    let messages = &request.messages;
+    assert_eq!(messages[1]["tool_call_id"], "call-0");
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(
+        messages[1]["content"][1]["text"],
+        "[image omitted: provider request limit]"
+    );
+    for (i, message) in messages[2..16].iter().enumerate() {
+        assert_eq!(message["tool_call_id"], format!("call-{}", i + 1));
+        assert_eq!(message["content"][1]["type"], "image_url");
+    }
+    assert_eq!(messages[16]["role"], "user");
+    let content = &messages[16]["content"];
+    assert_eq!(content[0]["text"], "timed envelope");
+    assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,Dw==");
+    assert_eq!(content[2]["image_url"]["url"], "data:image/png;base64,EA==");
+    for index in [3, 4] {
+        assert_eq!(
+            content[index]["text"],
+            "[image omitted: aspect ratio exceeds provider limit]"
+        );
+    }
+    model.image_limits = None;
+    let unlimited = try_build_request(&config, &model, &created).expect("other route");
+    assert_eq!(unlimited.messages[1]["content"][1]["type"], "image_url");
+    assert_eq!(unlimited.messages[16]["content"][4]["type"], "image_url");
+}
+
+/// Charge the exact JSON, including escaping, tool schema and flattened fields.
+#[test]
+fn image_request_budget_includes_complete_serialized_body() {
+    let mut created = cache_prefix_prompt();
+    created.system_prompt.push_str("\n\"🦀\"");
+    created
+        .context
+        .blocks
+        .push(image_tool_results_block("old", [1; 17]));
+    created
+        .context
+        .blocks
+        .push(image_tool_results_block("new", [2; 17]));
+    let mut config = resolved_provider(&provider());
+    config
+        .extra_body
+        .insert("sample".into(), serde_json::json!({"key":"a\tb"}));
+    let build = |limit| try_build_request(&config, &limited_vision_model(limit), &created);
+    let full = build(32 * 1024 * 1024).expect("full request");
+    assert_eq!(full.tools.len(), 1);
+    let size = serde_json::to_vec(&full).expect("JSON").len() as u32;
+    let exact = build(size).expect("exact boundary");
+    assert_eq!(exact.messages[2]["content"][1]["type"], "image_url");
+    let reduced = build(size - 1).expect("drop oldest");
+    assert!(serde_json::to_vec(&reduced).expect("JSON").len() < size as usize);
+    assert_eq!(reduced.messages[2]["content"][1]["type"], "text");
+    assert_eq!(reduced.messages[3]["content"][1]["type"], "image_url");
+    let tiny = limited_vision_model(1);
+    let error = build(1)
+        .expect("omissions")
+        .wire_json(tiny.image_limits)
+        .expect_err("base body already too large");
+    assert_eq!(
+        error.failure_kind(),
+        Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge)
+    );
+    assert!(error.retry_decision().is_none());
+}
+
+/// A suffix that misses by one byte must cause prefix retreat, never
+/// silently discard pixels included in ordinary inference.
+#[test]
+fn image_request_budget_preserves_summary_prefix_at_capacity() {
+    let mut created = cache_prefix_prompt();
+    created
+        .context
+        .blocks
+        .push(image_tool_results_block("image", [1; 2048]));
+    let mut config = resolved_provider(&provider());
+    config.local_summary_compaction = LocalSummaryCompactionConfig::default_for(8_192);
+    let model = limited_vision_model(32 * 1024 * 1024);
+    let ordinary = try_build_request(&config, &model, &created).expect("ordinary");
+    created.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    created
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::CompactionTrigger],
+            },
+        ));
+    let full = try_build_request(&config, &model, &created).expect("summary");
+    let limit = full
+        .wire_json(model.image_limits)
+        .expect("summary JSON")
+        .len() as u32
+        - 1;
+    assert!(
+        ordinary
+            .wire_json(model.image_limits)
+            .expect("ordinary JSON")
+            .len()
+            <= limit as usize
+    );
+    let model = limited_vision_model(limit);
+    let summary = try_build_request(&config, &model, &created).expect("summary");
+    assert_eq!(
+        &summary.messages[..ordinary.messages.len()],
+        ordinary.messages.as_slice()
+    );
+    let error = summary
+        .wire_json(model.image_limits)
+        .expect_err("summary suffix overflows");
+    assert_eq!(
+        error.failure_kind(),
+        Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge)
+    );
+
+    // Conversely, never add an image excluded by inference-only settings.
+    config.ordinary_image_policy = Some(OrdinaryImagePolicy {
+        max_output_tokens: 321,
+        extra_body: BTreeMap::from([(
+            "sampling".to_owned(),
+            serde_json::json!("x".repeat(limit as usize)),
+        )]),
+    });
+    let summary = try_build_request(&config, &model, &created).expect("summary");
+    assert_eq!(summary.messages[2]["content"][1]["type"], "text");
+    assert!(!summary.extra_body.contains_key("sampling"));
+    summary.wire_json(model.image_limits).expect("summary fits");
 }
 
 /// Standalone compaction must reject before request lowering when no selected
@@ -5648,7 +5837,7 @@ fn synthetic_compaction_summary_lowers_as_exact_user_message() {
     append_context_block(
         &block,
         ReasoningReplay::default(),
-        &mut ImageRequestBudget::new(false),
+        &mut ImageRequestBudget::new(false, None),
         &mut messages,
     );
 

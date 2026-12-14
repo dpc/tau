@@ -1785,6 +1785,7 @@ fn parse_chat_model_list(input: &str) -> Result<Vec<ChatCompletionsModel>, Box<d
             supported_tool_types: vec![tau_proto::ToolType::Function],
             input_modalities: Vec::new(),
             tool_result_modalities: Vec::new(),
+            image_limits: None,
             supports_parallel_tool_calls: true,
             local_summary_compaction: None,
             cache_contract: None,

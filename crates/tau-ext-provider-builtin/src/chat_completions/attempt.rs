@@ -252,7 +252,11 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
     }
     let mut extra_body = provider.extra_body.clone();
     let mut policy_cap = provider.max_output_tokens;
-    if prompt.operation.is_inference() {
+    // A summary must choose the images that ordinary inference would retain
+    // before appending its instruction. Keep inference-only overrides off its
+    // wire.
+    let sizing_summary = !prompt.operation.is_inference() && model.image_limits.is_some();
+    if prompt.operation.is_inference() || sizing_summary {
         extra_body.extend(model.extra_body.clone());
         if let Some(tier) = prompt
             .model_params
@@ -267,7 +271,16 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
             }
         }
     }
+    let ordinary_image_policy = sizing_summary.then(|| {
+        let max_output_tokens = model.requested_output_tokens(policy_cap);
+        policy_cap = provider.max_output_tokens;
+        tau_provider_chat_completions::OrdinaryImagePolicy {
+            max_output_tokens,
+            extra_body: std::mem::replace(&mut extra_body, provider.extra_body.clone()),
+        }
+    });
     let config = tau_provider_chat_completions::AttemptConfig {
+        ordinary_image_policy,
         application_idle_timeout_secs: provider.application_idle_timeout_secs,
         base_url: provider.base_url.clone(),
         unix_socket: provider.unix_socket.clone(),
@@ -283,6 +296,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
     let wire_model = tau_provider_chat_completions::AttemptModel {
         id: model.id.clone(),
         supports_image_tool_results: model.supports_image_tool_results(provider),
+        image_limits: model.image_limits,
     };
     let mut sampler = ResponseSampler::new();
     let outcome = tau_provider_chat_completions::run_attempt_with_diagnostics(

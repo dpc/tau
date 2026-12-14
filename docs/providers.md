@@ -629,6 +629,27 @@ URL parts, as accepted by llama.cpp. Do not set these fields merely because a
 model name suggests vision support; the exact endpoint and loaded projector
 must accept that wire shape.
 
+<a id="chat-image-limits"></a>
+Set `image_limits` on an individual Chat model to control its image budget.
+If you set it, supply three positive integers: `max_images` per request,
+`max_aspect_ratio` (long side divided by short side), and `max_request_bytes`
+for the complete serialized JSON, including history, tools, and text. See
+[Renference](renference.md#native-tool-images). Enable vision separately.
+
+With `image_limits`, Tau considers images newest first and keeps those that
+fit. If you omit `image_limits`, Tau selects images in chronological order.
+Both policies cap the per-request totals at 24 MiB for encoded image files and
+32 MiB for data URLs. Tau preserves message order, roles, and tool call IDs,
+and marks each omission in place. For local summaries, Tau selects images as
+it would for ordinary inference on the same history prefix with the captured
+controls, except that it leaves out the one-shot UI response schema. Tau sends
+that schema only on eligible inference requests. Near the byte limit, the
+schema can change which images Tau keeps even on a tool-free request. If
+summary instructions or a continuation push the body over the byte limit,
+Tau reports a local size failure before sending the request so the harness
+can retry with a smaller prefix when possible. Tau also rejects oversized
+text-only requests locally; a local size failure can trigger reactive compaction.
+
 `supported_tool_types` also describes the exact route. An omitted or empty list
 means no native tool support; providers must publish `function` or `custom`
 explicitly. The harness owns tool definitions and execution and only exposes

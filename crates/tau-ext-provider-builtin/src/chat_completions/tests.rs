@@ -227,7 +227,8 @@ fn image_tool_result_modalities_are_model_local_and_published() {
             {
                 "id": "Qwen/Qwen3.8-27B",
                 "input_modalities": ["text", "image"],
-                "tool_result_modalities": ["text", "image"]
+                "tool_result_modalities": ["text", "image"],
+                "image_limits": {"max_images":16, "max_request_bytes":33554432, "max_aspect_ratio":200}
             },
             {"id": "text-only"}
         ]
@@ -259,6 +260,13 @@ fn image_tool_result_modalities_are_model_local_and_published() {
         serde_json::json!(["text", "image"])
     );
     assert!(encoded["models"][1].get("input_modalities").is_none());
+    assert_eq!(
+        encoded["models"][0]["image_limits"],
+        serde_json::json!({
+            "max_images":16, "max_request_bytes":33554432, "max_aspect_ratio":200
+        })
+    );
+    assert!(encoded["models"][1].get("image_limits").is_none());
 }
 
 /// Image capabilities are an atomic exact-route assertion: malformed order,
@@ -605,6 +613,7 @@ fn cache_usage_requires_stream_options() {
         supported_tool_types: vec![tau_proto::ToolType::Function],
         input_modalities: Vec::new(),
         tool_result_modalities: Vec::new(),
+        image_limits: None,
         supports_parallel_tool_calls: true,
         local_summary_compaction: None,
         cache_contract: None,
@@ -861,6 +870,7 @@ fn openrouter_defaults_to_telemetry_without_cache_policy() {
         supported_tool_types: vec![tau_proto::ToolType::Function],
         input_modalities: Vec::new(),
         tool_result_modalities: Vec::new(),
+        image_limits: None,
         supports_parallel_tool_calls: true,
         local_summary_compaction: None,
         cache_contract: None,
@@ -1180,15 +1190,10 @@ fn run_scripted_local_summary_attempt_with_updates(
     run_scripted_summary_attempt(events, |_| {})
 }
 
-/// Run the actual finite backend and extension policy with optional retained
-/// history or ordinary-inference control configuration.
-fn run_scripted_summary_attempt(
+/// Serve one scripted Chat stream on loopback.
+fn spawn_chat_fixture(
     events: impl Into<String>,
-    configure: impl FnOnce(&mut tau_proto::AgentPromptCreated),
-) -> (
-    super::attempt::PromptAttemptOutcome,
-    Vec<tau_proto::ProviderResponseUpdated>,
-) {
+) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
     let events = events.into();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
     let address = listener.local_addr().expect("fixture address");
@@ -1205,6 +1210,66 @@ fn run_scripted_summary_attempt(
             .write_all(response.as_bytes())
             .expect("write response");
     });
+    (address, server)
+}
+
+/// The route's whole-request limit applies even on a text-only turn.
+/// A second parsed model on the same endpoint inherits no such restriction.
+#[test]
+fn image_request_budget_reports_local_overflow_before_dispatch() {
+    let (address, server) = spawn_chat_fixture(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    );
+    let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+        "base_url": format!("http://{address}/v1"),
+        "models": [
+            {"id":"capped", "image_limits":{"max_images":16,"max_request_bytes":1,"max_aspect_ratio":200}},
+            {"id":"sibling"}
+        ],
+    })).expect("two text routes");
+    provider.validate().expect("valid routes");
+    let run = |model: &ChatCompletionsModel| {
+        let mut prompt = crate::openai_tests::prompt();
+        prompt.model = format!("test/{}", model.id).parse().expect("model");
+        let mut bytes = Vec::new();
+        super::attempt::run_prompt_attempt(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &provider,
+            model,
+            false,
+            &mut tau_proto::PeerOutputWriter::new(&mut bytes),
+            &mut || false,
+            &crate::test_network_policy(),
+            tau_proto::ProviderAttempt::ONE,
+        )
+    };
+    let PromptAttemptOutcome::Terminal { finished, .. } = run(&provider.models[0]) else {
+        panic!("expected local size rejection");
+    };
+    assert_eq!(
+        finished.failure_kind,
+        Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge)
+    );
+    assert!(finished.backend.is_none());
+    assert!(finished.usage.is_none());
+    assert!(matches!(
+        run(&provider.models[1]),
+        PromptAttemptOutcome::Finished(_)
+    ));
+    server.join().expect("sibling dispatched");
+}
+
+/// Run the actual finite backend and extension policy with optional retained
+/// history or ordinary-inference control configuration.
+fn run_scripted_summary_attempt(
+    events: impl Into<String>,
+    configure: impl FnOnce(&mut tau_proto::AgentPromptCreated),
+) -> (
+    super::attempt::PromptAttemptOutcome,
+    Vec<tau_proto::ProviderResponseUpdated>,
+) {
+    let (address, server) = spawn_chat_fixture(events);
     let model: ChatCompletionsModel = serde_json::from_value(serde_json::json!({
         "id": "local",
         "context_window": 8192,
@@ -1350,6 +1415,7 @@ fn unpriced_local_model_uses_central_fallback() {
             supported_tool_types: vec![tau_proto::ToolType::Function],
             input_modalities: Vec::new(),
             tool_result_modalities: Vec::new(),
+            image_limits: None,
             supports_parallel_tool_calls: true,
             local_summary_compaction: None,
             cache_contract: None,
@@ -1445,6 +1511,7 @@ fn known_model_without_explicit_prices_uses_builtin_default() {
             supported_tool_types: vec![tau_proto::ToolType::Function],
             input_modalities: Vec::new(),
             tool_result_modalities: Vec::new(),
+            image_limits: None,
             supports_parallel_tool_calls: true,
             local_summary_compaction: None,
             cache_contract: None,
@@ -1535,6 +1602,7 @@ fn parallel_capability_false_is_independent_from_request_compatibility() {
             supported_tool_types: vec![tau_proto::ToolType::Function],
             input_modalities: Vec::new(),
             tool_result_modalities: Vec::new(),
+            image_limits: None,
             supports_parallel_tool_calls: false,
             local_summary_compaction: None,
             cache_contract: None,

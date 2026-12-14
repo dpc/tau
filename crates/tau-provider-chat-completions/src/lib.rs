@@ -8,6 +8,7 @@ mod canonical_identifier;
 mod capture_correlation;
 mod compact_stream;
 mod response_format;
+mod route_images;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -23,6 +24,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use canonical_identifier::{CanonicalIdentifierFamily, is_context_window_identifier};
 use capture_correlation::CaptureCorrelation;
+pub use route_images::ImageLimits;
+use route_images::RouteImages;
 use serde::Serialize;
 #[cfg(test)]
 use tau_proto::ToolResultStatus;
@@ -374,10 +377,21 @@ pub struct AttemptConfig {
     pub max_output_tokens: u32,
     /// Explicit Tau summary compactor limits, or `None` when unsupported.
     pub local_summary_compaction: Option<LocalSummaryCompactionConfig>,
+    /// Ordinary wire fields needed only for cache-aligned summary image sizing.
+    pub ordinary_image_policy: Option<OrdinaryImagePolicy>,
     /// Non-standard, non-conflicting request members.
     pub extra_body: BTreeMap<String, serde_json::Value>,
     /// Optional OpenAI-compatible request fields supported by this route.
     pub compat: AttemptCompat,
+}
+
+/// Ordinary inference overrides used to size the prefix of a local summary.
+#[derive(Clone)]
+pub struct OrdinaryImagePolicy {
+    /// Model- and effort-specific output policy, or zero to omit.
+    pub max_output_tokens: u32,
+    /// Merged inference fields before summary-specific overrides.
+    pub extra_body: BTreeMap<String, serde_json::Value>,
 }
 
 /// Validated limits for Tau-owned summary compaction.
@@ -494,6 +508,8 @@ pub struct AttemptModel {
     pub id: ModelName,
     /// Whether this exact route accepts native images in Function tool results.
     pub supports_image_tool_results: bool,
+    /// Optional request caps, independent of image disclosure authority.
+    pub image_limits: Option<ImageLimits>,
 }
 
 /// Capability and aggregate image limits for one complete provider request.
@@ -506,27 +522,26 @@ struct ImageRequestBudget {
     supports_image_tool_results: bool,
     /// Aggregate canonical encoded image bytes admitted to this request.
     image_bytes: usize,
+    /// Deferred selection only on routes with additional request limits.
+    route: Option<RouteImages>,
     /// Aggregate base64 data-URL bytes admitted to this request.
     data_url_bytes: usize,
 }
 
 impl ImageRequestBudget {
     /// Start one request budget with the exact resolved route capability.
-    fn new(supports_image_tool_results: bool) -> Self {
+    fn new(supports_image_tool_results: bool, limits: Option<ImageLimits>) -> Self {
         Self {
             supports_image_tool_results,
             image_bytes: 0,
+            route: limits.map(RouteImages::new),
             data_url_bytes: 0,
         }
     }
 
     /// Reserve raw and expanded capacity for one image without partial updates.
     fn reserve(&mut self, image: &tau_proto::ImageContent) -> bool {
-        let encoded_len = image.data.len().div_ceil(3).saturating_mul(4);
-        let data_url_len = "data:;base64,"
-            .len()
-            .saturating_add(image.media_type.mime_type().len())
-            .saturating_add(encoded_len);
+        let data_url_len = data_url_len(image);
         let next_image_bytes = self.image_bytes.saturating_add(image.data.len());
         let next_data_url_bytes = self.data_url_bytes.saturating_add(data_url_len);
         if MAX_REQUEST_IMAGE_BYTES < next_image_bytes
@@ -558,6 +573,8 @@ enum LlmError {
     /// Typed image references reached lowering without verified byte
     /// resolution.
     UnresolvedImageReference,
+    /// The final serialized body exceeds the selected route limit.
+    RequestTooLarge,
     PromptCacheSystemPromptRequired,
     StreamError(StreamFailure),
 }
@@ -619,6 +636,9 @@ impl std::fmt::Display for LlmError {
                 write!(f, "provider returned an unsupported finish reason")
             }
             Self::InvalidCompaction(message) => write!(f, "{message}"),
+            Self::RequestTooLarge => {
+                f.write_str("Chat Completions request exceeds the configured max_request_bytes")
+            }
             Self::UnresolvedImageReference => {
                 f.write_str("prepared image references must be resolved before provider submission")
             }
@@ -645,6 +665,7 @@ impl LlmError {
             | Self::UnsupportedToolType(_)
             | Self::UnknownFinishReason
             | Self::InvalidCompaction(_)
+            | Self::RequestTooLarge
             | Self::UnresolvedImageReference
             | Self::PromptCacheSystemPromptRequired
             | Self::ExtraBodyCollision(_) => None,
@@ -668,6 +689,7 @@ impl LlmError {
             | Self::PromptCacheSystemPromptRequired
             | Self::UnresolvedImageReference
             | Self::InvalidCompaction(_) => Some(tau_proto::ProviderFailureKind::RequestRejected),
+            Self::RequestTooLarge => Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge),
             Self::StreamError(failure) => failure.failure_kind,
             _ => None,
         }
@@ -1831,7 +1853,7 @@ fn chat_completions_stream(
         trace.lowering_finished();
     }
     let serialization_started = private_trace::started(private_trace);
-    let body_str = serde_json::to_string(&body).map_err(LlmError::Json)?;
+    let body_str = body.wire_json(model.image_limits)?;
     if let (Some(trace), Some(started)) = (private_trace.as_mut(), serialization_started) {
         trace.serialization_finished(started, body_str.len());
     }
@@ -2277,6 +2299,18 @@ struct ChatRequest {
     extra_body: BTreeMap<String, serde_json::Value>,
 }
 
+impl ChatRequest {
+    /// Enforce the byte limit on the exact transport body, even on text-only
+    /// turns.
+    fn wire_json(&self, limits: Option<ImageLimits>) -> Result<String, LlmError> {
+        let body = serde_json::to_string(self).map_err(LlmError::Json)?;
+        if limits.is_some_and(|limits| body.len() > limits.max_request_bytes.get() as usize) {
+            return Err(LlmError::RequestTooLarge);
+        }
+        Ok(body)
+    }
+}
+
 #[derive(Serialize)]
 struct StreamOptions {
     include_usage: bool,
@@ -2329,6 +2363,8 @@ fn try_build_request(
         )
         .map_err(|error| LlmError::InvalidCompaction(error.to_owned()))?;
     }
+    // Validation above establishes one trailing trigger on summary requests.
+    let prefix_len = context.blocks.len() - usize::from(summary_config.is_some());
     if !prompt.local_summary_continuation.is_empty() {
         if summary_config.is_none() {
             return Err(LlmError::InvalidCompaction(
@@ -2383,8 +2419,10 @@ fn try_build_request(
             }
         }
     }
-    let mut image_budget = ImageRequestBudget::new(model.supports_image_tool_results);
-    for block in &context.blocks {
+    let mut image_budget =
+        ImageRequestBudget::new(model.supports_image_tool_results, model.image_limits);
+    let (prefix, summary_suffix) = context.blocks.split_at(prefix_len);
+    for block in prefix {
         append_context_block(
             block,
             provider.compat.reasoning_replay,
@@ -2410,19 +2448,14 @@ fn try_build_request(
             None
         }
     };
-    let (max_tokens, max_completion_tokens) = summary_config
-        .and_then(LocalSummaryCompactionConfig::max_output_tokens)
-        .map_or_else(
-            || output_token_cap_fields(provider),
-            |tokens| {
-                if provider.compat.max_completion_tokens {
-                    (None, Some(tokens))
-                } else {
-                    (Some(tokens), None)
-                }
-            },
-        );
-    let request = ChatRequest {
+    let ordinary = provider.ordinary_image_policy.as_ref();
+    let (max_tokens, max_completion_tokens) = output_token_cap_fields(
+        provider.compat.max_completion_tokens,
+        ordinary.map_or(provider.max_output_tokens, |policy| {
+            policy.max_output_tokens
+        }),
+    );
+    let mut request = ChatRequest {
         response_format: response_format::for_prompt(&provider.compat, prompt),
         model: model.id.as_str().to_owned(),
         messages,
@@ -2454,10 +2487,36 @@ fn try_build_request(
         }),
         max_tokens,
         max_completion_tokens,
-        extra_body: provider.extra_body.clone(),
+        extra_body: ordinary
+            .map_or(&provider.extra_body, |policy| &policy.extra_body)
+            .clone(),
         tools,
         tool_choice,
     };
+    if let Some(route) = image_budget.route.take() {
+        route.fill(&mut request, &mut image_budget)?;
+    }
+    // SPEC-compaction-and-context-recovery: never evict a warmed image
+    // to fit a summary suffix. Final wire overflow signals capacity retreat.
+    if let Some(summary) = summary_config {
+        (request.max_tokens, request.max_completion_tokens) = output_token_cap_fields(
+            provider.compat.max_completion_tokens,
+            summary
+                .max_output_tokens()
+                .unwrap_or(provider.max_output_tokens),
+        );
+        if ordinary.is_some() {
+            request.extra_body = provider.extra_body.clone();
+        }
+        for block in summary_suffix {
+            append_context_block(
+                block,
+                provider.compat.reasoning_replay,
+                &mut image_budget,
+                &mut request.messages,
+            );
+        }
+    }
     Ok(request)
 }
 
@@ -2864,14 +2923,14 @@ fn reasoning_text_context_item(reasoning: &str) -> Option<ContextItem> {
     })
 }
 
-fn output_token_cap_fields(provider: &AttemptConfig) -> (Option<u32>, Option<u32>) {
-    if provider.max_output_tokens == 0 {
+fn output_token_cap_fields(completion: bool, max_output_tokens: u32) -> (Option<u32>, Option<u32>) {
+    if max_output_tokens == 0 {
         return (None, None);
     }
-    if provider.compat.max_completion_tokens {
-        (None, Some(provider.max_output_tokens))
+    if completion {
+        (None, Some(max_output_tokens))
     } else {
-        (Some(provider.max_output_tokens), None)
+        (Some(max_output_tokens), None)
     }
 }
 
@@ -2893,7 +2952,12 @@ fn append_context_block(
                     continue;
                 }
                 let content = if message.role == ContextRole::ToolData {
-                    tool_output_content(text, &message.provider_content, image_budget)
+                    tool_output_content(
+                        text,
+                        &message.provider_content,
+                        image_budget,
+                        messages.len(),
+                    )
                 } else {
                     serde_json::Value::String(text)
                 };
@@ -2976,7 +3040,12 @@ fn append_context_block(
         }
         tau_proto::ContextBlock::ToolResults(block) => {
             for result in &block.items {
-                let content = chat_completions_tool_result_content(result, image_budget);
+                let content = tool_output_content(
+                    result.render_provider_text(),
+                    &result.provider_content,
+                    image_budget,
+                    messages.len(),
+                );
                 messages.push(serde_json::json!({
                     "role": "tool",
                     "tool_call_id": result.call_id,
@@ -2987,22 +3056,12 @@ fn append_context_block(
     }
 }
 
-fn chat_completions_tool_result_content(
-    result: &tau_proto::ToolResultItem,
-    image_budget: &mut ImageRequestBudget,
-) -> serde_json::Value {
-    tool_output_content(
-        result.render_provider_text(),
-        &result.provider_content,
-        image_budget,
-    )
-}
-
 /// Preserve the chronological carrier while sharing the request image budget.
 fn tool_output_content(
     text: String,
     parts: &[tau_proto::ToolResultContentPart],
     image_budget: &mut ImageRequestBudget,
+    message_index: usize,
 ) -> serde_json::Value {
     if parts.is_empty() {
         return serde_json::Value::String(text);
@@ -3022,6 +3081,10 @@ fn tool_output_content(
             content.push(serde_json::json!({"type":"text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
             continue;
         }
+        if let Some(route) = &mut image_budget.route {
+            content.push(route.placeholder(message_index, content.len(), image));
+            continue;
+        }
         if !image_budget.reserve(image) {
             content.push(serde_json::json!({
                 "type": "text",
@@ -3029,19 +3092,25 @@ fn tool_output_content(
             }));
             continue;
         }
-        let encoded = BASE64_STANDARD.encode(&image.data);
-        content.push(serde_json::json!({
-            "type": "image_url",
-            "image_url": {
-                "url": format!(
-                    "data:{};base64,{encoded}",
-                    image.media_type.mime_type()
-                ),
-                "detail": "high",
-            },
-        }));
+        content.push(image_part(image));
     }
     serde_json::Value::Array(content)
+}
+
+fn data_url_len(image: &tau_proto::ImageContent) -> usize {
+    "data:;base64,".len() + image.media_type.mime_type().len() + image.data.len().div_ceil(3) * 4
+}
+
+fn image_part(image: &tau_proto::ImageContent) -> serde_json::Value {
+    image_url_part(format!(
+        "data:{};base64,{}",
+        image.media_type.mime_type(),
+        BASE64_STANDARD.encode(&image.data)
+    ))
+}
+
+fn image_url_part(url: String) -> serde_json::Value {
+    serde_json::json!({"type":"image_url","image_url":{"url":url,"detail":"high"}})
 }
 
 #[cfg(test)]

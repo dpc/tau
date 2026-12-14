@@ -307,10 +307,14 @@ When a response hits the output limit with only reasoning, Tau can continue once
 The diagnostic shows the reported output-token count or, if no count is
 available, the number of retained reasoning bytes.
 
-For a verified vision-capable llama.cpp route, configure both
+For a verified vision-capable llama.cpp or Renference Chat route, configure both
 `input_modalities: ["text", "image"]` and
-`tool_result_modalities: ["text", "image"]` on that model entry. Omission remains
-text-only; Tau never infers vision from a model name.
+`tool_result_modalities: ["text", "image"]` on the model entry. The default is
+text-only; Tau does not infer vision from the model name.
+For Renference Qwen4 (50d584c4), also set this on the model entry:
+`image_limits: {max_images: 16, max_request_bytes: 33554432, max_aspect_ratio: 200}`.
+With these limits, Tau considers images newest first across replay and marks
+omissions in place. The byte limit covers the full JSON body. See `docs/renference.md`.
 
 Public `responses` requires explicit models. Setup preselects WebSocket only for
 the exact official OpenAI base URL, otherwise SSE; runtime neither probes nor

@@ -107,6 +107,9 @@ pub struct ChatCompletionsModel {
     /// route.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_result_modalities: Vec<tau_proto::InputModality>,
+    /// Optional per-request bounds for this exact route. Grants no modalities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_limits: Option<tau_provider_chat_completions::ImageLimits>,
     /// Whether this model may produce multiple Function calls in one turn.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub supports_parallel_tool_calls: bool,

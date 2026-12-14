@@ -1,8 +1,8 @@
 # Renference in Tau
 
 Renference is a local inference engine built for Qwen4-35B-A3B on the AMD
-Radeon AI PRO R9700. The server features below describe Renference revision
-`69520112`.
+Radeon AI PRO R9700. This guide covers server features at Renference revision
+`69520112`, except for vision, verified at `50d584c4`.
 
 ## Why Tau uses the shared provider path
 
@@ -25,8 +25,36 @@ suspected mismatch with the configured context window.
 | Chat Completions and a model catalog, including `context_length` and advertised capabilities | Regular Chat Completions works through Tau's shared provider. The capability flags are hard-coded server metadata, not a negotiation of what a particular request supports. |
 | `POST /v1/tokenize` counts raw text or the rendered Chat prompt (including image tokens), and reports `max_context`; `POST /v1/messages/count_tokens` handles the Anthropic shape | Useful for explicit diagnostics. Neither endpoint is part of the normal Tau provider path or exposed by Chat Completions forwarding. |
 | OpenAI Responses and Anthropic Messages APIs | Send the full input history to Renference Responses; it does not support `previous_response_id`. Tau's generic Responses provider connects directly over HTTP/SSE and has no Unix-socket transport. To use the Unix socket of a compatible Chat Completions export, enable scoped Responses on that export. |
-| Inline multi-image user input, up to 16 images in a 32 MiB request | User images are not native tool-result images. Renference accepts images only in user messages at this revision, and Tau's Chat Completions forwarding accepts text only. |
+| Inline multi-image user and tool messages | Configure [native tool images](#native-tool-images) on a verified direct Chat route. Chat Completions forwarding remains text-only. |
 | Constrained JSON/JSON Schema with Chat `response_format` or Responses `text.format` | It applies to tool-free final output after thinking; `oneOf` is treated like `anyOf`. Normal Tau use does not depend on it, and Chat Completions forwarding does not pass `response_format`. |
+
+## Native tool images
+
+For a verified Renference Qwen4 endpoint and projector, add these settings to
+the matching direct Chat Completions model entry in `models[]`. Use the upstream
+model ID. The tested catalog advertises `vision` and `tool_images` but gives no
+numeric limits. Tau does not infer limits or enable images from the model name.
+
+```json
+{
+  "id": "qwen4-35b-iq6",
+  "context_window": 262144,
+  "input_modalities": ["text", "image"],
+  "tool_result_modalities": ["text", "image"],
+  "image_limits": {
+    "max_images": 16,
+    "max_request_bytes": 33554432,
+    "max_aspect_ratio": 200
+  }
+}
+```
+
+Renference accepts PNG, JPEG and WebP. It treats `detail: "high"` as
+`auto`, composites alpha onto white and uses at most 512 prompt rows per
+image. Its 16-image and 32 MiB JSON limits cover the entire request,
+including replayed history. Tau [selects images newest first](providers.md#chat-image-limits)
+and skips images whose long side is more than 200 times their short side.
+The context window is separate.
 
 ## Structured answers
 
