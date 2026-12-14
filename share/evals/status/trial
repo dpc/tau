@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model {base|hint|adjacent} [--scope] [--codemode false|true|hybrid]' >&2
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model {base|hint|adjacent} [--scope] [--codemode false|true|hybrid] [--metrics-url URL [--metrics-unix-socket /PATH]]' >&2
     exit 2
 }
 
@@ -73,6 +73,7 @@ fi
 cd "$trial/work"
 rc=0
 TIMEFORMAT=%3R
+eval_metrics_snapshot "$trial" before
 { time TAU_FORWARDED_CONFIG_DIR="$forwarded" "$candidate" \
     --harness-config-file "$trial/nested.yaml" \
     exec --nested=isolated --ephemeral --timeout "$timeout" --json \
@@ -80,6 +81,7 @@ TIMEFORMAT=%3R
     <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log"; } \
     2>"$trial/elapsed" || rc=$?
 printf '%s\n' "$rc" >"$trial/tau-exit-status"
+eval_metrics_snapshot "$trial" after
 printf '%s rc=%s elapsed_s=%s\n' "$variant" "$rc" "$(<"$trial/elapsed")" | tee "$trial/timing"
 
 exec_grade=FAIL answer_grade=FAIL file_grade=FAIL

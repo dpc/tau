@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: bash wait/trial /absolute/path/to/tau profile/model [quick|surprise|expected-long|overlap|interrupt] [--codemode true]' >&2
+    echo 'Usage: bash wait/trial /absolute/path/to/tau profile/model [quick|surprise|expected-long|overlap|interrupt] [--codemode true] [--metrics-url URL [--metrics-unix-socket /PATH]]' >&2
     exit 2
 }
 
@@ -123,6 +123,7 @@ run_case() {
     cd -P "$trial/work"
     cli=("$candidate" --harness-runtime-dir "$trial/r" --harness-state-dir "$trial/state"
         --harness-config-dir "$config" --harness-cache-dir "$trial/cache")
+    eval_metrics_snapshot "$trial" before
     [[ $case_interrupted == false ]] || exit 143
     if [[ $case_name == interrupt ]]; then
         alert 2>"$trial/alert-stderr.log" &
@@ -141,6 +142,8 @@ run_case() {
     printf '%s\n' "$((($(date +%s%N) - started) / 1000000))" >"$trial/tau-elapsed-ms"
     [[ -f $trial/accounting.jsonl ]] || touch "$trial/accounting.jsonl"
     stop_alert
+    [[ $case_interrupted == false ]] || exit 143
+    eval_metrics_snapshot "$trial" after
     [[ $case_interrupted == false ]] || exit 143
     if agent=$(jq -er '.agent_id // empty' "$trial/result.json") ||
         agent=$(jq -ser 'map(select(.record_type == "agent_summary")) | if length == 1 then .[0].agent_id else empty end' "$trial/accounting.jsonl"); then

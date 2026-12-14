@@ -62,6 +62,34 @@ Keep cached input separate from uncached input when reporting costs. For
 unpriced local routes, report time and tokens instead of nominal dollar
 estimates. Note failures and missing capabilities alongside the aggregates.
 
+## Optional Renference snapshots
+
+Pass Renference's full `/metrics` URL as `--metrics-url` to collect engine
+diagnostics with any Bash trial runner, including `parallel/wait/trial`:
+
+```bash
+bash parallel/trial "$candidate" "$route" incident \
+  --metrics-url http://127.0.0.1:18012/metrics
+```
+
+When the engine listens on a Unix socket, add
+`--metrics-unix-socket /absolute/path/to/renference.sock` and use
+`--metrics-url http://localhost/metrics`. Use a credential-free URL that points
+to the engine itself, not a Tau provider export. The runner uses curl and awk
+to scrape metrics without proxies, curl configuration, or redirects.
+
+If you supply a metrics URL, the runner attempts a scrape before and after Tau
+runs, outside the measured time. It writes \`metrics-before.prom\` and
+\`metrics-after.prom\` in the private trial directory when matching samples are
+available. It keeps only the last prefill/decode throughput and TTFT gauges,
+GPU-busy rejection counter, and reasoning-token counter. Either file may be
+absent if metrics are unavailable, a scrape fails, or the run is canceled.
+Snapshots do not affect scores, accounting, or exit status.
+
+The gauges describe the most recent completed request; the counters span the
+server's lifetime. Other traffic can change both, so use the snapshots for
+diagnostics rather than per-trial accounting.
+
 ## Offline checks
 
 Before the first review or paid pilot of a new or changed multi-case suite,

@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|pages|ledger|export] [--codemode false|true|hybrid]' >&2
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|pages|ledger|export] [--codemode false|true|hybrid] [--metrics-url URL [--metrics-unix-socket /PATH]]' >&2
     exit 2
 }
 
@@ -45,10 +45,12 @@ cp "$fixture/task.txt" "$trial/task.txt"
 eval_trial_metadata "$trial" "$suite_dir" "$case_name" "$candidate" "$timeout" false
 cd "$trial/work"
 status=0
+eval_metrics_snapshot "$trial" before
 "$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
     exec --nested=isolated --timeout "$timeout" --json --accounting-file "$trial/accounting.jsonl" - \
     <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
 printf '%s\n' "$status" >"$trial/tau-exit-status"
+eval_metrics_snapshot "$trial" after
 ((status == 0)) || exit "$status"
 cd "$trial"
 agent=$(jq -er 'select(.ok) | .agent_id' result.json)

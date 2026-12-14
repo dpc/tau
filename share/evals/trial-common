@@ -6,6 +6,8 @@ eval_parse_options() {
     shift
     eval_mode=
     eval_scope=false
+    eval_metrics_url=
+    eval_metrics_socket=
     eval_positionals=()
     while (($#)); do
         case $1 in
@@ -22,10 +24,50 @@ eval_parse_options() {
                 eval_scope=true
                 shift
                 ;;
+            --metrics-url)
+                [[ -z $eval_metrics_url && ${2:-} =~ ^https?://[^[:space:]]+$ ]] || return 1
+                eval_metrics_url=$2
+                shift 2
+                ;;
+            --metrics-unix-socket)
+                [[ -z $eval_metrics_socket && ${2:-} == /* ]] || return 1
+                eval_metrics_socket=$2
+                shift 2
+                ;;
             -*) return 1 ;;
             *) eval_positionals+=("$1"); shift ;;
         esac
     done
+    [[ -z $eval_metrics_socket || -n $eval_metrics_url ]]
+}
+
+# Keep only numeric values for the exact Renference series we compare.
+# Keep diagnostics out of Tau output, timing, exit status, and accounting.
+eval_metrics_snapshot() {
+    [[ -n $eval_metrics_url ]] || return 0
+    local snapshot=$1/metrics-$2.prom
+    local -a socket=()
+    if [[ -n $eval_metrics_socket ]]; then
+        socket=(--unix-socket "$eval_metrics_socket")
+    fi
+    if (
+        curl --disable --fail --silent --globoff --proto '=http,https' --noproxy '*' \
+            --max-time 2 --max-filesize 65536 "${socket[@]}" -- "$eval_metrics_url" |
+            head -c 65537 |
+            LC_ALL=C awk '
+                { bytes += length($0) + 1 }
+                bytes > 65536 { exit 1 }
+                NF == 2 && $2 ~ /^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/ &&
+                    ($1 ~ /^renference_last_(prefill_tokens_per_second|decode_tokens_per_second|ttft_seconds)$/ ||
+                     $1 == "renference_requests_total{outcome=\"gpu_busy\"}" ||
+                     $1 == "renference_tokens_total{kind=\"reasoning\"}") {
+                    print $1, $2
+                }
+            ' >"$snapshot.tmp"
+    ) 2>/dev/null && [[ -s $snapshot.tmp ]] && mv -- "$snapshot.tmp" "$snapshot" 2>/dev/null; then
+        return 0
+    fi
+    rm -f -- "$snapshot.tmp" 2>/dev/null || :
 }
 
 eval_config() {

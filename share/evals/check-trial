@@ -10,6 +10,8 @@ export TMPDIR=$scratch/trials
 export TAU_FORWARDED_CONFIG_DIR=$scratch/config
 export TAU_MODEL_ALIASES=not-an-exact-route
 export SCOPE_LOG=$scratch/scope.log
+export METRICS_LOG=$scratch/metrics.log
+export UNEXPECTED_CURL_LOG=$scratch/unexpected-curl.log
 export TAU_EVAL_TEST_SCRIPT=$scratch/mock-tau
 mkdir -p "$TMPDIR" "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin" "$scratch/bin" "$scratch/mock"
 printf '%s\n' '{"unix_socket":"/unused.sock"}' >"$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/mock.json"
@@ -29,6 +31,10 @@ fi
 trial=${2%/*}
 [[ -s $trial/run.json && -s $trial/nested.yaml ]]
 [[ ! -e $trial/tau-exit-status && ! -e $trial/runner-exit-status ]]
+[[ ! -e $trial/metrics-after.prom ]]
+if [[ -n ${TEST_METRICS:-} ]]; then
+    [[ -s $trial/metrics-before.prom ]]
+fi
 if jq -e .scope "$trial/run.json" >/dev/null; then
     jq -e '.base_url == "http://mock/scoped"' \
         "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/mock.json" >/dev/null
@@ -99,14 +105,42 @@ chmod +x "$scratch/wrapper"
 cat >"$scratch/mock/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" >>"$SCOPE_LOG"
+if [[ ${*: -1} == http://renference.test/metrics ]]; then
+    printf '%s\n' "$*" >>"$METRICS_LOG"
+    [[ $1 == --disable && " $* " == *' --max-time 2 --max-filesize 65536 '* ]]
+    if [[ -n ${TEST_METRICS_SOCKET:-} ]]; then
+        [[ ${@: -4:1} == --unix-socket && ${@: -3:1} == "$TEST_METRICS_SOCKET" ]]
+    fi
+    before=false
+    [[ ! -e ../launched ]] && before=true
+    cat <<'PROM'
+# HELP renference_last_ttft_seconds ignored description
+renference_last_prefill_tokens_per_second 1002.500
+renference_last_decode_tokens_per_second 1.2e2
+renference_last_ttft_seconds 0.123
+renference_requests_total{outcome="failed"} 42
+renference_tokens_total{kind="completion"} 100
+renference_tokens_total{kind="reasoning",private="label"} 1
+unrelated_metric{private="label"} 1
+PROM
+    if [[ $before == true ]]; then
+        echo 'renference_requests_total{outcome="gpu_busy"} 5'
+        echo 'renference_tokens_total{kind="reasoning"} 120'
+    else
+        echo 'renference_requests_total{outcome="gpu_busy"} 6'
+        echo 'renference_tokens_total{kind="reasoning"} 160'
+        if [[ $TEST_METRICS == fail ]]; then exit 28; fi
+    fi
+    exit 0
+fi
 case ${*: -2} in
     'POST http://localhost/tau/v1/scopes') echo '{"id":"mock","base_url":"http://mock/scoped"}' ;;
     'POST http://localhost/tau/v1/scopes/mock/usage/snapshot') echo '{"snapshot":"mock"}' ;;
     'GET http://localhost/tau/v1/scopes/mock/usage?since=mock') echo '{"baseline_in_flight":0,"in_flight":0}' ;;
     'DELETE http://localhost/tau/v1/scopes/mock') : ;;
-    *) exit 99 ;;
+    *) printf '%s\n' "$*" >>"$UNEXPECTED_CURL_LOG"; exit 99 ;;
 esac
+printf '%s\n' "$*" >>"$SCOPE_LOG"
 EOF
 chmod +x "$scratch/mock/curl"
 export PATH=$scratch/mock:$PATH
@@ -119,6 +153,7 @@ check_trial() {
     if [[ $suite == status && $effort == null ]]; then config_mode=null; fi
     bash "$fixtures/$suite/trial" "$scratch/tau" "$route" "$@" >"$scratch/output" 2>&1 || rc=$?
     trial=$(sed -n 's/^private trial: //p' "$scratch/output")
+    last_trial=$trial
     if [[ $rc != "$expected_rc" || ! -f $trial/launched ]]; then
         cat "$scratch/output" >&2
         echo "Failed stub trial: $suite / $case_name / $mode (rc=$rc)" >&2
@@ -197,6 +232,36 @@ jq -e '.answer and (.unchanged | not)' "$artifact_trial/grades.json" >/dev/null
 TEST_UNWRITABLE_STATUS=1 check_trial parallel incident true 0.5 120s false incident --codemode true
 TEST_UNWRITABLE_STATUS=1 check_trial status hint true 0.5 60s true hint --codemode true --scope
 [[ $(grep -c -- '-X DELETE http://localhost/tau/v1/scopes/mock$' "$SCOPE_LOG") == 4 ]]
+[[ ! -e $METRICS_LOG && ! -e $UNEXPECTED_CURL_LOG && ! -e $last_trial/metrics-before.prom && ! -e $last_trial/metrics-after.prom ]]
+
+metrics_url=http://renference.test/metrics
+metrics_socket='/tmp/test engine.sock'
+for suite in coding parallel status; do
+    case $suite in
+        coding) case_name=repair mode='"hybrid"' effort=0.5 timeout=120s ;;
+        parallel) case_name=incident mode='"hybrid"' effort=0.5 timeout=120s ;;
+        status) case_name=base mode=false effort=null timeout=60s ;;
+    esac
+    TEST_METRICS=ok TEST_METRICS_SOCKET=$metrics_socket \
+        check_trial "$suite" "$case_name" "$mode" "$effort" "$timeout" false \
+        "$case_name" --metrics-url "$metrics_url" --metrics-unix-socket "$metrics_socket"
+    before=$last_trial/metrics-before.prom
+    after=$last_trial/metrics-after.prom
+    sed -e 's/"gpu_busy"} 5$/"gpu_busy"} 6/' -e 's/"reasoning"} 120$/"reasoning"} 160/' "$before" |
+        cmp -s - "$after"
+    cat <<'PROM' | cmp -s - "$before"
+renference_last_prefill_tokens_per_second 1002.500
+renference_last_decode_tokens_per_second 1.2e2
+renference_last_ttft_seconds 0.123
+renference_requests_total{outcome="gpu_busy"} 5
+renference_tokens_total{kind="reasoning"} 120
+PROM
+    [[ $(stat -c %a "$before") == 600 && $(stat -c %a "$after") == 600 ]]
+done
+[[ $(wc -l <"$METRICS_LOG") == 6 ]]
+TEST_METRICS=fail check_trial status base false null 60s false base --metrics-url "$metrics_url"
+[[ -s $last_trial/metrics-before.prom && ! -e $last_trial/metrics-after.prom && ! -e $last_trial/metrics-after.prom.tmp ]]
+[[ $(wc -l <"$METRICS_LOG") == 8 ]]
 
 # A local edit to the shared driver matters even outside a checkout.
 before=$last_fixture_hash
@@ -232,6 +297,11 @@ reject parallel pages incident
 reject status base --scope --scope
 reject parallel/wait surprise --codemode hybrid
 reject parallel/wait unknown
+reject status base --metrics-url
+reject status base --metrics-url file:///tmp/metrics
+reject parallel incident --metrics-unix-socket /tmp/engine.sock
+reject parallel incident --metrics-url "$metrics_url" --metrics-url "$metrics_url"
+reject coding repair --metrics-url "$metrics_url" --metrics-unix-socket relative.sock
 candidate=$scratch/wrapper reject status base --codemode false
 
 # Signal only the runner PID while the stub CLI is active. The suite must
@@ -240,6 +310,9 @@ cat >"$scratch/wait-tau" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $1 == --harness-runtime-dir ]]
+if [[ -n ${TEST_METRICS:-} ]]; then
+    [[ -s ../metrics-before.prom && ! -e ../metrics-after.prom ]]
+fi
 trap 'touch ../mock-stopped; exit 143' TERM
 exec 9<>"$WAIT_GATE"
 kill -s "$WAIT_SIGNAL" "$WAIT_RUNNER_PID"
@@ -262,10 +335,15 @@ check_wait_cancel() {
         exit 1
     fi
     if [[ ${1:-} == interrupt ]]; then [[ -f $trial/stop-alert ]]; fi
+    if [[ -n ${TEST_METRICS:-} ]]; then
+        [[ -s $trial/metrics-before.prom && ! -e $trial/metrics-after.prom ]]
+    fi
     rm -rf -- "$trial"
 }
 check_wait_cancel INT 130
-check_wait_cancel TERM 143 interrupt
+TEST_METRICS=ok check_wait_cancel TERM 143 interrupt --metrics-url "$metrics_url"
+[[ $(wc -l <"$METRICS_LOG") == 9 ]]
+[[ ! -e $UNEXPECTED_CURL_LOG ]]
 
 mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
 reject coding repair --codemode true
