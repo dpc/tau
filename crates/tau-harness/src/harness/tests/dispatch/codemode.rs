@@ -385,6 +385,8 @@ shell = import_tool('functions', 'shell_command')
 first = finish(shell(command='echo hello; exit 7'))
 second = finish(tools.shell(command='echo world >&2', stream=False))
 assert first['shell_process_facts']['exit_code'] == 7
+assert first['stdout'] == 'hello\n' and not first['stderr']
+assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
 streaming_enabled = wait(tools.shell(command='echo captured', stream=True))
 assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
@@ -422,6 +424,14 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
         .find(|line| line.starts_with("shell_command("))
         .expect("shell catalog entry");
     assert!(line.contains("shell_process_facts:") && line.contains("; update:"));
+    for field in [
+        "stdout: str",
+        "stderr: str",
+        "valid_utf8: bool",
+        "truncated: bool",
+    ] {
+        assert!(line.contains(field), "{line}");
+    }
     assert!(!catalog.lines().any(|l| l.starts_with("gpt_shell(")));
     let code = "f = tools.shell_command\nassert signature(import_tool('functions', 'shell_command')) == signature(f)\nsignature(f)";
     assert_snippet(&mut h, &prompt, code, line);
@@ -479,7 +489,7 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
         );
         let single_output = snippet_result_for(&mut h, "single");
         let text = single_output.as_text().expect("printed outcome");
-        assert!(text.contains("0 out ready"), "{text}");
+        assert!(text.contains("0 ready"), "{text}");
         let batch_output = snippet_result(&mut h);
         let text = batch_output.as_text().expect("printed outcome");
         assert!(text.lines().any(|line| line == "out ok"), "{text}");
@@ -571,30 +581,69 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             mode != Codemode::Disabled
         );
         assert_eq!(instructions.contains("Prefer `exec`"), hybrid);
-        assert!(!instructions.contains("For shell commands, print `body`"));
+        assert!(!instructions.contains("For shell commands,"));
         assert!(!instructions.contains("echo failed"));
         h.shutdown().expect("shutdown");
     }
 }
 
 #[test]
-fn truncated_shell_capture_exposes_a_readable_complete_artifact() {
+fn nested_read_passes_a_full_mib_to_python_before_display() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role")
+        .enable_tools
+        .push(ToolName::new("read"));
+    let path = h.session_runtime.project_root.join("input");
+    // Count the rendered "1 " prefix but not the final source newline.
+    std::fs::write(path, format!("{}end\n", "x".repeat(1048576 - 5))).expect("write fixture");
+    let prompt = start_exec_prompt(&mut h, true);
+    let code = r#"
+text = wait(tools.read(path="input"))
+assert len(text) == 1048576
+assert text.startswith("1 x") and text.endswith("end")
+print(text[:16000])
+text[-1000:]
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    let result = snippet_result(&mut h);
+    let display = result.as_text().expect("exec display");
+    assert!(display.len() <= 16 * 1024);
+    assert!(display.contains("_tau_last_print") && display.contains("end"));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn only_split_capture_overflow_saves_the_ordered_shell_rendering() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
-r = wait(tools.shell_command(command='seq 1 4096', stream=False))
-retention = r['output_retention']
-assert retention['omission'] is not None, retention
-file = retention['saved']['available']
-assert file['complete_rendering'] and file['retained_rendered_bytes'] > len(r['body']), file
+cmd = 'seq -f "%063g" 16384'
+exact = wait(tools.shell_command(command=cmd, stream=False))
+assert len(exact['stdout']) == 1048576 and not exact['stderr']
+assert exact['valid_utf8'] and not exact['truncated']
+assert len(exact['body']) < len(exact['stdout'])
+assert exact['output_retention']['omission'] is not None
+assert exact['output_retention']['saved'] is None
+h = tools.shell(command=cmd + '; echo', stream=False)
+_, event = select([h])
+r = event['result']
+assert r['stdout'] == exact['stdout'] and not r['stderr']
+assert r['valid_utf8'] and r['truncated']
+file = r['output_retention']['saved']['available']
+assert file['complete_rendering'] and file['retained_rendered_bytes'] > len(r['stdout']), file
 file['path']
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     let path = snippet_result(&mut h);
     let saved = std::fs::read_to_string(path.as_text().expect("file path")).expect("saved output");
-    let expected = (1..=4096)
-        .map(|i| format!("out {i}"))
+    let expected = (1..=16384)
+        .map(|i| format!("out {i:063}"))
+        .chain(std::iter::once("out ".to_owned()))
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(saved, expected);

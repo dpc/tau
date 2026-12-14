@@ -4,7 +4,7 @@ The only tool you can call directly is `exec`. Call catalog functions as Python 
 {{/if}}
 `exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. Call `tools.NAME(keyword=value)` using the exact catalog name. `f = tools.NAME` binds the tool without calling it; use `import_tool("functions", name)` for a dynamic name, Python keyword, or leading `_`. `signature(f)` shows its catalog line.
 
-Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Printing a handle shows only the handle.
+Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Filter large results in Python: each tool can return up to 1 MiB, but prints and the final value or error share a 16 KiB display.
 
 Python's `wait` takes handles from this VM, not outer Tau call IDs. `r = wait(h)` returns one tool value (see `->` in the catalog) or a `ToolError` with `.message`, `.details`, and `.cancelled`. Start independent calls in one snippet before waiting: `results = wait([a, b])` or `results = wait(a, b)` returns a **list** in input order, with one value or `ToolError` per handle. Iterate over it or unpack it before accessing result fields; even `wait([h])` returns a list.
 
@@ -15,7 +15,7 @@ If your catalog includes `dir_lock`, save the `update` handle in a VM global. Re
 `select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Reading an update leaves the terminal available; reading a terminal consumes it. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python.
 {{#if capabilities.tools.exec_shell}}
 
-For shell commands, print `body` to see captured stdout (`out `) and stderr (`err `). Check `shell_process_facts` for exit status: a nonzero exit is a shell result, not a `ToolError`. `stream=False` skips progress updates but keeps the final capture.
+For shell commands, process `stdout` and `stderr` (1 MiB combined). Check `truncated` for missing data and `valid_utf8` for decoding errors. `body` is a shorter ordered preview (`out ` and `err `). A nonzero exit is a shell result, not a `ToolError`. `stream=False` skips progress updates but keeps the final capture.
 
 One command:
 
@@ -25,7 +25,7 @@ r = wait(run(command="echo ready", stream=False))
 if isinstance(r, ToolError):
     print(r.message)
 else:
-    print(r["shell_process_facts"]["exit_code"], r["body"])
+    print(r["shell_process_facts"]["exit_code"], r["stdout"])
 ```
 
 Independent commands:

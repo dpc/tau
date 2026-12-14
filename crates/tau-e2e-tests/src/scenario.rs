@@ -898,11 +898,8 @@ pub const EXEC_AGENT_MESSAGES: &str = r#"send = tools.message
 assert 'recipient_id:' in signature(send)
 assert 'delivery_delay' not in signature(send)
 for address in ['!cli-final', '!native-fixture/#private/thread', '!route:native-fixture/#private/thread']:
-    try:
-        send(recipient_id=address, message='unauthorized')
-        assert False, address
-    except RuntimeError as e:
-        assert 'agent or session' in str(e), e
+    denied = wait(send(recipient_id=address, message='unauthorized'))
+    assert isinstance(denied, ToolError) and not denied.cancelled, address
 a = wait(send(recipient_id='@fixture-worker-a', message='nested text'))
 b = wait(send(recipient_id='@fixture-worker-a', attachments=[{'blob':'tau-blob:0123456789abcdef01234567'}]))
 c = wait(send(recipient_id='&peer-cutover-b', message='nested direct'))

@@ -40,7 +40,7 @@ r = wait(h)
 if isinstance(r, ToolError):
     print(r.message)
 else:
-    print(r['body'], r['shell_process_facts']['exit_code'])
+    print(r['stdout'], r['shell_process_facts']['exit_code'])
 ```
 
 Call an enabled tool with `tools.lookup(query='item')`, or bind an alias with `lookup = tools.lookup` and call it later with `lookup(query='item')`. Binding alone doesn't invoke the tool. Use dotted syntax for tool names that are Python identifiers, aren't keywords, and don't start with `_`. A bare `tools()` call is invalid. Use `import_tool('functions', name)` to bind a tool by its string name if you're authorized to call it from `exec`. Pass tool arguments by keyword.
@@ -67,7 +67,7 @@ A group can contain up to 1,024 handles. `wait` raises `ValueError` before waiti
 
 An `update` event carries semantic messages or numeric progress, never UI display state. Shell source updates carry `text`, `sequence` and `omitted_bytes` under `update`. Progress is best effort: the VM drops updates for handles omitted from `select`, drops all updates during `wait` or while idle, and evicts the oldest updates on overflow. A queued snippet can use `select` to read its predecessor’s unread updates. The VM keeps unread terminals, including sibling results, across selective waits and idle gaps, subject to the retention limits below.
 
-In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. If the tool supplies an aggregate capture, the harness uses it as the terminal result’s `body`. If output was streamed or marked truncated but the tool supplies no aggregate capture, `exec` reports `missing aggregate shell output`. For a returned result, `shell_process_facts` reports the observed exit code or signal, and `output_retention` describes truncation or saved output. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
+In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. Process the captured streams from `stdout` and `stderr`. For a short preview in output order, read `body`, which uses `out ` and `err ` prefixes. `shell_process_facts` reports the observed exit code or signal. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 
 The harness applies the invocation policy to every tool call. For an explicit
 tool output other than shell, the harness selects the producer's machine data
@@ -125,10 +125,22 @@ Only overflow of the selected string triggers a request for a temporary file.
 On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
-For shell, the 1 MiB limit counts the UTF-8 bytes of the selected `body`
-(the aggregate capture if supplied) before JSON escaping. The rest of the
-record has a separate 256 KiB compact JSON cap. This ceiling does not enlarge
-the shell extension's existing bounded output preview.
+Shell `stdout` and `stderr` share the 1 MiB code-mode tool output limit,
+measured in decoded UTF-8 bytes before JSON escaping. The first character
+that would exceed the limit stops capture for both streams and sets `truncated`
+to true. `valid_utf8` covers both streams through EOF, including any discarded
+suffix. The shell substitutes replacement characters for invalid input. The
+ordered `body` preview and the other metadata have a separate 256 KiB compact
+JSON cap. The preview can be shorter than the captured output even when
+`truncated` is false. `output_retention` describes only the ordered rendering.
+The shell requests a temporary file of that rendering only when the split
+streams overflow. For tools without split capture, the 1 MiB limit applies to
+the aggregate `body` instead.
+
+Automatic debug JSONL omits child tool output. If you explicitly record a shell
+call with VCR, the recording can include both the split streams and the ordered
+rendering.
+
 For `apply_patch` failures, the 1 MiB compact JSON cap covers the entire selected
 receipt. If the diagnostic body would put the receipt over the cap, the harness
 replaces the body with an omission notice and returns the receipt, including

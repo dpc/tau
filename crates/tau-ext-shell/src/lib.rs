@@ -1462,7 +1462,7 @@ fn shell_exec_signature(cwd_argument: &str) -> String {
     // partial file; absence means no save was attempted.
     let retention = "{omission: {rendered_bytes_omitted: int | None} | None, saved: {available: {path: str, retained_rendered_bytes: int, complete_rendering: bool}} | 'unavailable' | None}";
     format!(
-        "(*, command: str, {cwd_argument}: str = ..., stream: bool = True) -> {{body: str, shell_process_facts: {{reason: str, exit_code: int | None, signal: int | None}}, output_retention: {retention}}}; update: {{text: str, sequence: int, omitted_bytes: int}} | {{call_id: str, tool_name: str, message: str}}"
+        "(*, command: str, {cwd_argument}: str = ..., stream: bool = True) -> {{stdout: str, stderr: str, truncated: bool, valid_utf8: bool, body: str, shell_process_facts: {{reason: str, exit_code: int | None, signal: int | None}}, output_retention: {retention}}}; update: {{text: str, sequence: int, omitted_bytes: int}} | {{call_id: str, tool_name: str, message: str}}"
     )
 }
 

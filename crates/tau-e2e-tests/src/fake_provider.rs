@@ -1256,8 +1256,12 @@ assert search['loaded_skill'] == exact and search['total_matches'] == 2, search
 assert [hit['name'] for hit in search['matches']] == ['project-guide', 'another-guide']
 for name in ['quasaralpha', 'quasarbeta', 'quasargamma']:
     assert isinstance(wait(tools.skill(query=name)), str)
-failure = wait(tools.skill(query='vastguide'))
-assert isinstance(failure, ToolError) and 'retention limit' in failure.message
+large = wait(tools.skill(query='vastguide'))
+assert large['name'] == 'vastguide' and large['truncated']
+frontmatter = "---\ndescription: Extra\n\n---\n"
+body, notice = large['content'].split('\n\n[skill content truncated at ')
+assert body == 'x' * (65536 - len(frontmatter))
+assert notice == f'65536 bytes; file has {65536 + len(frontmatter)} bytes]'
 exact['name']
 "#;
                         ("exec", serde_json::json!({"code":code}))

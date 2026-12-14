@@ -1639,6 +1639,9 @@ fn deterministic_peer_cutover_nested_message_receipts() -> Result<(), Error> {
     b.assert_consumed()?;
     let a = snapshot(&a, SESSION_A)?;
     let b = snapshot(&b, SESSION_B)?;
+    for snap in [&a, &b] {
+        assert!(receives(snap, "unauthorized").is_empty());
+    }
     for (snap, to, body, outer) in [
         (&a, WORKER_A, "nested text", "nested"),
         (
