@@ -31,8 +31,10 @@ fixed and alternate which build goes first. Grade the behavior regardless of
 which option the agent chooses.
 
 In strict codemode (`true`), the agent can make multiple calls per response.
-The agent can call only `exec`, native `wait`, and native `compact` directly,
-subject to role grants.
+The agent calls native controls, including `wait`, directly if the role grants
+them. It also calls provider-hosted search directly if web policy selects it.
+For other eligible tools, the agent uses the Python catalog. Python `wait(h)`
+collects a call started in the same VM.
 
 `grades.json` separates JSON correctness, lookup evidence, and timeliness.
 `call_widths` counts outer declarations per response, and `multi_call_escape`

@@ -24,12 +24,12 @@ Set `codemode` at the top level or in a profile:
 - `hybrid`: Offer codemode `exec` alongside standard tools. Tau recommends
   using Python to combine calls and automate repeated sequences. If you used
   `true` to get both, switch to `hybrid` to keep that behavior.
-- `true`: Call `exec`, native `wait`, and native `compact` directly, subject to
-  role grants. Use native `compact` to start compaction of your own context and
-  native `wait` to join outer background calls or wait for activating input.
-  Call other eligible tools through the Python catalog and use Python `wait(h)`
-  to collect results from calls started in the same VM. The Python catalog
-  excludes `read_image` and provider-hosted search.
+- `true`: Call `exec` and native controls (`wait`, `compact`, `agent_compact`,
+  and `shutdown`) directly if your role grants them. Call provider-hosted
+  `web_search` directly if the role's web policy selects it for the current
+  model. Use the Python catalog for other eligible tools and Python `wait(h)`
+  to collect results from calls started in the same VM. Native `wait` joins
+  outer background calls or waits for activating input.
 
 If your prompt offers `print_image`, call it like `print`: use the bare function
 name and pass a PNG, JPEG, or WebP blob key. There's no tool handle to wait on.

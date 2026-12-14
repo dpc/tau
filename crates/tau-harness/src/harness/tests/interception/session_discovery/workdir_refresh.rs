@@ -1159,26 +1159,45 @@ fn workdir_refresh_degrades_required_skills_and_repairs_without_reinitialization
 #[test]
 fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
     const ROUTE_UPDATE_INSTRUCTIONS: &str = "NEW ROUTE INSTRUCTIONS";
+    const HOSTED_SEARCH_INSTRUCTIONS: &str = "HOSTED SEARCH AVAILABLE";
     for selector in [
         tau_proto::EventName::AGENT_PROMPT_STARTED,
         tau_proto::EventName::AGENT_PROMPT_CREATED,
     ] {
         let tmp = TempDir::new().expect("tempdir");
         let mut h = echo_harness(tmp.path()).expect("harness");
+        h.config.accepted_harness_settings.startup.codemode =
+            tau_config::settings::Codemode::ExecOnly;
+        h.provider_runtime
+            .model_info
+            .get_mut(&"echo/model".into())
+            .expect("echo model")
+            .hosted_tool_capabilities
+            .push(tau_proto::ProviderHostedToolCapability::WebSearch {
+                access_modes: vec![tau_proto::ProviderWebSearchAccess::Cached],
+                supports_allowed_domains: false,
+                supports_context_size: false,
+            });
         connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
         register_discovery_test_provider(&mut h, "one");
         let role = h.config.selected_role.clone();
-        h.config
-            .available_roles
-            .get_mut(&role)
-            .expect("role")
-            .prompt_fragments
-            .push(tau_config::settings::RolePromptFragment {
+        let policy = h.config.available_roles.get_mut(&role).expect("role");
+        policy.web_tools = serde_json::from_value(serde_json::json!({
+            "search": {"unavailable": "omit", "candidates": {
+                "hosted": {"enable": true, "priority": 10, "kind": "model_provider", "access": "cached"}
+            }},
+            "fetch": {"unavailable": "omit", "candidates": {
+                "external": {"enable": false, "priority": 10, "kind": "tool", "tool": "external_fetch"}
+            }}
+        }))
+        .expect("hosted search policy");
+        policy.prompt_fragments.push(tau_config::settings::RolePromptFragment {
                 section: None,
                 name: "test.route-update".to_owned(),
                 priority: tau_proto::PromptPriority::new(90),
                 text: tau_proto::PromptContent::new(format!(
-                    "{{{{#if (array_contains model.tags \"test:route-update\")}}}}{ROUTE_UPDATE_INSTRUCTIONS}{{{{/if}}}}"
+                    "{{{{#if (array_contains model.tags \"test:route-update\")}}}}{ROUTE_UPDATE_INSTRUCTIONS}{{{{/if}}}}\n\
+                     {{{{#if (tool_available capabilities.tools \"web_search\")}}}}{HOSTED_SEARCH_INSTRUCTIONS}{{{{/if}}}}"
                 )),
             });
         let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
@@ -1238,12 +1257,15 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
                 .parked_prompts
                 .contains_key(&agent)
         );
-        h.provider_runtime
+        let current_model = h
+            .provider_runtime
             .model_info
             .get_mut(&original.model)
-            .expect("provider model")
+            .expect("provider model");
+        current_model
             .tags
             .push(tau_proto::ModelTag::new("test:route-update"));
+        current_model.hosted_tool_capabilities.clear();
         let new = skill(&tmp.path().join("new.md"), "new", None);
         refresh_reply(&mut h, &agent, "one", revision, vec![user, new]);
         assert!(
@@ -1265,6 +1287,8 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         assert_eq!(delivered.model, original.model);
         assert_eq!(delivered.model_params, original.model_params);
         assert_eq!(delivered.tools, original.tools);
+        assert_eq!(delivered.hosted_tools, original.hosted_tools);
+        assert_eq!(delivered.hosted_tools.len(), 1);
         assert_eq!(delivered.compaction, original.compaction);
         assert_eq!(
             delivered.local_summary_continuation,
@@ -1277,6 +1301,7 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         assert!(!delivered.system_prompt.contains("<name>new</name>"));
         assert!(!delivered.system_prompt.contains("<name>old</name>"));
         assert!(!delivered.system_prompt.contains(ROUTE_UPDATE_INSTRUCTIONS));
+        assert!(delivered.system_prompt.contains(HOSTED_SEARCH_INSTRUCTIONS));
         assert_eq!(event_log_events(&h).iter().filter(|event| matches!(
             event, Event::AgentPromptStarted(started) if started.agent_prompt_id == original.agent_prompt_id
         )).count(), 1);
@@ -1310,6 +1335,8 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         let next = read_nth_prompt_created(&h, 1);
         assert_eq!(next.model, original.model);
         assert!(next.system_prompt.contains(ROUTE_UPDATE_INSTRUCTIONS));
+        assert!(next.hosted_tools.is_empty());
+        assert!(!next.system_prompt.contains(HOSTED_SEARCH_INSTRUCTIONS));
         h.shutdown().expect("shutdown");
     }
 }

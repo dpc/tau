@@ -297,10 +297,11 @@ settings; keep those in base files or use a normal command-line override.
 
 Set `codemode` in a profile to choose how agents call tools. The default,
 `false`, gives agents standard tools. `hybrid` adds Python `exec` alongside
-standard tools. With `true`, agents can call only `exec`, native `wait`, and
-native `compact` directly, subject to role grants. They call other eligible
-tools through the Python catalog. For `hybrid` or `true`, add `exec` to
-`enable_tools` for each role that needs it.
+standard tools. With `true`, agents can call `exec` and native controls (`wait`,
+`compact`, `agent_compact`, and `shutdown`) directly if the role grants them.
+They can also call provider-hosted search directly if web policy selects it.
+Agents use the Python catalog for other eligible tools. For `hybrid` or `true`,
+add `exec` to `enable_tools` for each role that needs it.
 See [Restricted Python tool](codemode.md) for package and role setup.
 
 Profiles also support `tool_policy.canonical_main_only`, an add-only list of

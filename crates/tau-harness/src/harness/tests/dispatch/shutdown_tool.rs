@@ -46,6 +46,7 @@ fn shutdown_denies_default_stale_role_and_invalid_arguments() {
     ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
+        super::codemode_policy::enable_exclusive_codemode(&mut h);
         set_shutdown_grant(&mut h, advertised);
         let prompt = start_prompt(&mut h);
         assert_eq!(
@@ -87,6 +88,7 @@ fn shutdown_waits_for_committed_success_and_cold_resume_does_not_repeat_it() {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let mut h = quiet_provider_harness(&state).expect("harness");
+    super::codemode_policy::enable_exclusive_codemode(&mut h);
     set_shutdown_grant(&mut h, true);
     let prompt = start_prompt(&mut h);
     let (ui_id, mut ui) = connect_socket_ui(&mut h);

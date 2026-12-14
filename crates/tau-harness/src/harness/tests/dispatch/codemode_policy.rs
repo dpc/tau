@@ -214,7 +214,7 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
     }
 }
 
-fn enable_exclusive_codemode(h: &mut Harness) {
+pub(super) fn enable_exclusive_codemode(h: &mut Harness) {
     h.config.accepted_harness_settings.startup.codemode =
         path_tau_config_settings::Codemode::ExecOnly;
     let handlers = std::mem::take(&mut h.tool_routing.internal_tool_handlers);
@@ -306,7 +306,7 @@ fn exec_only_routes_native_compact_only_when_granted() {
 }
 
 #[test]
-fn exec_only_selects_nested_search_instead_of_hosted_search() {
+fn exec_only_selects_hosted_search_or_a_reachable_configured_fallback() {
     let state = TempDir::new().expect("test state");
     let mut h = quiet_provider_harness(state.path()).expect("harness");
     enable_exclusive_codemode(&mut h);
@@ -330,10 +330,19 @@ fn exec_only_selects_nested_search_instead_of_hosted_search() {
         .expect("configured role");
     policy
         .enable_tools
-        .extend(["exec", "web_search"].map(ToolName::new));
+        .extend(["web_search", "other_search"].map(ToolName::new));
+    policy
+        .prompt_fragments
+        .push(tau_config::settings::RolePromptFragment {
+            name: "test-hosted-search".into(),
+            text: r#"{{#if (tool_available capabilities.tools "web_search")}}DIRECT-SEARCH{{/if}}
+{{#if (tool_available capabilities.tools "other_search")}}DIRECT-ALIAS{{/if}}"#
+                .into(),
+            ..Default::default()
+        });
     policy.web_tools = serde_json::from_value(
-        serde_json::json!({"search":{"unavailable":"error", "candidates": {
-            "native":{"enable":true,"priority":10,"kind":"model_provider","access":"cached"},
+        serde_json::json!({"allowed_domains":["example.com"],"search":{"unavailable":"error", "candidates": {
+            "native":{"enable":true,"priority":10,"kind":"model_provider","access":"cached","context_size":"low"},
             "external":{"enable":true,"priority":20,"kind":"tool","tool":"external_search"}
         }},"fetch":{"unavailable":"omit", "candidates":{
             "external":{"enable":true,"priority":20,"kind":"tool","tool":"external_fetch"}
@@ -341,20 +350,41 @@ fn exec_only_selects_nested_search_instead_of_hosted_search() {
     )
     .expect("web policy");
     let cid = ensure_test_user_agent(&mut h);
-    assert!(matches!(
-        h.prepare_tool_surface_for_dispatch(&role, &cid, &model),
-        Err(PromptSurfaceError::WebUnavailable(_))
-    ));
+    let mut alias = shared_test_tool_spec("web_search");
+    alias.model_visible_name = Some(ToolName::new("other_search"));
+    alias.exec_signature = Some("(query: str) -> dict".into());
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("alias"), alias);
+    let hosted = [tau_proto::HostedToolDefinition::WebSearch {
+        access: tau_proto::ProviderWebSearchAccess::Cached,
+        context_size: Some(tau_proto::WebSearchContextSize::Low),
+        allowed_domains: vec!["example.com".into()],
+    }];
+    let (tools, hosted_tools) = h
+        .prepare_tool_surface_for_dispatch(&role, &cid, &model)
+        .expect("hosted search requires no Python grant");
+    assert_eq!(hosted_tools, hosted);
+    assert!(!tools.iter().any(|tool| tool.name.as_str() == "exec"));
     let mut spec = shared_test_tool_spec("external_search");
     spec.model_visible_name = Some(ToolName::new("web_search"));
     spec.exec_signature = Some("(query: str) -> dict".into());
     spec.tags
         .push(tau_proto::ToolTag::new(tau_proto::WEB_SEARCH_TOOL_TAG));
+    spec.tags.push(tau_proto::ToolTag::new(
+        tau_proto::WEB_PROVIDER_FILTER_DOMAIN_ENFORCEMENT_TAG,
+    ));
     h.tool_routing
         .registry
         .register(&crate::test_connection_id("web"), spec);
-    let policy = h.config.available_roles.get_mut(&role).expect("role");
-    policy.enable_tools.retain(|name| name.as_str() != "exec");
+    let search_capabilities = std::mem::take(
+        &mut h
+            .provider_runtime
+            .model_info
+            .get_mut(&model)
+            .expect("model")
+            .hosted_tool_capabilities,
+    );
     assert!(matches!(
         h.prepare_tool_surface_for_dispatch(&role, &cid, &model),
         Err(PromptSurfaceError::WebUnavailable(_))
@@ -365,6 +395,11 @@ fn exec_only_selects_nested_search_instead_of_hosted_search() {
         .expect("role")
         .enable_tools
         .push(ToolName::new("exec"));
+    let (_, _, fallback_prompt) = h
+        .prepare_prompt_surface_for_dispatch(&role, Some(&cid), Some(&cid), &model, false, false)
+        .expect("reachable fallback");
+    assert!(fallback_prompt.contains("web_search(query: str) -> dict"));
+    assert!(!fallback_prompt.contains("DIRECT-SEARCH"));
     h.config
         .available_roles
         .get_mut(&role)
@@ -373,14 +408,43 @@ fn exec_only_selects_nested_search_instead_of_hosted_search() {
         .push(ToolName::new("web_search"));
     h.validate_required_tools_for_role_model(&role, Some(&model))
         .expect("nested search satisfies requirement");
+    h.provider_runtime
+        .model_info
+        .get_mut(&model)
+        .expect("model")
+        .hosted_tool_capabilities = search_capabilities;
+    assert!(
+        h.validate_required_tools_for_role_model(&role, Some(&model))
+            .is_err()
+    );
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools
+        .clear();
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("test".into()))
         .expect("dispatch");
     let prompt = read_nth_prompt_created(&h, 0);
-    assert!(prompt.hosted_tools.is_empty());
+    assert_eq!(prompt.hosted_tools, hosted);
+    assert!(prompt.system_prompt.contains("DIRECT-SEARCH"));
     assert!(
         prompt
             .system_prompt
+            .contains("other_search(query: str) -> dict")
+    );
+    assert!(!prompt.system_prompt.contains("DIRECT-ALIAS"));
+    assert!(
+        !prompt
+            .system_prompt
             .contains("web_search(query: str) -> dict")
+    );
+    assert!(prompt.tools.iter().any(|tool| tool.name.as_str() == "exec"));
+    assert!(
+        !prompt
+            .tools
+            .iter()
+            .any(|tool| tool.name.as_str() == "external_search")
     );
     h.shutdown().expect("shutdown");
 }

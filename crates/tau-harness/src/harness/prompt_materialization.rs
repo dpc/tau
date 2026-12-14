@@ -284,30 +284,18 @@ fn serialized_json_len(value: &serde_json::Value) -> usize {
 
 /// Compile role policy against one exact route and one authorized tool
 /// snapshot.
-#[cfg(test)]
 fn compile_web_tools(
     policy: &tau_config::WebToolsPolicy,
     model: &tau_proto::ProviderModelInfo,
     specs: &[tau_proto::ToolSpec],
 ) -> Result<CompiledWebTools, String> {
-    compile_web_tools_for_interface(policy, model, specs, true)
-}
-
-fn compile_web_tools_for_interface(
-    policy: &tau_config::WebToolsPolicy,
-    model: &tau_proto::ProviderModelInfo,
-    specs: &[tau_proto::ToolSpec],
-    allow_hosted: bool,
-) -> Result<CompiledWebTools, String> {
-    compile_web_tools_inner(policy, allow_hosted.then_some(model), specs, true).map_err(
-        |operation| {
-            format!(
-                "logical web {} is unavailable for exact route `{}`",
-                operation.as_str(),
-                model.id,
-            )
-        },
-    )
+    compile_web_tools_inner(policy, Some(model), specs, true).map_err(|operation| {
+        format!(
+            "logical web {} is unavailable for exact route `{}`",
+            operation.as_str(),
+            model.id,
+        )
+    })
 }
 
 fn compile_provisional_web_tools(
@@ -1766,6 +1754,7 @@ impl Harness {
                 &render.capabilities,
                 Some(&prompt.model),
                 &render.model_metadata,
+                !prompt.hosted_tools.is_empty(),
                 provenance,
                 &providers,
                 &render.effective_names,
@@ -2292,9 +2281,8 @@ impl Harness {
             self.provider_runtime.model_info.get(model),
         ) {
             self.retain_reachable_web_candidates(policy, &mut specs);
-            let compiled =
-                compile_web_tools_for_interface(policy, model_info, &specs, !self.exec_only())
-                    .map_err(PromptSurfaceError::WebUnavailable)?;
+            let compiled = compile_web_tools(policy, model_info, &specs)
+                .map_err(PromptSurfaceError::WebUnavailable)?;
             project_compiled_web_tools(policy, &compiled, &mut specs);
             hosted_tools = compiled.hosted_tools;
             invocation_policies = compiled.invocation_policies;
@@ -2315,23 +2303,6 @@ impl Harness {
         } else {
             specs.clone()
         };
-        if !hide_tool_capabilities && !hosted_tools.is_empty() {
-            capability_specs.push(tau_proto::ToolSpec {
-                exec_signature: None,
-                cancellable: false,
-                provider_scope: None,
-                name: ToolName::new("web_search"),
-                model_visible_name: None,
-                description: Some("Search the web through the exact model provider.".to_owned()),
-                tool_type: tau_proto::ToolType::Function,
-                parameters: None,
-                format: None,
-                tags: vec![tau_proto::ToolTag::new(tau_proto::WEB_SEARCH_TOOL_TAG)],
-                enabled_by_default: true,
-                background_support: None,
-                examples: Vec::new(),
-            });
-        }
         let effective_tool_names = self.split_prompt_capabilities(&mut capability_specs);
         let status_enabled =
             effective_tool_names.contains("status") && self.has_internal_status_capability();
@@ -2358,6 +2329,7 @@ impl Harness {
                 &capability_specs,
                 Some(model),
                 &model_metadata,
+                !hosted_tools.is_empty(),
                 contains_payload_envelope_provenance_projection,
                 &providers,
                 &effective_tool_names,
@@ -2466,6 +2438,7 @@ impl Harness {
             &callable_specs,
             model,
             &model_metadata,
+            false,
             contains_payload_envelope_provenance_projection,
             &providers,
             &effective_tool_names,
@@ -2484,6 +2457,7 @@ impl Harness {
         tool_specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
         model_metadata: &PromptModelMetadata,
+        hosted_search: bool,
         contains_payload_envelope_provenance_projection: bool,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: &HashSet<ToolName>,
@@ -2495,6 +2469,7 @@ impl Harness {
             tool_specs,
             model,
             model_metadata,
+            hosted_search,
             contains_payload_envelope_provenance_projection,
             providers,
             effective_tool_names,
@@ -2512,6 +2487,7 @@ impl Harness {
         tool_specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
         model_metadata: &PromptModelMetadata,
+        hosted_search: bool,
         contains_payload_envelope_provenance_projection: bool,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: &HashSet<ToolName>,
@@ -2582,13 +2558,16 @@ impl Harness {
             });
         // Keep the full role surface for the Python catalog, but expose only
         // direct calls to template capability checks.
+        // Hosted search has a visible name but no ordinary registration.
         let mut direct = tool_specs
             .iter()
-            .filter(|spec| self.direct_tool(spec))
+            .filter(|spec| effective_tool_names.contains(&spec.name))
+            .map(|spec| self.tool_model_visible_name(spec).to_string())
+            .chain(hosted_search.then(|| "web_search".to_owned()))
             .peekable();
         let parallel = model_metadata.parallel_tool_calls && direct.peek().is_some();
         let mut capabilities = path_crate_prompt::PromptCapabilities::new(
-            direct.map(|spec| self.tool_model_visible_name(spec).to_string()),
+            direct,
             self.extensions.enabled_names.iter().cloned().chain(
                 self.extensions
                     .entries
@@ -2997,12 +2976,19 @@ impl Harness {
         self.config.accepted_harness_settings.startup.codemode == Codemode::ExecOnly
     }
 
-    /// Exclusive codemode exposes Python, native wait, and self-compaction.
+    /// Exclusive codemode exposes Python and the authorized native controls.
+    /// Hosted tools are selected separately from registered tools.
     pub(super) fn direct_tool(&self, spec: &tau_proto::ToolSpec) -> bool {
         let name = spec.name.as_str();
         !self.exec_only()
             || name == crate::codemode::NAME
-            || (matches!(name, WAIT_TOOL_NAME | "compact") && self.has_internal_capability(name))
+            || (matches!(
+                name,
+                WAIT_TOOL_NAME
+                    | "compact"
+                    | "agent_compact"
+                    | crate::shutdown_tool::SHUTDOWN_TOOL_NAME
+            ) && self.has_internal_capability(name))
     }
 
     /// Keep hidden trailer selectors alongside direct tools. The remaining
@@ -3076,9 +3062,8 @@ impl Harness {
         });
         self.retain_reachable_web_candidates(&role.web_tools, &mut specs);
         if let Some(info) = model.and_then(|model| self.provider_runtime.model_info.get(model)) {
-            let compiled =
-                compile_web_tools_for_interface(&role.web_tools, info, &specs, !self.exec_only())
-                    .map_err(|error| format!("role `{role_name}` tools unavailable: {error:?}"))?;
+            let compiled = compile_web_tools(&role.web_tools, info, &specs)
+                .map_err(|error| format!("role `{role_name}` tools unavailable: {error:?}"))?;
             project_compiled_web_tools(&role.web_tools, &compiled, &mut specs);
         }
         select_ordinary_backings(&mut specs, &["web_search", "web_fetch"])

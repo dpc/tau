@@ -2215,6 +2215,7 @@ fn scheduler_compact_publishes_one_placeholder_and_keeps_publication_live() {
 fn scheduler_agent_compact_publishes_one_placeholder_and_keeps_publication_live() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("harness");
+    super::codemode_policy::enable_exclusive_codemode(&mut h);
     h.provider_runtime
         .model_info
         .get_mut(&"echo/model".into())
