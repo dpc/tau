@@ -2570,6 +2570,13 @@ WebSocket. To use a scope, make a private copy of the generated configuration
 directory for the benchmark client. In that copy, set the profile's `base_url`
 to `http://localhost/scopes/<id>/v1`.
 
+Raw clients must send both `thread-id` and `session-id` on the WebSocket
+upgrade, with byte-for-byte identical values. The relay accepts 1–256 bytes of
+printable ASCII (space through `~`) or horizontal tabs in the parsed value.
+The sending Tau client sets both headers automatically. If either header is
+missing or the values fail validation, the relay can return `101 Switching
+Protocols` and then immediately close the socket.
+
 Every exported model supports Standard. The optional `lite_models` list
 grants Lite by exact model ID. Each hop must include that ID for a receiving
 Tau in exclusive code mode to select Lite. A re-export can narrow the list
