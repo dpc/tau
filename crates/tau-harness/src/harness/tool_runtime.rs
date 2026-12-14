@@ -2532,7 +2532,7 @@ impl Harness {
                 let expected = prompt_id.as_ref().and_then(|prompt_id| {
                     self.prompt_coordination
                         .prompt_runtime
-                        .backing_tool_connections
+                        .tool_routing.backing_tool_connections
                         .get(prompt_id)
                         .and_then(|connections| connections.get(&internal_tool_name))
                 });
@@ -2551,6 +2551,7 @@ impl Harness {
                 if let Some(policy) = prompt_id.as_ref().and_then(|prompt_id| {
                     self.prompt_coordination
                         .prompt_runtime
+                        .tool_routing
                         .tool_invocation_policies
                         .get(prompt_id)
                         .and_then(|policies| policies.get(&internal_tool_name))

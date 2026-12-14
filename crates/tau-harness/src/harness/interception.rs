@@ -23,6 +23,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use tau_proto::{
@@ -744,7 +745,7 @@ pub(crate) enum AgentPublishCompletion {
     /// Resolve the foreground round without a successor only on commit.
     ExecFinal {
         /// Original VM, for revalidation across interception and retries.
-        vm: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        vm: Arc<AtomicBool>,
         /// Lowest frozen terminal policy threshold.
         threshold: Option<tau_proto::TokenCount>,
         /// Frozen status capability of the originating prompt.

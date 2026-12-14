@@ -18,6 +18,7 @@ use crate::daemon::{
     DaemonCliOverrides, DaemonHandle, InitialUiStdio, daemon_output_for_session, resolve_daemon,
     storage_mode_from_ephemeral,
 };
+use crate::exec::response_schema::ResponseSchema;
 use crate::exec::{ExecControl, ExecError};
 use crate::terminal_text::sanitize_terminal_body;
 use crate::ui_prompt::{
@@ -95,7 +96,7 @@ pub(crate) fn run_exec(
     session_id: &tau_proto::SessionId,
     startup_role: Option<&str>,
     prompt: String,
-    schema: Option<&crate::exec::response_schema::ResponseSchema>,
+    schema: Option<&ResponseSchema>,
     control: &ExecControl,
     agent_id: &OnceLock<tau_proto::AgentId>,
 ) -> (Result<String, CliError>, bool) {
@@ -189,7 +190,7 @@ fn submit_correction(
     root: &tau_proto::AgentId,
     number: u8,
     text: String,
-    schema: Option<&crate::exec::response_schema::ResponseSchema>,
+    schema: Option<&ResponseSchema>,
 ) -> Result<OneShotOutput, CliError> {
     let ctx_id = format!("exec-correction-{}-{number}", std::process::id());
     let prompt = tau_proto::UiPromptSubmitted {
@@ -317,7 +318,7 @@ fn submit_prompt(
     session_id: &tau_proto::SessionId,
     role: &str,
     prompt: String,
-    schema: Option<&crate::exec::response_schema::ResponseSchema>,
+    schema: Option<&ResponseSchema>,
 ) -> io::Result<SubmittedPrompt> {
     let mut request = create_user_agent_prompt(
         session_id,

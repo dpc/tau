@@ -611,7 +611,7 @@ impl Harness {
             })
             .unwrap_or_default();
         if self.config.accepted_harness_settings.startup.codemode
-            == tau_config::settings::Codemode::ExecOnly
+            == path_tau_config_settings::Codemode::ExecOnly
         {
             response.full_tool_call_displays = response
                 .output_items
@@ -4333,7 +4333,7 @@ impl Harness {
         let runtime = &self.prompt_coordination.prompt_runtime;
         let prompt = runtime.tool_call_prompt(&call.id)?;
         let spec = self.resolve_enabled_tool_spec_for_prompt(&call.name, prompt)?;
-        let connections = runtime.backing_tool_connections.get(prompt)?;
+        let connections = runtime.tool_routing.backing_tool_connections.get(prompt)?;
         let connection = connections.get(&spec.name)?;
         let barrier = |tool: &tau_proto::ToolSpec| {
             tool.tags

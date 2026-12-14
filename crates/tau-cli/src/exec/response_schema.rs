@@ -53,7 +53,7 @@ impl ResponseSchema {
         }) else {
             return Ok(None);
         };
-        if sent >= MAX_CORRECTIONS {
+        if MAX_CORRECTIONS <= sent {
             return Err(CliError::Exec(ExecError::SchemaMismatch(format!(
                 "answer failed response schema after {} attempts: {reason}",
                 sent + 1

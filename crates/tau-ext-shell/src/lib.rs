@@ -76,6 +76,7 @@ use crate::scheduler::{WorkMeta, WorkPriority, WorkScheduler};
 use crate::tool_lifecycle::{ToolCancellationState, ToolLifecycle};
 #[cfg(any(test, feature = "echo-agent"))]
 use crate::tools::ECHO_TOOL_NAME;
+use crate::tools::apply_patch::APPLY_PATCH_LARK_GRAMMAR;
 use crate::tools::shell::{ShellAccessMode, ShellCommandMode};
 use crate::tools::{
     APPLY_PATCH_TOOL_NAME, EDIT_TOOL_NAME, EXPORT_TOOL_NAME, FIND_TOOL_NAME, GPT_SHELL_TOOL_NAME,
@@ -781,7 +782,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         parameters: None,
         format: Some(tau_proto::ToolFormat::Grammar {
             syntax: tau_proto::ToolGrammarSyntax::Lark,
-            definition: crate::tools::apply_patch::APPLY_PATCH_LARK_GRAMMAR.to_owned(),
+            definition: APPLY_PATCH_LARK_GRAMMAR.to_owned(),
         }),
         tags: tool_tags(&[
             "shell:edit",

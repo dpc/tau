@@ -4759,7 +4759,7 @@ fn response_schema_requires_the_exact_activating_occurrence() {
     // Recreate the stale post-commit correlation at the materialization cut.
     h.complete_agent_publish(
         &cid,
-        crate::harness::interception::AgentPublishCompletion::CorrelatedPrompt {
+        AgentPublishCompletion::CorrelatedPrompt {
             ctx_id: "prior".into(),
             response_schema: Some(Box::new(serde_json::json!({"type":"integer"}))),
         },

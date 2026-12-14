@@ -29,6 +29,8 @@ use tau_proto::{
     ToolResultKind, ToolResultStatus, ToolType, UnixMicros,
 };
 
+use self::outer_turn_state::{OuterTurnFold, OuterTurnState};
+
 const MAX_RETAINED_PROVIDER_IMAGE_BYTES_PER_AGENT: u64 = 128 * 1024 * 1024;
 
 /// Process-local generation of durable ordinary-inference prompt
@@ -673,16 +675,8 @@ pub struct AgentTree {
     prompt_starts: HashMap<tau_proto::AgentPromptId, tau_proto::AgentPromptStarted>,
     /// Failed finite attempts and their atomically committed retry obligations.
     provider_retries: provider_retry::ProviderRetryFold,
-    /// Durable outer turns keyed by stable identity and their session/terminal
-    /// state.
-    outer_turns: HashMap<tau_proto::AgentOuterTurnId, OuterTurnFold>,
-    /// Sole currently open durable outer turn.
-    active_outer_turn: Option<tau_proto::AgentOuterTurnId>,
-    /// Latest successful foreground exec aggregate. ToolResultItem itself
-    /// intentionally erases the distinction between final and placeholder.
-    foreground_exec_result: Option<NodeId>,
-    /// The open turn has committed an exec answer and owes only its finish.
-    exec_final_finish_owed: Option<tau_proto::AgentOuterTurnId>,
+    /// Replay-derived outer turn state and foreground exec answer ownership.
+    outer_turns: OuterTurnState,
     /// Inline provider image bytes retained across all durable transcript
     /// events, including branches and compaction replacement windows.
     retained_provider_image_bytes: u64,
@@ -725,21 +719,6 @@ pub struct AgentTree {
     pending_inference_inputs: Vec<PendingInferenceInput>,
     /// Number of durable selected-head moves folded so far.
     head_move_generation: HeadMoveGeneration,
-}
-
-/// Folded durable state for one outer turn.
-#[derive(Clone, Debug, PartialEq)]
-struct OuterTurnFold {
-    /// First journal occurrence after the initial activation cut, if any.
-    activation: Option<NodeId>,
-    /// Session attributed by the immutable start.
-    session_id: tau_proto::SessionId,
-    /// Whether a matching terminal fact was observed.
-    finished: bool,
-    /// Harness runtime that authored the start.
-    runtime_id: tau_proto::AccountingRuntimeId,
-    /// Initial inference prompt that opened the turn.
-    agent_prompt_id: tau_proto::AgentPromptId,
 }
 
 /// Folded state for one durable inference checkpoint.
@@ -3467,10 +3446,7 @@ impl AgentTree {
             ordinary_inference_generation: InferenceGeneration::default(),
             prompt_starts: HashMap::new(),
             provider_retries: provider_retry::ProviderRetryFold::default(),
-            outer_turns: HashMap::new(),
-            active_outer_turn: None,
-            foreground_exec_result: None,
-            exec_final_finish_owed: None,
+            outer_turns: OuterTurnState::default(),
             retained_provider_image_bytes: 0,
             pending_tool_rounds: HashMap::new(),
             terminal_tool_result_nodes: HashMap::new(),
@@ -3988,7 +3964,7 @@ impl AgentTree {
                 && result.originator == PromptOriginator::User
                 && result.provider_content.is_empty()
             {
-                self.foreground_exec_result = Some(node_id);
+                self.outer_turns.foreground_exec_result = Some(node_id);
             }
             if let Event::ProviderResponseFinished(response) = event
                 && let Some(decision) = &response.automatic_compaction_decision
@@ -4439,7 +4415,7 @@ impl AgentTree {
             Event::AgentStarted(started) => self.apply_agent_started(started),
             Event::AgentUserInteractionRecorded(_) => {}
             Event::AgentOuterTurnStarted(started) => {
-                self.outer_turns.insert(
+                self.outer_turns.by_id.insert(
                     started.outer_turn_id.clone(),
                     OuterTurnFold {
                         activation: match started.activation {
@@ -4454,10 +4430,10 @@ impl AgentTree {
                         agent_prompt_id: started.agent_prompt_id.clone(),
                     },
                 );
-                self.active_outer_turn = Some(started.outer_turn_id.clone());
+                self.outer_turns.active = Some(started.outer_turn_id.clone());
             }
             Event::AgentOuterTurnFinished(finished) => {
-                if let Some(turn) = self.outer_turns.get_mut(&finished.outer_turn_id) {
+                if let Some(turn) = self.outer_turns.by_id.get_mut(&finished.outer_turn_id) {
                     turn.finished = true;
                 }
                 if let Some(id) = &finished.automatic_compaction_decision
@@ -4467,8 +4443,8 @@ impl AgentTree {
                     // ast-grep-ignore: debug-assert-expression-must-not-mutate
                     debug_assert!(transitioned);
                 }
-                self.active_outer_turn = None;
-                self.exec_final_finish_owed = None;
+                self.outer_turns.active = None;
+                self.outer_turns.exec_final_finish_owed = None;
             }
             Event::AgentDisplayNameSet(name) => self.update_display_name(&name.display_name),
             Event::AgentInitializationContextSet(context) => {
@@ -5463,7 +5439,7 @@ impl AgentTree {
                  {MAX_RETAINED_PROVIDER_IMAGE_BYTES_PER_AGENT}"
             )));
         }
-        if self.exec_final_finish_owed.is_some()
+        if self.outer_turns.exec_final_finish_owed.is_some()
             && matches!(
                 event,
                 Event::AgentOuterTurnStarted(_) | Event::AgentInferenceDispatchStarted(_)
@@ -5529,14 +5505,15 @@ impl AgentTree {
             Event::AgentMetadataSet(set) if set.agent_id == self.agent_id => Some(Ok(())),
             Event::AgentMetadataUnset(unset) if unset.agent_id == self.agent_id => Some(Ok(())),
             Event::AgentOuterTurnStarted(turn) if turn.agent_id == self.agent_id => {
-                Some(if self.outer_turns.contains_key(&turn.outer_turn_id) {
+                let outer_turns = &self.outer_turns;
+                let validation = if outer_turns.by_id.contains_key(&turn.outer_turn_id) {
                     Err(AgentEventValidationError::new(
                         "outer turn start duplicates an existing turn identity",
                     ))
-                } else if self
-                    .active_outer_turn
+                } else if outer_turns
+                    .active
                     .as_ref()
-                    .and_then(|active| self.outer_turns.get(active))
+                    .and_then(|active| outer_turns.by_id.get(active))
                     .is_some_and(|active| active.runtime_id == turn.runtime_id)
                 {
                     Err(AgentEventValidationError::new(
@@ -5610,12 +5587,13 @@ impl AgentTree {
                     // unique identity starts the next runtime without rewriting
                     // that explicitly unterminated historical fact.
                     Ok(())
-                })
+                };
+                Some(validation)
             }
             Event::AgentOuterTurnFinished(turn) if turn.agent_id == self.agent_id => Some(
                 match (
-                    self.active_outer_turn.as_ref(),
-                    self.outer_turns.get(&turn.outer_turn_id),
+                    self.outer_turns.active.as_ref(),
+                    self.outer_turns.by_id.get(&turn.outer_turn_id),
                 ) {
                     (Some(active), Some(fold))
                         if active == &turn.outer_turn_id
@@ -6729,9 +6707,9 @@ impl AgentTree {
         }
         match (&started.outer_turn_id, started.operation) {
             (Some(turn_id), tau_proto::PromptOperation::Inference) => {
-                if self.active_outer_turn.as_ref() != Some(turn_id)
+                if self.outer_turns.active.as_ref() != Some(turn_id)
                     || !matches!(
-                        self.outer_turns.get(turn_id),
+                        self.outer_turns.by_id.get(turn_id),
                         Some(fold)
                             if fold.session_id == started.session_id && !fold.finished
                     )
@@ -6780,9 +6758,10 @@ impl AgentTree {
     /// Return whether this exact outer turn remains durably open.
     #[must_use]
     pub fn outer_turn_is_open(&self, turn_id: &tau_proto::AgentOuterTurnId) -> bool {
-        self.active_outer_turn.as_ref() == Some(turn_id)
+        self.outer_turns.active.as_ref() == Some(turn_id)
             && self
                 .outer_turns
+                .by_id
                 .get(turn_id)
                 .is_some_and(|turn| !turn.finished)
     }
@@ -6845,7 +6824,7 @@ impl AgentTree {
     /// plan that is no longer an ancestor of the selected transcript head.
     #[must_use]
     pub fn output_length_dormant_repair(&self) -> Option<OutputLengthDormantRepair> {
-        let active = self.active_outer_turn.as_ref()?;
+        let active = self.outer_turns.active.as_ref()?;
         let selected = self
             .head
             .map(tau_proto::AgentHead::Node)
@@ -6937,7 +6916,7 @@ impl AgentTree {
     /// has already spent its output-length continuation.
     #[must_use]
     pub fn output_length_budget_spent_outer_turn(&self) -> Option<tau_proto::AgentOuterTurnId> {
-        let active = self.active_outer_turn.as_ref()?;
+        let active = self.outer_turns.active.as_ref()?;
         let selected_head = self
             .head
             .map(tau_proto::AgentHead::Node)
@@ -7107,7 +7086,7 @@ impl AgentTree {
     fn active_output_length_plan(
         &self,
     ) -> Option<(&tau_proto::AgentPromptId, &InferenceDispatchFold)> {
-        let active = self.active_outer_turn.as_ref()?;
+        let active = self.outer_turns.active.as_ref()?;
         let mut plans = self
             .inference_dispatches
             .iter()
@@ -7182,7 +7161,7 @@ impl AgentTree {
     /// finish after an output-length successor terminal committed.
     #[must_use]
     pub fn output_length_outer_turn_finish_repair(&self) -> Option<tau_proto::AgentOuterTurnId> {
-        let active = self.active_outer_turn.as_ref()?;
+        let active = self.outer_turns.active.as_ref()?;
         let outer_turn_id = self
             .inference_dispatch_order
             .iter()
@@ -8261,7 +8240,7 @@ impl AgentTree {
                         existing.decision.outer_turn_id == decision.outer_turn_id
                             && existing.state.is_awaiting_start()
                     })
-                && self.active_outer_turn.as_ref() == Some(&decision.outer_turn_id)
+                && self.outer_turns.active.as_ref() == Some(&decision.outer_turn_id)
                 && self
                     .inference_dispatches
                     .get(&response.agent_prompt_id)
@@ -8343,16 +8322,21 @@ impl AgentTree {
                                             && started.originator.is_user()
                                             && started.model == dispatch.checkpoint.model
                                             && started.operation == dispatch.checkpoint.operation
-                                            && self.outer_turns.get(outer_turn_id).is_some_and(
-                                                |turn| turn.session_id == started.session_id,
-                                            )
+                                            && self
+                                                .outer_turns
+                                                .by_id
+                                                .get(outer_turn_id)
+                                                .is_some_and(|turn| {
+                                                    turn.session_id == started.session_id
+                                                })
                                     })
                         })
                     && self
                         .outer_turns
+                        .by_id
                         .get(outer_turn_id)
                         .is_some_and(|turn| !turn.finished)
-                    && self.active_outer_turn.as_ref() == Some(outer_turn_id)
+                    && self.outer_turns.active.as_ref() == Some(outer_turn_id)
                     && self.output_length_budget_spent_outer_turn().is_none()
                     && !self
                         .inference_dispatches
@@ -8405,9 +8389,13 @@ impl AgentTree {
                                         started.outer_turn_id.as_ref() == Some(outer_turn_id)
                                             && started.model == dispatch.checkpoint.model
                                             && started.operation == dispatch.checkpoint.operation
-                                            && self.outer_turns.get(outer_turn_id).is_some_and(
-                                                |turn| turn.session_id == started.session_id,
-                                            )
+                                            && self
+                                                .outer_turns
+                                                .by_id
+                                                .get(outer_turn_id)
+                                                .is_some_and(|turn| {
+                                                    turn.session_id == started.session_id
+                                                })
                                     })
                         });
                 let matches_outcome = match outcome {
@@ -8568,7 +8556,7 @@ impl AgentTree {
             && !self
                 .compaction_transactions
                 .contains_key(&decision.transaction_id)
-            && self.active_outer_turn.as_ref() == Some(&decision.outer_turn_id)
+            && self.outer_turns.active.as_ref() == Some(&decision.outer_turn_id)
             && self.pending_tool_rounds.is_empty()
             && prompt_owns_outer_turn
             && self
@@ -9194,6 +9182,7 @@ pub struct SessionMeta {
 mod exec_final;
 mod fold_allocation;
 mod message_acceptance;
+mod outer_turn_state;
 mod provider_retry;
 mod response_continuation;
 mod route_request;

@@ -147,7 +147,7 @@ impl AgentTree {
     #[must_use]
     pub fn response_continuation_outer_turn(&self) -> Option<tau_proto::AgentOuterTurnId> {
         (self.response_continuation_count() != 0)
-            .then(|| self.active_outer_turn.clone())
+            .then(|| self.outer_turns.active.clone())
             .flatten()
     }
 
@@ -230,13 +230,13 @@ impl AgentTree {
         &self,
         dispatch: &InferenceDispatchFold,
     ) -> bool {
-        self.exec_final_finish_owed.is_none()
-            && self.active_outer_turn.is_some()
+        self.outer_turns.exec_final_finish_owed.is_none()
+            && self.outer_turns.active.is_some()
             && dispatch.checkpoint.operation == tau_proto::PromptOperation::Inference
             && self
                 .prompt_starts
                 .get(&dispatch.checkpoint.agent_prompt_id)
-                .is_some_and(|started| started.outer_turn_id == self.active_outer_turn)
+                .is_some_and(|started| started.outer_turn_id == self.outer_turns.active)
             && self.is_ancestor_head(
                 dispatch
                     .response_node

@@ -86,7 +86,7 @@ impl RouteImages {
             // The MIME prefix and standard base64 alphabet need no JSON
             // escapes.
             let cost = (wrapper_bytes + data_url_len(&slot.image)).saturating_sub(marker_bytes);
-            if cost > remaining || !budget.reserve(&slot.image) {
+            if remaining < cost || !budget.reserve(&slot.image) {
                 continue;
             }
             request.messages[slot.message]["content"][slot.part] = image_part(&slot.image);

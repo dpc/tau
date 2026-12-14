@@ -3,6 +3,7 @@
 use tau_config::settings::ProviderCacheMaxIdle;
 
 use super::*;
+use crate::harness::oversized_delivery::check_provider_delivery;
 
 /// Parks the real dispatch after its durable start, before provider delivery.
 fn park_prompt(h: &mut Harness, cid: &AgentId) -> AgentPromptCreated {
@@ -127,8 +128,7 @@ fn provider_prompt_encoded_boundary_includes_complete_envelope() {
     let mut wire = frame(hinted.clone());
     let mut observer = Event::AgentPromptCreated(hinted);
     assert!(!super::super::protocol_message_fits(&wire));
-    super::super::oversized_delivery::check_provider_delivery(&mut wire, &mut observer)
-        .expect("original prompt still fits");
+    check_provider_delivery(&mut wire, &mut observer).expect("original prompt still fits");
     assert_eq!(wire.delivered_event(), Some(&observer));
     assert_eq!(observer, Event::AgentPromptCreated(prompt.clone()));
     let encoded = tau_proto::encode_message_to_vec(&exact).expect("encode");

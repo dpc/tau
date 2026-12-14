@@ -3,6 +3,7 @@
 //! Provider connection routing and compaction transaction ownership remain in
 //! their dedicated runtime owners.
 
+use self::tool_routing::PromptToolRouting;
 use super::prompt_materialization_timing::PrecheckpointMaterializationTiming;
 use super::*;
 
@@ -138,19 +139,8 @@ pub(crate) struct PromptRuntimeState {
     pub(super) tool_specs: HashMap<AgentPromptId, Vec<tau_proto::ToolSpec>>,
     /// Frozen permissions for model-authored response trailers.
     pub(super) trailer_prompts: TrailerPrompts,
-    /// Exact chosen connections for aliases participating in scoped selection.
-    pub(super) backing_tool_connections:
-        HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
-    /// Generated signatures and generic ordered streams (even with explicit
-    /// signatures) depend on the registering connection's Hello. Direct
-    /// reconnect behavior is independent.
-    pub(super) automatic_exec_connections:
-        HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
-    /// Private sandbox image authority lives as long as the frozen tools.
-    pub(super) print_images: HashMap<AgentPromptId, super::codemode_routing::PrintGrant>,
-    /// Hidden ordinary-tool invocation policies frozen with each prompt.
-    pub(super) tool_invocation_policies:
-        HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ToolInvocationPolicy>>,
+    /// Tool routes, invocation policies, and sandbox grants frozen per prompt.
+    pub(super) tool_routing: PromptToolRouting,
     /// Bidirectional links between tool calls and their prompt snapshots.
     calls: PromptCallIndex,
     /// Branch-local tool repair examples already shown to the model.
@@ -218,10 +208,7 @@ impl PromptRuntimeState {
         self.exec_final_threshold.remove(prompt_id);
         self.trailer_prompts.status.remove(prompt_id);
         self.trailer_prompts.attention.remove(prompt_id);
-        self.backing_tool_connections.remove(prompt_id);
-        self.automatic_exec_connections.remove(prompt_id);
-        self.print_images.remove(prompt_id);
-        self.tool_invocation_policies.remove(prompt_id);
+        self.tool_routing.remove(prompt_id);
         if let Some(call_ids) = self.calls.by_prompt.remove(prompt_id) {
             for call_id in call_ids {
                 #[cfg(test)]
@@ -266,13 +253,12 @@ impl PromptRuntimeState {
             self.exec_final_threshold.remove(prompt_id);
             self.trailer_prompts.status.remove(prompt_id);
             self.trailer_prompts.attention.remove(prompt_id);
-            self.backing_tool_connections.remove(prompt_id);
-            self.automatic_exec_connections.remove(prompt_id);
-            self.print_images.remove(prompt_id);
-            self.tool_invocation_policies.remove(prompt_id);
+            self.tool_routing.remove(prompt_id);
         }
     }
 }
+
+mod tool_routing;
 
 #[cfg(test)]
 mod tests;

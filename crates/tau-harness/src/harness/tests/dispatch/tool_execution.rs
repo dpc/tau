@@ -192,6 +192,7 @@ fn provider_scoped_prompt_snapshot_never_rebinds_or_retries() {
             .insert(prompt.clone(), vec![chosen.clone()]);
         h.prompt_coordination
             .prompt_runtime
+            .tool_routing
             .backing_tool_connections
             .insert(prompt.clone(), connections);
         if replacement {

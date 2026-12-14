@@ -7,6 +7,7 @@ use tau_proto::{HarnessInputReader, HarnessOutputWriter};
 use tau_skills::owned_catalog::OwnedCatalog;
 
 use super::*;
+use crate::harness::tool_runtime::ExecChildOwner;
 
 struct GuideProducer;
 
@@ -35,7 +36,7 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
         let runtime = &mut h.tool_routing.tool_runtime;
         runtime.exec_inner_calls.insert(
             call.clone(),
-            crate::harness::tool_runtime::ExecChildOwner {
+            ExecChildOwner {
                 prompt: tau_proto::AgentPromptId::parse("skill-outer")?,
                 parent_call_id: "outer".into(),
             },

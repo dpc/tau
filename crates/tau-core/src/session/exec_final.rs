@@ -13,7 +13,7 @@ impl AgentTree {
             return false;
         };
         if self.head != Some(node)
-            || self.foreground_exec_result != Some(node)
+            || self.outer_turns.foreground_exec_result != Some(node)
             || answer.agent_id != self.agent_id
             || !self.outer_turn_is_open(&answer.outer_turn_id)
             || answer.text.len() > tau_proto::EXEC_FINAL_MAX_BYTES
@@ -110,7 +110,12 @@ impl AgentTree {
     /// Walk back to the validated initial activation cut, not just the latest
     /// tool checkpoint. Earlier Continue or tool rounds can share this turn.
     fn exec_has_single_user_activation(&self, turn: &tau_proto::AgentOuterTurnId) -> bool {
-        let Some(activation) = self.outer_turns.get(turn).and_then(|fold| fold.activation) else {
+        let Some(activation) = self
+            .outer_turns
+            .by_id
+            .get(turn)
+            .and_then(|fold| fold.activation)
+        else {
             return false;
         };
         let mut cursor = self.head;
@@ -150,9 +155,10 @@ impl AgentTree {
     /// Return the sole finish still owed after a committed exec answer.
     #[must_use]
     pub fn exec_final_outer_turn_finish_repair(&self) -> Option<tau_proto::AgentOuterTurnId> {
-        self.active_outer_turn
+        self.outer_turns
+            .active
             .as_ref()
-            .filter(|turn| self.exec_final_finish_owed.as_ref() == Some(*turn))
+            .filter(|turn| self.outer_turns.exec_final_finish_owed.as_ref() == Some(*turn))
             .cloned()
     }
 
@@ -184,7 +190,7 @@ impl AgentTree {
             .assistant_response_nodes_by_event_seq
             .insert(seq, node);
         self.indexes.exec_final_nodes.insert(node);
-        self.exec_final_finish_owed = Some(answer.outer_turn_id.clone());
+        self.outer_turns.exec_final_finish_owed = Some(answer.outer_turn_id.clone());
         node
     }
 }

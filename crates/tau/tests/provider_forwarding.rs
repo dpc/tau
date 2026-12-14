@@ -225,7 +225,7 @@ fn chatgpt_chain(lite_grant: bool) {
         let leaf_client = export.is_empty();
         let lite = leaf_client && lite_grant;
         if leaf_client {
-            config["codemode"] = json!("hybrid");
+            config["codemode"] = if lite { json!(true) } else { json!("hybrid") };
             config["agents"]["enable_tools"] = json!(["exec", "shell_command"]);
         } else {
             config["extensions"] = json!({
@@ -270,13 +270,20 @@ fn chatgpt_chain(lite_grant: bool) {
                     .any(|tool| tool["type"] == "custom" && tool["name"] == "exec")
             );
         }
-        let command = if export.is_empty() {
-            "printf leaf-tool-result".into()
+        let item = if lite {
+            // An invalid VM name gives Lite a real custom-tool continuation
+            // without requiring the optional Python worker in this fixture.
+            json!({"type":"custom_tool_call","name":"exec","call_id":"call_test","input":"# tau: {\"vm_id\":\"\"}\n42"})
         } else {
-            format!(
-                r#"while ! test -f "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/{export}.json"; do sleep 0.05; done; printf %s "$TAU_FORWARDED_CONFIG_DIR" > '{}/projection'; printf projected"#,
-                home.display()
-            )
+            let command = if leaf_client {
+                "printf leaf-tool-result".into()
+            } else {
+                format!(
+                    r#"while ! test -f "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/{export}.json"; do sleep 0.05; done; printf %s "$TAU_FORWARDED_CONFIG_DIR" > '{}/projection'; printf projected"#,
+                    home.display()
+                )
+            };
+            json!({"type":"function_call","name":"shell_command","call_id":"call_test","arguments":json!({"command":command}).to_string()})
         };
         event(
             &mut ws,
@@ -284,7 +291,7 @@ fn chatgpt_chain(lite_grant: bool) {
         );
         event(
             &mut ws,
-            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"shell_command","call_id":"call_test","arguments":json!({"command":command}).to_string()}}),
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
         );
         let id = format!("resp_{source}");
         complete(&mut ws, &id);
@@ -299,8 +306,25 @@ fn chatgpt_chain(lite_grant: bool) {
                 .all(|item| item["type"] != "additional_tools")
         );
         let result = second["input"].to_string();
-        if export.is_empty() {
-            assert!(result.contains("leaf-tool-result"), "{result}");
+        if leaf_client {
+            if lite {
+                let output = second["input"]
+                    .as_array()
+                    .expect("Lite suffix")
+                    .iter()
+                    .find(|item| item["type"] == "custom_tool_call_output")
+                    .expect("Lite custom-tool result");
+                assert_eq!(output["call_id"], "call_test");
+                assert!(
+                    output["output"]
+                        .as_str()
+                        .expect("text output")
+                        .contains("vm_id must contain 1 to 64 bytes"),
+                    "{output}"
+                );
+            } else {
+                assert!(result.contains("leaf-tool-result"), "{result}");
+            }
             finish(child, ws);
             break;
         }

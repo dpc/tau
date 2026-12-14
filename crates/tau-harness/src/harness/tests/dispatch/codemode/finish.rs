@@ -1,3 +1,5 @@
+use tau_config::settings::{CompactionPolicyThreshold, ContextPolicyPoint};
+
 use super::*;
 
 fn user_prompt(h: &mut Harness) -> AgentPromptCreated {
@@ -276,13 +278,11 @@ fn exec_finish_respects_frozen_compaction_threshold() {
                 .insert(
                     name.to_owned(),
                     tau_config::settings::CompactionPolicy {
-                        threshold: tau_config::settings::CompactionPolicyThreshold::Tokens(
-                            threshold,
-                        ),
+                        threshold: CompactionPolicyThreshold::Tokens(threshold),
                         enable: true,
                         when: tau_config::settings::ContextPolicyWhen {
                             idle: None,
-                            at: tau_config::settings::ContextPolicyPoint::OuterTurnFinished,
+                            at: ContextPolicyPoint::OuterTurnFinished,
                             statuses: None,
                         },
                     },

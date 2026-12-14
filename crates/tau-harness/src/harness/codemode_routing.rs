@@ -115,7 +115,11 @@ impl Harness {
         let runtime = &self.prompt_coordination.prompt_runtime;
         let unavailable = "print_image unavailable for this snippet";
         let prompt = runtime.tool_call_prompt(outer).ok_or(unavailable)?;
-        let grant = runtime.print_images.get(prompt).ok_or(unavailable)?;
+        let grant = runtime
+            .tool_routing
+            .print_images
+            .get(prompt)
+            .ok_or(unavailable)?;
         let specs = runtime.tool_specs.get(prompt).ok_or(unavailable)?;
         let agent = self
             .agent_runtime
@@ -594,6 +598,7 @@ impl Harness {
             && self
                 .prompt_coordination
                 .prompt_runtime
+                .tool_routing
                 .automatic_exec_connections
                 .get(prompt)
                 .and_then(|deps| deps.get(&spec.name))
@@ -604,6 +609,7 @@ impl Harness {
         if self
             .prompt_coordination
             .prompt_runtime
+            .tool_routing
             .backing_tool_connections
             .get(prompt)
             .and_then(|deps| deps.get(&spec.name))
@@ -622,6 +628,7 @@ impl Harness {
         let policy = self
             .prompt_coordination
             .prompt_runtime
+            .tool_routing
             .tool_invocation_policies
             .get(prompt)
             .and_then(|p| p.get(&spec.name))

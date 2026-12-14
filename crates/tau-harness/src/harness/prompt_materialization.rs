@@ -1659,11 +1659,13 @@ impl Harness {
             if let Some(grant) = self.print_grant(&model, &tool_specs) {
                 self.prompt_coordination
                     .prompt_runtime
+                    .tool_routing
                     .print_images
                     .insert(agent_prompt_id.clone(), grant);
             }
             self.prompt_coordination
                 .prompt_runtime
+                .tool_routing
                 .automatic_exec_connections
                 .insert(agent_prompt_id.clone(), automatic);
         }
@@ -1695,6 +1697,7 @@ impl Harness {
         }
         self.prompt_coordination
             .prompt_runtime
+            .tool_routing
             .backing_tool_connections
             .insert(agent_prompt_id.clone(), backing_connections);
         self.prompt_coordination
@@ -1703,6 +1706,7 @@ impl Harness {
             .insert(agent_prompt_id.clone(), tool_specs);
         self.prompt_coordination
             .prompt_runtime
+            .tool_routing
             .tool_invocation_policies
             .insert(agent_prompt_id.clone(), tool_invocation_policies);
         let session_id = self

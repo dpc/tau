@@ -35,7 +35,7 @@ fn supported(schema: &Value, depth: usize) -> bool {
     let Some(object) = schema.as_object() else {
         return false;
     };
-    if depth >= 16 {
+    if 16 <= depth {
         return false;
     }
     // Exact literals bypass sibling assertions on Renference, and its

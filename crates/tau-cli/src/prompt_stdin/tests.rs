@@ -1203,7 +1203,7 @@ fn exec_schema_reaches_both_submissions() -> Result<(), CliError> {
     let file = tempfile::NamedTempFile::new()?;
     let expected = serde_json::json!({"type":"integer"});
     std::fs::write(file.path(), expected.to_string())?;
-    let schema = crate::exec::response_schema::ResponseSchema::load(file.path())?;
+    let schema = ResponseSchema::load(file.path())?;
     let session = "script".parse().expect("session");
     let agent = "classify".parse().expect("agent");
     let (client, server) = UnixStream::pair()?;

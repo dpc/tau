@@ -1,0 +1,33 @@
+use std::collections::HashMap;
+
+use tau_proto::{AgentPromptId, ConnectionId, ToolInvocationPolicy, ToolName};
+
+use crate::harness::codemode_routing::PrintGrant;
+
+/// Connection and invocation authority frozen with the effective prompt tools.
+#[derive(Default)]
+pub(in crate::harness) struct PromptToolRouting {
+    /// Exact chosen connections for aliases participating in scoped selection.
+    pub(in crate::harness) backing_tool_connections:
+        HashMap<AgentPromptId, HashMap<ToolName, ConnectionId>>,
+    /// Generated signatures and generic ordered streams (even with explicit
+    /// signatures) depend on the registering connection's Hello. Direct
+    /// reconnect behavior is independent.
+    pub(in crate::harness) automatic_exec_connections:
+        HashMap<AgentPromptId, HashMap<ToolName, ConnectionId>>,
+    /// Private sandbox image authority lives as long as the frozen tools.
+    pub(in crate::harness) print_images: HashMap<AgentPromptId, PrintGrant>,
+    /// Hidden ordinary-tool invocation policies frozen with each prompt.
+    pub(in crate::harness) tool_invocation_policies:
+        HashMap<AgentPromptId, HashMap<ToolName, ToolInvocationPolicy>>,
+}
+
+impl PromptToolRouting {
+    /// Retire routing state for a prompt whose tool snapshot is being removed.
+    pub(super) fn remove(&mut self, prompt_id: &AgentPromptId) {
+        self.backing_tool_connections.remove(prompt_id);
+        self.automatic_exec_connections.remove(prompt_id);
+        self.print_images.remove(prompt_id);
+        self.tool_invocation_policies.remove(prompt_id);
+    }
+}

@@ -1,6 +1,7 @@
 //! Tool reconstruction and bounded-fold regressions.
 
 use super::*;
+use crate::event_renderer::EventRenderer;
 
 /// Builds one dispatched tool start; requests that never reach this event must
 /// never create reconstructed pending UI.
@@ -201,7 +202,7 @@ fn active_silent_tool_reconstructs_once() {
 #[test]
 fn codemode_tool_terminal_after_attach_uses_its_own_parent_correlation() {
     let (_term, handle, vt) = crate::tests::setup(100, 24);
-    let mut renderer = crate::event_renderer::EventRenderer::new(
+    let mut renderer = EventRenderer::new(
         handle.clone(),
         tau_cli_term::CompletionData::new(),
         crate::tests::cli_test_theme(),

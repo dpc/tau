@@ -201,7 +201,7 @@ impl AgentTree {
             }
             Event::AgentOuterTurnStarted(started) => {
                 charge = charge
-                    .saturating_add(map_growth(&self.outer_turns, 1))
+                    .saturating_add(map_growth(&self.outer_turns.by_id, 1))
                     .saturating_add(owned_value(started))
                     .saturating_add(owned_value(&started.outer_turn_id));
             }
@@ -517,7 +517,7 @@ impl AgentTree {
             }
             Event::ProviderResponseFinished(response) => self
                 .lineage_owner_allocation_charge(&response.agent_prompt_id)
-                .saturating_add(self.active_outer_turn.as_ref().map_or(0, owned_value)),
+                .saturating_add(self.outer_turns.active.as_ref().map_or(0, owned_value)),
             Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_) => {
                 let mut calls = 0usize;
                 let mut charge = new_vec::<NodeId>(self.nodes.len());
@@ -1000,7 +1000,7 @@ impl AgentTree {
     /// Keep this borrowed selection beside that query when changing its states.
     /// Calling the public query here would allocate before its own reservation.
     fn dormant_repair_allocation_charge(&self) -> usize {
-        let Some(active) = &self.active_outer_turn else {
+        let Some(active) = &self.outer_turns.active else {
             return 0;
         };
         let selected = self.head.map_or(AgentHead::Root, AgentHead::Node);
