@@ -57,6 +57,7 @@ fn harness_configuration_preserves_exact_script_pairings() {
                 "          model: {model}\n",
                 "{effort}",
                 "          tools: {tools}\n",
+                "min_turn_time_ms: 0\n",
                 "extensions:\n",
                 "  provider-builtin:\n",
                 "    command: [\"/fixture/provider \\\"quoted\\\"\"]\n",

@@ -331,6 +331,8 @@ impl ProviderBuiltinFixture {
                 "          model: {model}\n",
                 "{effort}",
                 "          tools: {tools}\n",
+                // Loopback scripts drive the requests without live turn pacing.
+                "min_turn_time_ms: 0\n",
                 "extensions:\n",
                 "  provider-builtin:\n",
                 "    command: [{}]\n",

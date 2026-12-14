@@ -2,8 +2,9 @@
 
 The deterministic family has two separate production core-shell surfaces. The
 cold-resume gate exposes only `workdir` and `edit`. The sibling-concurrency
-oracle exposes only `shell` and harness-owned `wait`. No production scheduling
-code is replaced or configured specially. The closed mechanics are governed by
+oracle exposes only `shell` and harness-owned `wait`. Both use production
+scheduling with provider-turn pacing disabled in their fixture configuration.
+The closed mechanics are governed by
 [SPEC-tau-e2e-deterministic-provider](SPEC-tau-e2e-deterministic-provider.md).
 
 `tau-e2e-tests` contains three deliberately separate fixture families.

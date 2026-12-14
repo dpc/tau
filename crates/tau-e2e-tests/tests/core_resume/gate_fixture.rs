@@ -215,7 +215,8 @@ impl GateFixture {
         if mode == FixtureMode::PeerEntrypoint {
             roles[startup_role]["main_priority"] = serde_json::json!(10);
         }
-        let mut harness = serde_json::json!({
+        // The gate drives each provider request through scripted checkpoints.
+        let harness = serde_json::json!({
             "agents": {
                 "enable": false,
                 "id_template": "main",
@@ -227,12 +228,8 @@ impl GateFixture {
                 }
             },
             "extensions": extensions,
+            "min_turn_time_ms": 0,
         });
-        // The scripted provider learns the child's identity from the parent's
-        // start result before accepting the child's first request.
-        if mode == FixtureMode::MultiAgent {
-            harness["min_turn_time_ms"] = serde_json::json!(0);
-        }
         let harness_json = serde_json::to_string_pretty(&harness)?;
         std::fs::write(
             tau_config.join("harness.yaml"),

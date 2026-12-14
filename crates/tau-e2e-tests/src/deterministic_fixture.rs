@@ -845,25 +845,13 @@ impl DeterministicFixture {
                 }
             })
         };
+        // Scripted steps drive turns directly instead of using the live
+        // coalescing window between provider requests.
         let mut config = serde_json::json!({
             "agents": role_config,
             "extensions": extensions,
+            "min_turn_time_ms": 0,
         });
-        // These scripts prescribe distinct turns for each injected stimulus.
-        // Keep those boundaries explicit instead of coalescing adjacent steps.
-        if matches!(
-            mode,
-            FixtureMode::SessionRestore
-                | FixtureMode::SessionRestoreWatch
-                | FixtureMode::SessionRestoreMultipleWorkers
-                | FixtureMode::SessionRestoreInterruptedTool
-                | FixtureMode::SessionRestoreMixed
-                | FixtureMode::SessionMessage
-                | FixtureMode::ProviderContextPlacement
-        ) || dummy_mode == FixtureDummyMode::ExitOnceThenSuccess
-        {
-            config["min_turn_time_ms"] = serde_json::json!(0);
-        }
         if mode == FixtureMode::CoreShell {
             config
                 .as_object_mut()
