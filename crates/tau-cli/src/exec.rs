@@ -1,5 +1,6 @@
 //! Process boundary for the first-class, non-interactive one-shot command.
 
+pub(crate) mod response_schema;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +50,10 @@ pub struct ExecArgs {
     /// Emit one JSON result instead of plain answer text.
     #[arg(long)]
     json: bool,
+    /// Require JSON matching this schema; send it to the agent and allow
+    /// up to two additional correction turns with normal tool access.
+    #[arg(long, value_name = "FILE")]
+    require_response_schema: Option<PathBuf>,
     /// Write content-free performance JSONL to a new file after shutdown.
     #[arg(long, value_name = "PATH")]
     accounting_file: Option<PathBuf>,
@@ -62,6 +67,10 @@ pub struct ExecArgs {
 pub enum ExecError {
     /// No usable literal prompt could be read.
     Input(String),
+    /// The harness refused a corrective prompt.
+    CorrectionRejected(String),
+    /// All settled answers failed the requested output contract.
+    SchemaMismatch(String),
     /// The requested deadline elapsed.
     Timeout(Option<String>),
     /// SIGINT or SIGTERM interrupted the invocation.
@@ -81,9 +90,11 @@ pub enum ExecError {
 impl fmt::Display for ExecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Input(message) | Self::Disconnected(message) | Self::Canceled(message) => {
-                f.write_str(message)
-            }
+            Self::CorrectionRejected(message)
+            | Self::SchemaMismatch(message)
+            | Self::Input(message)
+            | Self::Disconnected(message)
+            | Self::Canceled(message) => f.write_str(message),
             Self::Timeout(detail) => {
                 f.write_str("exec deadline elapsed")?;
                 if let Some(detail) = detail {
@@ -208,6 +219,8 @@ pub(crate) struct ExecRun {
     state_dir: Option<String>,
     /// Agent authenticated by the correlated admission result.
     agent_id: Arc<OnceLock<AgentId>>,
+    /// Prepared output contract, moved into the protocol worker on startup.
+    schema: Option<response_schema::ResponseSchema>,
     /// Captured final answer after a successful turn.
     answer: Option<String>,
 }
@@ -224,6 +237,7 @@ impl ExecRun {
             state_dir: None,
             agent_id: Arc::new(OnceLock::new()),
             answer: None,
+            schema: None,
         }
     }
 
@@ -306,6 +320,11 @@ impl ExecRun {
                 "prompt is empty".to_owned(),
             )));
         }
+        if let Some(path) = self.args.require_response_schema.clone() {
+            let schema = self.await_io(move || response_schema::ResponseSchema::load(&path))?;
+            schema.instruct(&mut self.args.prompt);
+            self.schema = Some(schema);
+        }
         self.control.remaining()?;
         Ok(())
     }
@@ -383,6 +402,7 @@ impl ExecRun {
             .take_initial_ui_stdio()
             .expect("exec owns initial UI");
         let role = role.map(str::to_owned);
+        let schema = self.schema.take();
         let prompt = std::mem::take(&mut self.args.prompt);
         let control = self.control.clone();
         let agent_id = self.agent_id.clone();
@@ -395,6 +415,7 @@ impl ExecRun {
                     &session_id,
                     role.as_deref(),
                     prompt,
+                    schema.as_ref(),
                     &control,
                     &agent_id,
                 );
@@ -470,17 +491,7 @@ impl ExecRun {
                 // JSON already quotes C0 controls. Escape the remaining control
                 // and formatting characters without changing decoded values.
                 let json = serde_json::to_string(&report).map_err(io::Error::other)?;
-                let mut start = 0;
-                for (index, ch) in json.char_indices() {
-                    if ch.is_control() || tau_proto::requires_visible_escape(ch) {
-                        stdout.write_all(&json.as_bytes()[start..index])?;
-                        for word in ch.encode_utf16(&mut [0; 2]) {
-                            write!(stdout, "\\u{word:04x}")?;
-                        }
-                        start = index + ch.len_utf8();
-                    }
-                }
-                stdout.write_all(&json.as_bytes()[start..])?;
+                write_terminal_json(&mut stdout, &json)?;
             } else {
                 serde_json::to_writer(&mut stdout, &report).map_err(io::Error::other)?;
             }
@@ -493,7 +504,10 @@ impl ExecRun {
                 .as_deref()
                 .expect("successful exec has an answer");
             if !answer.is_empty() {
-                if stdout.is_terminal() {
+                if stdout.is_terminal() && self.args.require_response_schema.is_some() {
+                    write_terminal_json(&mut stdout, answer)?;
+                    writeln!(stdout)?;
+                } else if stdout.is_terminal() {
                     writeln!(stdout, "{}", terminal_text::sanitize_terminal_body(answer))?;
                 } else {
                     writeln!(stdout, "{answer}")?;
@@ -509,6 +523,28 @@ impl ExecRun {
             }
         })
     }
+}
+
+fn write_terminal_json(stdout: &mut impl Write, json: &str) -> io::Result<()> {
+    let mut start = 0;
+    for (index, ch) in json.char_indices() {
+        // A literal CR can only be JSON whitespace outside strings.
+        if ch == '\r' {
+            stdout.write_all(&json.as_bytes()[start..index])?;
+            stdout.write_all(b" ")?;
+            start = index + 1;
+        } else if !matches!(ch, '\t' | '\n')
+            && (ch.is_control() || tau_proto::requires_visible_escape(ch))
+        {
+            stdout.write_all(&json.as_bytes()[start..index])?;
+            for word in ch.encode_utf16(&mut [0; 2]) {
+                write!(stdout, "\\u{word:04x}")?;
+            }
+            start = index + ch.len_utf8();
+        }
+    }
+    stdout.write_all(&json.as_bytes()[start..])?;
+    Ok(())
 }
 
 impl Drop for ExecRun {
@@ -558,6 +594,8 @@ struct ExecResultError {
 fn error_kind(error: &CliError) -> &'static str {
     match error {
         CliError::Exec(error) => match error {
+            ExecError::CorrectionRejected(_) => "prompt_failed",
+            ExecError::SchemaMismatch(_) => "response_schema_mismatch",
             ExecError::Input(_) => "invalid_input",
             ExecError::Timeout(_) => "timeout",
             ExecError::Interrupted => "interrupted",

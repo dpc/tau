@@ -154,6 +154,7 @@ indexmap = { version = "2", default-features = false, features = ["serde"] }
 ipnet = { version = "2", default-features = false, features = ["std"] }
 jiff = "0.2"
 json5 = { version = "0.4", default-features = false }
+jsonschema = { version = "0.59", default-features = false }
 jsonwebtoken = { version = "11.1", default-features = false, features = [
   "aws_lc_rs",
 ] }

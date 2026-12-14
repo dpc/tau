@@ -95,6 +95,7 @@ pub(crate) fn run_exec(
     session_id: &tau_proto::SessionId,
     startup_role: Option<&str>,
     prompt: String,
+    schema: Option<&crate::exec::response_schema::ResponseSchema>,
     control: &ExecControl,
     agent_id: &OnceLock<tau_proto::AgentId>,
 ) -> (Result<String, CliError>, bool) {
@@ -133,21 +134,25 @@ pub(crate) fn run_exec(
         })?;
         let submitted = submit_prompt(&mut writer, session_id, role, prompt)?;
         let (messages, mut output) = admit_prompt(reader, submitted, Some(control))?;
-        let _ = agent_id.set(output.agent_id.clone().expect("admitted agent"));
-        output.settlement = Some(Settlement::new(
-            session_id.clone(),
-            control.progress.clone(),
-        ));
+        let root = output.agent_id.clone().expect("admitted agent");
+        let _ = agent_id.set(root.clone());
+        let mut corrections = 0;
         loop {
-            let Some(message) = control.receive(&messages)?.map_err(io::Error::other)? else {
-                return Err(CliError::Exec(ExecError::Disconnected(
-                    "daemon disconnected".to_owned(),
-                )));
+            output.settlement = Some(Settlement::new(
+                session_id.clone(),
+                control.progress.clone(),
+            ));
+            let answer = settled_answer(&messages, output, control)?;
+            let correction = schema
+                .map(|schema| schema.correction(&answer, corrections))
+                .transpose();
+            control.remaining()?;
+            let Some(text) = correction?.flatten() else {
+                return Ok(answer);
             };
-            if handle_prompt_stdin_message(message, &mut output)? {
-                control.remaining()?;
-                return Ok(output.final_response.unwrap_or_default());
-            }
+            corrections += 1;
+            *crate::locked(&control.progress) = None;
+            output = submit_correction(&mut writer, session_id, &root, corrections, text)?;
         }
     })();
     let requested = crate::ui_client::send_message(
@@ -156,6 +161,57 @@ pub(crate) fn run_exec(
     )
     .is_ok();
     (result, requested)
+}
+
+fn settled_answer(
+    messages: &PromptStdinMessages,
+    mut output: OneShotOutput,
+    control: &ExecControl,
+) -> Result<String, CliError> {
+    loop {
+        let Some(message) = control.receive(messages)?.map_err(io::Error::other)? else {
+            return Err(CliError::Exec(ExecError::Disconnected(
+                "daemon disconnected".to_owned(),
+            )));
+        };
+        if handle_prompt_stdin_message(message, &mut output)? {
+            control.remaining()?;
+            return Ok(output.final_response.unwrap_or_default());
+        }
+    }
+}
+
+// Reuse only the admitted identity and transport. Retry, stream, prompt and
+// outer-turn correlation all belong to the preceding settled turn.
+fn submit_correction(
+    writer: &mut OneShotWriter,
+    session_id: &tau_proto::SessionId,
+    root: &tau_proto::AgentId,
+    number: u8,
+    text: String,
+) -> Result<OneShotOutput, CliError> {
+    let ctx_id = format!("exec-correction-{}-{number}", std::process::id());
+    let prompt = tau_proto::UiPromptSubmitted {
+        session_id: session_id.clone(),
+        agent_id: root.clone(),
+        ctx_id: Some(ctx_id.clone()),
+        delivery_delay: Some(tau_proto::UiPromptDelivery::Policy(
+            tau_proto::UiPromptActivationPolicy::WhenQuiescent,
+        )),
+        literal: true,
+        text,
+        message_class: tau_proto::PromptMessageClass::User,
+        originator: tau_proto::PromptOriginator::User,
+    };
+    crate::ui_client::send_message(
+        writer,
+        &HarnessInputMessage::emit(Event::UiPromptSubmitted(prompt)),
+    )?;
+    Ok(OneShotOutput {
+        agent_id: Some(root.clone()),
+        ctx_id: Some(ctx_id),
+        ..OneShotOutput::default()
+    })
 }
 
 fn admit_prompt(
@@ -556,6 +612,18 @@ fn handle_prompt_stdin_message(
                 }
             }
             Event::AgentPromptTerminated(_) => Ok(false),
+            // Follow-up prompts have no create request or AgentPromptFailed.
+            // Only the private exec UI can receive this direct rejection.
+            Event::HarnessNotice(notice)
+                if output.settlement.is_some()
+                    && output.request_id.is_none()
+                    && notice.kind == tau_proto::notice_kind::UI_COMMAND_ERROR
+                    && notice.purpose == tau_proto::NoticePurpose::Response =>
+            {
+                Err(CliError::Exec(ExecError::CorrectionRejected(
+                    notice.message,
+                )))
+            }
             Event::AgentPromptFailed(failed)
                 if output.request_id.as_deref() == Some(failed.request_id.as_str())
                     && output.agent_id.as_ref() == Some(&failed.agent_id)

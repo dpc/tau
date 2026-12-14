@@ -4096,6 +4096,9 @@ impl Harness {
                     path_crate_agent::ActivationDispatchState::None;
                 agent.dispatch.in_flight_prompt = None;
                 if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled {
+                    // A canceled pre-inference summary must not leave its UI
+                    // correlation for a later, unrelated activation.
+                    agent.dispatch.next_ctx_id = None;
                     agent.dispatch.pending_cancel = None;
                 }
             }

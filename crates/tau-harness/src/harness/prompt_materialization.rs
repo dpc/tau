@@ -1526,12 +1526,17 @@ impl Harness {
             .prompt_runtime
             .agents
             .insert(agent_prompt_id.clone(), cid.clone());
-        let ctx_id = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get_mut(cid)
-            .and_then(|c| c.dispatch.next_ctx_id.take());
+        // Standalone work can precede the submitted prompt's first inference.
+        // Only that inference binds the UI client to the outer turn.
+        let ctx_id = if operation.is_inference() {
+            self.agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(cid)
+                .and_then(|c| c.dispatch.next_ctx_id.take())
+        } else {
+            None
+        };
         if let Some(c) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             c.dispatch.in_flight_prompt = Some(agent_prompt_id.clone());
         }

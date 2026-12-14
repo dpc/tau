@@ -462,3 +462,87 @@ fn assert_reaped(
 ) -> Result<(), Box<dyn std::error::Error>> {
     fixture.require_boot_gone(session_id.as_str())
 }
+
+/// Malformed JSON and schema violations each consume one fresh turn; only
+/// the validated result is exposed to the script.
+#[test]
+fn exec_schema_corrections() -> Result<(), Box<dyn std::error::Error>> {
+    for (json, final_text) in [
+        (false, "42"),
+        (true, "43"),
+        (true, r#""last-private""#),
+        (false, r#""last-private""#),
+    ] {
+        let instruction = r#"Return exactly one JSON value with unique object keys as your final answer, without Markdown or explanation. JSON Schema: {"type":"integer"}"#;
+        let action = |task: &str, response: &str| ScenarioActionV2::Text {
+            user_text: format!("<user source=\"ui\">\n{task}\n\n{instruction}\n</user>"),
+            response: response.to_owned(),
+        };
+        let correction = |number: u8, reason: &str| {
+            format!(
+                "tau exec correction {number}/2: {reason}. Correct the answer using prior work. Do not repeat the task or actions."
+            )
+        };
+        let task = ":skill";
+        let scenario = scenario(vec![
+            action(task, "!private"),
+            action(
+                &correction(1, "invalid JSON at line 1, column 1"),
+                r#""private""#,
+            ),
+            action(
+                &correction(2, r#"type failed at schema path "/type""#),
+                final_text,
+            ),
+        ]);
+        let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+        let schema = fixture.tau_state().join("schema.json");
+        let mut command = fixture.command(None);
+        command
+            .args(["exec", "--timeout", "15s", "--require-response-schema"])
+            .arg(&schema);
+        if json {
+            command.arg("--json");
+        }
+        command.arg(task);
+        std::fs::write(&schema, r#"{"type":"integer"}"#)?;
+        let output = command.output()?;
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("last-private"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("last-private"));
+        let ok = final_text.starts_with('4');
+        assert_eq!(output.status.success(), ok, "{output:?}");
+        if json {
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(result["ok"], ok, "{result}");
+            if ok {
+                assert_eq!(result["answer"], final_text);
+            } else {
+                assert_eq!(
+                    result["error"]["kind"], "response_schema_mismatch",
+                    "{result}"
+                );
+                assert!(result.get("answer").is_none());
+            }
+            let session_id: SessionId =
+                result["session_id"].as_str().expect("session id").parse()?;
+            let durable = DurableSnapshot::load(&fixture.tau_state(), &session_id)?;
+            assert_eq!(result["agent_id"], durable.agent_id.as_str());
+            assert_eq!(
+                durable
+                    .agent_events
+                    .iter()
+                    .filter(|record| matches!(record.event, Event::AgentOuterTurnFinished(_)))
+                    .count(),
+                3
+            );
+            assert_reaped(&fixture, &session_id)?;
+        } else if ok {
+            assert_eq!(output.stdout, b"42\n");
+        } else {
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8(output.stderr)?.contains("after 3 attempts"));
+        }
+        fixture.complete();
+    }
+    Ok(())
+}

@@ -45,6 +45,41 @@ Success means the root agent produced a successful terminal response and its
 turn settled. Check the answer against your own test expectations; success
 doesn't tell you whether detached child agents finished.
 
+## Require a JSON answer
+
+```sh
+echo '{"type":"object","properties":{"ready":{"type":"boolean"}},"required":["ready"]}' > review.json
+answer=$(tau exec --require-response-schema review.json 'Is this patch ready?') && printf '%s\n' "$answer" | jq .ready
+```
+
+Pass a trusted UTF-8 JSON Schema file. Tau compiles the schema before
+startup and returns `invalid_input` if compilation fails. Tau appends the
+schema to the task, retains it like prompt text, and validates the settled
+answer locally. The model can see the schema.
+
+Use a self-contained schema with local references. Tau does not fetch
+network or file references. The default draft is 2020-12. Tau treats
+`format` as an annotation in every supported draft. Use unique object
+keys. In both the schema and the answer, each number must meet three
+requirements:
+
+- Its absolute value is less than `2^53`.
+- It has at most 18 fractional decimal places after removing insignificant
+  zeros and expanding exponents.
+- It round-trips through the JSON parser to the same decimal value.
+
+If the answer isn't exactly one JSON value that matches the schema, Tau
+sends a short error and the schema back to the same agent. Tau allows up
+to two correction turns within the original deadline. These turns keep
+normal tool access and history, incur normal costs, and can have side
+effects. After three invalid answers, Tau fails with
+`response_schema_mismatch`. Validation checks shape, not correctness.
+
+On success, plain stdout contains only the validated JSON value. With
+`--json`, Tau keeps the usual envelope: `answer` is a string. Decode it
+with `jq '.answer | fromjson'`. Tau excludes invalid answers from the
+command result.
+
 ## Nested runs
 
 The default depends on whether `TAU_FORWARDED_CONFIG_DIR` is present.

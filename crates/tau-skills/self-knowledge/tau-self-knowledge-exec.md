@@ -82,6 +82,15 @@ classify failures. Success tells you the foreground turn settled. Check
 answer quality with a test, assertion or rubric, and check detached agent
 completion separately if it matters to the trial.
 
+For a machine-readable answer, pass `--require-response-schema FILE` with
+a trusted, self-contained JSON Schema. Tau includes the schema in the
+prompt and validates the final JSON locally. With `--json`, decode the
+answer with `.answer | fromjson` in jq. Budget for up to two correction
+turns with the same agent within the original timeout. These turns have
+normal tool access and can have side effects. If the answer still fails
+validation after both corrections, Tau returns `response_schema_mismatch`.
+Keep this setting fixed across trials.
+
 Repeat comparisons with a fresh artifact directory for each attempt. Keep
 the prompt, fixtures and provider route fixed except for the variable under
 test. Keep normal behavior such as status reporting enabled when measuring

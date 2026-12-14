@@ -163,8 +163,12 @@ fn outer_turn_starting_preserves_prior_done_and_coalesces_safety() {
             when: ContextPolicyWhen::default(),
         },
     );
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("new task".to_owned()))
-        .expect("dispatch");
+    h.dispatch_prompt_for_agent(
+        &cid,
+        PendingPrompt::human_ui("new task".to_owned())
+            .with_ctx_id(Some("exec-correction".to_owned())),
+    )
+    .expect("dispatch");
     assert_eq!(starts(&h), 1);
     let start = event_log_events(&h)
         .into_iter()
@@ -186,6 +190,7 @@ fn outer_turn_starting_preserves_prior_done_and_coalesces_safety() {
         }
     );
     let compact = read_nth_prompt_created(&h, 1);
+    assert!(compact.ctx_id.is_none());
     h.handle_provider_response_finished(provider_text_response(
         &compact.agent_prompt_id,
         compact.agent_id,
@@ -193,6 +198,7 @@ fn outer_turn_starting_preserves_prior_done_and_coalesces_safety() {
     ))
     .expect("compact");
     let ordinary = read_nth_prompt_created(&h, 2);
+    assert_eq!(ordinary.ctx_id.as_deref(), Some("exec-correction"));
     assert_eq!(ordinary.operation, tau_proto::PromptOperation::Inference);
     assert_eq!(starts(&h), 1);
     assert_eq!(
