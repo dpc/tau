@@ -36,8 +36,9 @@ use super::preparation::{
     PreparationResult, SessionPreparationMode, SessionPreparationStatus, WorkerCommand,
 };
 
+const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(25);
 #[cfg(not(test))]
-const RETRY_DELAY: Duration = Duration::from_millis(25);
+const RETRY_DELAY: Duration = INITIAL_RETRY_DELAY;
 #[cfg(test)]
 const RETRY_DELAY: Duration = Duration::from_millis(1);
 const MAX_CHECKPOINT_BYTES: usize = 64 * 1024;
@@ -84,8 +85,8 @@ pub(crate) struct FrameJob {
     reserved_bytes: usize,
     /// Foundation-owned part retained as worker/debt state.
     internal_bytes: usize,
-    /// Deadline for retrying a provably rolled-back head.
-    pub(crate) retry_at: Option<Instant>,
+    /// Retry state belongs only to this FIFO head.
+    retry: Option<FrameRetry>,
     /// Exact complete frame watermark set only after the full payload.
     written_end: Option<u64>,
     /// Owner-local admission order for derived-work prerequisites.
@@ -111,7 +112,7 @@ impl FrameJob {
             charge,
             reserved_bytes,
             internal_bytes,
-            retry_at: None,
+            retry: None,
             written_end: None,
             admission_watermark,
         }
@@ -293,9 +294,41 @@ struct TouchDebt {
     prerequisite_written: Option<bool>,
 }
 
+enum RetryCause {
+    Preparation,
+    RolledBack,
+}
+
+/// Only consecutive rolled-back writes can repeatedly rewrite a large prefix.
+struct FrameRetry {
+    /// Earliest next attempt, even if unrelated work wakes the worker.
+    at: Instant,
+    /// Delay if the next attempt also rolls back.
+    next_rollback_delay: Duration,
+}
+
+impl FrameRetry {
+    fn schedule(previous: Option<&Self>, cause: RetryCause, now: Instant) -> Self {
+        let (delay, next_rollback_delay) = match cause {
+            RetryCause::Preparation => (RETRY_DELAY, INITIAL_RETRY_DELAY),
+            RetryCause::RolledBack => {
+                let delay = previous.map_or(INITIAL_RETRY_DELAY, |retry| retry.next_rollback_delay);
+                (delay, (delay * 2).min(Duration::from_secs(1)))
+            }
+        };
+        Self {
+            at: now + delay,
+            next_rollback_delay,
+        }
+    }
+}
+
+#[cfg(test)]
+mod retry_tests;
+
 enum AppendDisposition {
     Complete,
-    Retry,
+    Retry(RetryCause),
     Terminal,
     WorkerExit,
 }
@@ -478,11 +511,11 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
         }
         if head
             .as_ref()
-            .and_then(|job| job.retry_at)
+            .and_then(|job| job.retry.as_ref().map(|retry| retry.at))
             .is_some_and(|deadline| Instant::now() < deadline)
         {
-            let deadline = head.as_ref().and_then(|job| job.retry_at);
-            let timeout = deadline
+            // A backed-off head must not defer earlier sync or touch work.
+            let timeout = retry_deadline
                 .expect("checked retry deadline exists")
                 .saturating_duration_since(Instant::now());
             let (next, _) = shared
@@ -525,8 +558,12 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
                 );
                 release_job(&shared, &completed);
             }
-            AppendDisposition::Retry => {
-                job.retry_at = Some(Instant::now() + RETRY_DELAY);
+            AppendDisposition::Retry(cause) => {
+                job.retry = Some(FrameRetry::schedule(
+                    job.retry.as_ref(),
+                    cause,
+                    Instant::now(),
+                ));
             }
             AppendDisposition::WorkerExit => return,
         }
@@ -1597,7 +1634,7 @@ fn append_job(
                         StreamLifecycle::Prepared,
                     );
                 }
-                Ok(None) => return AppendDisposition::Retry,
+                Ok(None) => return AppendDisposition::Retry(RetryCause::Preparation),
                 Err(CreationError::Collision) => {
                     report_failure(
                         shared,
@@ -1615,7 +1652,7 @@ fn append_job(
                 }
                 Err(CreationError::Retry(kind)) => {
                     report_failure(shared, Some(Arc::clone(&job.identity)), kind);
-                    return AppendDisposition::Retry;
+                    return AppendDisposition::Retry(RetryCause::Preparation);
                 }
             }
         }
@@ -1628,7 +1665,7 @@ fn append_job(
         return if lifecycle == Some(StreamLifecycle::Closing) {
             AppendDisposition::Terminal
         } else {
-            AppendDisposition::Retry
+            AppendDisposition::Retry(RetryCause::Preparation)
         };
     };
     if stream.generation != job.generation() {
@@ -1653,10 +1690,12 @@ fn append_job(
                 Some(Arc::clone(&job.identity)),
                 PersistenceFailureKind::Open,
             );
-            return AppendDisposition::Retry;
+            return AppendDisposition::Retry(RetryCause::Preparation);
         }
         Err(FrameAppendError::WorkerExit) => return AppendDisposition::WorkerExit,
-        Err(FrameAppendError::RolledBack) => return AppendDisposition::Retry,
+        Err(FrameAppendError::RolledBack) => {
+            return AppendDisposition::Retry(RetryCause::RolledBack);
+        }
         Err(FrameAppendError::RollbackFailed) => {
             report_rollback_failure_and_poison(shared, Arc::clone(&job.identity));
             let removed = streams.remove(job.stream());
@@ -2255,7 +2294,7 @@ fn minimum_deadline(
     debts: &VecDeque<DurabilityDebt>,
     touches: &VecDeque<TouchDebt>,
 ) -> Option<Instant> {
-    head.and_then(|job| job.retry_at)
+    head.and_then(|job| job.retry.as_ref().map(|retry| retry.at))
         .into_iter()
         .chain(debts.iter().map(|debt| debt.retry_at))
         .chain(touches.iter().map(|debt| debt.retry_at))
