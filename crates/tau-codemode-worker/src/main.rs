@@ -10,18 +10,20 @@
 
 use std::fmt::{self, Write as FmtWrite};
 use std::io::{self, Read, Write};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use monty::{MontyRepl, ReplProgress};
 use monty_types::{
-    CompileOptions, DateTimeSource, ExcType, MontyException, OsFunctionCall, OsPolicy, PrintWriter,
-    RandomStart, ResourceLimits, ResourceTracker, SleepMode,
+    BASELINE_MEMORY, CompileOptions, DateTimeSource, ExcType, LIVE_MEMORY, MontyException,
+    OsFunctionCall, OsPolicy, PrintWriter, RandomStart, ResourceLimits, ResourceTracker, SleepMode,
 };
 use serde::Serialize;
 
 use crate::watchdog::Watchdog;
 
 mod host_bridge;
+mod print_capture;
 mod watchdog;
 
 #[global_allocator]
@@ -30,6 +32,14 @@ static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 const MAX_CODE: usize = 32 * 1024;
 const MAX_OUTPUT: usize = 16 * 1024;
 const HEAP_BYTES: usize = 32 * 1024 * 1024;
+
+/// Soft-limit headroom for importing host values into the interpreter.
+fn remaining_memory() -> usize {
+    let used = LIVE_MEMORY
+        .load(Ordering::Relaxed)
+        .saturating_sub(BASELINE_MEMORY.load(Ordering::Relaxed));
+    HEAP_BYTES.saturating_sub(used)
+}
 
 #[derive(Serialize)]
 struct Outcome {
@@ -69,8 +79,9 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let code = str::from_utf8(&code).map_err(io::Error::other)?;
         let mut budget = watchdog.feed();
         budget.resume()?;
-        let mut printed = String::new();
-        let mut progress = repl.feed_start(code, vec![], capture(&mut printed));
+        let mut capture = print_capture::PrintCapture::default();
+        let mut writer = PrintWriter::Callback(&mut capture);
+        let mut progress = repl.feed_start(code, vec![], writer.reborrow());
         let result = loop {
             progress = match progress {
                 Ok(ReplProgress::Complete {
@@ -87,16 +98,16 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                 Ok(ReplProgress::NameLookup(lookup)) => {
                     let result =
                         host_bridge::lookup(&lookup, &mut input, &mut output, &mut budget)?;
-                    lookup.resume(result, capture(&mut printed))
+                    lookup.resume(result, writer.reborrow())
                 }
                 Ok(ReplProgress::FunctionCall(call)) => {
                     let result =
                         host_bridge::dispatch(&call, &mut input, &mut output, &mut budget)?;
-                    call.resume_in_turn(result, capture(&mut printed))
+                    call.resume_in_turn(result, writer.reborrow())
                 }
                 Ok(ReplProgress::OsCall(call)) => match &call.function_call {
                     OsFunctionCall::Import(_) | OsFunctionCall::GetTypeHints(_) => {
-                        call.resume_with(capture(&mut printed), |call| call.no_handler_result())
+                        call.resume_with(writer.reborrow(), |call| call.no_handler_result())
                     }
                     function => {
                         let error = MontyException::new(
@@ -106,7 +117,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                                 function.name()
                             )),
                         );
-                        call.abort(error, capture(&mut printed))
+                        call.abort(error, writer.reborrow())
                     }
                 },
                 Ok(ReplProgress::ResolveFutures(futures)) => futures.abort(
@@ -114,19 +125,16 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                         ExcType::NotImplementedError,
                         Some("async futures not supported by standard execution.".to_owned()),
                     ),
-                    capture(&mut printed),
+                    writer.reborrow(),
                 ),
             };
         };
+        let printed = capture.finish(&mut repl);
         let frame = serde_json::to_vec(&Outcome { printed, result })?;
         budget.pause()?;
         write_frame(&mut output, &frame)?;
     }
     Ok(())
-}
-
-fn capture(printed: &mut String) -> PrintWriter<'_> {
-    PrintWriter::CollectString(printed, Some(MAX_OUTPUT))
 }
 
 fn read_frame(

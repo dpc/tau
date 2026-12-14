@@ -2,13 +2,9 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use monty_types::unstable::{self, MontyNode};
-use monty_types::{
-    BASELINE_MEMORY, CallArgs, ExcType, ExtFunctionResult, LIVE_MEMORY, MontyException,
-    MontyObject, MontyUuid,
-};
+use monty_types::{CallArgs, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid};
 use serde_json::Value;
 
-use super::super::HEAP_BYTES;
 use super::{Request, exchange, handle_argument, python, type_error};
 use crate::watchdog::FeedBudget;
 
@@ -27,11 +23,8 @@ pub(super) struct ReplyBudget {
 
 impl ReplyBudget {
     fn new() -> Self {
-        let used = LIVE_MEMORY
-            .load(Ordering::Relaxed)
-            .saturating_sub(BASELINE_MEMORY.load(Ordering::Relaxed));
         Self {
-            remaining: HEAP_BYTES.saturating_sub(used),
+            remaining: crate::remaining_memory(),
         }
     }
 

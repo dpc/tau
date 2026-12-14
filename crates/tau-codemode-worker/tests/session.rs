@@ -55,10 +55,63 @@ fn persistent_vm_recovers_after_budget_and_os_denial() {
 
 #[test]
 fn print_and_result_limits_preserve_framing() {
-    let replies = run(&["print('x' * 20000)", "'y' * 20000", "17"]);
-    assert!(replies[0]["result"]["Err"].is_string());
+    let replies = run(&[
+        "print('x' * 20000)\nstate = 17\nstate",
+        "if :",
+        "print('y' * 16383)",
+        "_tau_last_print == 'x' * 20000 + '\\n'",
+        "'y' * 20000",
+        "state",
+    ]);
+    let printed = replies[0]["printed"].as_str().expect("preview");
+    assert!(
+        printed.starts_with("Print truncated (20001 bytes): complete output in _tau_last_print")
+    );
+    assert_eq!(printed.len(), 16384);
+    assert_eq!(replies[0]["result"], json!({"Ok":"17"}));
     assert!(replies[1]["result"]["Err"].is_string());
-    assert_eq!(replies[2]["result"], json!({"Ok":"17"}));
+    assert_eq!(replies[2]["printed"], format!("{}\n", "y".repeat(16383)));
+    assert_eq!(replies[3]["result"], json!({"Ok":"True"}));
+    assert!(replies[4]["result"]["Err"].is_string());
+    assert_eq!(replies[5]["result"], json!({"Ok":"17"}));
+}
+
+#[test]
+fn low_memory_skips_print_recovery_without_replacing_the_previous_output() {
+    let replies = run(&[
+        "print('old' * 6000)",
+        "a = 'z' * 31800000",
+        "for i in range(1024): print('a' * 1024, end='')\n42",
+        "a = None\n_tau_last_print == 'old' * 6000 + '\\n'",
+    ]);
+    assert_eq!(replies[2]["result"], json!({"Ok":"42"}));
+    assert!(
+        replies[2]["printed"]
+            .as_str()
+            .expect("preview")
+            .starts_with("Print truncated (1048576 bytes): not saved; low VM memory")
+    );
+    assert_eq!(replies[3]["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn print_overflow_keeps_a_contiguous_prefix_even_on_exception() {
+    let replies = run(&[
+        "print('old' * 6000)",
+        "import sys\nfor i in range(1024): print('a' * 1023, end='')\nprint('b' * 1023, end='', file=sys.stderr)\nprint('🌱', end='!')\nraise ValueError('after print')",
+        "_tau_last_print == 'a' * (1024 * 1023) + 'b' * 1023",
+    ]);
+    let preview = replies[1]["printed"].as_str().expect("preview");
+    assert!(preview.starts_with(
+        "Print truncated (1048580 bytes): first 1048575 bytes only in _tau_last_print"
+    ));
+    assert!(
+        replies[1]["result"]["Err"]
+            .as_str()
+            .expect("exception")
+            .contains("after print")
+    );
+    assert_eq!(replies[2]["result"], json!({"Ok":"True"}));
 }
 
 /// Drives a production child one frame at a time.
@@ -375,8 +428,10 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
     worker.send("print('x' * 10000)\nselect([])\nprint('y' * 10000)");
     worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
     let frame = worker.recv();
-    assert!(frame["result"]["Err"].is_string(), "{frame}");
-    assert_eq!(frame["printed"].as_str().expect("printed").len(), 10001);
+    assert_eq!(frame["result"], json!({"Ok":"None"}));
+    assert_eq!(frame["printed"].as_str().expect("printed").len(), 16384);
+    worker.send("_tau_last_print == 'x' * 10000 + '\\n' + 'y' * 10000 + '\\n'");
+    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
 
     worker.send("tool()");
     worker.exchange(
