@@ -17,6 +17,7 @@ fn source_delivery_ui_interaction_retains_receipt() {
     h.handle_authenticated_ui_prompt_submitted_at(
         &crate::test_connection_id("interaction-ui"),
         tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::from_secs(30))),
             literal: true,
             session_id: h.session_runtime.current_session_id.clone(),
@@ -97,6 +98,7 @@ fn submit(h: &mut Harness, agent_id: &AgentId, text: &str) {
     h.handle_authenticated_ui_prompt_submitted(
         &crate::test_connection_id("interaction-ui"),
         tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: true,
             session_id: h.session_runtime.current_session_id.clone(),
@@ -287,6 +289,7 @@ fn create_with_initial_prompt(h: &mut Harness) -> AgentId {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("interaction-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "interaction-create".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),
@@ -326,7 +329,7 @@ fn initial_ui_interaction_gates_create_admission() {
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
-            .next_ctx_id
+            .next_prompt
             .is_none()
     );
     assert!(!ui.lock().expect("UI frames").iter().any(|frame| matches!(
@@ -373,7 +376,7 @@ fn initial_ui_interaction_rejection_reports_existing_create_failure() {
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
-            .next_ctx_id
+            .next_prompt
             .is_none()
     );
     submit(&mut h, &id, "follow-up without initial correlation");

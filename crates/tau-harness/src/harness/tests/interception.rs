@@ -881,6 +881,7 @@ fn initial_prompt_submission_append_failure_publishes_correlated_terminal() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("initial-prompt-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-append-failure".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),
@@ -6446,6 +6447,7 @@ fn parked_ui_prompt_has_committed_interaction_fact() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),

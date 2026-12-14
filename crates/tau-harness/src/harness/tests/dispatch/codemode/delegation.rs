@@ -22,6 +22,7 @@ fn coordinator(td: &TempDir, ephemeral: bool) -> (Harness, AgentPromptCreated) {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("fixture-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "coordinator".to_owned(),
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),

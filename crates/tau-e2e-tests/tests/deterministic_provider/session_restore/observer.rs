@@ -73,6 +73,7 @@ impl SessionRestoreObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiCreateAgent(
                 tau_proto::UiCreateAgent {
+                    response_schema: None,
                     request_id: "restore-observer-durable-create".to_owned(),
                     literal: false,
                     session_id: SESSION
@@ -99,6 +100,7 @@ impl SessionRestoreObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiCreateAgent(
                 tau_proto::UiCreateAgent {
+                    response_schema: None,
                     request_id: "message-e2e-idle-main-create".to_owned(),
                     literal: false,
                     session_id: SESSION
@@ -161,6 +163,7 @@ impl SessionRestoreObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiCreateAgent(
                 tau_proto::UiCreateAgent {
+                    response_schema: None,
                     request_id: "restore-observer-ephemeral-create".to_owned(),
                     literal: false,
                     session_id: SESSION
@@ -191,6 +194,7 @@ impl SessionRestoreObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiCreateAgent(
                 tau_proto::UiCreateAgent {
+                    response_schema: None,
                     request_id: "message-e2e-idle-worker-create".to_owned(),
                     literal: false,
                     session_id: SESSION
@@ -304,6 +308,7 @@ impl SessionRestoreObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
                 tau_proto::UiPromptSubmitted {
+                    response_schema: None,
                     delivery_delay: None,
                     literal: false,
                     session_id: SESSION

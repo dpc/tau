@@ -122,6 +122,15 @@ fn provider_prompt_encoded_boundary_includes_complete_envelope() {
         tau_proto::MAX_SEMANTIC_MESSAGE_BYTES
     );
     assert!(super::super::protocol_message_fits(&exact));
+    let mut hinted = prompt.clone();
+    hinted.response_schema = Some(Box::new(serde_json::json!({"type":"integer"})));
+    let mut wire = frame(hinted.clone());
+    let mut observer = Event::AgentPromptCreated(hinted);
+    assert!(!super::super::protocol_message_fits(&wire));
+    super::super::oversized_delivery::check_provider_delivery(&mut wire, &mut observer)
+        .expect("original prompt still fits");
+    assert_eq!(wire.delivered_event(), Some(&observer));
+    assert_eq!(observer, Event::AgentPromptCreated(prompt.clone()));
     let encoded = tau_proto::encode_message_to_vec(&exact).expect("encode");
     assert!(
         HarnessOutputReader::new(std::io::Cursor::new(encoded))

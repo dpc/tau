@@ -2388,6 +2388,7 @@ fn randomized_streaming_runnable_selection_matches_collecting_reference() {
                 {
                     prompt.initial_prompt_correlation =
                         Some(path_crate_agent::InitialPromptCorrelation {
+                            response_schema: None,
                             request_id: format!("request-{case}-{index}"),
                             agent_id: durable_agent_id.clone(),
                             ctx_id: format!("ctx-{case}-{index}"),

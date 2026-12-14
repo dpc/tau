@@ -46,6 +46,8 @@ pub(super) struct CreatedInitialPrompt {
     pub(super) agent_id: tau_proto::AgentId,
     /// Exact initial-prompt correlation.
     ctx_id: String,
+    /// Trusted user-requested decoding hint, not persisted as metadata.
+    response_schema: Option<Box<serde_json::Value>>,
     /// Initial prompt text.
     text: String,
     /// User/internal classification for the prompt.
@@ -320,7 +322,13 @@ impl Harness {
         let bootstrap_prompt = bootstrap_id.is_some();
         if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
             if initial_prompt.is_none() {
-                conv.dispatch.next_ctx_id = prompt_ctx_id.clone();
+                conv.dispatch.next_prompt =
+                    prompt_ctx_id
+                        .clone()
+                        .map(|ctx_id| crate::agent::PromptCorrelation {
+                            ctx_id,
+                            response_schema: None,
+                        });
             }
             conv.identity.model_override = req.model_override;
             conv.identity.effort_override = req.effort_override;
@@ -330,6 +338,11 @@ impl Harness {
                 request_id,
                 session_id,
                 agent_id: created_agent_id,
+                response_schema: if is_user_initial_prompt {
+                    req.response_schema
+                } else {
+                    None
+                },
                 ctx_id: prompt_ctx_id.expect("validated initial prompt correlation id"),
                 text,
                 message_class: req.message_class,
@@ -386,6 +399,7 @@ impl Harness {
             request_id: req.request_id,
             session_id: req.session_id,
             agent_id: agent_id.clone(),
+            response_schema: None,
             ctx_id: req.ctx_id.expect("validated bootstrap correlation"),
             text: req.initial_prompt.expect("bootstrap initial prompt"),
             message_class: req.message_class,
@@ -417,6 +431,7 @@ impl Harness {
             session_id,
             agent_id,
             ctx_id,
+            response_schema,
             text,
             message_class,
             originator,
@@ -444,6 +459,7 @@ impl Harness {
         }
         prompt.expand_user_skill_on_dispatch = defer_skill_expansion;
         prompt.initial_prompt_correlation = Some(InitialPromptCorrelation {
+            response_schema,
             request_id: request_id.clone(),
             agent_id: agent_id.clone(),
             ctx_id: ctx_id.clone(),
@@ -485,6 +501,7 @@ impl Harness {
         if let Err(message) = self.resolve_pending_user_skill_for_agent(cid, &mut prompt) {
             self.publish_initial_prompt_failed(
                 InitialPromptCorrelation {
+                    response_schema: None,
                     request_id,
                     agent_id,
                     ctx_id,
@@ -502,6 +519,7 @@ impl Harness {
             ));
             self.publish_initial_prompt_failed(
                 InitialPromptCorrelation {
+                    response_schema: None,
                     request_id,
                     agent_id,
                     ctx_id,
@@ -671,9 +689,13 @@ impl Harness {
             .get(correlation.agent_id.as_str())
             .cloned()
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-            && agent.dispatch.next_ctx_id.as_deref() == Some(correlation.ctx_id.as_str())
+            && agent
+                .dispatch
+                .next_prompt
+                .as_ref()
+                .is_some_and(|next| next.ctx_id == correlation.ctx_id)
         {
-            agent.dispatch.next_ctx_id = None;
+            agent.dispatch.next_prompt = None;
         }
         self.publish_event(
             None,

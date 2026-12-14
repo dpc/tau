@@ -435,6 +435,7 @@ fn provider() -> TestProvider {
         max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
         extra_body: BTreeMap::new(),
         compat: AttemptCompat {
+            json_schema: false,
             stream_options: true,
             parallel_tool_calls: true,
             tool_choice: true,
@@ -1734,6 +1735,7 @@ fn sse_framing_distinguishes_comments_from_provider_data() {
 }
 fn prompt() -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-test"
             .parse::<tau_proto::AgentPromptId>()
@@ -2310,8 +2312,12 @@ fn local_summary_sends_the_full_historical_prefix() {
         ));
     let mut config = resolved_provider(&provider());
     config.local_summary_compaction = LocalSummaryCompactionConfig::default_for(8_192);
+    config.compat.json_schema = true;
+    created.ctx_id = Some("summary".into());
+    created.response_schema = Some(Box::new(serde_json::json!({"type":"integer"})));
     let request = try_build_request(&config, &provider().models[0], &created)
         .expect("whole historical prefix");
+    assert!(request.response_format.is_none());
     assert!(
         serde_json::to_string(&request)
             .expect("wire request")
@@ -5653,4 +5659,65 @@ fn synthetic_compaction_summary_lowers_as_exact_user_message() {
             "content": "exact <summary> bytes",
         })]
     );
+}
+
+/// Opt-in applies only to supported ordinary UI answers. Never replace the
+/// model's tool-selection grammar or infer that unresolved tools are absent.
+#[test]
+fn json_schema_response_format_requires_a_compatible_tool_free_prompt() {
+    use serde_json::json;
+    let provider = provider();
+    let mut config = resolved_provider(&provider);
+    let model = &provider.models[0];
+    let schema = json!({"type":"object","properties":{"a":{"type":"array","items":{"enum":["a","b"]}}},"required":["a"],"additionalProperties":false});
+    let mut created = prompt();
+    created.ctx_id = Some("script".into());
+    created.response_schema = Some(Box::new(schema.clone()));
+    let body = |config: &AttemptConfig, prompt: &tau_proto::AgentPromptCreated| {
+        serde_json::to_value(build_request(config, model, prompt)).expect("serialize request")
+    };
+    assert!(body(&config, &created).get("response_format").is_none());
+    config.compat.json_schema = true;
+    assert_eq!(
+        body(&config, &created)["response_format"],
+        json!({
+            "type":"json_schema", "json_schema":{"name":"tau_final","schema":schema}
+        })
+    );
+    let mut with_tools = created.clone();
+    with_tools.tools = cache_prefix_prompt().tools;
+    let tool_request = body(&config, &with_tools);
+    assert!(tool_request.get("response_format").is_none());
+    assert_eq!(tool_request["tool_choice"], "auto");
+    let mut with_ref = created.clone();
+    with_ref.tools_ref = Some(tau_proto::PromptToolsRef {
+        base_agent_prompt_id: created.agent_prompt_id.clone(),
+    });
+    let mut hosted = created.clone();
+    hosted
+        .hosted_tools
+        .push(tau_proto::HostedToolDefinition::WebSearch {
+            access: tau_proto::ProviderWebSearchAccess::Cached,
+            context_size: None,
+            allowed_domains: vec![],
+        });
+    let mut side = created.clone();
+    side.tool_choice = ToolChoice::None;
+    let mut continuation = created.clone();
+    continuation.ctx_id = None;
+    for request in [side, hosted, with_ref, continuation] {
+        assert!(body(&config, &request).get("response_format").is_none());
+    }
+    for unsupported in [
+        json!(true),
+        json!({"type":"string","pattern":"x"}),
+        json!({"type":"integer","oneOf":[{"const":1}]}),
+        json!({"type":"object","properties":{"field":{"type":"object","$ref":"#"}}}),
+        json!({"enum":(0..17).map(|n|format!("item-{n}")).collect::<Vec<_>>()}),
+        json!({"enum":[1,2],"type":"integer"}),
+        json!({"const":1,"minimum":2}),
+    ] {
+        created.response_schema = Some(Box::new(unsupported));
+        assert!(body(&config, &created).get("response_format").is_none());
+    }
 }

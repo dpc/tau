@@ -266,6 +266,9 @@ fn builtin_estimated_prices(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatCompletionsCompat {
+    /// Accept per-request JSON Schema response formats on tool-free inference.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub json_schema: bool,
     /// Request streamed usage.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stream_options: bool,
@@ -396,6 +399,9 @@ impl ChatCompletionsProvider {
                 })?;
         }
         self.compat.validate()?;
+        if self.compat.json_schema && self.extra_body.contains_key("response_format") {
+            return Err("json_schema conflicts with extra_body.response_format");
+        }
         for (index, model) in self.models.iter().enumerate() {
             model
                 .validate_local_summary_compaction()
@@ -440,6 +446,16 @@ impl ChatCompletionsProvider {
                     "Chat Completions image input and tool-result modalities must be declared together",
                 );
             }
+            if model.compat.as_ref().unwrap_or(&self.compat).json_schema
+                && (self.extra_body.contains_key("response_format")
+                    || model.extra_body.contains_key("response_format")
+                    || model
+                        .effort_overrides
+                        .values()
+                        .any(|tier| tier.extra_body.contains_key("response_format")))
+            {
+                return Err("json_schema conflicts with extra_body.response_format");
+            }
             if let Some(compat) = &model.compat {
                 compat.validate()?;
             }
@@ -452,6 +468,7 @@ impl ChatCompletionsCompat {
     /// Compatibility defaults for routes without optional OpenAI controls.
     const fn without_optional_controls() -> Self {
         Self {
+            json_schema: false,
             stream_options: false,
             parallel_tool_calls: false,
             tool_choice: true,
@@ -468,6 +485,7 @@ impl ChatCompletionsCompat {
     #[must_use]
     pub fn openai_defaults() -> Self {
         Self {
+            json_schema: false,
             stream_options: true,
             parallel_tool_calls: true,
             tool_choice: true,

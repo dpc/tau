@@ -152,19 +152,22 @@ impl Harness {
             }
             _ => branch_originator,
         };
-        if prompt.ctx_id.is_some()
-            && prompt.initial_prompt_correlation.is_none()
-            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(agent_id)
-        {
-            agent.dispatch.next_ctx_id = prompt.ctx_id.clone();
-        }
         let notify_watchers = prompt.should_notify_watchers();
         let inference_activation = prompt.creates_inference_activation();
         let internal_kind = prompt.internal_kind();
         let completion = prompt
             .initial_prompt_correlation
             .clone()
-            .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation });
+            .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation })
+            .or_else(|| {
+                prompt
+                    .ctx_id
+                    .clone()
+                    .map(|ctx_id| AgentPublishCompletion::CorrelatedPrompt {
+                        ctx_id,
+                        response_schema: prompt.response_schema.take(),
+                    })
+            });
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
         let tool_runtime_reminder = prompt.tool_runtime_reminder_id();

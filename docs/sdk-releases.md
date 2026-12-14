@@ -1,6 +1,11 @@
 # Extension SDK releases
 
 
+Protocol 29.48 adds the optional `response_schema` field to `UiCreateAgent`,
+`UiPromptSubmitted`, and `AgentPromptCreated`. Set it to `None` in ordinary
+Rust literals. Older readers can ignore the transient hint. Callers still
+need to check the answer.
+
 Protocol 29.47 adds `full_tool_call_displays` to `ProviderResponseFinished`.
 Use an empty vector for the field in ordinary Rust literals. The harness fills
 it in for invocation diagnostics in full-tool UI mode. Provider reports stay

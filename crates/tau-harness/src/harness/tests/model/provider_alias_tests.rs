@@ -418,6 +418,7 @@ fn provider_alias_admission_uses_selected_model_not_startup_preview() {
         h.handle_ui_create_agent_from(
             &source,
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: request_id.clone(),
                 literal: false,
                 parent_agent: None,

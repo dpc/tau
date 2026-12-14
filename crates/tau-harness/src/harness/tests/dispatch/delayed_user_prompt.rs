@@ -13,6 +13,7 @@ fn submit_advised_ui(
     h.handle_authenticated_ui_prompt_submitted_at(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(delay)),
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent_id.clone(),
@@ -153,6 +154,7 @@ fn turn_floor_coalesces_late_input_without_pacing_another_agent() {
         ConnectionOrigin::Socket,
     );
     let late = Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::MAX)),
         session_id: h.session_runtime.current_session_id.clone(),
         agent_id: id.clone(),
@@ -314,6 +316,7 @@ fn submit_ui(h: &mut Harness, agent_id: &tau_proto::AgentId, text: &str) {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent_id.clone(),

@@ -949,6 +949,7 @@ fn switching_between_displayed_agents_restores_transcripts() {
     );
     renderer.switch_agent(agent_id("worker-1"));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -960,6 +961,7 @@ fn switching_between_displayed_agents_restores_transcripts() {
     }));
     renderer.switch_agent(agent_id("worker-2"));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -996,6 +998,7 @@ fn agent_switch_first_frame_has_matching_transcript_and_placeholder() {
     handle.with_redraw_suppressed(|| {
         renderer.switch_agent(agent_id("worker-1"));
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -1007,6 +1010,7 @@ fn agent_switch_first_frame_has_matching_transcript_and_placeholder() {
         }));
         renderer.switch_agent(agent_id("worker-2"));
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -1069,6 +1073,7 @@ fn randomized_agent_switching_preserves_transcripts_without_snapshot_clones() {
         renderer.switch_agent(agent_id(agent));
         let text = format!("switch-reference-{agent}-{step}");
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("switch-reference"),
@@ -1123,6 +1128,7 @@ fn benchmark_selection_snapshot_ownership_by_transcript_size() {
         renderer.switch_agent(agent_id("source"));
         for block in 0..block_count {
             renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("selection-benchmark"),
@@ -1300,6 +1306,7 @@ fn clearing_selected_agent_preserves_previous_transcript() {
     }));
     renderer.switch_agent(agent_id("worker-1"));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1345,6 +1352,7 @@ fn agent_switch_preserves_separate_transcripts() {
         query_id: "q-worker".to_owned(),
     };
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: agent_id("worker-1"),
         originator: originator.clone(),
         ..agent_prompt_created("worker-sp", "s1")
@@ -1432,6 +1440,7 @@ fn agent_messages_render_all_recipients_as_history() {
 
     for idx in 0..20 {
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -3205,6 +3214,7 @@ fn thinking_renders_as_separate_block_above_response() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -3215,6 +3225,7 @@ fn thinking_renders_as_separate_block_above_response() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         model_params: tau_proto::ModelParams {
             thinking_summary: tau_proto::ThinkingSummary::Auto,
             ..Default::default()
@@ -3384,6 +3395,7 @@ fn no_thinking_block_when_summary_absent() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -3906,6 +3918,7 @@ fn streaming_block_does_not_duplicate_on_finish() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4207,6 +4220,7 @@ fn emoji_in_response_renders_correctly() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4270,6 +4284,7 @@ fn multiple_emoji_no_column_drift() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4313,6 +4328,7 @@ fn overflowing_stream_replaced_cleanly_on_finish() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4472,6 +4488,7 @@ fn submitted_prompt_markdown_styles_match_live_and_replay_without_mutating_raw_t
             })
         } else {
             Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("s1"),
@@ -4854,6 +4871,7 @@ fn prompt_and_terminal_events_do_not_replace_navigation_snapshot() {
         work_status: Default::default(),
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4928,6 +4946,7 @@ fn deselect_then_first_prompt_for_new_agent_does_not_inherit_prior_transcript() 
         reason: tau_proto::SessionStartReason::Initial,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4946,6 +4965,7 @@ fn deselect_then_first_prompt_for_new_agent_does_not_inherit_prior_transcript() 
 
     renderer.switch_agent(agent_id("agent-two"));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4995,6 +5015,7 @@ fn queued_prompt_renders_after_first_completes() {
 
     // First prompt.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -5105,6 +5126,7 @@ fn three_queued_prompts_render_sequentially() {
     for i in 0..3 {
         if i == 0 {
             renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("s1"),
@@ -5132,6 +5154,7 @@ fn three_queued_prompts_render_sequentially() {
         let spid: tau_proto::AgentPromptId = test_agent_prompt_id(format!("sp-{i}"));
         if 0 < i {
             renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+                response_schema: None,
                 agent_prompt_id: spid.clone(),
                 ..agent_prompt_created("sp-ignore", "s1")
             }));
@@ -5243,6 +5266,7 @@ fn watched_agent_terminal_event_wins_over_delayed_prompt_start() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: agent_id("engineer_1"),
         originator: tau_proto::PromptOriginator::Extension {
             name: tau_proto::ExtensionName::parse("__harness__")
@@ -5274,6 +5298,7 @@ fn three_prompts_during_streaming_all_render_correctly() {
 
     // User sends first prompt.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -5305,6 +5330,7 @@ fn three_prompts_during_streaming_all_render_correctly() {
 
     // User sends 2nd and 3rd prompts while streaming.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -5321,6 +5347,7 @@ fn three_prompts_during_streaming_all_render_correctly() {
         retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),

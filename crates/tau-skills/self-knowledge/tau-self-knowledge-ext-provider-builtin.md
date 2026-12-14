@@ -330,6 +330,16 @@ preserves validated partial output/usage but never retries unchanged requests or
 executes truncated Function calls. Replay-safe plain reasoning-only output may
 use one bounded continuation. Other incomplete reasons remain failures.
 
+For `tau exec --require-response-schema`, enable native JSON Schema decoding
+only on direct Chat Completions endpoints known to accept
+`response_format.type = json_schema`. Set `json_schema: true` in the effective
+`compat` object. If the model defines `compat`, that object replaces the
+provider's `compat`, so set the field on the model. Use a tool-free role and a
+simple schema you trust. With forwarding, unsupported
+keywords, tools, or status trailers, `tau exec` validates the answer locally
+without native decoding. See `docs/renference.md#structured-answers` for a
+working configuration.
+
 ## Retries and compaction
 
 ChatGPT/Codex, Chat Completions, and OpenRouter inference retries until success or

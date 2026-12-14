@@ -730,6 +730,7 @@ fn drive(live: &mut Live, agent: &str, label: &str) -> Result<(), Error> {
     let ui = &mut live.ui;
     ui.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: live.session.clone(),

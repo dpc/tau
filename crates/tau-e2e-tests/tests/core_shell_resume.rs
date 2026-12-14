@@ -886,6 +886,7 @@ fn create_agent_without_prompt_with_privacy(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         UiCreateAgent {
+            response_schema: None,
             request_id: format!("core-shell-resume-create-{ephemeral}"),
             literal: false,
             session_id: SESSION

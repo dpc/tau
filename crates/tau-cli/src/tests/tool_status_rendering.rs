@@ -1089,6 +1089,7 @@ fn status_identity_matches_no_agent_placeholder_semantics() {
     assert!(!status_row.contains("@engineer_abc"));
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1251,6 +1252,7 @@ fn status_agent_chip_keeps_id_primary_and_display_name_secondary() {
         ephemeral: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1385,6 +1387,7 @@ fn status_agent_chip_omits_parenthetical_for_unnamed_agent() {
         ephemeral: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1436,6 +1439,7 @@ fn status_agent_chip_shows_current_agent_watchers() {
         ephemeral: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1676,6 +1680,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     // main progress stays visible while side-conversation tool calls remain
     // rolled up under their own delegate blocks.
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: tau_proto::AgentId::parse("q2").expect("agent id"),
         originator: tau_proto::PromptOriginator::Extension {
             name: tau_proto::ExtensionName::parse("core-subagents")
@@ -1750,6 +1755,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     // Starting a new user task in the same session also keeps the chip hidden
     // until the main agent requests tools for that task.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -4686,6 +4692,7 @@ fn delegate_side_conversation_keeps_parent_tool_status_visible() {
     // otherwise users lose the only bottom-bar indication that delegation is
     // still in progress.
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: agent_id("engineer_1"),
         originator: tau_proto::PromptOriginator::Extension {
             name: tau_proto::ExtensionName::parse("core-subagents")
@@ -4758,6 +4765,7 @@ fn delegate_side_conversation_keeps_parent_tool_status_visible() {
         error: None,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         originator: tau_proto::PromptOriginator::Extension {
             name: tau_proto::ExtensionName::parse("core-subagents")
                 .expect("test identifier must satisfy its grammar"),

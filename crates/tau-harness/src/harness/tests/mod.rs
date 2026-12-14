@@ -607,6 +607,7 @@ fn literal_existing_agent_skill_text_bypasses_skill_expansion() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: true,
             session_id: "s1"
@@ -711,6 +712,7 @@ fn literal_new_agent_skill_text_bypasses_skill_expansion() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: true,
             parent_agent: None,

@@ -257,6 +257,7 @@ fn bootstrap(h: &mut Harness, id: &str) {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("bootstrap-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id,
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.bootstrap_role().expect("bootstrap role"),
@@ -569,14 +570,14 @@ fn canonical_bootstrap_tool_fold_preserves_prompt_correlation() {
     assert!(
         h.agent_runtime.agent_registry.agents[&main]
             .dispatch
-            .next_ctx_id
+            .next_prompt
             .is_none()
     );
     bootstrap(&mut h, "busy");
     assert!(
         h.agent_runtime.agent_registry.agents[&main]
             .dispatch
-            .next_ctx_id
+            .next_prompt
             .is_none(),
         "queued bootstrap cannot label an unrelated materialization"
     );
@@ -646,6 +647,7 @@ fn canonical_bootstrap_missing_prompt_rejects_before_main_creation() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("bootstrap-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "missing".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),

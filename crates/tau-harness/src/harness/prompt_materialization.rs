@@ -1528,14 +1528,32 @@ impl Harness {
             .insert(agent_prompt_id.clone(), cid.clone());
         // Standalone work can precede the submitted prompt's first inference.
         // Only that inference binds the UI client to the outer turn.
-        let ctx_id = if operation.is_inference() {
-            self.agent_runtime
+        let (ctx_id, response_schema) = if operation.is_inference()
+            && let Some(next) = self
+                .agent_runtime
                 .agent_registry
                 .agents
                 .get_mut(cid)
-                .and_then(|c| c.dispatch.next_ctx_id.take())
+                .and_then(|agent| agent.dispatch.next_prompt.take())
+        {
+            // Consume the hint even when this request has tools. It must
+            // never transfer to a continuation, side query or later turn.
+            let hint = next.response_schema.and_then(|(owner, hint)| {
+                // A committed prompt may lose its route or branch before
+                // materialization. A slot alone cannot prove this activation.
+                (!is_non_tool_ext_query
+                    && tools.is_empty()
+                    && hosted_tools.is_empty()
+                    && !status_enabled
+                    && !attention_enabled
+                    && matches!(self.outer_turn_activation(cid),
+                        Some((tau_proto::AgentOuterTurnActivation::Journal { occurrence }, id))
+                        if occurrence == owner && id == agent_prompt_id))
+                .then_some(hint)
+            });
+            (Some(next.ctx_id), hint)
         } else {
-            None
+            (None, None)
         };
         if let Some(c) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             c.dispatch.in_flight_prompt = Some(agent_prompt_id.clone());
@@ -1713,6 +1731,7 @@ impl Harness {
             .and_then(|tree| tree.summary_request_time(&agent_prompt_id));
         Some((
             AgentPromptCreated {
+                response_schema,
                 summary_time,
                 agent_prompt_id,
                 agent_id,

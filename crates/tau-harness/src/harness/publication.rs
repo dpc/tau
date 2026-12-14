@@ -1027,6 +1027,7 @@ impl Harness {
             !matches!(
                 completion,
                 AgentPublishCompletion::InitialPromptSubmission { .. }
+                    | AgentPublishCompletion::CorrelatedPrompt { .. }
                     | AgentPublishCompletion::UncertainSupersession { .. }
                     | AgentPublishCompletion::OrdinarySteer { .. }
             )
@@ -3256,7 +3257,9 @@ impl Harness {
                 return;
             };
             let mut provider_frame = peer_context.live_delivery(recorded_at, execution_event);
-            if let Err(error) = check_protocol_message_size(&provider_frame) {
+            if let Err(error) =
+                super::oversized_delivery::check_provider_delivery(&mut provider_frame, &mut event)
+            {
                 if matches!(error, tau_proto::EncodeError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge)
                 {
                     let authority = sync_head_for
@@ -3552,6 +3555,10 @@ impl Harness {
                     _ => {}
                 }
             }
+            // Interceptors may edit a prompt's context ID. Never apply an
+            // output constraint to a different or uncorrelated occurrence.
+            let mut completion = completion;
+            completion.retain_matching_response_schema(&event);
             self.complete_agent_publish(&cid, completion, through);
         }
         #[cfg(feature = "output-length-test-barrier")]

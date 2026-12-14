@@ -1252,6 +1252,7 @@ fn run_scripted_summary_attempt(
 /// trigger.
 fn summary_test_prompt(model: &ChatCompletionsModel) -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: tau_proto::AgentPromptId::parse("ap-summary-test").expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("agent-summary-test").expect("agent id"),
@@ -2163,4 +2164,21 @@ fn decode_updates(bytes: &[u8]) -> Vec<tau_proto::ProviderResponseUpdated> {
             update
         })
         .collect()
+}
+
+/// Explicit compatibility must not permit a global override that would also
+/// constrain tool calls or compaction.
+#[test]
+fn json_schema_rejects_colliding_model_or_provider_settings() {
+    for profile in [
+        serde_json::json!({"compat":{"json_schema":true},"extra_body":{"response_format":{}}}),
+        serde_json::json!({"compat":{"json_schema":true},"models":[{"id":"local","extra_body":{"response_format":{}}}]}),
+        serde_json::json!({"extra_body":{"response_format":{}},"models":[{"id":"local","compat":{"json_schema":true}}]}),
+    ] {
+        let provider: ChatCompletionsProvider = serde_json::from_value(profile).expect("profile");
+        assert_eq!(
+            provider.validate(),
+            Err("json_schema conflicts with extra_body.response_format")
+        );
+    }
 }

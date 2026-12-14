@@ -544,6 +544,7 @@ fn disconnected_tool_is_removed_cleanly() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -789,6 +790,7 @@ fn role_disabled_tool_is_reported_without_dispatch() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -889,6 +891,7 @@ fn unavailable_tool_name_does_not_panic_and_surfaces_error() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -1030,6 +1033,7 @@ fn empty_tool_call_id_becomes_model_visible_tool_error() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -6907,6 +6911,7 @@ fn queued_tool_call_waits_for_staged_provider_until_ready() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -8339,6 +8344,7 @@ fn unavailable_tool_is_reported_without_crashing() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),

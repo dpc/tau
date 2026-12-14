@@ -319,6 +319,7 @@ fn admitted_replay_before_local_display_preserves_input_intent() {
     );
     let local = agent_id("local-agent");
     let replay = Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -447,6 +448,7 @@ fn first_agent_event_does_not_force_full_redraw() {
         ephemeral: false,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: agent_id("engineer_abc12345"),
         ..agent_prompt_created("sp1", "s1")
     }));
@@ -487,6 +489,7 @@ fn clear_selection_first_frame_has_new_agent_placeholder() {
     handle.with_redraw_suppressed(|| {
         renderer.switch_agent(agent_id("worker-1"));
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -1240,6 +1243,7 @@ fn hidden_agent_events_do_not_force_visible_full_redraw() {
         ephemeral: false,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         originator: tau_proto::PromptOriginator::Extension {
             name: tau_proto::ExtensionName::parse("core-subagents")
                 .expect("test identifier must satisfy its grammar"),
@@ -1561,6 +1565,7 @@ fn hidden_agent_activity_keeps_global_in_progress() {
         agent_id: agent_id("worker-1"),
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         originator: tau_proto::PromptOriginator::Extension {
             name: tau_proto::ExtensionName::parse("core-subagents")
                 .expect("test identifier must satisfy its grammar"),
@@ -1663,6 +1668,7 @@ fn old_agent_message_updates_overview_without_selecting_sender() {
         reason: tau_proto::SessionStartReason::Initial,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1998,6 +2004,7 @@ fn no_agent_overview_deduplicates_agent_message_projections() {
 
     renderer.clear_selected_agent();
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),

@@ -4805,6 +4805,7 @@ impl<'a> TerminalInputSession<'a> {
         }
         let event = if let UiTarget::Viewing(target_agent_id) = target {
             Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: Some(match submission {
                     tau_cli_term::PromptSubmission::Queue => tau_proto::UiPromptDelivery::Policy(
                         tau_proto::UiPromptActivationPolicy::WhenQuiescent,

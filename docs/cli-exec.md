@@ -80,6 +80,11 @@ On success, plain stdout contains only the validated JSON value. With
 with `jq '.answer | fromjson'`. Tau excludes invalid answers from the
 command result.
 
+Tau validates the result locally even when you use an eligible direct Chat
+Completions model to [constrain generation](renference.md#structured-answers).
+Use a tool-free role to take advantage of constrained generation and reduce
+the need for corrective turns.
+
 ## Nested runs
 
 The default depends on whether `TAU_FORWARDED_CONFIG_DIR` is present.

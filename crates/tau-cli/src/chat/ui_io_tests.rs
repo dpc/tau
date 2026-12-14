@@ -697,6 +697,7 @@ fn enabled_real_cold_admission_tracks_retention_and_forwarding() {
     let memory = DeliveryMemoryTracker::new();
     memory.force_enable_for_test();
     let event = Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: "session-1".parse().expect("session id"),

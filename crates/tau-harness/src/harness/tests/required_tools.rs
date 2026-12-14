@@ -48,6 +48,7 @@ fn write_bot_config(state: &Path, selected: bool) {
 /// Construct a UI request with no prompt, avoiding any provider inference.
 fn bot_ui_request(model_override: Option<tau_proto::ModelId>) -> tau_proto::UiCreateAgent {
     tau_proto::UiCreateAgent {
+        response_schema: None,
         request_id: "bot-ui".to_owned(),
         literal: false,
         parent_agent: None,

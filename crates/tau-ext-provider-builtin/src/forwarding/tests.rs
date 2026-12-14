@@ -432,7 +432,8 @@ fn cancellation(responses: bool) {
 
 #[test]
 fn export_honors_effective_tool_and_effort_policy() {
-    let settings = json!({"kind":"chat_completions","credential":{"kind":"none"},"base_url":"https://api.openai.com/v1","models":[{"id":"gpt-6.1-sol"},{"id":"qwen4:35b-a3b"}],"compat":ChatCompletionsCompat::openai_defaults()});
+    let mut settings = json!({"kind":"chat_completions","credential":{"kind":"none"},"base_url":"https://api.openai.com/v1","models":[{"id":"gpt-6.1-sol"},{"id":"qwen4:35b-a3b"}],"compat":ChatCompletionsCompat::openai_defaults()});
+    settings["compat"]["json_schema"] = json!(true);
     let profiles = crate::validate_configure_settings(&BTreeMap::from([(
         "p.json".into(),
         settings.to_string().into_bytes(),
@@ -448,6 +449,12 @@ fn export_honors_effective_tool_and_effort_policy() {
     let public: ChatDescriptor = serde_json::from_slice(&plan.descriptor).expect("descriptor");
     assert!(public.models[0].supported_tool_types.is_empty());
     assert_eq!(public.models[0].compat["tool_choice"], false);
+    assert!(
+        public
+            .models
+            .iter()
+            .all(|model| model.compat.get("json_schema").is_none())
+    );
     let mut body =
         json!({"messages":[{"role":"user","content":"test"}],"stream":true,"tool_choice":"auto"});
     assert!(request::validate(body.clone(), &plan.route.models["gpt-6.1-sol"]).is_none());

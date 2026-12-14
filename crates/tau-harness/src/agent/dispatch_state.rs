@@ -63,12 +63,17 @@ pub(crate) struct AgentDispatchState {
     /// Whether [`Self::next_prompt_index`] has been initialized from the loaded
     /// agent state for this harness run.
     pub(crate) prompt_index_initialized: bool,
-    /// Correlation tag carried in by a [`tau_proto::UiPromptSubmitted`]
-    /// and copied onto the next [`tau_proto::AgentPromptCreated`] this
-    /// conversation emits. Cleared once consumed. Queued prompt submissions
-    /// should carry their own [`PendingPrompt::ctx_id`] and copy it here only
-    /// when that exact prompt is dispatched.
-    pub(crate) next_ctx_id: Option<String>,
+    /// Correlation owned by one admitted prompt's first ordinary inference.
+    pub(crate) next_prompt: Option<PromptCorrelation>,
+}
+
+/// One transient UI correlation; hints cannot outlive their request IDs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PromptCorrelation {
+    /// UI-selected identity echoed on the first ordinary inference.
+    pub(crate) ctx_id: String,
+    /// Optional decoding guidance from the same occurrence.
+    pub(crate) response_schema: Option<(tau_proto::AgentHead, Box<serde_json::Value>)>,
 }
 
 /// Live request timing for one agent, discarded on unload.

@@ -13,6 +13,7 @@ fn submit_with_delivery(
     h.handle_authenticated_ui_prompt_submitted_at(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: Some(delivery),
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: id.clone(),

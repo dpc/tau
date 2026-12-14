@@ -576,6 +576,7 @@ impl Harness {
                 AgentPublishCompletion::UncertainSupersession { .. }
                 | AgentPublishCompletion::ProviderAttemptFailed { .. }
                 | AgentPublishCompletion::ToolTerminal { .. }
+                | AgentPublishCompletion::CorrelatedPrompt { .. }
                 | AgentPublishCompletion::InitialPromptSubmission { .. }
                 | AgentPublishCompletion::InlineCompactionDispatch
                 | AgentPublishCompletion::OutputLengthSteer { .. }
@@ -921,12 +922,31 @@ impl Harness {
             }
             return;
         }
+        if let AgentPublishCompletion::CorrelatedPrompt {
+            ctx_id,
+            response_schema,
+        } = completion
+        {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                agent.dispatch.next_prompt = Some(crate::agent::PromptCorrelation {
+                    ctx_id,
+                    response_schema: response_schema.map(|hint| (through, hint)),
+                });
+            }
+            return;
+        }
         if let AgentPublishCompletion::InitialPromptSubmission { mut correlation } = completion {
             // Existing-main bootstrap can wait behind another turn or be folded
             // into a tool continuation. Only its committed prompt may label
             // the next materialization with this correlation.
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-                agent.dispatch.next_ctx_id = Some(correlation.ctx_id.clone());
+                agent.dispatch.next_prompt = Some(crate::agent::PromptCorrelation {
+                    ctx_id: correlation.ctx_id.clone(),
+                    response_schema: correlation
+                        .response_schema
+                        .take()
+                        .map(|hint| (through, hint)),
+                });
             }
             correlation.activation_through = Some(through);
             self.prompt_coordination
@@ -1383,6 +1403,10 @@ impl Harness {
         }) else {
             return;
         };
+        if matches!(completion, AgentPublishCompletion::CorrelatedPrompt { .. }) {
+            // The input was not admitted; discard its transient correlation.
+            return;
+        }
         if matches!(completion, AgentPublishCompletion::InlineCompactionDispatch) {
             // Inline compatibility has no durable request or retained retry.
             // The ordinary publication failure notice remains its diagnostic.
@@ -4098,7 +4122,7 @@ impl Harness {
                 if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled {
                     // A canceled pre-inference summary must not leave its UI
                     // correlation for a later, unrelated activation.
-                    agent.dispatch.next_ctx_id = None;
+                    agent.dispatch.next_prompt = None;
                     agent.dispatch.pending_cancel = None;
                 }
             }

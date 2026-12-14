@@ -28,6 +28,54 @@ suspected mismatch with the configured context window.
 | Inline multi-image user input, up to 16 images in a 32 MiB request | User images are not native tool-result images. Renference accepts images only in user messages at this revision, and Tau's Chat Completions forwarding accepts text only. |
 | Constrained JSON/JSON Schema with Chat `response_format` or Responses `text.format` | It applies to tool-free final output after thinking; `oneOf` is treated like `anyOf`. Normal Tau use does not depend on it, and Chat Completions forwarding does not pass `response_format`. |
 
+## Structured answers
+
+To constrain generation for `tau exec` answers, set `"json_schema": true` in
+the direct Chat Completions profile's effective `compat` object. If the model
+has its own `compat`, add the field there and keep the model's existing
+settings. Save this example as `providers/provider-builtin/local.json` in the
+Tau configuration directory and use your server's model ID and address:
+
+```json
+{
+  "kind": "chat_completions",
+  "base_url": "http://127.0.0.1:18012/v1",
+  "credential": {"kind": "none"},
+  "models": [{"id": "classifier"}],
+  "compat": {"json_schema": true}
+}
+```
+
+Choose a tool-free role in `harness.yaml`:
+
+```yaml
+agents:
+  role_groups:
+    scripts:
+      enable: true
+      roles:
+        classify:
+          model: local/classifier
+          tools: []
+```
+
+```sh
+echo '{"enum":["positive","negative"]}' > sentiment.json
+tau exec --nested=inherit -r classify --require-response-schema sentiment.json 'Classify this review: I loved the film.'
+```
+
+Tau sends `response_format.type = json_schema` on the first ordinary inference
+of the task and each correction if that inference is eligible. Otherwise Tau
+omits the hint for that turn. This does not add a generation pass. Use only
+trusted schema files because Renference can include the schema as a system
+instruction.
+
+Inherited tool enables can add tools even with `tools: []`. Tau checks the
+effective tool set to determine eligibility. For tool-enabled roles, Tau uses only
+[local validation](cli-exec.md#require-a-json-answer) because the grammar could
+block tool calls. See [Chat compatibility](providers.md#chat-completions-compatibility)
+for other exclusions and the supported schema subset.
+
 ## Nested Codex
 
 Enable [scoped Responses](providers.md#forwarding-scoped-responses) on your

@@ -95,6 +95,10 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
         }
     };
     assert_chat_request(&request1)?;
+    assert_eq!(
+        request1.body["response_format"]["json_schema"]["schema"]["type"],
+        "string"
+    );
     assert_one_user_turn(&request1, P1, "system")?;
     fixture.require_no_ready_request()?;
     lifecycle.require_parked(&p1.agent_prompt_id)?;
@@ -136,6 +140,10 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
     let request3 = fixture.recv_request()?;
     eprintln!("provider-builtin retry E2E: request 3 received; waiting for P2 terminal");
     assert_chat_request(&request3)?;
+    assert_eq!(
+        request3.body["response_format"]["json_schema"]["schema"]["type"],
+        "integer"
+    );
     assert_completed_p1_context(&request3)?;
     wait_for_finished(
         &mut peer,
@@ -260,6 +268,7 @@ fn run_compaction_recovery(continue_summary: bool) -> Result<(), Box<dyn std::er
 
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         UiCreateAgent {
+            response_schema: None,
             request_id: "provider-builtin-compaction-create".to_owned(),
             literal: false,
             session_id: session_id(),
@@ -286,6 +295,7 @@ fn run_compaction_recovery(continue_summary: bool) -> Result<(), Box<dyn std::er
 
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: session_id(),
@@ -307,6 +317,7 @@ fn run_compaction_recovery(continue_summary: bool) -> Result<(), Box<dyn std::er
 
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: session_id(),
@@ -523,6 +534,7 @@ fn contains_exact_assistant_text(items: &[tau_proto::ContextItem], expected: &st
 fn create_qwen_prompt(peer: &mut SocketPeer) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         UiCreateAgent {
+            response_schema: Some(Box::new(serde_json::json!({"type":"object"}))),
             request_id: "provider-builtin-qwen-create".to_owned(),
             literal: false,
             session_id: session_id(),
@@ -548,6 +560,7 @@ fn assert_qwen_common_request(
     assert_eq!(request.method, "POST");
     assert_eq!(request.path, "/v1/chat/completions");
     assert_eq!(request.body["stream"], true);
+    assert!(request.body.get("response_format").is_none());
     assert_eq!(request.body["model"], "Qwen/Qwen3.8-27B");
     assert_eq!(request.body["reasoning_effort"], "xhigh");
     assert_eq!(request.body["stream_options"]["include_usage"], true);
@@ -966,6 +979,7 @@ fn ui_connect_deadline_reports_last_retryable_error() {
 fn create_p1(peer: &mut SocketPeer) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         UiCreateAgent {
+            response_schema: Some(Box::new(serde_json::json!({"type":"string"}))),
             request_id: "provider-builtin-retry-create".to_owned(),
             literal: false,
             session_id: session_id(),
@@ -991,6 +1005,7 @@ fn submit_p2(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            response_schema: Some(Box::new(serde_json::json!({"type":"integer"}))),
             delivery_delay: None,
             literal: false,
             session_id: session_id(),

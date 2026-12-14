@@ -41,6 +41,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
         upload_original(&mut peer, &mut observed)?;
         peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
             UiCreateAgent {
+                response_schema: None,
                 request_id: "create-image-agent".into(),
                 literal: false,
                 session_id: session_id(),
@@ -62,6 +63,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
         }
         peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
             UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: None,
                 literal: false,
                 session_id: session_id(),

@@ -292,6 +292,7 @@ fn user_refresh_invocation_waits_for_shared_scan_and_superseding_cwd()
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),

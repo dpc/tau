@@ -3944,6 +3944,10 @@ impl PromptMessageClass {
 /// conversations as real user turns.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UiPromptSubmitted {
+    /// Optional JSON Schema hint for one tool-free inference. This is
+    /// transient guidance only; the requester must still validate the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<Box<serde_json::Value>>,
     /// Delivery advice measured from frame receipt: omitted uses source
     /// defaults, exact `Duration::MAX` is pull-only, and other values
     /// replace the default. The `when_quiescent` policy queues input without
@@ -4256,6 +4260,10 @@ pub enum UiRoleUpdateAction {
 /// pre-agent UI state (role/cwd can still change freely) and agent state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiCreateAgent {
+    /// Optional JSON Schema hint for one tool-free inference. This is
+    /// transient guidance only; the requester must still validate the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<Box<serde_json::Value>>,
     /// Caller-generated correlation id echoed by [`UiCreateAgentResult`].
     ///
     /// Must contain 1 through [`MAX_UI_CREATE_AGENT_REQUEST_ID_BYTES`] UTF-8
@@ -5700,6 +5708,10 @@ pub struct PromptToolsRef {
 /// response path. Semantic journals must never persist this payload.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptCreated {
+    /// Optional JSON Schema hint for one tool-free inference. This is
+    /// transient guidance only; the requester must still validate the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<Box<serde_json::Value>>,
     /// Admission time of the original standalone transaction for summary
     /// framing. Fresh live summary requests supply the nonzero original
     /// admission clock, including retries and continuations. Ordinary inference

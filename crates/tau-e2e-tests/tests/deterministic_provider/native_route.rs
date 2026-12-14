@@ -266,6 +266,7 @@ fn tool(
 fn submit(ui: &mut SocketPeer, agent: &str, label: &str) -> Result<(), Error> {
     ui.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: SESSION.parse()?,

@@ -2157,6 +2157,9 @@ impl Harness {
             is_user_interaction,
             prompt.ctx_id.clone(),
         );
+        if is_user_interaction && pending.ctx_id.is_some() {
+            pending.response_schema = prompt.response_schema;
+        }
         let advice = match prompt.delivery_delay {
             Some(tau_proto::UiPromptDelivery::Delay(delay)) => Some(delay),
             _ if !is_user_interaction => Some(Duration::MAX),

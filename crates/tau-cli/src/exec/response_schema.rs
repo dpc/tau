@@ -11,6 +11,8 @@ const MAX_CORRECTIONS: u8 = 2;
 
 /// Prepared once before launching the daemon; shared by all response attempts.
 pub(crate) struct ResponseSchema {
+    /// A transient copy for compatible providers on tool-free turns.
+    pub(crate) hint: Box<serde_json::Value>,
     /// Compact schema in the ordinary literal user prompt.
     instruction: String,
     /// CLI-local validator without HTTP or filesystem retrieval.
@@ -19,7 +21,7 @@ pub(crate) struct ResponseSchema {
 
 impl ResponseSchema {
     /// Read and compile the input under the exec startup deadline.
-    pub(super) fn load(path: &Path) -> Result<Self, CliError> {
+    pub(crate) fn load(path: &Path) -> Result<Self, CliError> {
         let source = std::fs::read_to_string(path)
             .map_err(|error| invalid(format!("cannot read {}: {error}", path.display())))?;
         let schema = unique_json::parse(&source).map_err(invalid)?;
@@ -31,6 +33,7 @@ impl ResponseSchema {
             instruction: format!(
                 "Return exactly one JSON value with unique object keys as your final answer, without Markdown or explanation. JSON Schema: {schema}"
             ),
+            hint: Box::new(schema),
             validator,
         })
     }

@@ -808,6 +808,7 @@ fn submitted_prompt_debug_projection_borrows_and_matches_legacy_json() {
     let text = format!("prefix-{}-suffix", "prompt-body-".repeat(1_000));
     let message =
         HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             session_id: SessionId::parse("s1").expect("session id"),
             text,
@@ -1157,6 +1158,7 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
         )],
     };
     let event = Event::AgentPromptCreated(tau_proto::AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-main-1"
             .parse::<tau_proto::AgentPromptId>()

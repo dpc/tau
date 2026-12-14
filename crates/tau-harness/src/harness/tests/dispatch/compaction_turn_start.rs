@@ -483,3 +483,54 @@ fn outer_turn_starting_rejected_start_retries_once() {
     );
     h.shutdown().expect("shutdown");
 }
+
+/// Only a tool-free activation of the original occurrence gets the hint.
+/// A summary can replace the occurrence without losing CLI correlation.
+#[test]
+fn response_schema_requires_an_unchanged_tool_free_activation() {
+    for (compact, status) in [(false, false), (false, true), (true, false)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        enable_remote_compaction_for_test_model(&mut h);
+        let cid = ensure_test_user_agent(&mut h);
+        establish_exact_provider_usage(&mut h, &cid, 200);
+        if compact {
+            install_policy(&mut h, ContextPolicyPoint::OuterTurnStarting, None);
+        }
+        h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+        let name = h.role_name_for_agent_id(&cid);
+        let role = h.config.available_roles.get_mut(&name).expect("role");
+        role.tools = Some(if status {
+            vec![ToolName::new("status")]
+        } else {
+            Vec::new()
+        });
+        let schema = serde_json::json!({"type":"integer"});
+        let mut task = PendingPrompt::human_ui("score".into()).with_ctx_id(Some("score".into()));
+        task.response_schema = Some(Box::new(schema.clone()));
+        h.dispatch_prompt_for_agent(&cid, task)
+            .expect("second turn");
+        if compact {
+            let summary = read_nth_prompt_created(&h, 1);
+            assert_eq!(
+                summary.operation,
+                tau_proto::PromptOperation::StandaloneCompaction
+            );
+            assert!(summary.response_schema.is_none());
+            h.handle_provider_response_finished(provider_text_response(
+                &summary.agent_prompt_id,
+                summary.agent_id,
+                "summary",
+            ))
+            .expect("compact");
+        }
+        let answer = read_nth_prompt_created(&h, 1 + usize::from(compact));
+        assert_eq!(answer.operation, tau_proto::PromptOperation::Inference);
+        assert_eq!(answer.ctx_id.as_deref(), Some("score"));
+        assert_eq!(
+            answer.response_schema.as_deref(),
+            (!compact && !status).then_some(&schema)
+        );
+        h.shutdown().expect("shutdown");
+    }
+}

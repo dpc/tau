@@ -1142,6 +1142,7 @@ fn settled_empty_model_inventory_fails_queued_initial_prompt_once() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("empty-model-create-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "empty-model-create".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.config.selected_role.clone(),
@@ -1475,6 +1476,7 @@ fn ui_create_agent_applies_initial_model_override() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             parent_agent: None,
@@ -1528,6 +1530,7 @@ fn ui_create_agent_effort_override_is_loaded_agent_local() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "effort-override".to_owned(),
             literal: false,
             parent_agent: None,
@@ -1600,6 +1603,7 @@ fn ui_create_agent_effort_override_is_not_restored() {
         h.handle_ui_create_agent_from(
             &crate::test_connection_id("ui-create-test"),
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: "effort-restart".to_owned(),
                 literal: false,
                 parent_agent: None,
@@ -1663,6 +1667,7 @@ fn ui_create_agent_preserves_model_override_until_cold_provider_models_arrive() 
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             parent_agent: None,
@@ -1754,6 +1759,7 @@ fn ui_create_agent_expands_initial_skill_from_frozen_agent_snapshot() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             parent_agent: None,

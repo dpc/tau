@@ -489,6 +489,7 @@ fn durable_session_late_replay_merges_ephemeral_agent_overlay() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -642,6 +643,7 @@ fn live_message_fact_projection_activates_only_valid_incoming_facts() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -3642,6 +3644,7 @@ fn ui_observer_replays_requested_durable_facts_but_not_transient_progress() {
     h.publish_event(
         None,
         Event::AgentPromptCreated(AgentPromptCreated {
+            response_schema: None,
             reusable_system_prompt_bytes: None,
             agent_id: crate::parse_agent_id(&agent_id),
             agent_prompt_id: spid.clone(),

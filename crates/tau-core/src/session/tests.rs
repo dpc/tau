@@ -8518,6 +8518,7 @@ fn output_length_terminal_incomplete_does_not_cross_newer_selected_dispatch() {
 fn persisted_full_prompt_record_is_explicitly_unsupported() {
     let mut tree = AgentTree::from_events(agent_id(), &[]);
     let prompt = tau_proto::AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-legacy-full"
             .parse::<tau_proto::AgentPromptId>()

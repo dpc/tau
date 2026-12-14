@@ -132,7 +132,7 @@ pub(crate) fn run_exec(
         let role = startup_role.or(selected_role.as_deref()).ok_or_else(|| {
             CliError::Participant("harness did not announce a startup role".to_owned())
         })?;
-        let submitted = submit_prompt(&mut writer, session_id, role, prompt)?;
+        let submitted = submit_prompt(&mut writer, session_id, role, prompt, schema)?;
         let (messages, mut output) = admit_prompt(reader, submitted, Some(control))?;
         let root = output.agent_id.clone().expect("admitted agent");
         let _ = agent_id.set(root.clone());
@@ -152,7 +152,7 @@ pub(crate) fn run_exec(
             };
             corrections += 1;
             *crate::locked(&control.progress) = None;
-            output = submit_correction(&mut writer, session_id, &root, corrections, text)?;
+            output = submit_correction(&mut writer, session_id, &root, corrections, text, schema)?;
         }
     })();
     let requested = crate::ui_client::send_message(
@@ -189,9 +189,11 @@ fn submit_correction(
     root: &tau_proto::AgentId,
     number: u8,
     text: String,
+    schema: Option<&crate::exec::response_schema::ResponseSchema>,
 ) -> Result<OneShotOutput, CliError> {
     let ctx_id = format!("exec-correction-{}-{number}", std::process::id());
     let prompt = tau_proto::UiPromptSubmitted {
+        response_schema: schema.map(|s| s.hint.clone()),
         session_id: session_id.clone(),
         agent_id: root.clone(),
         ctx_id: Some(ctx_id.clone()),
@@ -203,10 +205,7 @@ fn submit_correction(
         message_class: tau_proto::PromptMessageClass::User,
         originator: tau_proto::PromptOriginator::User,
     };
-    crate::ui_client::send_message(
-        writer,
-        &HarnessInputMessage::emit(Event::UiPromptSubmitted(prompt)),
-    )?;
+    send_literal_prompt(writer, Event::UiPromptSubmitted(prompt))?;
     Ok(OneShotOutput {
         agent_id: Some(root.clone()),
         ctx_id: Some(ctx_id),
@@ -309,7 +308,7 @@ fn submit_after_subscription(
     prompt: String,
 ) -> io::Result<SubmittedPrompt> {
     crate::ui_client::wait_for_subscription(reader, Some(session_id))?;
-    submit_prompt(writer, session_id, role, prompt)
+    submit_prompt(writer, session_id, role, prompt, None)
 }
 
 fn submit_prompt(
@@ -317,8 +316,9 @@ fn submit_prompt(
     session_id: &tau_proto::SessionId,
     role: &str,
     prompt: String,
+    schema: Option<&crate::exec::response_schema::ResponseSchema>,
 ) -> io::Result<SubmittedPrompt> {
-    let request = create_user_agent_prompt(
+    let mut request = create_user_agent_prompt(
         session_id,
         role,
         prompt,
@@ -327,16 +327,39 @@ fn submit_prompt(
             ..CreateUserAgentPromptOptions::default()
         },
     );
+    request.response_schema = schema.map(|s| s.hint.clone());
     let request_id = request.request_id.clone();
     let ctx_id = request
         .ctx_id
         .clone()
         .expect("initial user prompt has a correlation id");
-    crate::ui_client::send_message(
-        writer,
-        &HarnessInputMessage::emit(Event::UiCreateAgent(request)),
-    )?;
+    send_literal_prompt(writer, Event::UiCreateAgent(request))?;
     Ok(SubmittedPrompt { request_id, ctx_id })
+}
+
+// Schema instructions are already in the literal prompt. If duplicating the
+// schema would exceed transport limits, retain just the validated CLI contract.
+fn send_literal_prompt(writer: &mut OneShotWriter, event: Event) -> io::Result<()> {
+    let mut message = HarnessInputMessage::emit(event);
+    if let HarnessInputMessage::Emit(emit) = &mut message {
+        let hinted = matches!(emit.event.as_ref(), Event::UiCreateAgent(req) if req.response_schema.is_some())
+            || matches!(emit.event.as_ref(), Event::UiPromptSubmitted(req) if req.response_schema.is_some());
+        if hinted
+            && tau_proto::PeerOutputWriter::new(io::sink())
+                .write_message_with_size(&message)
+                .map_err(io::Error::other)?
+                .get()
+                > tau_proto::MAX_PROTOCOL_MESSAGE_BYTES
+            && let HarnessInputMessage::Emit(emit) = &mut message
+        {
+            match emit.event.as_mut() {
+                Event::UiCreateAgent(req) => req.response_schema = None,
+                Event::UiPromptSubmitted(req) => req.response_schema = None,
+                _ => unreachable!(),
+            }
+        }
+    }
+    crate::ui_client::send_message(writer, &message)
 }
 
 /// Correlation identities stamped on one submitted stdin prompt.

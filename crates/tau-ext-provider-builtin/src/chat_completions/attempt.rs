@@ -489,6 +489,7 @@ fn lower_compat(
     compat: &super::ChatCompletionsCompat,
 ) -> tau_provider_chat_completions::AttemptCompat {
     tau_provider_chat_completions::AttemptCompat {
+        json_schema: compat.json_schema,
         stream_options: compat.stream_options,
         parallel_tool_calls: compat.parallel_tool_calls,
         tool_choice: compat.tool_choice,

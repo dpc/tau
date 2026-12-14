@@ -442,6 +442,7 @@ fn idle_compaction_yields_to_received_follow_up() {
     let deadline = h.next_idle_compaction_deadline().expect("armed");
     let message =
         HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: true,
             session_id: h.session_runtime.current_session_id.clone(),

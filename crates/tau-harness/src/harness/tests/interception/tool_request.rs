@@ -1384,6 +1384,7 @@ fn peer_internal_ephemeral_lifecycle_is_suppressed_from_debug_log() {
         .handle_ui_create_agent_from(
             &crate::test_connection_id("ui-create-test"),
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: "test-create-request".to_owned(),
                 literal: false,
                 session_id: "s1"

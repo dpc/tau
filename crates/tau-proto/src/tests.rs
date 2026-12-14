@@ -193,6 +193,7 @@ fn queued_prompt_delivery_advice_roundtrips() {
     ] {
         for event in [
             Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: delay.map(UiPromptDelivery::Delay),
                 session_id: test_session_id("session"),
                 agent_id: agent_id("agent-one"),
@@ -230,6 +231,7 @@ fn queued_prompt_delivery_advice_roundtrips() {
 #[test]
 fn queued_prompt_quiescent_policy_roundtrips() {
     let prompt = UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: Some(UiPromptDelivery::Policy(
             UiPromptActivationPolicy::WhenQuiescent,
         )),
@@ -947,6 +949,7 @@ fn metadata_requests_have_distinct_transient_wire_names() {
 #[test]
 fn ui_prompt_literal_marker_round_trips_and_defaults_false() {
     let request = UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         session_id: test_session_id("session"),
         text: ":skill example".to_owned(),
@@ -1949,6 +1952,7 @@ fn representative_events() -> Vec<Event> {
                 .expect("bounded extension data"),
         }),
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: Some(Box::new(serde_json::json!({"type":"integer"}))),
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -2227,6 +2231,7 @@ fn representative_events() -> Vec<Event> {
             output_length_continuation: None,
         }),
         Event::AgentPromptCreated(AgentPromptCreated {
+            response_schema: Some(Box::new(serde_json::json!({"type":"object"}))),
             reusable_system_prompt_bytes: None,
             agent_prompt_id: test_agent_prompt_id("sp-1"),
             agent_id: agent_id("engineer_abcd1234"),
@@ -2867,6 +2872,7 @@ fn representative_events() -> Vec<Event> {
             target_agent_id: Some(agent_id("agent-1")),
         }),
         Event::UiCreateAgent(UiCreateAgent {
+            response_schema: Some(Box::new(serde_json::json!({"type":"array"}))),
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: test_session_id("s1"),
@@ -6593,6 +6599,7 @@ fn event_defaults_to_persist_separates_live_only_and_durable_kinds() {
             text: Some("draft".to_owned()),
         }),
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),

@@ -1626,6 +1626,7 @@ fn initial_prompt_correlation_survives_submission_until_shutdown_terminal() {
         &cid,
         AgentPublishCompletion::InitialPromptSubmission {
             correlation: crate::agent::InitialPromptCorrelation {
+                response_schema: None,
                 request_id: "create-shutdown".to_owned(),
                 agent_id: agent_id.clone(),
                 ctx_id: "prompt-shutdown".to_owned(),
@@ -1671,6 +1672,7 @@ fn initial_prompt_materialization_error_publishes_precreated_terminal() {
         &cid,
         AgentPublishCompletion::InitialPromptSubmission {
             correlation: crate::agent::InitialPromptCorrelation {
+                response_schema: None,
                 request_id: "create-render".to_owned(),
                 agent_id: agent_id.clone(),
                 ctx_id: "prompt-render".to_owned(),
@@ -1713,6 +1715,7 @@ fn queued_initial_skill_is_resolved_before_steering_drain() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-steered-skill".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),
@@ -1862,6 +1865,7 @@ fn recalled_initial_prompt_publishes_correlated_terminal() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-recalled".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),
@@ -1992,6 +1996,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
     h.publish_for_agent(
         &default_cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -3793,6 +3798,7 @@ fn malformed_prompt_template_blocks_then_retries_after_repair() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("malformed-template-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-malformed-template".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: selected_role.clone(),
@@ -3871,7 +3877,7 @@ fn malformed_prompt_template_blocks_then_retries_after_repair() {
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
-            .next_ctx_id
+            .next_prompt
             .is_none()
     );
 
@@ -3926,6 +3932,7 @@ fn eager_initial_prompt_waits_for_agent_context_before_strict_render() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("context-race-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-context-race".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.config.selected_role.clone(),
@@ -4099,6 +4106,7 @@ fn failed_create_prompt_preflight_preserves_later_prompt() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("watermark-race-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-watermark-a".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.config.selected_role.clone(),
@@ -4240,6 +4248,7 @@ fn failed_create_prompt_does_not_resurrect_after_cold_reload() {
         h.handle_ui_create_agent_from(
             &crate::test_connection_id("cold-preflight-ui"),
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: "create-cold-preflight".to_owned(),
                 session_id: h.session_runtime.current_session_id.clone(),
                 role: h.config.selected_role.clone(),
@@ -4306,6 +4315,7 @@ fn queued_first_user_prompt_publishes_replayable_agent_target() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             parent_agent: None,
@@ -4668,4 +4678,96 @@ fn disconnect_append_fault_retains_batch_without_draining_queued_work() {
             .disconnect_terminal_batch_completed
             .is_empty()
     );
+}
+
+/// A rejected input must not constrain a later unrelated tool-free inference.
+#[test]
+fn rejected_response_schema_never_transfers_to_another_activation() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let name = h.role_name_for_agent_id(&cid);
+    h.config.available_roles.get_mut(&name).expect("role").tools = Some(Vec::new());
+    let mut rejected =
+        PendingPrompt::human_ui("rejected".into()).with_ctx_id(Some("dropped".into()));
+    rejected.response_schema = Some(Box::new(serde_json::json!({"type":"integer"})));
+    connect_test_tool(&mut h, "schema-cut");
+    h.handle_extension_event(
+        "schema-cut",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept submitted prompts");
+    let release = |h: &mut Harness| {
+        assert!(matches!(
+            h.runtime_io
+                .publication
+                .pending_intercept
+                .as_ref()
+                .map(|p| &p.event),
+            Some(Event::AgentPromptSubmitted(_))
+        ));
+        h.handle_extension_event(
+            "schema-cut",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release");
+    };
+    h.publish_pending_prompt_for_agent(&cid, rejected)
+        .expect("attempt");
+    reject_next_semantic_admission(&h);
+    release(&mut h);
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptSubmitted(p)
+         if p.ctx_id.as_deref()==Some("dropped"))),
+        0
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("unrelated".into()))
+        .expect("dispatch");
+    release(&mut h);
+    let next = read_nth_prompt_created(&h, 0);
+    assert!(next.ctx_id.is_none());
+    assert!(next.response_schema.is_none());
+    h.shutdown().expect("shutdown");
+}
+
+/// If a committed occurrence loses its route before materialization, a later
+/// activation on that agent is not evidence that it owns the old constraint.
+#[test]
+fn response_schema_requires_the_exact_activating_occurrence() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let name = h.role_name_for_agent_id(&cid);
+    h.config.available_roles.get_mut(&name).expect("role").tools = Some(Vec::new());
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("first".into()))
+        .expect("first");
+    let first = read_nth_prompt_created(&h, 0);
+    let occurrence = h.selected_head_for_agent(&cid).expect("first head");
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        first.agent_id,
+        "done",
+    ))
+    .expect("finish first");
+    // Recreate the stale post-commit correlation at the materialization cut.
+    h.complete_agent_publish(
+        &cid,
+        crate::harness::interception::AgentPublishCompletion::CorrelatedPrompt {
+            ctx_id: "prior".into(),
+            response_schema: Some(Box::new(serde_json::json!({"type":"integer"}))),
+        },
+        occurrence,
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("unrelated".into()))
+        .expect("dispatch");
+    let next = read_nth_prompt_created(&h, 1);
+    assert!(next.response_schema.is_none());
+    h.shutdown().expect("shutdown");
 }

@@ -739,6 +739,13 @@ pub(crate) enum AgentPublishCompletion {
         /// Exact interceptor-approved terminal retained after append rejection.
         owned_publication: Option<OwnedPublication>,
     },
+    /// Install a submitter's correlation only after the prompt commits.
+    CorrelatedPrompt {
+        /// Correlation asserted by the submitter.
+        ctx_id: String,
+        /// Decoding guidance to bind to the committed occurrence.
+        response_schema: Option<Box<serde_json::Value>>,
+    },
     /// Report a correlated initial-prompt failure if its canonical submission
     /// cannot commit.
     InitialPromptSubmission {
@@ -886,6 +893,25 @@ pub(crate) enum AgentPublishCompletion {
 }
 
 impl AgentPublishCompletion {
+    /// A modified correlation or a steer is no longer the requested inference.
+    pub(super) fn retain_matching_response_schema(&mut self, event: &Event) {
+        let (ctx_id, hint) = match self {
+            Self::CorrelatedPrompt {
+                ctx_id,
+                response_schema,
+            } => (&*ctx_id, response_schema),
+            Self::InitialPromptSubmission { correlation } => {
+                (&correlation.ctx_id, &mut correlation.response_schema)
+            }
+            _ => return,
+        };
+        if !matches!(event, Event::AgentPromptSubmitted(prompt)
+            if prompt.ctx_id.as_ref() == Some(ctx_id) && prompt.inference_activation)
+        {
+            *hint = None;
+        }
+    }
+
     /// Tool declarations reserved by this exact publication until its
     /// disposition settles.
     pub(super) fn frozen_tool_calls(&self) -> Option<&super::NormalizedFinishedToolCalls> {
@@ -953,7 +979,9 @@ impl AgentPublishCompletion {
             | Self::StandaloneContinuation {
                 owned_publication, ..
             } => owned_publication.as_ref(),
-            Self::InitialPromptSubmission { .. } | Self::InlineCompactionDispatch => None,
+            Self::CorrelatedPrompt { .. }
+            | Self::InitialPromptSubmission { .. }
+            | Self::InlineCompactionDispatch => None,
         }
     }
 
@@ -1010,7 +1038,9 @@ impl AgentPublishCompletion {
             | Self::StandaloneContinuation {
                 owned_publication, ..
             } => Some(owned_publication),
-            Self::InitialPromptSubmission { .. } | Self::InlineCompactionDispatch => None,
+            Self::CorrelatedPrompt { .. }
+            | Self::InitialPromptSubmission { .. }
+            | Self::InlineCompactionDispatch => None,
         }
     }
 
@@ -1038,7 +1068,9 @@ impl AgentPublishCompletion {
             | Self::StandaloneExecutionAccounting { .. }
             | Self::RollingCompactionStart { .. }
             | Self::OrdinarySteer { .. } => Some(OwnedPublicationBranch::SemanticParent),
-            Self::InitialPromptSubmission { .. } | Self::InlineCompactionDispatch => None,
+            Self::CorrelatedPrompt { .. }
+            | Self::InitialPromptSubmission { .. }
+            | Self::InlineCompactionDispatch => None,
         }
     }
 
@@ -1100,6 +1132,7 @@ impl AgentPublishCompletion {
             | Self::LocalDispatchFailure { .. }
             | Self::ToolTerminal { .. }
             | Self::UncertainSupersession { .. }
+            | Self::CorrelatedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch
             | Self::GatedFinal { .. }
@@ -1143,6 +1176,7 @@ impl AgentPublishCompletion {
             | Self::StandaloneExecutionAccounting { .. }
             | Self::RollingCompactionStart { .. }
             | Self::OrdinarySteer { .. }
+            | Self::CorrelatedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch => {
                 unreachable!("non-standalone completions do not own compaction transactions")
@@ -2420,7 +2454,8 @@ impl Harness {
             AgentPublishCompletion::OwedCompactionFact { .. } => false,
             AgentPublishCompletion::StandaloneExecutionAccounting { .. } => false,
             AgentPublishCompletion::RollingCompactionStart { .. } => false,
-            AgentPublishCompletion::InitialPromptSubmission { .. } => false,
+            AgentPublishCompletion::CorrelatedPrompt { .. }
+            | AgentPublishCompletion::InitialPromptSubmission { .. } => false,
             AgentPublishCompletion::InlineCompactionDispatch => false,
         };
         let agent_id = self.agent_id_for_event(&event).or_else(|| {

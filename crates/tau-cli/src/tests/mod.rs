@@ -484,6 +484,7 @@ fn assistant_message_item(text: impl Into<String>) -> ContextItem {
 
 fn agent_prompt_created(agent_prompt_id: &str, session_id: &str) -> AgentPromptCreated {
     AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: test_agent_prompt_id(agent_prompt_id),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -690,6 +691,7 @@ fn render_submitted_prompt_projections(theme: tau_themes::Theme) -> VtWriter {
         EventRenderer::new(handle.clone(), tau_cli_term::CompletionData::new(), theme);
     let ui_prompt = |text: &str| {
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),

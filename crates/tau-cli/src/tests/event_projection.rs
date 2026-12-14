@@ -1444,6 +1444,7 @@ fn set_show_thinking_round_trip_restores_history() {
     );
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -1454,6 +1455,7 @@ fn set_show_thinking_round_trip_restores_history() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         model_params: tau_proto::ModelParams {
             thinking_summary: tau_proto::ThinkingSummary::Auto,
             ..Default::default()
@@ -1527,6 +1529,7 @@ fn set_show_thinking_round_trip_restores_history() {
 fn thinking_created_while_off_stays_invisible_after_toggle_on() {
     let deliver_response = |renderer: &mut EventRenderer| {
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -1537,6 +1540,7 @@ fn thinking_created_while_off_stays_invisible_after_toggle_on() {
             ctx_id: None,
         }));
         renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+            response_schema: None,
             model_params: tau_proto::ModelParams {
                 thinking_summary: tau_proto::ThinkingSummary::Auto,
                 ..Default::default()
@@ -2056,6 +2060,7 @@ fn hidden_thinking_middle_insertion_reparses_on_show() {
         cli_test_theme(),
     );
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         model_params: tau_proto::ModelParams {
             thinking_summary: tau_proto::ThinkingSummary::Auto,
             ..Default::default()

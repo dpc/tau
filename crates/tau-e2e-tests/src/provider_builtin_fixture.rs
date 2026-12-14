@@ -27,6 +27,9 @@ fn write_fixture_profile(
         "models": [{"id": "retry-model"}],
         "credential": {"kind": "none"}
     });
+    if matches!(script, Script::Retry) {
+        profile["compat"] = serde_json::json!({"json_schema":true});
+    }
     if matches!(script, Script::Qwen) {
         profile["extra_body"] = serde_json::json!({
             "chat_template_kwargs": {
@@ -44,6 +47,7 @@ fn write_fixture_profile(
             "id": "Qwen/Qwen3.8-27B",
             "context_window": 262144,
             "compat": {
+                "json_schema": true,
                 "stream_options": true,
                 "reasoning_effort": {
                     "mapping": [

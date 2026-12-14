@@ -67,6 +67,7 @@ pub(crate) fn create_user_agent(
         .as_ref()
         .map(|_| format!("ui-prompt-{process_id}-{}", next_id()));
     UiCreateAgent {
+        response_schema: None,
         request_id,
         parent_agent: None,
         session_id: session_id.clone(),

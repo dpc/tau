@@ -144,6 +144,7 @@ fn create_result(
 
 fn prompt_created(agent_id: &str, prompt_id: &str, ctx_id: &str) -> AgentPromptCreated {
     AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: prompt_id.parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse(agent_id).expect("agent id"),
@@ -1193,4 +1194,49 @@ fn prompt_stdin_headers_preserve_write_failures() {
         OutputPolicy::NonTerminal,
     );
     panic!("provider continuation ran after header failure");
+}
+
+/// Both the initial task and a correction carry the same optional native hint
+/// over the real UI transport, but are separate requests on one root.
+#[test]
+fn exec_schema_reaches_both_submissions() -> Result<(), CliError> {
+    let file = tempfile::NamedTempFile::new()?;
+    let expected = serde_json::json!({"type":"integer"});
+    std::fs::write(file.path(), expected.to_string())?;
+    let schema = crate::exec::response_schema::ResponseSchema::load(file.path())?;
+    let session = "script".parse().expect("session");
+    let agent = "classify".parse().expect("agent");
+    let (client, server) = UnixStream::pair()?;
+    let mut writer = OneShotWriter::new(io::BufWriter::new(Box::new(client)));
+    let initial = submit_prompt(
+        &mut writer,
+        &session,
+        "classify",
+        "task".to_owned(),
+        Some(&schema),
+    )?;
+    let text = schema.correction("false", 0)?.expect("correction");
+    let followup = submit_correction(&mut writer, &session, &agent, 1, text, Some(&schema))?;
+    drop(writer);
+    let mut reader = tau_proto::HarnessInputReader::new(server);
+    let mut next = || {
+        let Some(HarnessInputMessage::Emit(emit)) = reader.read_message().expect("frame") else {
+            panic!("expected submission")
+        };
+        *emit.event
+    };
+    let Event::UiCreateAgent(task) = next() else {
+        panic!("create agent")
+    };
+    let Event::UiPromptSubmitted(correction) = next() else {
+        panic!("prompt")
+    };
+    assert_eq!(task.response_schema.as_deref(), Some(&expected));
+    assert_eq!(correction.response_schema, task.response_schema);
+    assert_eq!(task.ctx_id.as_ref(), Some(&initial.ctx_id));
+    assert_eq!(correction.ctx_id, followup.ctx_id);
+    assert_ne!(task.ctx_id, correction.ctx_id);
+    assert_eq!(correction.agent_id, agent);
+    assert_eq!(correction.session_id, session);
+    Ok(())
 }

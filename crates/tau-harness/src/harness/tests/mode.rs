@@ -385,6 +385,7 @@ fn ephemeral_agent_uses_memory_only_agent_and_membership_stores() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -456,6 +457,7 @@ fn ephemeral_agent_traffic_is_suppressed_from_debug_log() {
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("harness");
     let request = tau_proto::UiCreateAgent {
+        response_schema: None,
         request_id: "test-create-request".to_owned(),
         literal: false,
         session_id: "s1"
@@ -480,6 +482,7 @@ fn ephemeral_agent_traffic_is_suppressed_from_debug_log() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -833,6 +836,7 @@ fn tool_backed_start_agent_request_targets_ephemeral_agent() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -900,6 +904,7 @@ fn sync_head_classifies_ephemeral_terminal_tool_events() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -990,6 +995,7 @@ fn ephemeral_parent_start_agent_request_creates_ephemeral_child() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -1057,6 +1063,7 @@ fn ui_create_agent_inherits_ephemeral_parent_persistence() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"
@@ -1086,6 +1093,7 @@ fn ui_create_agent_inherits_ephemeral_parent_persistence() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             session_id: "s1"

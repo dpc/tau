@@ -1552,6 +1552,7 @@ fn deterministic_typed_image_tool_result_replays_after_clean_restart()
         let mut peer = connect_ui(&socket)?;
         peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: "typed-image-prepare".to_owned(),
                 literal: false,
                 session_id: "deterministic-e2e-session".parse()?,

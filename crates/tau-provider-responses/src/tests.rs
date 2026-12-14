@@ -4881,6 +4881,7 @@ fn sse_line_buffer_cursor_work_scales_linearly() {
 
 fn minimal_prompt() -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: "responses-test".parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("agent-test").expect("agent id"),

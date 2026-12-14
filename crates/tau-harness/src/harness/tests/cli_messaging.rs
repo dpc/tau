@@ -136,6 +136,7 @@ fn cli_message_ephemeral_routes_do_not_leak_to_debug_log() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "cli-private-recipient".to_owned(),
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),

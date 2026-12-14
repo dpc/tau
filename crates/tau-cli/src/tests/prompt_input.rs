@@ -493,6 +493,7 @@ fn extension_prompt_with_target_does_not_select_from_empty_state() {
         query_id: "q-worker".to_owned(),
     };
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: agent_id("worker-1"),
         originator: originator.clone(),
         ..agent_prompt_created("worker-sp", "s1")
@@ -1452,6 +1453,7 @@ fn queued_prompt_uses_composing_marker() {
     assert!(!vt.screen_contains(80, "⬤ queued marker check (queued)"));
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2017,6 +2019,7 @@ fn accepted_prompt_submission_starts_main_turn_before_provider_activity() {
     );
     let in_progress = renderer.agent_in_progress_state();
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2128,6 +2131,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
         reason: tau_proto::SessionStartReason::Initial,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2148,6 +2152,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
         retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2158,6 +2163,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: tau_proto::AgentId::parse("old-agent").expect("agent id"),
         ..agent_prompt_created("old-sp", "s1")
     }));
@@ -2175,6 +2181,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
     );
 
     renderer.handle(&Event::AgentPromptCreated(AgentPromptCreated {
+        response_schema: None,
         agent_id: tau_proto::AgentId::parse("new-agent").expect("agent id"),
         ..agent_prompt_created("new-sp", "s1")
     }));
@@ -2480,6 +2487,7 @@ fn prompt_submission_suppresses_draft_validated_before_writer_acquisition() {
 
     invalidate_pending_draft(handle.as_ref());
     let submitted = Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2585,6 +2593,7 @@ fn agent_in_progress_ignores_completed_replayed_prompt_history() {
     let in_progress = renderer.agent_in_progress_state();
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2762,6 +2771,7 @@ fn single_prompt_response_cycle() {
 
     // User submits prompt.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -2832,6 +2842,7 @@ fn queued_prompt_then_late_ui_submit_advances_without_duplicate() {
     let redraw_wakes = handle.redraw_request_count();
     let redraw_passes = vt.frame_generation();
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
@@ -3358,6 +3369,7 @@ fn queued_prompt_does_not_replace_dispatched_same_text() {
     // not remove the earlier transcript block while rendering the queued
     // marker.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        response_schema: None,
         delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),

@@ -438,6 +438,7 @@ fn daemon_trace_correlation_requires_created_agent_and_binds_once() {
     };
     let make_prompt =
         |agent_id: tau_proto::AgentId, prompt_id: &str| tau_proto::AgentPromptCreated {
+            response_schema: None,
             reusable_system_prompt_bytes: None,
             agent_prompt_id: prompt_id.parse().expect("prompt id"),
             agent_id,
@@ -1048,6 +1049,7 @@ fn create_agent_rejection_isolated_to_requester_socket() {
         .handle_ui_create_agent_from(
             &requester_id,
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: "socket-rejection".to_owned(),
                 session_id: tau_proto::SessionId::parse("s1").expect("session id"),
                 role: "missing-role".to_owned(),

@@ -812,6 +812,7 @@ fn prompt_traffic_classes_are_fixed_content_free_and_prompt_only() {
     let session_id = tau_proto::SessionId::parse("s1").expect("session id");
     let submitted =
         HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: session_id.clone(),
@@ -822,6 +823,7 @@ fn prompt_traffic_classes_are_fixed_content_free_and_prompt_only() {
             ctx_id: None,
         }));
     let created = HarnessInputMessage::emit(Event::UiCreateAgent(tau_proto::UiCreateAgent {
+        response_schema: None,
         request_id: "request".to_owned(),
         literal: false,
         parent_agent: None,
@@ -843,6 +845,7 @@ fn prompt_traffic_classes_are_fixed_content_free_and_prompt_only() {
     }));
     let create_without_prompt =
         HarnessInputMessage::emit(Event::UiCreateAgent(tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "request-without-prompt".to_owned(),
             literal: false,
             parent_agent: None,

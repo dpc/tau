@@ -351,6 +351,12 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   `ctx_id` correlation, so a later `agent.prompt_failed` cannot consume newer
   queued work; otherwise `agent.prompt_failed` or `agent.prompt_rejected`
   consumes the matching user/internal queue front.
+- `ui.create_agent` and `ui.prompt_submitted` can carry an optional
+  `response_schema` for a correlated user prompt. Tau can include the schema in
+  the first `agent.prompt_created` for tool-free ordinary inference. The schema
+  serves as a transient decoding hint. Tau leaves it out of the durable start
+  and recovery state, and the hint does not guarantee valid output.
+
 - **`agent.prompt_created`** — The harness assembled a provider prompt and
   assigned it an `agent_prompt_id`; payload carries `agent_id`, `session_id`,
   `system_prompt`, its optional renderer-identified prefix length

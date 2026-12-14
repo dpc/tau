@@ -1195,6 +1195,7 @@ fn daemon_message_create_agent(
     ctx_id: &str,
 ) -> UiCreateAgent {
     UiCreateAgent {
+        response_schema: None,
         request_id: format!("daemon-create-{ctx_id}"),
         literal: false,
         parent_agent: None,
@@ -1649,6 +1650,7 @@ fn run_bootstrap_client(
     }))?;
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         UiCreateAgent {
+            response_schema: None,
             request_id: request_id.clone(),
             session_id,
             role,

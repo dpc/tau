@@ -235,6 +235,7 @@ impl SideObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiCreateAgent(
                 tau_proto::UiCreateAgent {
+                    response_schema: None,
                     request_id: "core-resume-observer-create".to_owned(),
                     literal: false,
                     session_id: session_id.clone(),
@@ -280,6 +281,7 @@ impl SideObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
                 tau_proto::UiPromptSubmitted {
+                    response_schema: None,
                     delivery_delay: None,
                     session_id: session_id.clone(),
                     text: text.to_owned(),

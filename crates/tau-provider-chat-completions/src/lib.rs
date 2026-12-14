@@ -7,6 +7,7 @@ mod cache_diagnostic;
 mod canonical_identifier;
 mod capture_correlation;
 mod compact_stream;
+mod response_format;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -385,6 +386,8 @@ pub use tau_provider::local_summary_compaction::Config as LocalSummaryCompaction
 /// Wire capabilities selected by the extension for one attempt.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AttemptCompat {
+    /// Send supported JSON Schema hints for ordinary tool-free answers.
+    pub json_schema: bool,
     /// Send `stream_options.include_usage`.
     pub stream_options: bool,
     /// Send `parallel_tool_calls` when tools are present.
@@ -2245,6 +2248,9 @@ fn ensure_non_empty_end_turn(state: StreamState) -> Result<StreamState, LlmError
 
 #[derive(Serialize)]
 struct ChatRequest {
+    /// Omit on tool-bearing requests, compaction and ordinary text prompts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<serde_json::Value>,
     model: String,
     messages: Vec<serde_json::Value>,
     stream: bool,
@@ -2294,6 +2300,9 @@ fn try_build_request(
         return Err(LlmError::UnresolvedImageReference);
     }
     validate_extra_body(&provider.extra_body)?;
+    if provider.compat.json_schema && provider.extra_body.contains_key("response_format") {
+        return Err(LlmError::ExtraBodyCollision("response_format".to_owned()));
+    }
     let summary_config = (prompt.operation == tau_proto::PromptOperation::StandaloneCompaction)
         .then(|| {
             provider.local_summary_compaction.ok_or_else(|| {
@@ -2414,6 +2423,7 @@ fn try_build_request(
             },
         );
     let request = ChatRequest {
+        response_format: response_format::for_prompt(&provider.compat, prompt),
         model: model.id.as_str().to_owned(),
         messages,
         stream: true,

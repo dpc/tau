@@ -1128,6 +1128,34 @@ Profiles without `unix_socket` keep their existing network behavior.
 
 ### Chat Completions compatibility
 
+Set `compat.json_schema` to `true` on a direct Chat Completions route to use
+OpenAI-style `response_format` with
+[`tau exec --require-response-schema`](cli-exec.md#require-a-json-answer).
+The setting defaults to `false`. Enable it only on servers that accept this
+wire format, such as [Renference](renference.md#structured-answers). Remove
+conflicting `extra_body.response_format` from provider, model and effort
+overrides.
+
+Tau sends the hint on the first ordinary inference of a submitted task or
+correction if there are no active tools, hosted tools, or status or attention
+trailers. Native decoding requires the journal to activate the exact original
+committed prompt occurrence. If pre-inference compaction replaces that
+occurrence, Tau omits the hint and still validates the answer locally. Tau also
+omits the hint for tool continuations, summaries, forwarded profiles, and
+unsupported schemas. `tau exec` validates only the settled
+answer, not intermediate outputs. If the provider rejects the
+request, Tau handles it as an ordinary provider error without automatically
+retrying with the hint removed.
+
+Use object-valued schemas. At each node, use either `const` or `enum` as the
+sole assertion, or specify one explicit `type` as a string. An `enum` can list
+up to 16 alternatives. You can add `title` and `description` to any of these
+nodes. Nodes with `type` can also use `properties`, `required`,
+`additionalProperties`, and `items`. Count the root toward the limit of 16
+schema levels. Tau uses only local validation for schemas outside this subset,
+including those with references or combinators. Check semantic correctness
+separately.
+
 `compat` may appear at provider or model level. When a model has `compat`, that
 object fully replaces the provider object; fields do not merge. A configured
 `reasoning_effort.mapping` requires a non-empty sequence of strictly increasing

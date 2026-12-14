@@ -9,6 +9,7 @@ use super::*;
 /// Complete portable prompt with no implicit provider capabilities.
 fn prompt() -> AgentPromptCreated {
     AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: "chatgpt-test".parse().expect("prompt"),
         agent_id: AgentId::parse("agent-test").expect("agent"),

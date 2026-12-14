@@ -4380,6 +4380,7 @@ fn cancellation_waker_guard_unregisters_on_drop() {
 
 fn minimal_prompt() -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        response_schema: None,
         reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-test"
             .parse::<tau_proto::AgentPromptId>()

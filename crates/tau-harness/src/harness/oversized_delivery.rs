@@ -1,6 +1,31 @@
 //! Recovery for a fully materialized provider delivery rejected before send.
 use super::*;
 
+/// A duplicated optional hint must never trigger context recovery. Strip it
+/// from both live projections and measure the actual envelope again before
+/// the first send, preserving all other input and the same admission grant.
+pub(super) fn check_provider_delivery(
+    frame: &mut HarnessOutputMessage,
+    event: &mut Event,
+) -> Result<(), tau_proto::EncodeError> {
+    let result = check_protocol_message_size(frame);
+    if matches!(&result, Err(tau_proto::EncodeError::Io(e)) if e.kind() == io::ErrorKind::FileTooLarge)
+        && let Event::AgentPromptCreated(observer) = event
+        && observer.response_schema.is_some()
+        && let HarnessOutputMessage::Deliver(delivery) = frame
+    {
+        let prompt = match delivery.event.as_mut() {
+            Event::AgentPromptCreated(prompt) => prompt,
+            Event::AgentProviderAttemptExecuteRequested(execute) => &mut execute.prompt,
+            _ => return result,
+        };
+        prompt.response_schema = None;
+        observer.response_schema = None;
+        return check_protocol_message_size(frame);
+    }
+    result
+}
+
 /// Measure only effective request input, excluding the identities created for
 /// every dispatch. Hash directly into bounded memory on the rare failure path.
 fn input_digest(prompt: &AgentPromptCreated) -> Option<[u8; 32]> {

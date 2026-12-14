@@ -221,6 +221,7 @@ fn ui_create_agent_embeds_shell_cwd_metadata_in_agent_started() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             parent_agent: None,
@@ -294,6 +295,7 @@ fn registered_bootstrap_create_installs_exact_restart_marker() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("bootstrap-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: request_id.to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.config.selected_role.clone(),
@@ -402,6 +404,7 @@ fn bootstrap_prompt_exact_content_and_role_survive_cold_replay() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("bootstrap-content-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: request_id.to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),
@@ -478,6 +481,7 @@ fn bootstrap_prompt_debug_sensitivity_is_exact_through_interception() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("bootstrap-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "bootstrap-sensitive-request".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.config.selected_role.clone(),
@@ -791,6 +795,7 @@ fn ui_create_agent_validates_correlations_and_accepts_promptless_creation() {
         h.handle_ui_create_agent_from(
             &crate::test_connection_id("correlation-ui"),
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: request_id.to_owned(),
                 session_id: session_id.clone(),
                 role: "engineer".to_owned(),
@@ -841,6 +846,7 @@ fn ui_create_agent_validates_correlations_and_accepts_promptless_creation() {
         h.handle_ui_create_agent_from(
             &crate::test_connection_id("correlation-ui"),
             tau_proto::UiCreateAgent {
+                response_schema: None,
                 request_id: request_id.to_owned(),
                 session_id: request_session,
                 role: "engineer".to_owned(),
@@ -863,6 +869,7 @@ fn ui_create_agent_validates_correlations_and_accepts_promptless_creation() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("correlation-ui"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "promptless-create".to_owned(),
             session_id,
             role: "engineer".to_owned(),
@@ -1037,6 +1044,7 @@ fn accepted_ui_prompt_resumes_exact_target_before_queue_or_dispatch() {
         h.handle_client_event_inner(
             &crate::test_connection_id("prompt-ui"),
             Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
                 delivery_delay: None,
                 literal: false,
                 session_id: h.session_runtime.current_session_id.clone(),
@@ -1330,6 +1338,7 @@ fn assert_ui_prompt_auto_resume_rejected_cases(cases: &[RejectedAutoResumeCase])
         };
 
         let prompt_event = Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
             literal: false,
             session_id,
@@ -1499,6 +1508,7 @@ fn ui_prompt_interaction_append_failure_does_not_resume_or_admit() {
     let result = h.handle_client_event_inner(
         &crate::test_connection_id("append-failure-ui"),
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
@@ -2305,6 +2315,7 @@ fn prompt_acceptance_traces_exclude_non_ui_prompt_and_metadata_traffic() {
             .handle_ui_create_agent_from(
                 &crate::test_connection_id("trace-ui-create"),
                 tau_proto::UiCreateAgent {
+                    response_schema: None,
                     request_id: "trace-agent-create".to_owned(),
                     literal: true,
                     session_id: harness.session_runtime.current_session_id.clone(),
@@ -2365,6 +2376,7 @@ fn existing_agent_human_ui_prompt_is_wrapped_only_in_provider_context() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
@@ -2417,6 +2429,7 @@ fn new_agent_initial_human_ui_prompt_is_wrapped_only_in_provider_context() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("ui-create-test"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "test-create-request".to_owned(),
             literal: false,
             parent_agent: None,
@@ -2494,6 +2507,7 @@ fn ui_create_agent_rejection_is_correlated_and_point_to_point() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("create-requester"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-missing-role".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "missing-role".to_owned(),
@@ -2554,6 +2568,7 @@ fn ui_create_agent_rejects_invalid_effort_override() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("create-requester"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-invalid-effort".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: h.config.selected_role.clone(),
@@ -2602,6 +2617,7 @@ fn ui_create_agent_skill_rejection_reports_partial_creation() {
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("skill-requester"),
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "create-missing-skill".to_owned(),
             session_id: h.session_runtime.current_session_id.clone(),
             role: "engineer".to_owned(),
@@ -3280,6 +3296,7 @@ fn shared_agent_navigation_mode_writes_are_ui_only_and_absolute() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),

@@ -614,6 +614,7 @@ pub(super) fn create_agent(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "deterministic-daemon-create".to_owned(),
             literal: false,
             session_id: "deterministic-e2e-session"
@@ -643,6 +644,7 @@ pub(super) fn create_agent_in_session(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiCreateAgent(
         tau_proto::UiCreateAgent {
+            response_schema: None,
             request_id: "deterministic-daemon-create".to_owned(),
             literal: false,
             session_id: session_id.parse()?,
@@ -669,6 +671,7 @@ pub(super) fn submit_prompt(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         tau_proto::UiPromptSubmitted {
+            response_schema: None,
             delivery_delay: None,
             literal: false,
             session_id: "deterministic-e2e-session"

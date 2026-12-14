@@ -26,7 +26,7 @@ mod work_status;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 pub(crate) use delivery_schedule::{DeliveryDeadlineKind, DeliverySchedule};
-pub(crate) use dispatch_state::{AgentDispatchState, ProviderDispatch};
+pub(crate) use dispatch_state::{AgentDispatchState, PromptCorrelation, ProviderDispatch};
 pub(crate) use execution_state::AgentExecutionState;
 pub(crate) use foreground_tool_round::ForegroundToolRound;
 pub(crate) use identity_state::{AgentIdentityState, ContextModelSelection, PreparedAgentContext};
@@ -486,6 +486,8 @@ pub(crate) enum PendingPromptSource {
 /// A queued prompt plus its user/internal classification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PendingPrompt {
+    /// Optional output guidance for the first ordinary inference only.
+    pub(crate) response_schema: Option<Box<serde_json::Value>>,
     /// Retained extension semantics for durable UI projection, not authority.
     pub(crate) internal_content: Option<tau_proto::InternalPromptContent>,
     /// Prompt text to fold into the conversation.
@@ -538,6 +540,8 @@ pub(crate) struct BackgroundCompletionCorrelation {
 /// Correlation for an accepted initial prompt before provider materialization.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct InitialPromptCorrelation {
+    /// Optional output guidance for the first ordinary inference only.
+    pub(crate) response_schema: Option<Box<serde_json::Value>>,
     /// Create request that introduced the prompt.
     pub(crate) request_id: String,
     /// Created agent that owns the prompt.
@@ -581,6 +585,7 @@ impl PendingPrompt {
             source: PendingPromptSource::General,
             submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
             user_response_baseline: None,
+            response_schema: None,
             ctx_id: None,
             expand_user_skill_on_dispatch: false,
             skill_read_reservation: None,
@@ -635,6 +640,7 @@ impl PendingPrompt {
             source: PendingPromptSource::General,
             submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
             user_response_baseline: None,
+            response_schema: None,
             ctx_id: None,
             expand_user_skill_on_dispatch: false,
             skill_read_reservation: None,
@@ -941,7 +947,7 @@ impl Agent {
                 last_prompt_id: None,
                 next_prompt_index: 0,
                 prompt_index_initialized: false,
-                next_ctx_id: None,
+                next_prompt: None,
             },
             turn: AgentTurnRuntimeState {
                 turn_state: AgentTurnState::Idle,

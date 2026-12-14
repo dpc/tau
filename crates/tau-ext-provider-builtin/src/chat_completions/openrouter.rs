@@ -143,6 +143,7 @@ impl OpenRouterProfile {
             max_output_tokens: tau_provider_chat_completions::DEFAULT_MAX_OUTPUT_TOKENS,
             extra_body: BTreeMap::new(),
             compat: ChatCompletionsCompat {
+                json_schema: false,
                 stream_options: true,
                 parallel_tool_calls: false,
                 tool_choice: true,
@@ -345,6 +346,7 @@ fn openrouter_model(entry: OpenRouterModelEntry) -> Option<ChatCompletionsModel>
         max_input_tokens: None,
         max_output_tokens: None,
         compat: Some(ChatCompletionsCompat {
+            json_schema: false,
             stream_options: true,
             parallel_tool_calls: supports_parallel_tool_calls,
             tool_choice: supports("tool_choice"),
