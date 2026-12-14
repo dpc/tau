@@ -106,6 +106,12 @@ outstanding calls finish, then retry only `Busy` failures serially with a fixed
 small budget (for example, twice). If it persists, report it. Do not rerun the
 batch, regenerate content, or raise capacity limits.
 
+If `exec` offers `print_image`, call `print_image(key, mode="high", region=None)`
+directly. The call waits for one image to be prepared, then returns `None`
+or raises an exception. On success, it adds a numbered label to the printed
+text. A successful snippet's completion includes up to four images after the
+text, in print order, even if the completion arrives in the background.
+
 `read_image` defaults to high detail. Experimental overview mode supports only
 coarse inspection; use high detail or native crops for fine claims. See
 `docs/read-image-fidelity-oracle.md` for the fidelity boundary.

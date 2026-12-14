@@ -1612,6 +1612,12 @@ impl Harness {
                         .then(|| (spec.name.clone(), provider.connection_id.clone()))
                 })
                 .collect();
+            if let Some(grant) = self.print_grant(&model, &tool_specs) {
+                self.prompt_coordination
+                    .prompt_runtime
+                    .print_images
+                    .insert(agent_prompt_id.clone(), grant);
+            }
             self.prompt_coordination
                 .prompt_runtime
                 .automatic_exec_connections
@@ -2619,6 +2625,9 @@ impl Harness {
                 .collect();
             catalog.sort_unstable();
             capabilities.tools.exec_catalog = catalog.join("\n");
+            capabilities.tools.print_image = model
+                .and_then(|model| self.print_grant(model, tool_specs))
+                .is_some();
             capabilities.tools.exec_shell = shell_alias.map(ToString::to_string);
         }
         if let Some(timing) = timing {

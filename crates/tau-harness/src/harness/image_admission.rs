@@ -88,6 +88,118 @@ impl Drop for ImageAdmissionRuntime {
 }
 
 impl Harness {
+    /// The outer declaration is harness-owned. Its children have already
+    /// passed directed media admission; only this terminal owns their images.
+    pub(crate) fn finish_exec_images(
+        &mut self,
+        owner: &crate::internal_tools::AgentOwnedInternalToolCall,
+        text: String,
+        provider_content: Vec<tau_proto::ToolResultContentPart>,
+    ) {
+        let cid = owner.conversation_id();
+        let call = owner.call();
+        let result = ToolResult {
+            captured_output: None,
+            presentation: Default::default(),
+            call_id: call.id.clone(),
+            tool_name: owner.visible_tool_name().clone(),
+            tool_type: call.tool_type,
+            result: CborValue::Text(text),
+            provider_content,
+            kind: ToolResultKind::Final,
+            display: None,
+            originator: tau_proto::PromptOriginator::User,
+        };
+        if self.print_target(cid, &call.id).is_err()
+            || (!self
+                .tool_routing
+                .tool_runtime
+                .tool_turn
+                .background_selected(&call.id)
+                && self.validate_owned_tool_result(cid, &result).is_err())
+        {
+            self.finish_harness_owned_tool_with_error(
+                cid,
+                call.id.clone(),
+                result.tool_name,
+                call.tool_type,
+                "exec images omitted: authorization or transcript validation failed".into(),
+                None,
+            );
+            return;
+        }
+        self.publish_harness_owned_terminal_tool_result(Some(cid), None, result);
+    }
+
+    /// Only the private operation sets this capability on an exec child.
+    pub(super) fn print_child_owner(&self, id: &ToolCallId) -> Option<&AgentId> {
+        let runtime = &self.tool_routing.tool_runtime;
+        runtime.exec_inner_calls.get(id)?;
+        if !runtime.pending_tools.get(id)?.allows_provider_image {
+            return None;
+        }
+        runtime.peer_internal_tool_agents.get(id)
+    }
+
+    pub(super) fn admit_print_child(
+        &mut self,
+        cid: &AgentId,
+        source: &tau_proto::ConnectionId,
+        result: ToolResult,
+    ) {
+        use tau_proto::{PreparedImageStorage, ToolResultContentPart};
+        if self
+            .tool_routing
+            .tool_runtime
+            .images
+            .contains(&result.call_id)
+        {
+            return;
+        }
+        let storage = self.tool_routing.tool_runtime.pending_tools[&result.call_id].image_storage;
+        if result.kind == ToolResultKind::Final
+            && self.runtime_io.codemode.owns_live_source(&result.call_id)
+        {
+            match (storage, result.provider_content.as_slice()) {
+                (PreparedImageStorage::Inline, [ToolResultContentPart::Image(image)])
+                    if tau_core::validate_inline_provider_image(image).is_ok() =>
+                {
+                    self.finish_print_child(result, true);
+                    return;
+                }
+                (PreparedImageStorage::Blob, [ToolResultContentPart::ImageReference(image)])
+                    if tau_core::validate_provider_image_reference(image).is_ok() =>
+                {
+                    self.begin_tool_image_admission(cid, source, result);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.finish_print_child(result, false);
+    }
+
+    fn finish_print_child(&mut self, mut result: ToolResult, verified: bool) {
+        if verified
+            && let Some(part) = result.provider_content.pop()
+            && self.runtime_io.codemode.stage_image(&result.call_id, part)
+        {
+            // Settle runtime accounting only. Even metadata supplied by the
+            // utility is unnecessary for this private operation.
+            result.result = CborValue::Null;
+            result.captured_output = None;
+            result.display = None;
+            result.presentation = Default::default();
+            self.publish_terminal_tool_result(None, Some(harness_connection_id()), result);
+        } else {
+            self.publish_terminal_tool_error(
+                None,
+                Some(harness_connection_id()),
+                image_admission_error(&result, "image preparation failed"),
+            );
+        }
+    }
+
     /// Captures prepared-image storage before interception. Only a persistent
     /// session/agent with live scoped I/O authority may require durable refs.
     pub(super) fn prepared_image_storage_for_tool(
@@ -158,7 +270,8 @@ impl Harness {
         call_id: &ToolCallId,
         owner: &ImageVerificationOwner,
     ) -> bool {
-        if self.tool_routing.tool_runtime.tool_agents.get(call_id) != Some(&owner.cid)
+        if (self.tool_routing.tool_runtime.tool_agents.get(call_id) != Some(&owner.cid)
+            && self.print_child_owner(call_id) != Some(&owner.cid))
             || self
                 .tool_routing
                 .tool_runtime
@@ -208,8 +321,12 @@ impl Harness {
             return;
         }
         let mut failure = image_admission_error(&result, "durable image admission is unavailable");
+        let transcript = self
+            .print_child_owner(&result.call_id)
+            .is_none()
+            .then_some(cid);
         let Some(owner) = self.image_verification_owner(cid, source) else {
-            self.publish_terminal_tool_error(Some(cid), Some(harness_connection_id()), failure);
+            self.publish_terminal_tool_error(transcript, Some(harness_connection_id()), failure);
             return;
         };
         let call_id = result.call_id.clone();
@@ -247,7 +364,11 @@ impl Harness {
             Err(error) => {
                 live.store(false, Ordering::Release);
                 failure.message = image_admission_failure_message(error).to_owned();
-                self.publish_terminal_tool_error(Some(cid), Some(harness_connection_id()), failure);
+                self.publish_terminal_tool_error(
+                    transcript,
+                    Some(harness_connection_id()),
+                    failure,
+                );
             }
         }
     }
@@ -291,6 +412,13 @@ impl Harness {
             .remove(&call_id)
             .expect("matched verification");
         let live = pending.live.swap(false, Ordering::AcqRel);
+        if self.print_child_owner(&call_id) == Some(&pending.owner.cid) && !pending.settling {
+            let verified = live
+                && outcome.is_ok()
+                && self.image_verification_owner_is_current(&call_id, &pending.owner);
+            self.finish_print_child(*terminal, verified);
+            return;
+        }
         if !live
             || pending.settling
             || !self.image_verification_owner_is_current(&call_id, &pending.owner)
@@ -369,6 +497,13 @@ impl Harness {
             tool_type: tool.tool_type,
             display: None,
         };
+        if self.print_child_owner(call_id).is_some() {
+            self.publish_event(
+                Some(harness_connection_id()),
+                Event::ToolCancelled(cancelled),
+            );
+            return;
+        }
         if self
             .tool_routing
             .tool_runtime
@@ -401,6 +536,14 @@ impl Harness {
         cid: &AgentId,
         result: &ToolResult,
     ) -> Result<(), String> {
+        self.validate_owned_terminal(cid, &Event::ProviderToolResult(result.clone()))
+    }
+
+    pub(super) fn validate_owned_terminal(
+        &mut self,
+        cid: &AgentId,
+        event: &Event,
+    ) -> Result<(), String> {
         let agent = self
             .agent_runtime
             .agent_registry
@@ -424,7 +567,7 @@ impl Harness {
                     harness_connection_id().clone(),
                 )),
                 parent,
-                &Event::ProviderToolResult(result.clone()),
+                event,
                 tau_proto::UnixMicros::now(),
             )
             .map_err(|error| error.to_string())

@@ -298,6 +298,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_only: bool,
     /// Registered Python signatures for the effective nested tool surface.
     pub(crate) exec_catalog: String,
+    /// A pinned image utility and a provider supporting both delivery paths.
+    pub(crate) print_image: bool,
     /// Model-visible alias of a nested shell command tool, if available.
     pub(crate) exec_shell: Option<String>,
 }
@@ -309,6 +311,7 @@ impl Default for PromptToolCapabilities {
             parallel_calls: true,
             exec_only: false,
             exec_catalog: String::new(),
+            print_image: false,
             exec_shell: None,
         }
     }
@@ -336,6 +339,7 @@ impl PromptCapabilities {
                 parallel_calls: true,
                 exec_only: false,
                 exec_catalog: String::new(),
+                print_image: false,
                 exec_shell: None,
             },
             extensions: PromptExtensionCapabilities {

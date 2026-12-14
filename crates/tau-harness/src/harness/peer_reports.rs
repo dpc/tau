@@ -2702,6 +2702,12 @@ impl Harness {
         if !self.validate_tool_event_source(&result.call_id, source_id) {
             return;
         }
+        if let Some(cid) = self.print_child_owner(&result.call_id).cloned() {
+            self.tool_routing.tool_runtime.pending_tools[&result.call_id]
+                .restore_terminal_result_metadata(&mut result);
+            self.admit_print_child(&cid, source_id, result);
+            return;
+        }
         if self
             .tool_routing
             .tool_runtime

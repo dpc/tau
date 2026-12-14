@@ -16,6 +16,10 @@ Snippets on the same named VM run in order and share globals. If the session VM 
 If your catalog includes `dir_lock`, save the `update` handle in a VM global. Response barriers apply only to direct calls, so wait for acquisition before starting protected work and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Wait on the saved handle in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.
 
 `select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Reading an update leaves the terminal available; reading a terminal consumes it. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python.
+{{#if capabilities.tools.print_image}}
+
+Call `print_image(key, *, mode="high", region=None)` with a PNG, JPEG, or WebP blob key. Use `mode="overview"` for a coarse view or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels. The helper returns `None` and adds a numbered label to the printed text, or raises an exception. A successful snippet's completion includes up to four images after the text, in print order, even in the background.
+{{/if}}
 {{#if capabilities.tools.exec_shell}}
 
 For shell commands, process `stdout` and `stderr` (1 MiB combined). Check `truncated` for missing data and `valid_utf8` for decoding errors. `body` is a shorter ordered preview (`out ` and `err `). A nonzero exit is a shell result, not a `ToolError`. `stream=False` skips progress updates but keeps the final capture.

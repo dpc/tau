@@ -542,8 +542,10 @@ impl Harness {
     pub(super) fn handle_background_tool_result(
         &mut self,
         source_id: &tau_proto::ConnectionId,
-        result: ToolResult,
+        mut result: ToolResult,
     ) {
+        // Direct extension reports never grant background image authority.
+        result.provider_content.clear();
         self.handle_background_tool_result_inner(
             source_id,
             result,
@@ -587,7 +589,7 @@ impl Harness {
             tool.restore_terminal_result_metadata(&mut result);
         }
         let background = ToolBackgroundResult {
-            provider_content: Vec::new(),
+            provider_content: result.provider_content,
             captured_output: result.captured_output,
             call_id: result.call_id,
             tool_name: result.tool_name,
@@ -596,6 +598,23 @@ impl Harness {
             display: result.display,
             originator: result.originator,
         };
+        if !background.provider_content.is_empty()
+            && (peer_internal
+                || self.print_target(&cid, &call_id).is_err()
+                || self
+                    .validate_owned_terminal(&cid, &Event::ToolBackgroundResult(background.clone()))
+                    .is_err())
+        {
+            self.finish_harness_owned_tool_with_error(
+                &cid,
+                call_id,
+                background.tool_name,
+                background.tool_type,
+                "exec images omitted: authorization or transcript validation failed".into(),
+                None,
+            );
+            return;
+        }
         if peer_internal {
             // Settle ownerless runtime/wait state without creating transcript
             // or background-completion-prompt ownership.

@@ -7,6 +7,7 @@ use super::*;
 mod apply_patch;
 mod cancellation;
 mod delegation;
+mod images;
 mod information;
 mod messaging;
 mod pressure;

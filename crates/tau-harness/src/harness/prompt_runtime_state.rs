@@ -132,6 +132,8 @@ pub(crate) struct PromptRuntimeState {
     /// reconnect behavior is independent.
     pub(super) automatic_exec_connections:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
+    /// Private sandbox image authority lives as long as the frozen tools.
+    pub(super) print_images: HashMap<AgentPromptId, super::codemode_routing::PrintGrant>,
     /// Hidden ordinary-tool invocation policies frozen with each prompt.
     pub(super) tool_invocation_policies:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ToolInvocationPolicy>>,
@@ -206,6 +208,7 @@ impl PromptRuntimeState {
         self.trailer_prompts.attention.remove(prompt_id);
         self.backing_tool_connections.remove(prompt_id);
         self.automatic_exec_connections.remove(prompt_id);
+        self.print_images.remove(prompt_id);
         self.tool_invocation_policies.remove(prompt_id);
         if let Some(call_ids) = self.tool_calls_by_prompt.remove(prompt_id) {
             for call_id in call_ids {
@@ -252,6 +255,7 @@ impl PromptRuntimeState {
             self.trailer_prompts.attention.remove(prompt_id);
             self.backing_tool_connections.remove(prompt_id);
             self.automatic_exec_connections.remove(prompt_id);
+            self.print_images.remove(prompt_id);
             self.tool_invocation_policies.remove(prompt_id);
         }
     }

@@ -19,6 +19,9 @@ use crate::{AgentId, Harness};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    PrintImage {
+        arguments: Value,
+    },
     Import {
         namespace: String,
         name: String,
@@ -90,6 +93,7 @@ impl Callback {
 /// Harness-authenticated runtime-only request intent retained through
 /// interception.
 pub(crate) struct Intent {
+    pub(crate) print_image: bool,
     /// Authenticated handle selector, never inferred from a caller-supplied ID.
     cancel_handle: Option<u64>,
     /// Exact VM and outer call authorizing this operation.
@@ -181,7 +185,7 @@ impl Runtime {
         output: super::OutputMode,
         session_full: bool,
         cancel: bool,
-    ) -> Result<Admission, &'static str> {
+    ) -> Result<Option<Admission>, &'static str> {
         let vm = self
             .vms
             .get_mut(&intent.key)
@@ -194,9 +198,23 @@ impl Runtime {
                         .is_some_and(|a| a.call().id == intent.outer)
             })
             .ok_or("exec VM retired")?;
+        if intent.print_image {
+            if vm.cancelled || session_full || vm.printing.is_some() {
+                return Err("image preparation unavailable");
+            }
+            if vm.images.len() >= tau_proto::MAX_EXEC_IMAGES {
+                return Err("print_image limit reached");
+            }
+            vm.printing = Some(super::Printing {
+                id: intent.request.call_id.clone(),
+                reply: intent.reply.clone(),
+                verified: None,
+            });
+            return Ok(None);
+        }
         let admission = vm.events.allocate(session_full, cancel)?;
         let Admission::Live(handle) = admission else {
-            return Ok(admission);
+            return Ok(Some(admission));
         };
         vm.calls.insert(
             intent.request.call_id.clone(),
@@ -208,7 +226,7 @@ impl Runtime {
                 stream_bytes: 0,
             },
         );
-        Ok(admission)
+        Ok(Some(admission))
     }
 }
 
@@ -235,7 +253,9 @@ impl Harness {
         let outer = active.call().id.clone();
         let call_ref = active.call().call_ref;
         let reflect = matches!(request, Request::Signature { .. });
+        let print_image = matches!(request, Request::PrintImage { .. });
         let (namespace, name, arguments) = match request {
+            Request::PrintImage { arguments } => (String::new(), String::new(), Some(arguments)),
             Request::Wait { handle } => {
                 vm.events.wait(handle, reply);
                 return;
@@ -255,21 +275,31 @@ impl Harness {
         };
         let result: Result<_, &'static str> = (|| {
             let observe = |reason| self.observe_invalid_call(&key.0, &outer, call_ref, reason);
-            let visible = ToolName::try_new(name)
-                .filter(|_| namespace == "functions")
-                .ok_or_else(|| {
-                    if arguments.is_some() {
-                        observe(Rejection::BadName);
-                    }
-                    "unknown tool namespace or name"
-                })?;
-            let target = self
-                .exec_target(&key.0, &outer, &visible)
-                .inspect_err(|_| {
-                    if arguments.is_some() {
-                        observe(Rejection::NestedLookup(&visible));
-                    }
-                })?;
+            let (visible, target) = if print_image {
+                self.print_target(&key.0, &outer)?
+            } else {
+                let visible = ToolName::try_new(name)
+                    .filter(|_| namespace == "functions")
+                    .ok_or_else(|| {
+                        if arguments.is_some() {
+                            observe(Rejection::BadName);
+                        }
+                        "unknown tool namespace or name"
+                    })?;
+                let target = self
+                    .exec_target(&key.0, &outer, &visible)
+                    .inspect_err(|_| {
+                        if arguments.is_some() {
+                            self.observe_invalid_call(
+                                &key.0,
+                                &outer,
+                                call_ref,
+                                Rejection::NestedLookup(&visible),
+                            );
+                        }
+                    })?;
+                (visible, target)
+            };
             let Some(mut arguments) = arguments else {
                 if reflect {
                     return Ok(Some(json!({"ok":target.signature(self, &visible)})));
@@ -292,6 +322,7 @@ impl Harness {
                     message
                 })?;
             let intent = Arc::new(Intent {
+                print_image,
                 cancel_handle,
                 key,
                 incarnation,

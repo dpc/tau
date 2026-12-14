@@ -37,6 +37,11 @@ struct HostFrame<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    PrintImage {
+        arguments: ImageArguments<'a>,
+        #[serde(skip)]
+        capture: &'a mut crate::print_capture::PrintCapture,
+    },
     Import {
         namespace: &'a str,
         name: &'a str,
@@ -87,7 +92,7 @@ pub(super) fn lookup(
             [],
         )
         .into(),
-        (None, "import_tool" | "signature" | "select" | "wait") => {
+        (None, "import_tool" | "signature" | "select" | "wait" | "print_image") => {
             MontyObject::function(name, None).into()
         }
         (None, "ToolError") => wait::tool_error_type().into(),
@@ -113,6 +118,7 @@ pub(super) fn dispatch(
     input: &mut impl Read,
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
+    capture: &mut crate::print_capture::PrintCapture,
 ) -> io::Result<ExtFunctionResult> {
     if call.is_async {
         return Ok(ExtFunctionResult::NotFound(call.function_name.clone()));
@@ -127,6 +133,10 @@ pub(super) fn dispatch(
         (Some(TOOLS_INSTANCE), "__call__") => {
             return Ok(type_error("tools is a namespace, not a callable").into());
         }
+        (None, "print_image") => Ok(Request::PrintImage {
+            arguments: ImageArguments(&call.args),
+            capture,
+        }),
         (None, "import_tool") => {
             let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
                 .and_then(|[namespace, name]| Some([namespace.as_str()?, name.as_str()?]))
@@ -291,6 +301,14 @@ fn read_reply(
 impl Request<'_> {
     fn answer(self, value: Value) -> io::Result<MontyObject> {
         match self {
+            Self::PrintImage { capture, .. } => {
+                capture.append(
+                    value
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("expected image label"))?,
+                );
+                Ok(MontyObject::none())
+            }
             Self::Import { namespace, name } => {
                 let binding = serde_json::to_string(&(namespace, name))?;
                 Ok(MontyObject::function(
@@ -393,6 +411,40 @@ impl Write for FrameBuffer {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// Bind the single positional argument without materializing a Python object.
+struct ImageArguments<'a>(&'a CallArgs);
+
+impl Serialize for ImageArguments<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut object = serializer.serialize_map(None)?;
+        let mut args = self.0.args();
+        let mut key = args.next();
+        if args.next().is_some() {
+            return Err(S::Error::custom("only key can be positional"));
+        }
+        for (name, value) in self.0.kwargs() {
+            match name.as_str() {
+                Some("key") if key.is_none() => key = Some(value),
+                Some("region") if matches!(unstable::node(value), MontyNode::None) => {}
+                Some(name @ ("region" | "mode")) => {
+                    object.serialize_entry(name, &JsonArgument { value, depth: 0 })?
+                }
+                _ => {
+                    return Err(S::Error::custom(
+                        "expected print_image(key, *, mode, region)",
+                    ));
+                }
+            }
+        }
+        object.serialize_entry(
+            "key",
+            key.and_then(|v| v.as_str())
+                .ok_or_else(|| S::Error::custom("expected a blob key string"))?,
+        )?;
+        object.end()
     }
 }
 

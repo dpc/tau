@@ -80,8 +80,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let mut budget = watchdog.feed();
         budget.resume()?;
         let mut capture = print_capture::PrintCapture::default();
-        let mut writer = PrintWriter::Callback(&mut capture);
-        let mut progress = repl.feed_start(code, vec![], writer.reborrow());
+        let mut progress = repl.feed_start(code, vec![], PrintWriter::Callback(&mut capture));
         let mut result = loop {
             progress = match progress {
                 Ok(ReplProgress::Complete {
@@ -98,17 +97,23 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                 Ok(ReplProgress::NameLookup(lookup)) => {
                     let result =
                         host_bridge::lookup(&lookup, &mut input, &mut output, &mut budget)?;
-                    lookup.resume(result, writer.reborrow())
+                    lookup.resume(result, PrintWriter::Callback(&mut capture))
                 }
                 Ok(ReplProgress::FunctionCall(call)) => {
-                    let result =
-                        host_bridge::dispatch(&call, &mut input, &mut output, &mut budget)?;
-                    call.resume_in_turn(result, writer.reborrow())
+                    let result = host_bridge::dispatch(
+                        &call,
+                        &mut input,
+                        &mut output,
+                        &mut budget,
+                        &mut capture,
+                    )?;
+                    call.resume_in_turn(result, PrintWriter::Callback(&mut capture))
                 }
                 Ok(ReplProgress::OsCall(call)) => match &call.function_call {
-                    OsFunctionCall::Import(_) | OsFunctionCall::GetTypeHints(_) => {
-                        call.resume_with(writer.reborrow(), |call| call.no_handler_result())
-                    }
+                    OsFunctionCall::Import(_) | OsFunctionCall::GetTypeHints(_) => call
+                        .resume_with(PrintWriter::Callback(&mut capture), |call| {
+                            call.no_handler_result()
+                        }),
                     function => {
                         let error = MontyException::new(
                             ExcType::NotImplementedError,
@@ -117,7 +122,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                                 function.name()
                             )),
                         );
-                        call.abort(error, writer.reborrow())
+                        call.abort(error, PrintWriter::Callback(&mut capture))
                     }
                 },
                 Ok(ReplProgress::ResolveFutures(futures)) => futures.abort(
@@ -125,7 +130,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                         ExcType::NotImplementedError,
                         Some("async futures not supported by standard execution.".to_owned()),
                     ),
-                    writer.reborrow(),
+                    PrintWriter::Callback(&mut capture),
                 ),
             };
         };

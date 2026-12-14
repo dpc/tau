@@ -13,6 +13,105 @@ use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
 const SKILL_TOOL_NAME: &str = "skill";
 const AGENT_START: &str = "agent_start";
 
+/// Neither an alias nor a replacement connection inherits an earlier grant.
+#[derive(PartialEq)]
+pub(super) struct PrintGrant {
+    model: ModelId,
+    provider: tau_proto::ConnectionId,
+    utility: tau_proto::ConnectionId,
+    visible: ToolName,
+}
+
+impl Harness {
+    pub(super) fn print_grant(
+        &self,
+        model: &ModelId,
+        specs: &[tau_proto::ToolSpec],
+    ) -> Option<PrintGrant> {
+        let info = self.provider_runtime.model_info.get(model)?;
+        let provider = self.provider_runtime.model_routes.get(model)?;
+        let version = self.runtime_io.bus.protocol_version(provider)?;
+        if version.major != 29
+            || version.minor < 46
+            || !info
+                .tags
+                .iter()
+                .any(|tag| tag.as_str() == tau_proto::BACKGROUND_IMAGES_TAG)
+            || !info
+                .input_modalities
+                .contains(&tau_proto::InputModality::Image)
+            || !info
+                .tool_result_modalities
+                .contains(&tau_proto::InputModality::Image)
+            || !info.supported_tool_types.contains(&ToolType::Function)
+        {
+            return None;
+        }
+        let mut readers = specs.iter().filter_map(|spec| {
+            let tool = self
+                .tool_routing
+                .registry
+                .resolve_provider(spec.name.as_str())?;
+            let prefix = self
+                .extensions
+                .entries
+                .get(&tool.connection_id)?
+                .tool_prefix
+                .as_ref();
+            let local = match prefix {
+                Some(prefix) => spec
+                    .name
+                    .as_str()
+                    .strip_prefix(prefix.as_str())?
+                    .strip_prefix('_')?,
+                None => spec.name.as_str(),
+            };
+            let tagged = |name: &str| spec.tags.iter().any(|tag| tag.as_str() == name);
+            (local == "read_image"
+                && tool.kind == tau_core::ToolProviderKind::Extension
+                && tool.tool == *spec
+                && spec.tool_type == ToolType::Function
+                && spec.background_support == Some(tau_proto::BackgroundSupport::Never)
+                && tagged("blob:read:image")
+                && tagged("provider-content:image")
+                && !tagged(tau_proto::TOOL_DIRECT_ONLY_TAG))
+            .then(|| PrintGrant {
+                model: model.clone(),
+                provider: provider.clone(),
+                utility: tool.connection_id.clone(),
+                visible: self.tool_model_visible_name(spec).clone(),
+            })
+        });
+        let grant = readers.next()?;
+        readers.next().is_none().then_some(grant)
+    }
+
+    pub(crate) fn print_target(
+        &self,
+        cid: &AgentId,
+        outer: &ToolCallId,
+    ) -> Result<(ToolName, Target), &'static str> {
+        let runtime = &self.prompt_coordination.prompt_runtime;
+        let unavailable = "print_image unavailable for this snippet";
+        let prompt = runtime.tool_call_prompt(outer).ok_or(unavailable)?;
+        let grant = runtime.print_images.get(prompt).ok_or(unavailable)?;
+        let specs = runtime.tool_specs.get(prompt).ok_or(unavailable)?;
+        let agent = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .ok_or(unavailable)?;
+        if self.model_for_agent_role(agent).as_ref() != Some(&grant.model)
+            || self.print_grant(&grant.model, specs).as_ref() != Some(grant)
+        {
+            return Err(unavailable);
+        }
+        let target = self.resolve_exec_target(cid, outer, &grant.visible, Some(grant))?;
+        Ok((grant.visible.clone(), target))
+    }
+}
+
 /// Catalog and runtime projection of an eligible registration.
 pub(super) struct ExecProjection<'a> {
     /// Signature suffix supplied by the live provider registry.
@@ -309,6 +408,12 @@ impl Harness {
         };
         if matches!(event, Event::ToolStarted(actual) if actual == expected.as_ref())
             && self.runtime_io.codemode.owns_live_source(&expected.call_id)
+            && self.print_child_owner(&expected.call_id).is_none_or(|cid| {
+                expected
+                    .parent_call_id
+                    .as_ref()
+                    .is_some_and(|outer| self.print_target(cid, outer).is_ok())
+            })
             && self
                 .tool_routing
                 .registry
@@ -381,12 +486,22 @@ impl Harness {
     }
 
     /// Resolve an authorized tool with a Python adapter. Nested ordered text
-    /// goes to the VM; images still require a native provider declaration.
+    /// goes to the VM; images require the separate private operation.
     pub(crate) fn exec_target(
         &self,
         cid: &AgentId,
         outer: &ToolCallId,
         visible: &ToolName,
+    ) -> Result<Target, &'static str> {
+        self.resolve_exec_target(cid, outer, visible, None)
+    }
+
+    fn resolve_exec_target(
+        &self,
+        cid: &AgentId,
+        outer: &ToolCallId,
+        visible: &ToolName,
+        print: Option<&PrintGrant>,
     ) -> Result<Target, &'static str> {
         let prompt = self
             .prompt_coordination
@@ -401,9 +516,21 @@ impl Harness {
             .registry
             .resolve_provider(spec.name.as_str())
             .ok_or("tool backing unavailable inside exec")?;
-        let projection = self
-            .exec_eligible(spec, provider, Some(cid))
-            .ok_or("tool unavailable inside exec")?;
+        let projection = if let Some(grant) = print {
+            if grant.utility != provider.connection_id
+                || !self.tool_identity_is_authorized(&spec.name, Some(cid))
+            {
+                return Err("image utility changed");
+            }
+            ExecProjection {
+                output: OutputMode::Ordinary,
+                suffix: "",
+                pin_connection: false,
+            }
+        } else {
+            self.exec_eligible(spec, provider, Some(cid))
+                .ok_or("tool unavailable inside exec")?
+        };
         if projection.pin_connection
             && self
                 .prompt_coordination
@@ -558,7 +685,8 @@ impl Harness {
     pub(super) fn route_committed_exec_request(&mut self, intent: &Intent, event: &Event) {
         let result = self.admit_committed_exec(intent, event);
         let reply = match result {
-            Ok(handle) => serde_json::json!({"ok":handle}),
+            Ok(None) => return,
+            Ok(Some(handle)) => serde_json::json!({"ok":handle}),
             Err(error) => serde_json::json!({"error":error}),
         };
         let _ = intent.reply.try_send(reply);
@@ -568,14 +696,22 @@ impl Harness {
         &mut self,
         intent: &Intent,
         event: &Event,
-    ) -> Result<u64, &'static str> {
+    ) -> Result<Option<u64>, &'static str> {
         let Event::ToolRequest(request) = event else {
             return Err("exec request replaced");
         };
         if request != &intent.request || self.extension_tool_request_rejection(request).is_some() {
             return Err("exec request no longer admissible");
         }
-        let target = self.exec_target(intent.owner(), intent.outer(), &intent.visible)?;
+        let target = if intent.print_image {
+            let (visible, target) = self.print_target(intent.owner(), intent.outer())?;
+            if visible != intent.visible {
+                return Err("image utility changed");
+            }
+            target
+        } else {
+            self.exec_target(intent.owner(), intent.outer(), &intent.visible)?
+        };
         if target.connection != intent.connection {
             return Err("tool backing changed");
         }
@@ -603,13 +739,17 @@ impl Harness {
             session_full,
             target.is_cancel(),
         )? {
-            Admission::Rejected(handle) => return Ok(handle),
-            Admission::Live(handle) => handle,
+            Some(Admission::Rejected(handle)) => return Ok(Some(handle)),
+            Some(Admission::Live(handle)) => Some(handle),
+            None => None,
         };
         route.invoke.parent_call_id = Some(intent.outer().clone());
         route.invoke.model_visible_name =
             (intent.visible != target.spec.name).then(|| intent.visible.clone());
         route.invoke.invocation_policy = target.policy;
+        let image_storage =
+            self.prepared_image_storage_for_tool(intent.owner(), &route.target, intent.print_image);
+        route.invoke.invocation_policy.prepared_image_storage = image_storage;
         let runtime = &mut self.tool_routing.tool_runtime;
         runtime.pending_tools.insert(
             request.call_id.clone(),
@@ -618,8 +758,8 @@ impl Harness {
                 name: intent.visible.clone(),
                 internal_name: target.spec.name,
                 tool_type: target.spec.tool_type,
-                allows_provider_image: false,
-                image_storage: Default::default(),
+                allows_provider_image: intent.print_image,
+                image_storage,
             },
         );
         runtime

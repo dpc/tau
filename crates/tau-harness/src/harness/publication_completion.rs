@@ -2842,6 +2842,11 @@ impl Harness {
             _ => {}
         }
         if vm_owned {
+            if self.print_child_owner(call_id).is_some() {
+                self.runtime_io
+                    .codemode
+                    .finish_print(call_id, matches!(event, Event::ProviderToolResult(_)));
+            }
             // Runtime-only reports retain normal terminal and UI facts, but
             // never become a wait receipt, loop signature, or model
             // continuation.
@@ -3344,7 +3349,7 @@ impl Harness {
         }
         if let Event::ToolCancelRequest(cancel) = event {
             if let Some(owner) = self.runtime_io.codemode.cancel(&cancel.target_call_id) {
-                self.settle_exec(owner, Ok(String::new()), true);
+                self.settle_exec(owner, Ok(String::new()), true, Vec::new());
             }
             if !tool_cancellation_expiry {
                 self.cancel_tool_image_admission(&cancel.target_call_id);

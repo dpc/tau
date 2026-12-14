@@ -159,6 +159,8 @@ its own transition, not unrelated already-safe turns. The oldest fallback may
 close the round once every remaining call is eligible. An unfinished
 foreground-only call, pending typed image, accepted native terminal, queued
 invocation or reserved publication keeps its existing owner and blocks closure.
+The private `print_image` child runs outside the provider round. The harness
+can background the outer `exec` while it prepares or verifies the image.
 Blocked fallback deadlines do not cause timer polling; owner transitions recheck
 overdue work. Declared instant-background calls, including special compaction
 acknowledgments, retain their existing behavior. Waits remain native and use

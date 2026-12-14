@@ -76,12 +76,21 @@ struct Vm {
     events: events::Events,
     /// Exact routed calls for which this VM owns a handle.
     calls: HashMap<ToolCallId, RoutedSource>,
+    /// A synchronous private callback never allocates a Python handle.
+    printing: Option<Printing>,
+    images: Vec<tau_proto::ToolResultContentPart>,
     /// Currently submitted original declaration.
     active: Option<AgentOwnedInternalToolCall>,
     /// Cancellation belongs only to the active snippet.
     cancelled: bool,
     /// Submitted, not yet executed snippets.
     queue: VecDeque<Job>,
+}
+
+struct Printing {
+    id: ToolCallId,
+    reply: SyncSender<serde_json::Value>,
+    verified: Option<tau_proto::ToolResultContentPart>,
 }
 
 /// Nested source delivery and terminal projection chosen at admission.
@@ -167,9 +176,47 @@ impl Runtime {
         self.vms.is_empty()
     }
     pub(crate) fn owns_live_source(&self, id: &ToolCallId) -> bool {
-        self.vms
-            .values()
-            .any(|vm| vm.alive.load(Ordering::Acquire) && vm.calls.contains_key(id))
+        self.vms.values().any(|vm| {
+            vm.alive.load(Ordering::Acquire)
+                && (vm.calls.contains_key(id) || vm.printing.as_ref().is_some_and(|p| &p.id == id))
+        })
+    }
+
+    pub(crate) fn stage_image(
+        &mut self,
+        id: &ToolCallId,
+        part: tau_proto::ToolResultContentPart,
+    ) -> bool {
+        let Some(p) = self
+            .vms
+            .values_mut()
+            .filter_map(|vm| vm.printing.as_mut())
+            .find(|p| &p.id == id && p.verified.is_none())
+        else {
+            return false;
+        };
+        p.verified = Some(part);
+        true
+    }
+
+    /// Only a committed private success consumes an ordinal. No image or
+    /// prepared key enters a callback reply or the VM's retained event queue.
+    pub(crate) fn finish_print(&mut self, id: &ToolCallId, success: bool) {
+        let Some(vm) = self
+            .vms
+            .values_mut()
+            .find(|vm| vm.printing.as_ref().is_some_and(|p| &p.id == id))
+        else {
+            return;
+        };
+        let pending = vm.printing.take().expect("matched print");
+        let reply = if let Some(image) = pending.verified.filter(|_| success) {
+            vm.images.push(image);
+            serde_json::json!({"ok":format!("[image {}]\n", vm.images.len())})
+        } else {
+            serde_json::json!({"error":"image preparation failed"})
+        };
+        let _ = pending.reply.try_send(reply);
     }
 
     pub(crate) fn clear(&mut self) {
@@ -340,6 +387,11 @@ impl Runtime {
         for vm in self.vms.values_mut() {
             if vm.active.as_ref().is_some_and(|a| &a.call().id == target) {
                 vm.cancelled = true;
+                if let Some(pending) = vm.printing.take() {
+                    let _ = pending
+                        .reply
+                        .try_send(serde_json::json!({"interrupt":true}));
+                }
                 vm.events.cancel_wait();
                 return None;
             }
@@ -484,6 +536,8 @@ impl Vm {
                     terminal_bytes: 8 * 1024 * 1024,
                 }),
                 calls: HashMap::new(),
+                printing: None,
+                images: Vec::new(),
                 feed,
                 alive,
                 active: None,
@@ -519,6 +573,7 @@ impl crate::Harness {
             return;
         }
         let owner = vm.active.take();
+        let images = std::mem::take(&mut vm.images);
         let cancelled = vm.cancelled;
         let mut lost = VecDeque::new();
         if done.outcome.is_some() {
@@ -539,13 +594,14 @@ impl crate::Harness {
             },
         );
         if let Some(owner) = owner {
-            self.settle_exec(owner, result, cancelled);
+            self.settle_exec(owner, result, cancelled, images);
         }
         for job in lost {
             self.settle_exec(
                 job.owner,
                 Err("exec VM retired before this snippet ran".into()),
                 false,
+                Vec::new(),
             );
         }
     }
@@ -555,6 +611,7 @@ impl crate::Harness {
         owner: AgentOwnedInternalToolCall,
         result: Result<String, String>,
         cancelled: bool,
+        images: Vec<tau_proto::ToolResultContentPart>,
     ) {
         let cid = owner.conversation_id();
         let call = owner.call();
@@ -564,13 +621,25 @@ impl crate::Harness {
         {
             return;
         }
+        let omitted = |mut text: String| {
+            if !images.is_empty() {
+                text.push_str("\n[images omitted]");
+            }
+            text
+        };
         if cancelled {
-            let output = result.unwrap_or_else(|error| error);
+            let output = omitted(result.unwrap_or_else(|error| error));
             self.publish_internal_tool_cancellation_output(
                 cid,
                 &call.id,
                 (!output.is_empty()).then_some(output),
             );
+            return;
+        }
+        if let Ok(text) = &result
+            && !images.is_empty()
+        {
+            self.finish_exec_images(&owner, text.clone(), images);
             return;
         }
         let mut host = InternalToolHost::new(self);
@@ -588,7 +657,7 @@ impl crate::Harness {
                 call.id.clone(),
                 owner.visible_tool_name().clone(),
                 call.tool_type,
-                text,
+                omitted(text),
                 None,
             ),
         }

@@ -19,7 +19,7 @@ pub(super) struct PrintCapture {
 }
 
 impl PrintCapture {
-    fn append(&mut self, text: &str) {
+    pub(super) fn append(&mut self, text: &str) {
         // Once a character doesn't fit, even a shorter one would leave a gap.
         if self.total == self.prefix.len() && self.total < MAX_RETAINED {
             let end = text.floor_char_boundary(MAX_RETAINED - self.total);

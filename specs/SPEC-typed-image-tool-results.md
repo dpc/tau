@@ -87,6 +87,18 @@ and the original successful journal event remain intact. Corruption, ambiguous
 unavailability, permission failures, and transport failures stop the request
 before model submission. A verified cache hit can still supply the pixels.
 
+The sandbox helper `print_image(key, *, mode="high", region=None)` requires
+both image modalities, the `tools:background-images` model capability,
+provider protocol 29.46 or newer in this generation, and one authorized
+`read_image` utility. The harness pins the provider and utility connections
+at prompt assembly and rechecks the frozen and current grants. It applies
+the ordinary invocation policy and image validation to the private child.
+On success, the helper returns `None` to Python and adds a numbered label to
+the printed text. On failure, it raises an exception. Python gets neither
+the prepared image nor the child handle. Only the successful outer `exec`
+owns the images. The harness preserves their order regardless of print
+truncation and discards them if the snippet fails or is canceled.
+
 The provider-independent surface is `tau-ext-utils`'s one-image
 `read_image(key)` tool. Prefer a bare 24-digit lowercase hex blob key for the
 argument; it also accepts `tau-blob:KEY` or `<tau-blob:KEY>`.
@@ -119,7 +131,7 @@ them to the final ToolData source, never the placeholder, notice or wait.
 See the native/source lane distinction
 in [SPEC-streamed-tool-output](SPEC-streamed-tool-output.md#source-and-completion).
 
-Model-facing success text reports the delivered raster dimensions as `size: WxH`.
+Direct `read_image` success text reports the delivered raster dimensions as `size: WxH`.
 If those dimensions differ from the full EXIF-oriented source before cropping or
 resizing, it also reports the source dimensions as `source_size: WxH`. The source
 is the coordinate space for subsequent region requests. Detailed preparation
@@ -134,10 +146,10 @@ route publishes both image-input and image-tool-result modalities. Audited
 routes include the published multimodal ChatGPT/Codex models listed in
 [ARCH-tau-provider-codex](../crates/tau-provider-codex/specs/ARCH-tau-provider-codex.md) and
 operator-declared multimodal llama.cpp Chat Completions models.
-`print_image` additionally requires the model tag `tools:background-images`
-because any exec call can finish in the background. The same typed images
-follow the timed envelope on Codex's unpaired `agent.tool_data` output or
-Chat Completions' chronological `user` fallback.
+Because any `exec` call can finish in the background, `print_image` also
+requires the `tools:background-images` model tag. For a background completion,
+the same typed images follow the timed envelope in Codex's unpaired
+`agent.tool_data` output or Chat Completions' chronological `user` fallback.
 Responses lowering uses `function_call_output.output[]` with text followed by
 `input_image`; standard ChatGPT Responses preserves `detail: high`, while
 Responses Lite receives prepared high-detail pixels but omits

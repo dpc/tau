@@ -31,6 +31,24 @@ Set `codemode` at the top level or in a profile:
   to collect results from calls started in the same VM. The Python catalog
   excludes `read_image` and provider-hosted search.
 
+If your prompt offers `print_image`, call it like `print`: use the bare function
+name and pass a PNG, JPEG, or WebP blob key. There's no tool handle to wait on.
+
+```python
+print("Overview")
+print_image(key, mode="overview")
+print("Detail crop")
+print_image(key, region={"x": 10, "y": 20, "width": 512, "height": 256})
+```
+
+`print_image` uses the same preparation and crop rules as `read_image`, with
+high detail by default. It waits for preparation and returns `None` to Python
+or raises an exception. Python receives no pixels. Each successful call adds a
+numbered label to the printed text. A successful snippet's completion includes
+up to four images after the text, in print order. This also applies to background
+completions. Print truncation leaves the images intact, and `_tau_last_print`
+stores only text. Tau omits the images if the snippet fails or is canceled.
+
 `exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 
 If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. If nothing else happens, Tau waits up to two minutes before asking the model what to do next. The default fallback is 15 seconds. Choose an integer from 2 to 1440. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds, and an earlier fallback deadline for a sibling call can move the whole round into the background once all calls are eligible. The snippet keeps running in the background. If the snippet finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Use Python `wait` inside the snippet to collect any child results you need.
