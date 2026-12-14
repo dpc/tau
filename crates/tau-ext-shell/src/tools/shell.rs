@@ -236,6 +236,32 @@ pub(crate) fn run_command_cancellable_for_tool(
     cancel_rx: Option<mpsc::Receiver<()>>,
     world: &mut ShellWorld,
 ) -> Result<CommandOutcome, ToolFailure> {
+    let mut outcome = run_or_replay_shell(
+        invocation,
+        shell_config,
+        command_mode,
+        enforce_ro_bind,
+        cancel_rx,
+        world,
+    )?;
+    // Decorate only after recording or restoring the exec capture: display
+    // facts may include an ephemeral path.
+    if world.split_capture
+        && let CommandOutcome::Finished(output) = &mut outcome
+    {
+        crate::display::describe_output_limits(&mut output.display, &output.result);
+    }
+    Ok(outcome)
+}
+
+fn run_or_replay_shell(
+    invocation: ShellInvocation<'_>,
+    shell_config: &ShellConfig,
+    command_mode: ShellCommandMode,
+    enforce_ro_bind: bool,
+    cancel_rx: Option<mpsc::Receiver<()>>,
+    world: &mut ShellWorld,
+) -> Result<CommandOutcome, ToolFailure> {
     let ShellInvocation {
         surface,
         call_id,
@@ -274,6 +300,7 @@ pub(crate) fn run_command_cancellable_for_tool(
         enforce_ro_bind,
         authorized_cwd,
         ShellRunControl {
+            split_capture: world.split_capture,
             cancel_rx,
             output_stream,
         },
@@ -284,18 +311,20 @@ pub(crate) fn run_command_cancellable_for_tool(
             &mut *recording.lock().unwrap_or_else(|error| error.into_inner()),
         ));
     }
-    let recorded = match &outcome {
-        CommandOutcome::Finished(output) => WorldShellOutcome::Finished {
-            result: output.result.clone(),
-            display: Box::new(output.display.clone()),
-            elapsed_ms,
-            saved_output: None,
-        },
-        CommandOutcome::Cancelled { output } => WorldShellOutcome::Cancelled {
-            output: output.clone(),
-        },
-    };
-    world.record_shell_outcome(recorded);
+    if world.is_recording() {
+        let recorded = match &outcome {
+            CommandOutcome::Finished(output) => WorldShellOutcome::Finished {
+                result: output.result.clone(),
+                display: Box::new(output.display.clone()),
+                elapsed_ms,
+                saved_output: None,
+            },
+            CommandOutcome::Cancelled { output } => WorldShellOutcome::Cancelled {
+                output: output.clone(),
+            },
+        };
+        world.record_shell_outcome(recorded);
+    }
     Ok(outcome)
 }
 
@@ -337,6 +366,7 @@ pub(crate) fn run_command_live_for_surface(
         enforce_ro_bind,
         authorized_cwd.as_deref(),
         ShellRunControl {
+            split_capture: false,
             cancel_rx,
             output_stream: None,
         },
@@ -345,6 +375,8 @@ pub(crate) fn run_command_live_for_surface(
 
 /// Per-invocation lifecycle inputs owned by the process coordinator.
 struct ShellRunControl {
+    /// Collect a separate machine prefix for an exec child.
+    split_capture: bool,
     /// Optional explicit cancellation receiver.
     cancel_rx: Option<mpsc::Receiver<()>>,
     /// Optional bounded output publisher reserved before command effects.
@@ -404,7 +436,15 @@ fn run_command_live_for_surface_with_authorized_cwd(
     let child_id = child.child.id();
     debug!(child_id, "shell command spawned");
     let started = path_std_time::Instant::now();
-    let mut wait = wait_for_command_stream(child, control.cancel_rx, control.output_stream);
+    let mut wait = wait_for_command_stream(
+        child,
+        control.cancel_rx,
+        CapturedOutput {
+            stream: control.output_stream,
+            decoded: control.split_capture.then(DecodedCapture::default),
+            ..Default::default()
+        },
+    );
     let elapsed = started.elapsed();
     let duration_seconds =
         if path_std_time::Duration::from_secs(SLOW_COMMAND_EXEC_TIME_THRESHOLD_SECS) < elapsed {
@@ -432,7 +472,11 @@ fn run_command_live_for_surface_with_authorized_cwd(
     let use_stream_tail = streamed || (tail.is_some() && output_trunc.was_truncated);
     let display_stats = text_stats(&output_trunc.content);
 
-    let save_requested = output_trunc.was_truncated || streamed;
+    let decoded = wait.output.decoded.take();
+    let save_requested = match &decoded {
+        Some(capture) => capture.truncated,
+        None => output_trunc.was_truncated || streamed,
+    };
     let saved_output = save_requested.then(|| {
         match crate::shell_output_spool::save(
             &wait.output.saved_output,
@@ -460,12 +504,24 @@ fn run_command_live_for_surface_with_authorized_cwd(
     });
     if use_stream_tail {
         result = result.stream_tail(tail.unwrap_or_default());
+    } else if decoded.is_some() {
+        let tail = result.body_text().to_owned();
+        result = result.stream_tail(tail);
+    }
+    if let Some(capture) = decoded {
+        result = result.shell_capture(tau_proto::ShellCapture {
+            stdout: capture.stdout,
+            stderr: capture.stderr,
+            truncated: capture.truncated,
+            valid_utf8: !wait.had_invalid_utf8,
+        });
     }
     let mut result = result.into_cbor().expect("valid command output");
     // The harness has a separate, smaller final-rendering allowance. Preserve
     // ordinary shell-file inspection when that rendering (including headers and
     // sanitization) omits bytes even though the native body fitted its budget.
-    if !save_requested
+    if !control.split_capture
+        && !save_requested
         && tau_proto::ToolFinalOutput::capture(
             &result,
             tau_proto::ProviderToolResultStatus::Success,
@@ -509,7 +565,9 @@ fn run_command_live_for_surface_with_authorized_cwd(
     display.mode = display_mode.to_owned();
     display.payload = display_payload;
     display.stats = display_stats;
-    crate::display::describe_output_limits(&mut display, &result);
+    if !control.split_capture {
+        crate::display::describe_output_limits(&mut display, &result);
+    }
     debug!(
         child_id,
         status_code = ?wait.status_code,
@@ -1727,12 +1785,8 @@ impl ShellWaitState {
         }
     }
 
-    fn wait(mut self, stream: Option<OutputStreamCapture>) -> WaitResult {
+    fn wait(mut self, mut output: CapturedOutput) -> WaitResult {
         debug!(pid = self.pid, "waiting for shell child");
-        let mut output = CapturedOutput {
-            stream,
-            ..Default::default()
-        };
         let mut status = None;
         let mut cancelled = false;
 
@@ -1980,7 +2034,7 @@ fn spawn_shell_child_waiter(
 fn wait_for_command_stream(
     child: ShellProcess,
     cancel_rx: Option<mpsc::Receiver<()>>,
-    stream: Option<OutputStreamCapture>,
+    output: CapturedOutput,
 ) -> WaitResult {
     // On Unix the shell tool must not wait for stdout/stderr EOF: background
     // or detached descendants can retain output endpoints long after the
@@ -1988,8 +2042,11 @@ fn wait_for_command_stream(
     // nonblocking outputs and an internal child-exit wake pipe together, then
     // returns after foreground exit or cancellation with only a brief
     // nonblocking drain.
-    let lifecycle_wake = stream.as_ref().map(OutputStreamCapture::lifecycle_waker);
-    ShellWaitState::start(child, cancel_rx, lifecycle_wake).wait(stream)
+    let lifecycle_wake = output
+        .stream
+        .as_ref()
+        .map(OutputStreamCapture::lifecycle_waker);
+    ShellWaitState::start(child, cancel_rx, lifecycle_wake).wait(output)
 }
 
 /// Wait for a child process or effective cancellation, preserving available
@@ -2001,15 +2058,12 @@ fn wait_for_command_stream(
 fn wait_for_command_stream(
     mut process: ShellProcess,
     cancel_rx: Option<mpsc::Receiver<()>>,
-    stream: Option<OutputStreamCapture>,
+    output: CapturedOutput,
 ) -> WaitResult {
     let stdout_pipe = process.stdout.take();
     let stderr_pipe = process.stderr.take();
 
-    let output = path_std_sync::Arc::new(path_std_sync::Mutex::new(CapturedOutput {
-        stream,
-        ..Default::default()
-    }));
+    let output = path_std_sync::Arc::new(path_std_sync::Mutex::new(output));
     let stop_pipe_readers = path_std_sync::Arc::new(path_std_sync_atomic::AtomicBool::new(false));
     let child_wait = NonUnixChildWait::start(&process.child, None, cancel_rx);
     if let Some(stream) = output

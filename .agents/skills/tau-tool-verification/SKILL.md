@@ -400,9 +400,18 @@ a = tools.shell_command(command="echo first; echo second >&2; exit 7")
 b = tools.shell_command(command="echo sibling", stream=False)
 x, y = wait(a, b)
 assert x["shell_process_facts"]["exit_code"] == 7
+assert x["stdout"] == "first\n" and x["stderr"] == "second\n"
+assert x["valid_utf8"] and not x["truncated"]
 assert "out first" in x["body"] and "err second" in x["body"]
 assert "out sibling" in y["body"]
+assert y["stdout"] == "sibling\n" and not y["stderr"]
 ```
+
+Run a command that emits exactly 1 MiB of ASCII on one stream, then run it
+with one extra byte. Check that the stream field retains 1 MiB in both results
+even though `body` is smaller. Check that only the second result sets
+`truncated` and reports the request to save the ordered rendering in
+`output_retention.saved`.
 
 For the streaming probe, run a command that prints one line, pauses past the shell's 15-second inactivity flush, then prints a final line. Read one source event with `select([h])` and check that `event["update"]["text"]` contains the first line. Then check that `wait(h)` returns an aggregate with both lines. Display-only updates must not wake `select`. See [Restricted Python tool: Tests](../../../docs/codemode.md#tests) for worker and harness fixtures, including `nested_select_delivers_semantic_progress_without_ui_display`.
 

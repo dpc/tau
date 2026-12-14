@@ -130,11 +130,12 @@ ends of a nonblocking wake pipe; non-Unix callbacks use the existing coalesced
 output channel. The producer uses an explicitly ordered checked send to flush
 final output after accepted detached frames.
 The optional saved-output spool is capped at 16 MiB and reports incompleteness
-truthfully. Completed model commands report complete, partial, or unavailable
-saved-output metadata independently of native body truncation, including when
-the final harness capture omits bytes or earlier live batches leave a terminal tail. Shell VCR replay preserves recorded batches without executing the
-command. User-shell endpoints and non-model adapters retain their existing
-separate lifecycle.
+truthfully. For completed direct model commands, saved-output metadata reports
+whether the saved output is complete, partial, or unavailable, regardless of
+native body truncation. This also applies when the final harness capture omits
+bytes or earlier live batches leave only a terminal tail. Shell VCR replay
+preserves recorded batches without executing the command. User-shell endpoints
+and non-model adapters retain their existing separate lifecycle.
 
 On Linux, Android, and macOS, model and user shell commands attach independent
 pseudo-terminals to stdout and stderr. This makes both output descriptors
@@ -154,10 +155,14 @@ The `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
 use a 10 KiB visible bound. Model `shell` / `shell_command` uses a 15 KiB
 native `output` body bound. Small result metadata is deliberately outside that
 budget, which does not cap fully rendered provider text. Each preserves its
-native rendering and metadata. When a cap
-truncates output, ext-shell
-saves at most 16 MiB of the same ordered native rendering in a private
-temporary artifact. Complete saved artifacts use `full_output_path`; artifacts
+native rendering and metadata. For `exec` children, the shell also collects
+the split streams defined by
+[SPEC-terminal-tool-reports-and-canonical-outcomes](../../../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md).
+For these calls, ext-shell spools output only when the split streams exceed
+their shared 1 MiB limit. Streaming and preview omissions do not affect that
+decision. For the other surfaces, ext-shell spools output when a cap truncates
+it. The private temporary artifact holds at most 16 MiB of the ordered native
+rendering. Complete saved artifacts use `full_output_path`; artifacts
 that hit the saved cap use `saved_output_path` plus explicit incomplete
 metadata. Ordinary expiration requires both 32 later relevant ext-shell calls
 and 15 minutes, with cleanup triggered by a relevant call. Graceful shutdown
@@ -171,6 +176,11 @@ Model-shell VCR recordings keep the bounded saved rendering in a sibling
 `<call-id>.shell-output` side artifact rather than embedding an ephemeral path
 or up to 16 MiB in the size-limited YAML cassette. Replay creates a fresh
 ephemeral artifact from that owned side file.
+VCR includes the capture mode when matching requests and rejects unreadable
+or oversized side artifacts as a whole. For completed `exec` children, the
+side file must start with the exact machine data. Replay fails if that prefix
+is missing or corrupt. A missing or corrupt rendering suffix only makes the
+temporary file unavailable.
 
 At the shared spawn boundary for both model and user shell commands, ext-shell
 applies ordinary `shell.extra_env`, then normally protects `PAGER`, `GIT_PAGER`,

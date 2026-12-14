@@ -64,6 +64,7 @@ fn cancellation_retains_available_tail_without_repeating_accepted_batches() {
                 false,
                 None,
                 ShellRunControl {
+                    split_capture: false,
                     cancel_rx: Some(cancel_rx),
                     output_stream: Some(stream),
                 },
@@ -133,6 +134,7 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
             false,
             None,
             ShellRunControl {
+                split_capture: false,
                 cancel_rx: None,
                 output_stream: Some(stream),
             },
@@ -240,7 +242,12 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
         state.closed_output_poll = Some(poll_tx);
         let (done_tx, done_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            done_tx.send(state.wait(Some(stream))).expect("wait result");
+            done_tx
+                .send(state.wait(CapturedOutput {
+                    stream: Some(stream),
+                    ..Default::default()
+                }))
+                .expect("wait result");
         });
         poll_rx
             .recv_timeout(path_std_time::Duration::from_secs(2))

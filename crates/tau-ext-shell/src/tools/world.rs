@@ -10,12 +10,14 @@ use std::{collections as path_std_collections, fs as path_std_fs, time as path_s
 
 use crate::tools as path_crate_tools;
 
+mod shell_capture;
 #[cfg(test)]
 mod tests;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use shell_capture::RecordedCapture;
 use tau_proto::{CborValue, ToolUseState};
 
 use crate::display::ToolFailure;
@@ -27,6 +29,9 @@ pub(crate) const MAX_SAFE_FILE_READ_BYTES: usize = 10 * 1024 * 1024;
 const CASSETTE_VERSION: u32 = 0;
 
 pub(crate) struct ShellWorld {
+    /// Whether this invocation requests split exec streams, including on
+    /// replay.
+    pub(super) split_capture: bool,
     mode: WorldMode,
     cwd: std::path::PathBuf,
     /// Exact path whose next removal fails in this test-only world instance.
@@ -40,7 +45,7 @@ enum WorldMode {
         store: tau_vcr::VcrStore,
         key: String,
         cassette: WorldCassette,
-        /// Saved rendering held until paired cassette/side publication.
+        /// Machine data and/or saved rendering held until paired publication.
         side_output: Option<Vec<u8>>,
     },
     Replay {
@@ -56,6 +61,7 @@ impl ShellWorld {
     #[cfg(test)]
     pub(crate) fn real() -> Self {
         Self {
+            split_capture: false,
             mode: WorldMode::Real,
             cwd: std::env::current_dir().unwrap_or_else(|_| path_std_path::PathBuf::from(".")),
             remove_file_failure: None,
@@ -76,7 +82,7 @@ impl ShellWorld {
         config: Option<tau_vcr::VcrConfig>,
     ) -> Result<Self, ToolFailure> {
         let cwd = std::env::current_dir().unwrap_or_else(|_| path_std_path::PathBuf::from("."));
-        Self::for_tool_in_dir(tool_name, call_id, arguments, config, cwd)
+        Self::for_tool_in_dir(tool_name, call_id, arguments, config, cwd, false)
     }
 
     pub(crate) fn for_tool_in_dir(
@@ -85,9 +91,11 @@ impl ShellWorld {
         arguments: &CborValue,
         config: Option<tau_vcr::VcrConfig>,
         cwd: std::path::PathBuf,
+        split_capture: bool,
     ) -> Result<Self, ToolFailure> {
         let Some(config) = config else {
             return Ok(Self {
+                split_capture,
                 mode: WorldMode::Real,
                 cwd,
                 #[cfg(test)]
@@ -96,10 +104,11 @@ impl ShellWorld {
         };
         let key = call_id.to_owned();
         let store = config.store();
-        let request = world_request(tool_name, arguments)?;
+        let request = world_request(tool_name, arguments, split_capture)?;
         if let Some(cassette) = store.get::<WorldCassette>(&key).map_err(vcr_failure)? {
             validate_cassette(&key, &cassette, &request)?;
             return Ok(Self {
+                split_capture,
                 mode: WorldMode::Replay {
                     store,
                     key,
@@ -115,6 +124,7 @@ impl ShellWorld {
             return Err(vcr_failure(tau_vcr::VcrError::Missing { key }));
         }
         Ok(Self {
+            split_capture,
             mode: WorldMode::Recording {
                 store,
                 key,
@@ -178,12 +188,20 @@ impl ShellWorld {
         mut self,
         view: tau_proto::ToolReportView,
     ) -> Result<(), ToolFailure> {
-        if let WorldMode::Recording { cassette, .. } = &mut self.mode
+        if let WorldMode::Recording {
+            cassette,
+            side_output,
+            ..
+        } = &mut self.mode
             && let Some(WorldOp::Shell {
                 outcome: WorldShellOutcome::Finished { result, .. },
+                capture,
             }) = cassette.ops.last_mut()
         {
             view.select(result).map_err(ToolFailure::new)?;
+            if self.split_capture {
+                *capture = Some(RecordedCapture::bundle(result, side_output)?);
+            }
         }
         self.finish()
     }
@@ -204,9 +222,7 @@ impl ShellWorld {
                             .expect("static artifact kind is valid"),
                         &cassette,
                         &side,
-                        tau_vcr::ByteLimit::new(
-                            crate::shell_output_spool::MAX_SAVED_OUTPUT_BYTES as u64,
-                        ),
+                        shell_capture::side_limit(self.split_capture),
                     )
                     .map_err(vcr_failure),
                 None => store.put(&key, &cassette).map_err(vcr_failure),
@@ -525,13 +541,22 @@ impl ShellWorld {
                     )));
                 };
                 *next_op += 1;
-                let WorldOp::Shell { outcome } = op else {
+                let WorldOp::Shell { outcome, capture } = op else {
                     return Err(ToolFailure::new(format!(
                         "vcr replay for {key} expected shell outcome but found different op"
                     )));
                 };
                 let mut outcome = outcome.clone();
-                outcome.refresh_ephemeral_shell_artifact(store, key);
+                if self.split_capture && matches!(outcome, WorldShellOutcome::Finished { .. }) {
+                    capture
+                        .as_ref()
+                        .ok_or_else(|| ToolFailure::new("missing exec shell capture"))?
+                        .restore(store, key, &mut outcome)?;
+                } else if capture.is_some() {
+                    return Err(ToolFailure::new("unexpected exec shell capture"));
+                } else {
+                    outcome.refresh_ephemeral_shell_artifact(store, key);
+                }
                 Ok(Some(outcome))
             }
         }
@@ -546,7 +571,10 @@ impl ShellWorld {
         {
             let (recorded, side) = outcome.for_recording();
             *side_output = side;
-            cassette.ops.push(WorldOp::Shell { outcome: recorded });
+            cassette.ops.push(WorldOp::Shell {
+                outcome: recorded,
+                capture: None,
+            });
         }
     }
 }
@@ -661,15 +689,18 @@ impl WorldShellOutcome {
         if let Ok(output) = tau_proto::ToolOutput::from_cbor(result) {
             let mut retention = output.retention().cloned().unwrap_or_default();
             let side = match &retention.saved {
-                Some(tau_proto::SavedArtifact::Available(saved)) => {
-                    std::fs::read(&saved.path).ok().inspect(|content| {
-                        *saved_output = Some(RecordedSavedOutput {
-                            bytes: content.len() as u64,
-                            digest: *blake3::hash(content).as_bytes(),
-                            incomplete: !saved.complete_rendering,
-                        });
-                    })
-                }
+                Some(tau_proto::SavedArtifact::Available(saved)) => read_file_limited_real(
+                    &saved.path,
+                    crate::shell_output_spool::MAX_SAVED_OUTPUT_BYTES,
+                )
+                .ok()
+                .inspect(|content| {
+                    *saved_output = Some(RecordedSavedOutput {
+                        bytes: content.len() as u64,
+                        digest: *blake3::hash(content).as_bytes(),
+                        incomplete: !saved.complete_rendering,
+                    });
+                }),
                 _ => None,
             };
             if matches!(
@@ -1100,6 +1131,9 @@ struct WorldCassette {
 struct WorldRequest {
     tool: String,
     arguments: serde_json::Value,
+    /// Direct and exec results are not interchangeable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    split_capture: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1136,6 +1170,9 @@ enum WorldOp {
     },
     Shell {
         outcome: WorldShellOutcome,
+        /// Required side prefix for completed exec children only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capture: Option<RecordedCapture>,
     },
     ShellUpdates {
         updates: Vec<RecordedShellUpdate>,
@@ -1216,11 +1253,16 @@ impl RecordedDirEntry {
     }
 }
 
-fn world_request(tool_name: &str, arguments: &CborValue) -> Result<WorldRequest, ToolFailure> {
+fn world_request(
+    tool_name: &str,
+    arguments: &CborValue,
+    split_capture: bool,
+) -> Result<WorldRequest, ToolFailure> {
     let arguments = serde_json::to_value(arguments).map_err(|error| {
         ToolFailure::new(format!("failed to serialize vcr tool arguments: {error}"))
     })?;
     Ok(WorldRequest {
+        split_capture,
         tool: tool_name.to_owned(),
         arguments,
     })

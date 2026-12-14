@@ -1,7 +1,7 @@
 use super::OutputStream;
 
 /// Shared limit for the two decoded strings, measured in UTF-8 bytes.
-pub(super) const MAX_DECODED_CAPTURE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_DECODED_CAPTURE_BYTES: usize = tau_proto::MAX_EXEC_CAPTURE_BYTES;
 
 /// Split strings that together retain one prefix of the decoder's emission
 /// order.

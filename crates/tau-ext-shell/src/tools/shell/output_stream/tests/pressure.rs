@@ -212,6 +212,7 @@ fn saturated_publisher_drains_and_cancels_child_before_ordered_final_flush() {
             false,
             None,
             ShellRunControl {
+                split_capture: false,
                 cancel_rx: Some(cancel_rx),
                 output_stream: Some(capture),
             },

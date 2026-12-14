@@ -146,8 +146,15 @@ model `shell`/`shell_command` additionally cap their producer-side aggregate at
 15 KiB and, where applicable, 2,000 lines. The harness's bounded final source
 capture is separate from that aggregate.
 
-Native truncation includes totals. Completed commands also expose saved output
-when the smaller final harness capture omits bytes or earlier live batches
+In `exec`, `stdout` and `stderr` preserve decoded text and line endings
+without labels. Together, the two fields retain up to the first 1 MiB of text
+in decoder emission order. `truncated` reports whether output exceeded that limit, and
+`valid_utf8` covers both streams, including omitted bytes. `body` remains the
+smaller ordered preview. The shell requests a temporary file for the ordered
+rendering only when the split streams exceed the shared limit.
+
+Native truncation includes totals. Completed direct commands also expose saved
+output when the smaller final harness capture omits bytes or earlier live batches
 leave only a terminal tail. Saved and delivered records preserve the observed
 pipe-segment order, which does not establish cross-pipe write chronology.
 The saved rendering is capped at 16 MiB:

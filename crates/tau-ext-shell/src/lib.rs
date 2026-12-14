@@ -2576,6 +2576,8 @@ fn world_after_shell_authorization(
         &invoke.arguments,
         vcr_config,
         tool_cwd,
+        invoke.parent_call_id.is_some()
+            && path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str()).is_some(),
     )?;
     Ok((world, authorized_cwd))
 }

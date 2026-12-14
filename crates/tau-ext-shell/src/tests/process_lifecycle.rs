@@ -2,6 +2,151 @@
 
 use super::*;
 
+/// Exercise parent selection, real process capture and replay through the
+/// same authorization and recording boundaries as production.
+#[test]
+fn exec_shell_capture_replays() -> std::io::Result<()> {
+    use tau_vcr::VcrMode::{RecordIfMissing, ReplayOnly};
+
+    let cap = tau_proto::MAX_EXEC_CAPTURE_BYTES;
+    for (command, stdout, stderr, overflow) in [
+        (
+            "printf 'one\\r\\ntwo'; printf 'error' >&2; exit 7".to_owned(),
+            "one\r\ntwo".to_owned(),
+            "error",
+            false,
+        ),
+        (
+            "yes a | head -n 3000".to_owned(),
+            "a\n".repeat(3000),
+            "",
+            false,
+        ),
+        (
+            "head -c 12000 /dev/zero".to_owned(),
+            "\0".repeat(12000),
+            "",
+            false,
+        ),
+        (
+            format!("head -c {cap} /dev/zero"),
+            "\0".repeat(cap),
+            "",
+            false,
+        ),
+        (
+            format!("head -c {} /dev/zero", cap + 1),
+            "\0".repeat(cap),
+            "",
+            true,
+        ),
+    ] {
+        let dir = TempDir::new()?;
+        let marker = dir.path().join("executed");
+        let command = format!("touch '{}'; {command}", marker.display());
+        let run =
+            |mode, nested: bool| -> Result<tau_proto::ToolOutput, crate::display::ToolFailure> {
+                let Event::ToolStarted(mut invoke) = tool_started(
+                    "split",
+                    GPT_SHELL_TOOL_NAME,
+                    cbor_map(vec![("command", command.clone().into())]),
+                    "main",
+                ) else {
+                    unreachable!()
+                };
+                invoke.parent_call_id = nested.then(|| "exec".into());
+                let config = path_crate_config::ShellConfig::default();
+                let (mut world, cwd) = world_after_shell_authorization(
+                    &mut invoke,
+                    &config,
+                    Some(tau_vcr::VcrConfig::new(mode, dir.path())),
+                    dir.path().to_owned(),
+                )?;
+                let (tx, _rx) = path_std_sync::mpsc::channel();
+                let CommandOutcome::Finished(output) =
+                    path_crate_tools_shell::run_command_cancellable_for_tool(
+                        path_crate_tools_shell::ShellInvocation {
+                            surface: path_crate_tools::ShellSurface::ChatGpt,
+                            output_stream: Some(
+                                path_crate_tools_shell::OutputStreamCapture::new(
+                                    crate::Output::channel(tx),
+                                    invoke.call_id.clone(),
+                                    invoke.tool_name.clone(),
+                                )
+                                .expect("output stream"),
+                            ),
+                            call_id: invoke.call_id.as_str(),
+                            arguments: &invoke.arguments,
+                            authorized_cwd: cwd.as_deref(),
+                        },
+                        &config,
+                        path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
+                        false,
+                        None,
+                        &mut world,
+                    )?
+                else {
+                    panic!("finished")
+                };
+                world.finish_shell(&invoke)?;
+                let mut result = output.result;
+                tau_proto::ToolReportView::Aggregate
+                    .select(&mut result)
+                    .expect("select aggregate");
+                Ok(tau_proto::ToolOutput::from_cbor(&result).expect("explicit output"))
+            };
+        let live = run(RecordIfMissing, true).expect("record");
+        fs::remove_file(&marker)?;
+        assert!(run(ReplayOnly, false).is_err());
+        let replay = run(ReplayOnly, true).expect("replay");
+        let streams: tau_proto::ShellCapture =
+            tau_proto::cbor_field(live.machine_data().expect("aggregate"), "shell_capture")
+                .expect("split streams")
+                .deserialized()
+                .expect("valid capture");
+        assert!(streams.stdout == stdout);
+        assert_eq!(streams.stderr, stderr);
+        assert_eq!(streams.truncated, overflow);
+        assert!(streams.valid_utf8);
+        assert!(live.machine_data() == replay.machine_data());
+        assert_eq!(live.body_text(), replay.body_text());
+        let side = dir.path().join("split.shell-output");
+        let mut bytes = fs::read(&side)?;
+        let saved =
+            |output: &tau_proto::ToolOutput| output.retention().and_then(|r| r.saved.clone());
+        if overflow {
+            let (
+                Some(tau_proto::SavedArtifact::Available(a)),
+                Some(tau_proto::SavedArtifact::Available(b)),
+            ) = (saved(&live), saved(&replay))
+            else {
+                panic!("saved rendering")
+            };
+            assert_ne!(a.path, b.path);
+            assert!(
+                !fs::read_to_string(dir.path().join("split.yaml"))?
+                    .contains(a.path.to_str().expect("UTF-8 path"))
+            );
+            assert!(fs::read(a.path)? == fs::read(b.path)?);
+            *bytes.last_mut().expect("rendering") ^= 1;
+            fs::write(&side, &bytes)?;
+            let damaged = run(ReplayOnly, true).expect("replay with damaged rendering");
+            assert!(damaged.machine_data() == live.machine_data());
+            assert_eq!(saved(&damaged), Some(tau_proto::SavedArtifact::Unavailable));
+        } else {
+            assert_eq!(saved(&live), None);
+            assert_eq!(saved(&replay), None);
+        }
+        bytes[0] ^= 1;
+        fs::write(&side, bytes)?;
+        assert!(run(RecordIfMissing, true).is_err());
+        fs::remove_file(side)?;
+        assert!(run(RecordIfMissing, true).is_err());
+        assert!(!marker.exists());
+    }
+    Ok(())
+}
+
 #[test]
 fn shell_hidden_read_write_mode_is_unrestricted_by_default() {
     // With directory locking disabled, shell calls run read-write and publish

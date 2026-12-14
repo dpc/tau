@@ -186,6 +186,9 @@ rendering.
 Model-shell VCR coverage verifies that recordings own a bounded sibling `shell-output`
 artifact and replay regenerates a fresh ephemeral path with complete or
 incomplete metadata rather than persisting a stale path.
+`exec_shell_capture_replays` checks split streams at the shared cap and
+overflow recovery. It also checks that replay rejects mismatched requests and
+damaged machine data.
 Repository-owned pager fixtures cover protected environment precedence, preserved
 `TERM`, protected `JJ_PAGER`, deliberately ordinary `MANPAGER` / `BAT_PAGER`,
 the explicit opt-out, post-EOF pager stalls, timeout, and model/user surface
@@ -261,7 +264,7 @@ discovery.
 
 ## `apply_patch` recovery and shell accounting
 
-Shell overflow coverage checks both the native 15 KiB body budget and the
+Direct shell overflow tests check the native 15 KiB body budget and the
 smaller harness final-rendering budget. The final capture must retain a truthful
 complete, partial, or unavailable saved-output header, including after earlier
 live batches. Ordinary file reads verify exact saved text and UTF-8 boundaries;
