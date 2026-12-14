@@ -34,6 +34,11 @@
 
 - Use `cargo check --workspace --all-targets` to check Rust code.
 - Use `cargo nextest run` for tests and `treefmt` for formatting.
+- Cover relevant edge cases in the first focused test pass. For lifecycle
+  changes, exercise the replay boundary and late completions after retirement.
+  For optional integrations, assert that the disabled path makes no attempts
+  to invoke the integration, and check argument boundaries with nontrivial
+  inputs. For codemode, see the [worker-enabled test recipe](docs/codemode.md#tests).
 - After implementation and focused regression tests pass, start one independent
   review of the fixed candidate. While that review runs, run
   `cargo nextest run` for the affected packages; use the workspace suite for
