@@ -1865,6 +1865,7 @@ fn shell_tool_bounded_huge_output_reports_original_totals() {
         CborValue::Text(command),
     )]);
 
+    crate::shell_output_spool::take_spool_io();
     let CommandOutcome::Finished(output) = run_command_live(
         &args,
         &path_crate_config::ShellConfig::default(),
@@ -1881,6 +1882,14 @@ fn shell_tool_bounded_huge_output_reports_original_totals() {
     assert!(combined.len() < byte_count);
     assert_eq!(cbor_bool_field(&output.result, "truncated"), Some(true));
     assert!(cbor_int_field(&output.result, "total_bytes").is_some());
+
+    // A terminal save is the only spool traffic, even across many pipe reads.
+    assert!(cbor_map_text(&output.result, "full_output_path").is_some());
+    let expected_bytes = "out x\n".len() * (byte_count / 2) + "out(no_nl) x".len();
+    assert_eq!(
+        crate::shell_output_spool::take_spool_io(),
+        (1, expected_bytes)
+    );
 }
 
 #[test]

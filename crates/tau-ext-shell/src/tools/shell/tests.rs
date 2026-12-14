@@ -56,6 +56,7 @@ fn cancellation_retains_available_tail_without_repeating_accepted_batches() {
         ));
         let (done_tx, done_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
+            crate::shell_output_spool::take_spool_io();
             let result = run_command_live_for_surface_with_authorized_cwd(
                 path_crate_tools::ShellSurface::Generic,
                 &arguments,
@@ -69,6 +70,7 @@ fn cancellation_retains_available_tail_without_repeating_accepted_batches() {
                     output_stream: Some(stream),
                 },
             );
+            assert_eq!(crate::shell_output_spool::take_spool_io(), (0, 0));
             done_tx.send(result).expect("outcome");
         });
         let controller = std::thread::spawn(move || {

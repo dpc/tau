@@ -1,6 +1,7 @@
 //! Deterministic production-backend persistence failure oracles.
 
 mod agent_io_guard;
+mod io_budget;
 mod startup_reset;
 mod timer_clock;
 
@@ -23,7 +24,7 @@ use super::{
 };
 use crate::{AgentStore, SessionPreparationMode, SessionPreparationStatus, SessionStore};
 
-/// One-shot exact-prefix write fault over the production filesystem backend.
+/// Exact-prefix write faults over the production filesystem backend.
 struct WriteFaultBackend {
     fail_next_write: AtomicBool,
     fail_next_truncate: AtomicBool,
@@ -48,7 +49,10 @@ struct WriteFaultBackend {
     seek_call: AtomicUsize,
     seek_requires_observation: Mutex<Option<(usize, Arc<AtomicBool>)>>,
     write_call: AtomicUsize,
-    short_write: Mutex<Option<(usize, usize)>>,
+    /// Call number and transferred prefix for each injected write failure.
+    short_writes: Mutex<Vec<(usize, usize)>>,
+    /// Logical traffic across all paths on this fixture's backend.
+    io: Mutex<io_budget::Traffic>,
     fail_next_directory_create: AtomicBool,
     create_file_call: AtomicUsize,
     fail_create_file_call: AtomicUsize,
@@ -127,7 +131,8 @@ impl WriteFaultBackend {
             seek_call: AtomicUsize::new(0),
             seek_requires_observation: Mutex::new(None),
             write_call: AtomicUsize::new(0),
-            short_write: Mutex::new(None),
+            short_writes: Mutex::default(),
+            io: Mutex::default(),
             fail_next_directory_create: AtomicBool::new(false),
             create_file_call: AtomicUsize::new(0),
             fail_create_file_call: AtomicUsize::new(0),
@@ -191,8 +196,12 @@ impl WriteFaultBackend {
     }
 
     fn inject_short_write(&self, call: usize, offset: usize) {
+        self.inject_short_writes(vec![(call, offset)]);
+    }
+
+    fn inject_short_writes(&self, faults: Vec<(usize, usize)>) {
         self.write_call.store(0, Ordering::SeqCst);
-        *self.short_write.lock().expect("short-write fault") = Some((call, offset));
+        *self.short_writes.lock().expect("short-write faults") = faults;
     }
 
     fn require_observation_before_seek(&self, call: usize, observed: Arc<AtomicBool>) {
@@ -314,18 +323,18 @@ impl PersistenceBackend for WriteFaultBackend {
         drop(required);
         FilesystemBackend.seek_end(file)
     }
-    fn write_all(&self, mut file: &File, bytes: &[u8]) -> io::Result<()> {
+    fn write_all(&self, file: &File, bytes: &[u8]) -> io::Result<()> {
         let call = self.write_call.fetch_add(1, Ordering::SeqCst) + 1;
+        self.traffic().writes += 1;
         let short_offset = {
-            let mut fault = self.short_write.lock().expect("short-write fault");
-            if fault.is_some_and(|(target, _)| target == call) {
-                fault.take().map(|(_, offset)| offset)
-            } else {
-                None
-            }
+            let mut faults = self.short_writes.lock().expect("short-write faults");
+            faults
+                .iter()
+                .position(|&(target, _)| target == call)
+                .map(|index| faults.swap_remove(index).1)
         };
         if let Some(offset) = short_offset {
-            file.write_all(&bytes[..offset.min(bytes.len())])?;
+            self.transfer(file, &bytes[..offset.min(bytes.len())])?;
             return Err(io::Error::other("injected exact-offset write failure"));
         }
         if self.hold_writes.load(Ordering::SeqCst) {
@@ -359,23 +368,25 @@ impl PersistenceBackend for WriteFaultBackend {
             || self.fail_next_write.swap(false, Ordering::SeqCst)
         {
             let prefix = bytes.len().min(3);
-            file.write_all(&bytes[..prefix])?;
+            self.transfer(file, &bytes[..prefix])?;
             return Err(io::Error::other("injected exact-prefix write failure"));
         }
         if self.fail_writes_with_enospc.load(Ordering::SeqCst) {
             let prefix = bytes.len().min(3);
-            file.write_all(&bytes[..prefix])?;
+            self.transfer(file, &bytes[..prefix])?;
             return Err(io::Error::from_raw_os_error(28));
         }
-        FilesystemBackend.write_all(file, bytes)
+        self.transfer(file, bytes)
     }
     fn truncate(&self, file: &File, offset: u64) -> io::Result<()> {
+        self.traffic().truncates += 1;
         if self.fail_next_truncate.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected rollback failure"));
         }
         FilesystemBackend.truncate(file, offset)
     }
     fn sync_data(&self, file: &File) -> io::Result<()> {
+        self.traffic().data_syncs += 1;
         if self.fail_sync_data.load(Ordering::SeqCst) {
             return Err(io::Error::other("injected persistent data sync failure"));
         }
@@ -402,9 +413,12 @@ impl PersistenceBackend for WriteFaultBackend {
         file: &File,
         end_offset: u64,
     ) -> io::Result<crate::agent_checkpoint::CommittedJournalPosition> {
-        FilesystemBackend.journal_position(file, end_offset)
+        let result = FilesystemBackend.journal_position(file, end_offset)?;
+        self.traffic().read(result.boundary.len());
+        Ok(result)
     }
     fn sync_all(&self, file: &File) -> io::Result<()> {
+        self.traffic().full_syncs += 1;
         if self.fail_next_sync_all.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected full sync failure"));
         }
@@ -464,10 +478,14 @@ impl PersistenceBackend for WriteFaultBackend {
         FilesystemBackend.open_directory(path)
     }
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
-        FilesystemBackend.read_file(path)
+        let result = FilesystemBackend.read_file(path)?;
+        self.traffic().read(result.len());
+        Ok(result)
     }
     fn read_open_file(&self, file: &File) -> io::Result<Vec<u8>> {
-        FilesystemBackend.read_open_file(file)
+        let result = FilesystemBackend.read_open_file(file)?;
+        self.traffic().read(result.len());
+        Ok(result)
     }
 }
 

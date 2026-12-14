@@ -274,3 +274,42 @@ fn long_line_and_multiline_omissions_retain_labeled_recent_tail() {
         ("\nout line".len() * 4000) as u64
     );
 }
+
+/// Progress redraws after a burst must publish only deltas, without
+/// repeatedly spooling the growing saved rendering (even on idle polls).
+#[test]
+fn live_shell_io_budget_after_large_prefix() {
+    use super::super::CapturedOutput;
+    use crate::shell_output_spool::take_spool_io;
+
+    let (stream, rx) = capture();
+    let mut output = CapturedOutput {
+        stream: Some(stream),
+        ..Default::default()
+    };
+    take_spool_io();
+    let burst = ("x".repeat(1023) + "\n").repeat(256);
+    for batch in 0..=16 {
+        let bytes = if batch == 0 {
+            burst.as_bytes()
+        } else {
+            b"tick\n"
+        };
+        output.push_bytes(OutputStream::Stdout, bytes);
+        let stream = output.stream.as_mut().expect("capture");
+        let deadline = stream.deadline().expect("pending text");
+        stream.poll(deadline);
+        let report = receive(&rx);
+        assert_eq!(report.sequence, batch);
+        if batch > 0 {
+            assert_eq!(report.text, "\nout tick");
+        }
+        stream.poll(deadline + Duration::from_secs(60));
+        assert!(rx.try_recv().is_err());
+    }
+    output.finish();
+    assert!(output.stream.as_mut().expect("capture").finish().is_empty());
+    assert!(output.saved_output.len() >= burst.len());
+    assert!(output.saved_output.ends_with(&"\nout tick".repeat(16)));
+    assert_eq!(take_spool_io(), (0, 0));
+}

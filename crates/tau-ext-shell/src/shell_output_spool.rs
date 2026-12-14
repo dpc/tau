@@ -166,10 +166,26 @@ pub(crate) fn save_parts(parts: &[&str], incomplete: bool) -> io::Result<SavedOu
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    // Synchronous saves on the command's thread, across all artifact paths.
+    static SPOOL_IO: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Return artifact creations and completed part bytes since the last sample.
+#[cfg(test)]
+pub(crate) fn take_spool_io() -> (usize, usize) {
+    SPOOL_IO.take()
+}
+
 fn write_private_parts(path: &Path, parts: &[&str]) -> io::Result<()> {
     let mut file = write_private_file_handle(path)?;
+    #[cfg(test)]
+    SPOOL_IO.update(|(files, bytes)| (files + 1, bytes));
     for part in parts {
         file.write_all(part.as_bytes())?;
+        #[cfg(test)]
+        SPOOL_IO.update(|(files, bytes)| (files, bytes + part.len()));
     }
     Ok(())
 }
