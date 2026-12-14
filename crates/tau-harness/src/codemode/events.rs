@@ -13,8 +13,10 @@ pub(super) struct Limits {
     pub(super) max_handles: usize,
     /// Maximum entries in each retention lane.
     pub(super) max_entries: usize,
-    /// Maximum compact JSON bytes in each retention lane.
-    pub(super) max_bytes: usize,
+    /// Compact JSON budget for best-effort updates.
+    pub(super) update_bytes: usize,
+    /// Independent budget for unread results, including across idle feeds.
+    pub(super) terminal_bytes: usize,
 }
 
 /// Both outcomes own a readable handle. Only a live handle may start a tool.
@@ -139,12 +141,17 @@ impl Events {
     }
 
     fn enqueue(&mut self, handle: u64, value: Option<Value>, terminal: bool) {
+        let max_bytes = if terminal {
+            self.limits.terminal_bytes
+        } else {
+            self.limits.update_bytes
+        };
         // Projection bounds the individual serialized value before it reaches
         // the queue.
         let payload = value
             .filter(|v| has_wire_headroom(v, 120))
             .and_then(|v| serde_json::to_vec(&v).ok())
-            .filter(|encoded| encoded.len() <= self.limits.max_bytes)
+            .filter(|encoded| encoded.len() <= max_bytes)
             .unwrap_or_else(|| {
                 if terminal {
                     br#"{"error":"terminal result exceeds retention limit"}"#.to_vec()
@@ -155,14 +162,13 @@ impl Events {
             .into_boxed_slice();
         let bytes = payload.len();
         let lane = usize::from(terminal);
-        if bytes > self.limits.max_bytes || self.limits.max_entries == 0 {
+        if bytes > max_bytes || self.limits.max_entries == 0 {
             if terminal {
                 self.expired_through = self.expired_through.max(handle);
             }
             return;
         }
-        while self.entries[lane] >= self.limits.max_entries
-            || bytes > self.limits.max_bytes - self.bytes[lane]
+        while self.entries[lane] >= self.limits.max_entries || bytes > max_bytes - self.bytes[lane]
         {
             let i = self
                 .queue

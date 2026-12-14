@@ -927,7 +927,7 @@ assert 'retention limit' in wait(large).message
         (
             large,
             ToolOutput::new()
-                .body("x".repeat(65 * 1024))
+                .body("x".repeat(1024 * 1024 + 1))
                 .stream_tail(""),
         ),
     ] {
@@ -2130,5 +2130,56 @@ fn intercepted_inner_start_fails_its_handle_and_releases_the_route() {
         &h,
         |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="outer" && matches!(&r.result,CborValue::Text(text) if text.contains("start was rejected")))
     ));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_wait_handles_escaped_error_details_and_recovers_from_dense_group() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+failed = tools.structured()
+dense = tools.structured()
+sibling = tools.structured()
+failure = wait(failed)
+assert len(failure.message) == 65534
+assert len(failure.details) == 1048576 and failure.details[-1] == '\x01'
+try:
+    wait(dense, sibling)
+except MemoryError:
+    caught = True
+assert caught
+'recovered'
+"#;
+    batch(&mut h, &prompt, &[("launch", "main", code)]);
+    for _ in 0..4 {
+        callback(&mut h);
+    }
+    let [failed, dense, sibling]: [ToolCallId; 3] = nested_calls(&h, "launch", "structured")
+        .try_into()
+        .expect("three nested calls");
+    let owner = crate::test_connection_id("nested-owner");
+    let mut error = tool_error(failed.as_str(), "structured", &"e".repeat(65534));
+    error.details = Some(CborValue::Text("\x01".repeat(1024 * 1024)));
+    let mut values = final_tool_result(dense.as_str(), "structured", "");
+    values.result = CborValue::Array(vec![0.into(); 70_000]);
+    for event in [
+        Event::ToolErrorReported(error),
+        Event::ToolResultReported(values),
+        Event::ToolResultReported(final_tool_result(
+            sibling.as_str(),
+            "structured",
+            "still here",
+        )),
+    ] {
+        h.handle_extension_event_inner(&owner, event)
+            .expect("report terminal");
+    }
+    assert_eq!(
+        snippet_result_for(&mut h, "launch").as_text(),
+        Some("recovered")
+    );
+    let continuation = read_nth_prompt_created(&h, 1);
+    assert_snippet(&mut h, &continuation, "wait(sibling)", "still here");
     h.shutdown().expect("shutdown");
 }

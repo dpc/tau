@@ -6,7 +6,8 @@ fn start(max_handles: usize, max_entries: usize, max_bytes: usize) -> Events {
     let mut events = Events::new(Limits {
         max_handles,
         max_entries,
-        max_bytes,
+        terminal_bytes: max_bytes,
+        update_bytes: max_bytes,
     });
     events.handoff();
     events
@@ -198,5 +199,51 @@ fn cancel_interrupts_pending_and_subsequent_waits_without_consuming_results() {
             .try_recv()
             .expect("immediate reply")["error"]
             .is_string()
+    );
+}
+
+#[test]
+fn escaped_terminals_evict_the_oldest_sibling_across_idle_and_fit_parked_wait() {
+    let mut ev = Events::new(Limits {
+        max_handles: 4,
+        max_entries: 4,
+        update_bytes: 64,
+        terminal_bytes: 8 * 1024 * 1024,
+    });
+    ev.handoff();
+    let oldest = admit(&mut ev);
+    let newer = admit(&mut ev);
+    let last = admit(&mut ev);
+    let updates = admit(&mut ev);
+    let escaped = || Some(json!({"result":"\x01".repeat(1024*1024)}));
+    ev.arrive(oldest, escaped(), true);
+    ev.arrive(newer, Some(json!({"result":42})), true);
+    ev.idle();
+    ev.handoff();
+    ev.arrive(updates, Some(json!({"update":"x".repeat(65)})), false);
+    assert_eq!(
+        select(&mut ev, &[updates])
+            .try_recv()
+            .expect("immediate reply")["ok"][1]["update"]["omitted"],
+        true
+    );
+    let reply = wait(&mut ev, last);
+    ev.arrive(last, escaped(), true);
+    assert_eq!(
+        reply.try_recv().expect("immediate reply")["ok"]["result"]
+            .as_str()
+            .expect("text")
+            .len(),
+        1024 * 1024
+    );
+    assert!(
+        wait(&mut ev, oldest).try_recv().expect("immediate reply")["ok"]["error"]
+            .as_str()
+            .expect("text")
+            .contains("retention")
+    );
+    assert_eq!(
+        wait(&mut ev, newer).try_recv().expect("immediate reply")["ok"]["result"],
+        42
     );
 }

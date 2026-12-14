@@ -7,11 +7,16 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use tau_proto::{
-    CborValue, Event, ProgressUpdate, ToolCallId, ToolName, ToolOutput, ToolProgress,
-    ToolResultKind,
+    CborValue, Event, ProgressUpdate, ToolCallId, ToolName, ToolProgress, ToolResultKind,
 };
 
 use super::{OutputMode, Runtime};
+
+/// One selected string in UTF-8 bytes or one structured value in compact JSON.
+const RESULT_BYTES: usize = 1024 * 1024;
+/// Sixfold JSON escaping plus metadata, leaving room in the 6656 KiB worker
+/// frame for the 64 KiB error message and wait/select envelopes.
+const TEXT_RECORD_BYTES: usize = 6400 * 1024;
 
 /// A checked sink bounds every serialization before allocating a Python view.
 struct Bounded<const LIMIT: usize>(Vec<u8>);
@@ -30,7 +35,7 @@ impl<const LIMIT: usize> Write for Bounded<LIMIT> {
 }
 
 fn bounded(value: &impl Serialize) -> Option<Value> {
-    bounded_to::<{ 64 * 1024 }>(value)
+    bounded_to::<RESULT_BYTES>(value)
 }
 
 fn bounded_to<const LIMIT: usize>(value: &impl Serialize) -> Option<Value> {
@@ -39,25 +44,47 @@ fn bounded_to<const LIMIT: usize>(value: &impl Serialize) -> Option<Value> {
     serde_json::from_slice(&out.0).ok()
 }
 
-/// A shell's captured output replaces the redundant stream tail **before**
-/// sizing. Borrow the producer's fields instead of cloning unbounded input.
-struct ShellAggregate<'a> {
-    fields: &'a [(CborValue, CborValue)],
-    capture: &'a CborValue,
+fn selected(value: &CborValue) -> Option<Value> {
+    match value {
+        CborValue::Text(text) => (text.len() <= RESULT_BYTES).then(|| Value::String(text.clone())),
+        _ => bounded(value),
+    }
 }
 
-impl Serialize for ShellAggregate<'_> {
+/// Borrow only the shell metadata. The selected capture replaces the stream
+/// tail and is charged separately, before any escaping or copying.
+struct ShellMetadata<'a>(&'a [(CborValue, CborValue)]);
+
+impl Serialize for ShellMetadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut record = serializer.serialize_map(None)?;
-        for (key, value) in self.fields {
+        for (key, value) in self.0 {
             match key.as_text() {
-                Some("body") => record.serialize_entry(key, self.capture)?,
-                Some("data") => (),
+                Some("body") => record.serialize_entry(key, "")?,
+                Some("data") if !matches!(value, CborValue::Null) => (),
                 _ => record.serialize_entry(key, value)?,
             }
         }
         record.end()
     }
+}
+
+fn shell(value: &CborValue, body: &CborValue, data: Option<&CborValue>) -> Option<Value> {
+    let CborValue::Map(fields) = value else {
+        return None;
+    };
+    let capture = match data {
+        Some(data) => match tau_proto::cbor_field(data, "captured_output") {
+            Some(text @ CborValue::Text(_)) => text,
+            // Unknown structured payloads get no escaping allowance.
+            _ => return bounded(value),
+        },
+        None => body,
+    };
+    let mut record =
+        bounded_to::<{ TEXT_RECORD_BYTES - 6 * RESULT_BYTES }>(&ShellMetadata(fields))?;
+    record["body"] = selected(capture)?;
+    Some(record)
 }
 
 /// Preserve the receipt even if the direct summary repeats enough paths to
@@ -77,42 +104,67 @@ fn patch_details(data: &CborValue, body: &str) -> Option<Value> {
     bounded(&receipt)
 }
 
+/// Validate the explicit grammar without decoding (and cloning) either
+/// payload. Keep duplicate fields, text types and data presence visible to
+/// the shared validator. A lookalike map is still an ordinary result.
+fn explicit_output(value: &CborValue) -> Option<tau_proto::ToolOutput> {
+    let CborValue::Map(fields) = value else {
+        return None;
+    };
+    let mut metadata = Vec::new();
+    let mut budget = Bounded::<TEXT_RECORD_BYTES>(Vec::new());
+    for (key, value) in fields {
+        serde_json::to_writer(&mut budget, key).ok()?;
+        let field = match (key.as_text(), value) {
+            (Some("body" | "aggregate_body"), CborValue::Text(_)) => "".into(),
+            (Some("data"), CborValue::Null) => CborValue::Null,
+            (Some("data"), _) => true.into(),
+            _ => {
+                serde_json::to_writer(&mut budget, value).ok()?;
+                value.clone()
+            }
+        };
+        metadata.push((key.clone(), field));
+    }
+    tau_proto::ToolOutput::from_cbor(&CborValue::Map(metadata)).ok()
+}
+
 fn machine(value: &CborValue, mode: OutputMode) -> Option<Value> {
+    // Reports have already undergone view selection. Borrow the committed
+    // fields: decoding ToolOutput here would copy the unselected body too.
+    let Some(body @ CborValue::Text(text)) = tau_proto::cbor_field(value, "body") else {
+        return selected(value);
+    };
+    if tau_proto::cbor_field(value, "kind").and_then(CborValue::as_text) != Some("tool_output") {
+        return selected(value);
+    }
+    let data = tau_proto::cbor_field(value, "data").filter(|v| !matches!(v, CborValue::Null));
     if mode == OutputMode::Shell {
-        // A 15 KiB native shell capture can expand sixfold when JSON escapes
-        // control bytes. Even the error reply (plus its 64 KiB message) fits
-        // the worker's 200 KiB frame.
-        const SHELL_LIMIT: usize = 128 * 1024;
-        if let CborValue::Map(fields) = value
-            && tau_proto::cbor_field(value, "kind").and_then(CborValue::as_text)
-                == Some("tool_output")
-            && let Some(capture @ CborValue::Text(_)) = tau_proto::cbor_field(value, "data")
-                .and_then(|d| tau_proto::cbor_field(d, "captured_output"))
-        {
-            return bounded_to::<SHELL_LIMIT>(&ShellAggregate { fields, capture });
-        }
-        return bounded_to::<SHELL_LIMIT>(value);
+        return shell(value, body, data);
     }
     if mode == OutputMode::Patch
-        && tau_proto::cbor_field(value, "kind").and_then(CborValue::as_text) == Some("tool_output")
-        && let Some(data) = tau_proto::cbor_field(value, "data")
+        && let Some(data) = data
         && (tau_proto::cbor_field(data, "partial_changes").is_some()
             || tau_proto::cbor_field(data, "path").is_some())
-        && let Some(body) = tau_proto::cbor_field(value, "body").and_then(CborValue::as_text)
     {
-        return patch_details(data, body);
+        return patch_details(data, text);
     }
-    let raw = bounded(value)?;
-    if let Ok(output) = ToolOutput::from_cbor(value) {
-        return match output.machine_data() {
-            Some(data) => bounded(data),
-            None if mode == OutputMode::RenderedText => {
-                bounded(&tau_proto::ToolResponse::from_cbor(value).render())
-            }
-            None => Some(json!(output.body_text())),
-        };
+    let Some(output) = explicit_output(value) else {
+        return bounded(value);
+    };
+    if let Some(data) = data {
+        return selected(data);
     }
-    Some(raw)
+    if mode == OutputMode::RenderedText {
+        // Snapshot listings include rendered headers. Bound renderer input as
+        // well as the actual UTF-8 result, which may expand control bytes.
+        if text.len() > RESULT_BYTES {
+            return None;
+        }
+        let rendered = output.body(text).into_response().ok()?.render();
+        return (rendered.len() <= RESULT_BYTES).then_some(Value::String(rendered));
+    }
+    selected(body)
 }
 
 fn source(event: &Event) -> Option<(&ToolCallId, bool)> {
@@ -206,10 +258,12 @@ fn project(event: &Event, source: super::RoutedSource) -> Option<Value> {
             } else {
                 source.output
             };
-            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, mode)).unwrap_or(Some(Value::Null))?})
+            json!({"error":bounded_to::<{64 * 1024}>(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, mode)).unwrap_or(Some(Value::Null))?})
         }
         Event::ToolCancelled(_) => json!({"cancelled":true}),
-        Event::ToolProgress(p) => json!({"update": bounded(&selected_progress(p)?)?}),
+        Event::ToolProgress(p) => {
+            json!({"update": bounded_to::<{64 * 1024}>(&selected_progress(p)?)?})
+        }
         _ => return None,
     })
 }
@@ -266,3 +320,6 @@ impl Runtime {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

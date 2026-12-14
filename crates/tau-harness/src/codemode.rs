@@ -480,7 +480,8 @@ impl Vm {
                 events: events::Events::new(events::Limits {
                     max_handles: nested_limit,
                     max_entries: MAX_NESTED_CALLS,
-                    max_bytes: 4 * 1024 * 1024,
+                    update_bytes: 4 * 1024 * 1024,
+                    terminal_bytes: 8 * 1024 * 1024,
                 }),
                 calls: HashMap::new(),
                 feed,

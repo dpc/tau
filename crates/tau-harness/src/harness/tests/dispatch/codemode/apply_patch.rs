@@ -138,13 +138,13 @@ assert "Failed to find expected lines" in d["body"] and ":\nabsent" in d["body"]
 }
 
 #[test]
-fn nested_patch_preserves_partial_effects_near_the_result_limit() {
+fn nested_patch_preserves_partial_effects_with_large_diagnostics() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
     select_codex_patch(&mut h);
     let prompt = start_exec_prompt(&mut h, true);
     // ~29 KiB of paths appear in both the direct summary and structured
-    // changes. A second copy of the 4 KiB context would lose the receipt.
+    // changes. The second receipt plus context exceeds the old 64 KiB limit.
     let target = h.session_runtime.project_root.join("target");
     std::fs::write(&target, "original\n").expect("target");
     let deep = h
@@ -167,7 +167,7 @@ second = patch.replace(prefix, ('c' * 199 + '/') * 5).replace('File: target', 'F
 r = wait(tools.apply_patch(patch=second))
 assert r.details and len(r.details['partial_changes']) == 29, r.message
 assert r.details['path'].endswith(deep)
-assert 'omitted' in r.details['body']
+assert 'context truncated' in r.details['body']
 'recovered'
 "#;
     assert_snippet(&mut h, &prompt, code, "recovered");
