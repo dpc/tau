@@ -2000,6 +2000,9 @@ fn model_info(
         } else {
             vec![tau_proto::InputModality::Text]
         },
+        // The harness uses this exact distinction for opaque replay between
+        // verified private account aliases
+        // (REQ-best-effort-provider-switching).
         supports_parallel_tool_calls: !mode.is_lite_compatibility(),
         default_affinity: default_affinity_for_model(model),
         context_window: raw_context_window_for_model(model),

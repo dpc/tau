@@ -14,7 +14,7 @@ use std::{fmt, sync as path_std_sync};
 
 use tau_config::settings as path_tau_config_settings;
 use tau_config::settings::{
-    BuiltinComponentIdentity, Codemode, ExtensionCliOverride, ExtensionEntry, ExtensionSecretEntry,
+    BuiltinComponentIdentity, ExtensionCliOverride, ExtensionEntry, ExtensionSecretEntry,
     HarnessConfigCliOverride, HarnessConfigSource, HarnessSettings, ProfileSelection,
     RoleCliOverride, SettingsError,
 };
@@ -383,8 +383,8 @@ fn prepare_extension_entries(
         entry.enable = true;
     }
     let mut entries = apply_extension_cli_overrides(entries, cli_overrides)?;
-    // Set the same exclusive-mode flag for inspection and runtime, even
-    // under a provider alias. User config cannot override this private bit.
+    // Set the same codemode policy for inspection and runtime, even
+    // under a provider alias. User config cannot override this private key.
     for entry in entries.values_mut() {
         if entry.component == Some(BuiltinComponentIdentity::Provider) {
             if entry.config.is_null() {
@@ -393,7 +393,7 @@ fn prepare_extension_entries(
             if let Some(config) = entry.config.as_object_mut() {
                 config.insert(
                     tau_config::settings::PROVIDER_CODEMODE_KEY.into(),
-                    (settings.startup.codemode == Codemode::ExecOnly).into(),
+                    settings.startup.codemode.provider_config(),
                 );
             }
         }

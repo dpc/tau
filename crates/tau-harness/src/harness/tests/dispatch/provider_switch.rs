@@ -73,6 +73,7 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
         "public-source",
         "public-destination",
         "other-model",
+        "different-responses-mode",
     ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
@@ -125,6 +126,14 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
                     "foreign.json".to_owned(),
                     br#"{"kind":"responses","tags":["shell:chatgpt"]}"#.to_vec(),
                 );
+            }
+            "different-responses-mode" => {
+                let info = h
+                    .provider_runtime
+                    .model_info
+                    .get_mut(&source)
+                    .expect("source metadata");
+                info.supports_parallel_tool_calls = !info.supports_parallel_tool_calls;
             }
             "other-model" => {
                 let owner = h

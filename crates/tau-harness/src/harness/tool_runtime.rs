@@ -2311,12 +2311,10 @@ impl Harness {
             } else if self.has_registered_tool_name(&tool_name) {
                 disabled_tool_error_message(&tool_name)
             } else {
-                let suggestion = prompt_id
-                    .as_ref()
-                    .and_then(|prompt_id| {
-                        self.nearest_enabled_tool_name_for_prompt(&tool_name, prompt_id)
-                    })
-                    .or_else(|| self.nearest_enabled_tool_name_for_role(&tool_name, &role_name));
+                let suggestion = match &prompt_id {
+                    Some(prompt) => self.nearest_enabled_tool_name_for_prompt(&tool_name, prompt),
+                    None => self.nearest_enabled_tool_name_for_role(&tool_name, &role_name),
+                };
                 unavailable_tool_error_message_with_suggestion(&tool_name, suggestion)
             };
             let call_id: ToolCallId = call.id.clone();

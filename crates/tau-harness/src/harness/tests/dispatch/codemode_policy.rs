@@ -8,7 +8,7 @@ fn automatic_exec_requires_current_registration_and_stable_backing() {
     let state = TempDir::new().expect("test state");
     let mut h = quiet_provider_harness(state.path()).expect("harness");
     h.config.accepted_harness_settings.startup.codemode =
-        path_tau_config_settings::Codemode::Hybrid;
+        path_tau_config_settings::Codemode::Hybrid.into();
     h.install_internal_tool_handlers(Vec::new());
     h.config
         .available_roles
@@ -216,7 +216,7 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
 
 pub(super) fn enable_exclusive_codemode(h: &mut Harness) {
     h.config.accepted_harness_settings.startup.codemode =
-        path_tau_config_settings::Codemode::ExecOnly;
+        path_tau_config_settings::Codemode::ExecOnly.into();
     let handlers = std::mem::take(&mut h.tool_routing.internal_tool_handlers);
     h.install_internal_tool_handlers(handlers);
 }
@@ -230,7 +230,7 @@ fn exclusive_exec_terminal_carries_invocation_display() {
     for (mode, raw) in [(ExecOnly, false), (ExecOnly, true), (Hybrid, false)] {
         let state = TempDir::new().expect("test state");
         let mut h = quiet_provider_harness(state.path()).expect("harness");
-        h.config.accepted_harness_settings.startup.codemode = mode;
+        h.config.accepted_harness_settings.startup.codemode = mode.into();
         h.install_internal_tool_handlers(Vec::new());
         h.config
             .available_roles
@@ -520,6 +520,115 @@ fn exec_only_selects_hosted_search_or_a_reachable_configured_fallback() {
             .tools
             .iter()
             .any(|tool| tool.name.as_str() == "external_search")
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Two agents share a registry but not a tool interface. A model change must
+/// not make a direct call valid on an outstanding exclusive prompt.
+#[test]
+fn codemode_rules_freeze_each_prompt_across_model_switch() {
+    let state = TempDir::new().expect("temporary state");
+    let mut h = quiet_provider_harness(state.path()).expect("harness");
+    h.config.accepted_harness_settings.startup.codemode =
+        serde_json::from_value(serde_json::json!([
+            {"model":"test/model","mode":"exclusive"},
+            {"model":"test/both","mode":"hybrid"}
+        ]))
+        .expect("policy");
+    h.install_internal_tool_handlers(Vec::new());
+    let original: tau_proto::ModelId = "test/model".into();
+    let both: tau_proto::ModelId = "test/both".into();
+    let plain: tau_proto::ModelId = "test/plain".into();
+    for id in [&both, &plain] {
+        h.provider_runtime.available_models.push(id.clone());
+        let mut info = h.provider_runtime.model_info[&original].clone();
+        info.id = id.clone();
+        h.provider_runtime.model_info.insert(id.clone(), info);
+        h.provider_runtime.model_routes.insert(
+            id.clone(),
+            h.provider_runtime.model_routes[&original].clone(),
+        );
+    }
+    let role = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role");
+    role.model = Some(original.clone());
+    role.enable_tools
+        .extend(["exec", "self_info"].map(ToolName::new));
+    let mut second = role.clone();
+    second.model = Some(both);
+    h.config.available_roles.insert("second".into(), second);
+    let cid = ensure_test_user_agent(&mut h);
+    let other = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "second");
+    finish_test_agent_context_wait(&mut h, &other);
+    for id in [&cid, &other] {
+        h.dispatch_prompt_for_agent(id, PendingPrompt::user("test".into()))
+            .expect("dispatch");
+    }
+    let first = read_nth_prompt_created(&h, 0);
+    let second = read_nth_prompt_created(&h, 1);
+    let has = |p: &tau_proto::AgentPromptCreated, name: &str| {
+        p.tools.iter().any(|spec| spec.name.as_str() == name)
+    };
+    assert!(has(&first, "exec") && !has(&first, "self_info"));
+    assert!(has(&second, "exec") && has(&second, "self_info"));
+    assert!(second.system_prompt.contains("Prefer `exec`"));
+    assert!(!first.system_prompt.contains("Prefer `exec`"));
+    h.handle_ui_agent_model_select(
+        crate::harness::harness_connection_id(),
+        tau_proto::UiAgentModelSelect {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(durable_agent_id_for_conversation(&h, &cid)),
+            model: plain.clone(),
+        },
+    )
+    .expect("model selection");
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .identity
+            .model_override,
+        Some(plain.clone())
+    );
+    let rows = invalid_tool_call::markers(|| {
+        h.handle_provider_response_finished(provider_tool_response(
+            &first,
+            "direct",
+            "self_info",
+            tau_proto::json_to_cbor(&serde_json::json!({})),
+        ))
+        .expect("reject nested-only call")
+    });
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("invalid_tool_call_v1:outer:exec_only:nested_only:")),
+        "{rows:?}"
+    );
+    // The checkpointed tool continuation belongs to the original model.
+    let continuation = read_nth_prompt_created(&h, 2);
+    assert_eq!(continuation.model, original);
+    assert!(has(&continuation, "exec") && !has(&continuation, "self_info"));
+    h.handle_provider_response_finished(provider_text_response(
+        &continuation.agent_prompt_id,
+        durable_agent_id_for_conversation(&h, &cid),
+        "done",
+    ))
+    .expect("complete turn");
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("new turn".into()))
+        .expect("new turn");
+    let next = read_nth_prompt_created(&h, 3);
+    assert_eq!(next.model, plain);
+    assert!(
+        !has(&next, "exec") && has(&next, "self_info"),
+        "{:?}",
+        next.tools
+    );
+    assert!(
+        !next
+            .system_prompt
+            .contains("Call catalog functions as Python")
     );
     h.shutdown().expect("shutdown");
 }

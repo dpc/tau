@@ -6,6 +6,7 @@
 //!
 //! Uses the `config` crate for layered YAML loading.
 
+mod codemode;
 mod compaction_idle;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,6 +17,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 use std::{fmt, io as path_std_io};
 
+pub use codemode::{Codemode, CodemodePolicy, PROVIDER_CODEMODE_KEY};
 pub use compaction_idle::CompactionIdle;
 use indexmap::IndexMap;
 use serde::de::Error as _;
@@ -1192,54 +1194,13 @@ pub struct NotificationDeliveryPolicies {
     pub external_message: NotificationDeliveryPolicy,
 }
 
-/// Which tool interfaces a role can expose to the model.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
-#[serde(try_from = "serde_json::Value")]
-pub enum Codemode {
-    /// Use ordinary tools and leave the `exec` name available to extensions.
-    #[default]
-    Disabled,
-    /// Offer the Python sandbox alongside ordinary tools.
-    Hybrid,
-    /// Offer Python, authorized native harness controls, and configured hosted
-    /// tools directly; nest other eligible tools in Python.
-    ExecOnly,
-}
-
-/// Harness-owned Configure flag indicating exclusive code mode to the built-in
-/// provider.
-pub const PROVIDER_CODEMODE_KEY: &str = "_tau_codemode";
-
-impl TryFrom<serde_json::Value> for Codemode {
-    type Error = &'static str;
-
-    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
-        match value {
-            serde_json::Value::Bool(false) => Ok(Self::Disabled),
-            serde_json::Value::String(s) if s == "hybrid" => Ok(Self::Hybrid),
-            serde_json::Value::Bool(true) => Ok(Self::ExecOnly),
-            _ => Err("expected codemode to be false, hybrid, or true"),
-        }
-    }
-}
-
-impl From<Codemode> for serde_json::Value {
-    fn from(mode: Codemode) -> Self {
-        match mode {
-            Codemode::Disabled => Self::Bool(false),
-            Codemode::Hybrid => Self::String("hybrid".into()),
-            Codemode::ExecOnly => Self::Bool(true),
-        }
-    }
-}
-
 /// Session startup decisions read from the top-level harness settings.
 #[derive(Clone, Debug)]
 pub struct HarnessStartup {
     /// Whether `tau serve` requests a canonical main during startup.
     pub create_main_on_serve: bool,
     /// Reserve the optional harness `exec` tool before ordinary role policy.
-    pub codemode: Codemode,
+    pub codemode: CodemodePolicy,
     /// Use only the parent shell's projected blob socket for this harness.
     pub use_forwarded_blobs: bool,
 }
@@ -1398,7 +1359,7 @@ struct HarnessSettingsWire {
     create_main_on_serve: bool,
     /// Opt-in harness registration; other tools may use `exec` by default.
     #[serde(default)]
-    codemode: Codemode,
+    codemode: CodemodePolicy,
     /// Optional whole-session directory retention.
     session_retention: Option<RetentionDuration>,
     /// Optional runtime inactivity period before session shutdown.
@@ -1834,8 +1795,8 @@ struct HarnessAliasesWire {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct HarnessProfile {
-    /// Whether to register the built-in `exec` tool at session startup.
-    codemode: Option<Codemode>,
+    /// Replacement policy for selecting the built-in `exec` interface by model.
+    codemode: Option<CodemodePolicy>,
     /// Default Tau-state presentation for supervised extension instances.
     tau_state_access: Option<TauStateAccess>,
     /// Session inter-session policy patch.
@@ -5166,8 +5127,8 @@ fn profile_config_source(
         })
         .collect::<serde_json::Map<_, _>>();
     let mut values = serde_json::Map::new();
-    if let Some(codemode) = profile.codemode {
-        values.insert("codemode".to_owned(), codemode.into());
+    if let Some(codemode) = &profile.codemode {
+        values.insert("codemode".to_owned(), codemode.profile_config());
     }
     if let Some(tau_state_access) = profile.tau_state_access {
         values.insert(

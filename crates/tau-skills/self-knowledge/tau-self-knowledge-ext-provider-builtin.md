@@ -86,14 +86,18 @@ not effective `print-tools`/`print-prompt` output.
 ## ChatGPT/Codex
 
 Private `chatgpt` never falls back to HTTP/SSE or a paid API key. At startup,
-Tau selects Lite across all roles only in exclusive code mode (`codemode: true`)
-and only for the 11 eligible model IDs in the private ChatGPT catalog.
-For a forwarded ChatGPT v1 route, each hop must also grant the exact model
-in `lite_models`. Hybrid, traditional, and routes without an eligible model
-or required grant use Standard. Remove the obsolete
-`responses_lite_compatibility` field from profiles. Codex uses raw Python for
-granted `exec` calls in both code modes. Tau keeps the selected Responses mode
-on retry.
+Tau uses the first `codemode` rule that matches the resolved `provider/model`
+when the policy uses rules. Lite requires exclusive code mode (`codemode: true`
+or `mode: exclusive` on the first matching rule) and one of the 11 eligible
+model IDs in the private ChatGPT catalog. On a forwarded ChatGPT v1 route,
+match the resolved route in the receiving Tau's catalog (for example,
+`inner/gpt-5.6-sol`). Each hop must also grant the exact model in `lite_models`.
+Tau uses Standard in hybrid or traditional mode, or if the route lacks an
+eligible model or required grant. The selection applies across all roles on
+the route and persists on retry.
+
+Remove the obsolete `responses_lite_compatibility` field from profiles. Codex
+uses raw Python for granted `exec` calls in both code modes.
 
 Set top-level `application_idle_timeout_secs: 900` in the credential-free
 ChatGPT provider JSON for a fifteen-minute application-message silence limit.
@@ -501,7 +505,8 @@ normal service tier. To re-export a model from `bench`, list
 next Tau. Only the root needs OAuth. Run tools in the receiving Tau.
 Each hop must pass along the Lite grant for the exact model it re-exports,
 regardless of its own code mode. Only a receiving Tau in exclusive code mode
-can select Lite.
+can select Lite. In the next Tau, match `inner/gpt-5.6-sol` in the `codemode`
+rules. The upstream ID `bench/gpt-5.6-sol` is for the export configuration.
 Each hop checks every create against its own rolling request and concurrency
 limits. Processes that can reach a projected socket share the export's
 rolling limits, and retries can spend the allowance again.

@@ -12,7 +12,7 @@ use super::*;
 const DIRECT_ONLY: &[&str] = &["agent_compact", "compact", "shutdown", "wait"];
 
 fn install_inventory(h: &mut Harness, mode: Codemode) {
-    h.config.accepted_harness_settings.startup.codemode = mode;
+    h.config.accepted_harness_settings.startup.codemode = mode.into();
     h.install_internal_tool_handlers(Vec::new());
     // The downstream crate links the non-test harness. Import its real
     // registrations across that boundary via the shared protocol types.

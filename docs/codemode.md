@@ -31,6 +31,31 @@ Set `codemode` at the top level or in a profile:
   to collect results from calls started in the same VM. Native `wait` joins
   outer background calls or waits for activating input.
 
+To choose by model, use an ordered list instead of a scalar:
+
+```yaml
+codemode:
+  - {model: "chatgpt/*", mode: exclusive}
+  - {model: "*/qwen*", mode: hybrid}
+  - {mode: disabled}
+```
+
+After expanding aliases, Tau checks the resolved `provider/model` against the
+rules in order for each agent and prompt. The first match wins. A `*` in the
+glob can match across slashes, including slashes within the model ID. Omit
+`model` only on the final rule, to make it a fallback. If no rule matches, Tau
+uses `disabled`. The rule modes `disabled`, `hybrid`, and `exclusive` correspond
+to `false`, `hybrid`, and `true`, respectively.
+
+Any `codemode` value in a profile replaces the entire policy. A profile that
+omits `codemode` inherits the policy. Any enabled rule reserves the name `exec`
+for the session, even on routes that hide the tool. Each role still needs a
+grant to use it.
+
+Switching models affects the next prompt. A live checkpointed continuation
+after a tool call keeps its original model and code mode. After a restart, Tau
+keeps the recovered model and selects its code mode using the new startup policy.
+
 Use `print_user(text)` to show intermediate output in the user's conversation.
 This example shows the user the computed rows and gives the model only a
 short signal:

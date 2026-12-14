@@ -47,6 +47,7 @@ impl Harness {
         {
             return;
         }
+        let mode = self.prompt_codemode(prompt);
         let (layer, reason) = match rejection {
             Rejection::NestedLookup(name) => {
                 if self.frozen_tool_spec_for_prompt(name, prompt).is_some() {
@@ -60,12 +61,12 @@ impl Harness {
             Rejection::NestedSchema => ("nested", "schema"),
             Rejection::OuterLookup(name) => match self.frozen_tool_spec_for_prompt(name, prompt) {
                 None => ("outer", "absent_from_snapshot"),
-                Some(spec) if !self.direct_tool(spec) => ("outer", "nested_only"),
+                Some(spec) if !self.direct_tool(mode, spec) => ("outer", "nested_only"),
                 Some(_) => return,
             },
             Rejection::OuterSchema => ("outer", "schema"),
         };
-        let mode = match self.config.accepted_harness_settings.startup.codemode {
+        let mode = match mode {
             Codemode::Disabled => "traditional",
             Codemode::ExecOnly => "exec_only",
             Codemode::Hybrid => "hybrid",

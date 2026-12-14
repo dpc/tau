@@ -5,32 +5,16 @@ use std::error::Error;
 use std::fmt;
 
 use tau_proto::ProviderName;
-use tau_provider_codex::CodexMode;
 use tau_provider_codex::oauth::OAuthError;
 
 use crate::{BackendProfileIdentity, OpenAiAuth};
 
 const MAX_UNAUTHORIZED_GENERATIONS_PER_PROVIDER: usize = 64;
 
-/// Exact profile credential generation associated with one refresh attempt.
-#[derive(Eq, PartialEq)]
-struct OAuthCredentialGeneration {
-    /// Complete credential values loaded for the attempted refresh.
-    auth: OpenAiAuth,
-    /// Startup-selected Responses mode associated with the profile.
-    responses_mode: CodexMode,
-}
-
-impl OAuthCredentialGeneration {
-    fn matches(&self, auth: &OpenAiAuth, responses_mode: CodexMode) -> bool {
-        self.auth == *auth && self.responses_mode == responses_mode
-    }
-}
-
 /// One permanently rejected credential generation and its bounded typed error.
 struct OAuthRefreshRejection {
     /// Exact credential/profile generation that the provider rejected.
-    generation: OAuthCredentialGeneration,
+    generation: OpenAiAuth,
     /// Error whose default formatting is credential-safe.
     error: OAuthError,
 }
@@ -108,11 +92,11 @@ impl OAuthRefreshRejectionCache {
 
     /// Removes stale rejection state after an observed credential/profile
     /// change.
-    fn reconcile(&mut self, provider: &ProviderName, auth: &OpenAiAuth, responses_mode: CodexMode) {
+    fn reconcile(&mut self, provider: &ProviderName, auth: &OpenAiAuth) {
         let changed = self
             .providers
             .get(provider)
-            .is_some_and(|rejection| !rejection.generation.matches(auth, responses_mode));
+            .is_some_and(|rejection| rejection.generation != *auth);
         if changed {
             self.providers.remove(provider);
         }
@@ -123,9 +107,8 @@ impl OAuthRefreshRejectionCache {
         &mut self,
         provider: &ProviderName,
         auth: &OpenAiAuth,
-        responses_mode: CodexMode,
     ) -> Option<OAuthError> {
-        self.reconcile(provider, auth, responses_mode);
+        self.reconcile(provider, auth);
         self.providers
             .get(provider)
             .map(|rejection| rejection.error.clone())
@@ -137,7 +120,6 @@ impl OAuthRefreshRejectionCache {
         &mut self,
         provider: &ProviderName,
         auth: &OpenAiAuth,
-        responses_mode: CodexMode,
         error: &OAuthError,
     ) {
         if !error.is_permanent_refresh_rejection() {
@@ -146,10 +128,7 @@ impl OAuthRefreshRejectionCache {
         self.providers.insert(
             provider.clone(),
             OAuthRefreshRejection {
-                generation: OAuthCredentialGeneration {
-                    auth: auth.clone(),
-                    responses_mode,
-                },
+                generation: auth.clone(),
                 error: error.clone(),
             },
         );

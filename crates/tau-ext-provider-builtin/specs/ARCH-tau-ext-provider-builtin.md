@@ -173,12 +173,13 @@ refresh eligibility, preemption, scheduling, repair or lifecycle authority.
 The executable passes its existing build identity in process, never through
 prompt/configuration IPC.
 
-The harness passes its startup code-mode setting in the built-in provider's
-private Configure payload for runtime use and inspection. All private ChatGPT
-namespaces share the setting. The [Codex adapter](../../tau-provider-codex/specs/ARCH-tau-provider-codex.md)
-uses it to select a Responses surface for each exact model. Model publication,
-prompt handling, prewarm, retry, and quota resolution use the same surface.
-Credential reload and OAuth refresh preserve the selection.
+The harness passes its startup code-mode policy in the built-in provider's
+private Configure payload for runtime use and inspection. Each private ChatGPT
+namespace applies the same ordered rules to its own resolved
+`<provider>/<model>` string. The [Codex adapter](../../tau-provider-codex/specs/ARCH-tau-provider-codex.md)
+uses that result to select the Responses surface for the exact model. Model
+publication, prompt handling, prewarm, retry, and quota resolution all use that
+surface. Credential reload and OAuth refresh preserve the selection.
 
 All built-in ChatGPT models support standalone compaction. The Codex adapter
 privately selects native compaction where supported, otherwise local summary.
@@ -289,21 +290,26 @@ diagnostic boundary.
 The deliberately unstable reader seam is documented by
 [ARCH-tau-client](../../tau-client/specs/ARCH-tau-client.md).
 
-Content-free initial and successor preparations enter a main-loop-owned
-credential admission queue. The loop correlates bounded Secret reads and compare-and-swap results,
-coalesces OAuth refresh only for the same provider, startup Responses mode, and
-credential-content generation, and reports Prepared in accepted-preparation
-order. Prepared identifies the current opaque profile epoch without holding a
-worker slot; Ready reserves one slot until Execute or Release. Private episode
-anchors enforce automatic retry identity continuity. After the harness accepts a manual retry claim, the retry enters the same fresh
+The main loop queues content-free initial and successor preparations for
+credential admission. It correlates bounded Secret reads and compare-and-swap
+results, coalesces OAuth refresh only for the same provider, Secret path, and
+credential-content generation, and reports Prepared in the order it accepted
+the preparations. Under one immutable startup policy, Standard and Lite
+requests can use the same rotating token. They share an OAuth refresh in flight
+and any permanent refresh rejection, but inference retry identity still
+includes the mode. Prepared identifies the current opaque profile epoch without
+holding a worker slot; Ready reserves one slot until Execute or Release.
+Private episode anchors preserve retry identity across automatic retries. Once
+the harness accepts a manual retry claim, the retry goes through the same fresh
 credential boundary.
-No full prompt is retained while waiting for admission. Each Secret
-operation has a finite response deadline; deadline, cancellation, and shutdown
-remove its correlation authority, so a late result cannot dispatch work or
-change runtime state. Credential I/O and OAuth network work therefore do not stop
-cancellation, shutdown, worker reconciliation, or unrelated preparation work.
-Best-effort initial quota work advances after `Ready` in incremental reactive
-rounds and never gates inference.
+The queue retains no full prompt while preparations wait for admission. Each
+Secret operation has a finite response deadline. When that deadline expires or
+cancellation or shutdown occurs, the main loop removes the operation's
+correlation authority, so a late result cannot dispatch work or change runtime
+state. Credential I/O and OAuth network work therefore leave the loop free to
+handle cancellation, shutdown, worker reconciliation, and unrelated
+preparations. Best-effort initial quota work advances after `Ready` in
+incremental reactive rounds and never gates inference.
 
 Prompt cancellation is cooperative. Queued preparations can be removed immediately,
 the harness can retire delayed retry debt, and backends may register prompt-specific transport

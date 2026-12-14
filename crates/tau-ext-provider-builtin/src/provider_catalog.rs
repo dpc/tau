@@ -136,10 +136,7 @@ fn models_for_profiles_with_admission(
                 models.extend(profile.catalog(provider_name))
             }
             BuiltinProviderProfile::Chatgpt(profile) => {
-                models.extend(tau_provider_codex::models_for_provider_mode(
-                    provider_name,
-                    profile.responses_mode(),
-                ));
+                models.extend(profile.catalog(provider_name));
             }
             BuiltinProviderProfile::ChatCompletions(provider) => {
                 models.extend(chat_models_for_provider(provider_name, provider));

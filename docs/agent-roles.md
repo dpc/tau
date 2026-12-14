@@ -302,7 +302,11 @@ standard tools. With `true`, agents can call `exec` and native controls (`wait`,
 They can also call provider-hosted search directly if web policy selects it.
 Agents use the Python catalog for other eligible tools. For `hybrid` or `true`,
 add `exec` to `enable_tools` for each role that needs it.
-See [Restricted Python tool](codemode.md) for package and role setup.
+
+Any `codemode` value in a profile replaces the entire policy, whether it is a
+scalar or an ordered list. Omit `codemode` to inherit the policy. For a list,
+Tau uses the first rule that matches the resolved `provider/model`. See
+[Restricted Python tool](codemode.md) for examples and role setup.
 
 Profiles also support `tool_policy.canonical_main_only`, an add-only list of
 exact final registered internal tool names, not model-visible aliases. Tau first

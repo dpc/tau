@@ -34,7 +34,7 @@ fn invalid_tool_call_markers_exclude_repaired_and_ephemeral_declarations() {
         }
         .expect("harness");
         h.config.accepted_harness_settings.startup.codemode =
-            path_tau_config_settings::Codemode::Disabled;
+            path_tau_config_settings::Codemode::Disabled.into();
         connect_ready_configured_extension(
             &mut h,
             "fixture",

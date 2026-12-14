@@ -11,7 +11,7 @@ use tau_proto::{ModelId, ProviderName};
 
 use crate::{
     BuiltinProviderProfiles, PendingPromptAdmission, PendingPromptAdmissionKind, PrewarmExecution,
-    PrewarmKey, PromptBackend, ProviderRuntime, WorkerMessage, backend_profile_identity,
+    PrewarmKey, PromptBackend, ProviderGeneration, ProviderRuntime, WorkerMessage,
     debug_provider_requests_for, resolve_prompt_backend_without_refresh,
     send_cache_refresh_terminal, send_worker_message,
 };
@@ -36,7 +36,7 @@ where
             );
         };
         let mut profiles = (self.load_prompt_profiles)(Some(&model.provider));
-        profiles.apply_responses_mode(self.configuration.responses_mode);
+        profiles.apply_codemode(&self.configuration.codemode);
         let request_id = if let (Some(ProviderCredential::Stored(reference)), Some(client)) = (
             profiles.credentials.get(&model.provider),
             self.extension_data_client.as_ref(),
@@ -107,8 +107,10 @@ where
                 tau_proto::ProviderCacheRefreshStatus::Unsupported,
             );
         };
-        let identity = backend_profile_identity(&PromptBackend::Responses(config.clone()));
-        self.reconcile_provider_profile(&model.provider, identity);
+        self.reconcile_provider_profile(
+            &model.provider,
+            Some(ProviderGeneration::Chatgpt(config.profile_identity())),
+        );
         self.reconcile_prewarm_profile(&model.provider, &config);
         let key = PrewarmKey {
             provider: model.provider,

@@ -329,10 +329,10 @@ fn image_declarations_default_on_but_remain_role_authorized() {
             ProviderName::new(name),
             BuiltinProviderProfile::Chatgpt(crate::ChatGptProfile {
                 image_generation: enabled,
-                responses: if lite {
-                    crate::CodexMode::LiteCompatibility
+                codemode: if lite {
+                    tau_config::settings::Codemode::ExecOnly.into()
                 } else {
-                    crate::CodexMode::Standard
+                    Default::default()
                 },
                 ..Default::default()
             }),

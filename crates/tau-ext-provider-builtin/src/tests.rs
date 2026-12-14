@@ -37,10 +37,16 @@ fn compact_route_downgrade_republishes_honest_capability() {
     let available = ProviderName::new("other-chatgpt");
     let mut models = tau_provider_codex::models_for_provider(&unavailable);
     models.extend(tau_provider_codex::models_for_provider(&available));
-    let identities = HashMap::from([(
-        unavailable.clone(),
-        InferenceProfileIdentity::from_test_value(1),
-    )]);
+    let identities = models
+        .iter()
+        .filter(|model| model.id.provider == unavailable)
+        .map(|model| {
+            (
+                model.id.clone(),
+                InferenceProfileIdentity::from_test_value(1),
+            )
+        })
+        .collect();
     let unavailable_set = HashSet::from([InferenceProfileIdentity::from_test_value(1)]);
 
     apply_compact_route_downgrades(&mut models, &identities, &unavailable_set);
@@ -113,7 +119,7 @@ fn compact_route_identity_discovery_preserves_mixed_family_catalogs() {
                 BuiltinProviderProfile::Chatgpt(ChatGptProfile {
                     image_generation: false,
                     auth,
-                    responses: Default::default(),
+                    codemode: Default::default(),
                     cache_diagnostics: Default::default(),
                     ..Default::default()
                 }),
@@ -123,7 +129,7 @@ fn compact_route_identity_discovery_preserves_mixed_family_catalogs() {
                 BuiltinProviderProfile::Chatgpt(ChatGptProfile {
                     image_generation: false,
                     auth: other_auth,
-                    responses: Default::default(),
+                    codemode: Default::default(),
                     cache_diagnostics: Default::default(),
                     ..Default::default()
                 }),
@@ -202,10 +208,10 @@ fn compact_route_identity_discovery_preserves_mixed_family_catalogs() {
         ) else {
             continue;
         };
-        identities.insert(model.provider, config.inference_identity());
+        identities.insert(model, config.inference_identity());
     }
 
-    let unavailable_identity = identities[&unavailable];
+    let unavailable_identity = identities[&native_default_models[0]];
     let unavailable_identities = HashSet::from([unavailable_identity]);
     let mut replacement = models_for_profiles(&profiles);
     apply_compact_route_downgrades(&mut replacement, &identities, &unavailable_identities);
@@ -470,7 +476,7 @@ fn provider_list_shows_actionable_chatgpt_login_remediation() {
                 expires_at_ms: now_ms().saturating_add(86_400_000),
                 account_id: None,
             },
-            responses: Default::default(),
+            codemode: Default::default(),
             cache_diagnostics: Default::default(),
             ..Default::default()
         }),
@@ -563,7 +569,7 @@ fn provider_add_chatgpt_noninteractive_preflight_preserves_collision_safety() {
                 expires_at_ms: u64::MAX,
                 account_id: None,
             },
-            responses: Default::default(),
+            codemode: Default::default(),
             cache_diagnostics: Default::default(),
             ..Default::default()
         }),
@@ -906,7 +912,7 @@ fn chatgpt_setup_keeps_oauth_credential_publication() {
                 expires_at_ms: 1,
                 account_id: None,
             },
-            responses: Default::default(),
+            codemode: Default::default(),
             cache_diagnostics: Default::default(),
             ..Default::default()
         }),
@@ -2721,7 +2727,16 @@ fn credential_rotation_retains_shared_alias_compact_negative_evidence() {
             CredentialObservation::Contents(blake3::hash(b"shared")),
         ),
     ]);
-    let mut identities = HashMap::from([(changed, identity), (unchanged, identity)]);
+    let mut identities = HashMap::from([
+        (
+            ModelId::new(changed, ModelName::new("gpt-5.6-sol")),
+            identity,
+        ),
+        (
+            ModelId::new(unchanged, ModelName::new("gpt-5.6-sol")),
+            identity,
+        ),
+    ]);
     let mut unavailable = HashSet::from([identity]);
 
     let superseded = reconcile_compact_state_after_credential_changes(
@@ -2762,7 +2777,16 @@ fn credential_rotation_retains_shared_alias_compact_probe() {
             CredentialObservation::Contents(blake3::hash(b"shared")),
         ),
     ]);
-    let mut identities = HashMap::from([(changed, identity), (unchanged, identity)]);
+    let mut identities = HashMap::from([
+        (
+            ModelId::new(changed, ModelName::new("gpt-5.6-sol")),
+            identity,
+        ),
+        (
+            ModelId::new(unchanged, ModelName::new("gpt-5.6-sol")),
+            identity,
+        ),
+    ]);
     let mut unavailable = HashSet::new();
 
     let superseded = reconcile_compact_state_after_credential_changes(
@@ -2796,7 +2820,10 @@ fn credential_rotation_evicts_unaliased_compact_negative_evidence() {
         provider.clone(),
         CredentialObservation::Contents(blake3::hash(b"new")),
     )]);
-    let mut identities = HashMap::from([(provider, identity)]);
+    let mut identities = HashMap::from([(
+        ModelId::new(provider, ModelName::new("gpt-5.6-sol")),
+        identity,
+    )]);
     let mut unavailable = HashSet::from([identity]);
 
     let superseded = reconcile_compact_state_after_credential_changes(
@@ -2817,7 +2844,10 @@ fn late_superseded_compact_downgrade_is_not_retained() {
     let provider = ProviderName::new("rotated");
     let stale = InferenceProfileIdentity::from_test_value(10);
     let current = InferenceProfileIdentity::from_test_value(11);
-    let identities = HashMap::from([(provider, current)]);
+    let identities = HashMap::from([(
+        ModelId::new(provider, ModelName::new("gpt-5.6-sol")),
+        current,
+    )]);
 
     assert!(!compact_negative_identity_is_owned(stale, &identities));
 }
@@ -2830,7 +2860,16 @@ fn late_rotated_alias_downgrade_is_retained_for_shared_identity() {
     let sibling = ProviderName::new("sibling");
     let rejected = InferenceProfileIdentity::from_test_value(12);
     let current = InferenceProfileIdentity::from_test_value(13);
-    let identities = HashMap::from([(rotated, current), (sibling, rejected)]);
+    let identities = HashMap::from([
+        (
+            ModelId::new(rotated, ModelName::new("gpt-5.6-sol")),
+            current,
+        ),
+        (
+            ModelId::new(sibling, ModelName::new("gpt-5.6-sol")),
+            rejected,
+        ),
+    ]);
 
     assert!(compact_negative_identity_is_owned(rejected, &identities));
 }
@@ -3198,7 +3237,7 @@ fn oauth_auth_replacement_omits_runtime_surface() {
     let mut profile = ChatGptProfile {
         image_generation: false,
         auth: OpenAiAuth::default(),
-        responses: CodexMode::LiteCompatibility,
+        codemode: tau_config::settings::Codemode::ExecOnly.into(),
         cache_diagnostics: Default::default(),
         ..Default::default()
     };
@@ -3216,10 +3255,10 @@ fn oauth_auth_replacement_omits_runtime_surface() {
     assert!(matches!(
         reloaded,
         BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-            responses: CodexMode::Standard,
+            codemode,
             auth: OpenAiAuth { access_token, .. },
             ..
-        }) if access_token == "fresh"
+        }) if access_token == "fresh" && !codemode.reserves_exec()
     ));
 }
 
@@ -3385,7 +3424,7 @@ fn oauth_unauthorized_forces_once_then_suppresses_rejected_generation() {
         &mut auth,
         CodexMode::Standard,
         &mut cache,
-        |_, reference, _, _, force| {
+        |_, reference, _, force| {
             assert!(force);
             assert_eq!(
                 reference.path().as_str(),
@@ -3409,7 +3448,7 @@ fn oauth_unauthorized_forces_once_then_suppresses_rejected_generation() {
         &mut auth,
         CodexMode::Standard,
         &mut cache,
-        |_, _, _, _, _| panic!("rejected generation must remain suppressed"),
+        |_, _, _, _| panic!("rejected generation must remain suppressed"),
     );
     assert!(second.is_none());
     assert_eq!(attempts.get(), 1);
@@ -3453,7 +3492,6 @@ fn oauth_refresh_cas_and_reload_follow_credential_identity() {
     let refreshed = refresh_chatgpt_credentials_with(
         &provider,
         &credential_reference,
-        CodexMode::Standard,
         &mut rejections,
         true,
         |operation| {
@@ -3610,7 +3648,7 @@ fn startup_quota_initialization_resolves_once_per_provider() {
                 BuiltinProviderProfile::Chatgpt(ChatGptProfile {
                     image_generation: false,
                     auth: expired.clone(),
-                    responses: Default::default(),
+                    codemode: Default::default(),
                     cache_diagnostics: Default::default(),
                     ..Default::default()
                 }),
@@ -3620,7 +3658,7 @@ fn startup_quota_initialization_resolves_once_per_provider() {
                 BuiltinProviderProfile::Chatgpt(ChatGptProfile {
                     image_generation: false,
                     auth: expired,
-                    responses: Default::default(),
+                    codemode: Default::default(),
                     cache_diagnostics: Default::default(),
                     ..Default::default()
                 }),
@@ -3665,7 +3703,7 @@ fn startup_quota_initialization_resolves_once_per_provider() {
             else {
                 panic!("quota initialization selected non-ChatGPT profile");
             };
-            let mode = profile.responses_mode();
+            let mode = profile.responses_mode(model);
             let authoritative = profile.auth.clone();
             resolve_chatgpt_backend_with_refresh(
                 model,
@@ -3674,7 +3712,7 @@ fn startup_quota_initialization_resolves_once_per_provider() {
                 &mut profile.auth,
                 mode,
                 &mut refresh_rejections,
-                |provider, _, _, _, _| {
+                |provider, _, _, _| {
                     attempts.push(provider.clone());
                     Err(RefreshCredentialsError::OAuth {
                         credentials: Box::new(authoritative),
@@ -3762,7 +3800,7 @@ fn refresh_failure_falls_back_only_to_still_valid_access_token() {
             &mut auth,
             CodexMode::Standard,
             &mut cache,
-            |requested_provider, reference, _, _, force| {
+            |requested_provider, reference, _, force| {
                 assert_eq!(requested_provider, &provider);
                 assert_eq!(
                     reference.path().as_str(),
@@ -3786,9 +3824,9 @@ fn refresh_failure_falls_back_only_to_still_valid_access_token() {
     );
 }
 
-/// Permanent refresh codes suppress only the exact Secret-RPC credential/mode
-/// generation. Replacement credentials recover without refreshing, mode changes
-/// retry, and unknown or server failures never poison the generation cache.
+/// Permanent refresh codes suppress only the exact Secret-RPC credential
+/// generation. Replacement credentials recover without refreshing, and unknown
+/// or server failures never poison the generation cache.
 #[test]
 fn maintenance_refresh_rejections_are_generation_scoped() {
     let provider = ProviderName::new("chatgpt");
@@ -3813,18 +3851,10 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
         let error = path_tau_provider_codex_oauth::OAuthError::from_http_response(status, &body);
         let mut cache = OAuthRefreshRejectionCache::default();
         let attempts = Cell::new(0);
-        for (index, mode) in [
-            CodexMode::Standard,
-            CodexMode::Standard,
-            CodexMode::LiteCompatibility,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for index in 0..3 {
             let result = refresh_chatgpt_credentials_with(
                 &provider,
                 &reference,
-                mode,
                 &mut cache,
                 false,
                 |op| {
@@ -3847,11 +3877,11 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
             assert!(result.is_err());
             assert_eq!(
                 matches!(result, Err(RefreshCredentialsError::Suppressed { .. })),
-                permanent && index == 1,
+                permanent && index != 0,
                 "{code}: {status}"
             );
         }
-        assert_eq!(attempts.get(), if permanent { 2 } else { 3 });
+        assert_eq!(attempts.get(), if permanent { 1 } else { 3 });
         let mut replacement = original.clone();
         replacement.access_token = oauth_test_jwt("account-a");
         replacement.refresh_token = "replacement".to_owned();
@@ -3859,7 +3889,6 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
         let recovered = refresh_chatgpt_credentials_with(
             &provider,
             &reference,
-            CodexMode::LiteCompatibility,
             &mut cache,
             false,
             |_| {
@@ -4423,7 +4452,7 @@ fn prompt_async_test_auth() -> OpenAiAuth {
 
 /// Creates content-free first-attempt metadata without retaining prompt
 /// context.
-fn test_preparation(
+pub(super) fn test_preparation(
     prompt: &tau_proto::AgentPromptCreated,
     admission_id: &str,
 ) -> tau_proto::ProviderAttemptPreparation {
@@ -4446,13 +4475,14 @@ fn stage_prompt_oauth_test_flight(
     runtime: &mut ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>,
     request_id: &str,
     agent_prompt_id: &str,
+    model: &str,
     profiles: BuiltinProviderProfiles,
     generation: blake3::Hash,
 ) -> (PromptOAuthRefreshKey, PromptOAuthRefreshOwner) {
     let provider = ProviderName::new(CHATGPT_PROVIDER_NAME);
     let mut prompt = minimal_prompt();
     prompt.agent_prompt_id = agent_prompt_id.parse().expect("valid prompt id");
-    prompt.model = ModelId::new(provider.clone(), ModelName::new("gpt-5.3-codex"));
+    prompt.model = ModelId::new(provider.clone(), ModelName::new(model));
     runtime
         .credential_admission
         .admissions
@@ -4577,60 +4607,30 @@ fn prompt_credential_deadline_queue_orders_and_invalidates_without_sleeping() {
     assert!(queue.pop_due(origin + Duration::from_secs(10)).is_empty());
 }
 
-/// OAuth refresh coalescing is scoped to the complete provider/path/generation/
-/// mode key: exact keys join, while every authority-bearing component splits
-/// the operation.
+/// A replacement credential generation cannot join an unfinished flight.
 #[test]
-fn prompt_oauth_refresh_key_coalesces_exactly_and_not_across_generations() {
-    let key = PromptOAuthRefreshKey {
-        provider: ProviderName::new("chatgpt"),
-        path: tau_proto::ExtensionDataPath::new("providers/identity/oauth.json"),
-        generation: "generation-a".to_owned(),
-        lite_compatibility: false,
+fn prompt_oauth_stages_distinct_flights_for_different_generations() {
+    let mut runtime = observation_test_runtime();
+    runtime.diagnostics.receipt.suppress_oauth_worker = true;
+    let mut stage = |id: &str| {
+        let auth = OpenAiAuth {
+            expires_at_ms: now_ms().saturating_add(60_000),
+            refresh_token: id.to_owned(),
+            ..prompt_async_test_auth()
+        };
+        stage_prompt_oauth_test_flight(
+            &mut runtime,
+            id,
+            id,
+            "gpt-6.2-sol",
+            profiles_with_chatgpt_auth(auth),
+            blake3::hash(id.as_bytes()),
+        )
     };
-    let mut refreshes = HashMap::from([(
-        key.clone(),
-        PromptOAuthRefresh {
-            owner: PromptOAuthRefreshOwner(1),
-            current: prompt_async_test_auth(),
-            forced: false,
-            transport_finished: false,
-            secret_in_flight: false,
-        },
-    )]);
-    assert!(refreshes.contains_key(&key));
-
-    for distinct in [
-        PromptOAuthRefreshKey {
-            provider: ProviderName::new("other"),
-            ..key.clone()
-        },
-        PromptOAuthRefreshKey {
-            path: tau_proto::ExtensionDataPath::new("providers/other/oauth.json"),
-            ..key.clone()
-        },
-        PromptOAuthRefreshKey {
-            generation: "generation-b".to_owned(),
-            ..key.clone()
-        },
-        PromptOAuthRefreshKey {
-            lite_compatibility: true,
-            ..key.clone()
-        },
-    ] {
-        assert!(!refreshes.contains_key(&distinct));
-        refreshes.insert(
-            distinct,
-            PromptOAuthRefresh {
-                owner: PromptOAuthRefreshOwner(1),
-                current: prompt_async_test_auth(),
-                forced: false,
-                transport_finished: false,
-                secret_in_flight: false,
-            },
-        );
-    }
-    assert_eq!(refreshes.len(), 5);
+    let (_, old) = stage("old");
+    let (_, new) = stage("new");
+    assert_ne!(old, new);
+    assert_eq!(runtime.credential_admission.oauth_refreshes.len(), 2);
 }
 
 /// A detached completion from a canceled flight must not acquire a same-key
@@ -4651,6 +4651,7 @@ fn prompt_oauth_replacement_rejects_stale_error_and_success_owners() {
         &mut runtime,
         "old-read",
         "old-prompt",
+        "gpt-5.3-codex",
         profiles.clone(),
         generation,
     );
@@ -4661,6 +4662,7 @@ fn prompt_oauth_replacement_rejects_stale_error_and_success_owners() {
         &mut runtime,
         "replacement-read",
         "replacement-prompt",
+        "gpt-5.3-codex",
         profiles,
         generation,
     );
@@ -4737,6 +4739,7 @@ fn prompt_oauth_replacement_rejects_stale_secret_continuations() {
         &mut runtime,
         "old-continuation-read",
         "old-continuation-prompt",
+        "gpt-5.3-codex",
         profiles.clone(),
         generation,
     );
@@ -4746,6 +4749,7 @@ fn prompt_oauth_replacement_rejects_stale_secret_continuations() {
         &mut runtime,
         "replacement-continuation-read",
         "replacement-continuation-prompt",
+        "gpt-5.3-codex",
         profiles,
         generation,
     );
@@ -5069,12 +5073,21 @@ fn prompt_oauth_shared_refresh_survives_one_waiter_cancellation() {
         refresh_token: "refresh-shared-canary".to_owned(),
         ..prompt_async_test_auth()
     };
-    let profiles = profiles_with_chatgpt_auth(auth.clone());
+    let mut profiles = profiles_with_chatgpt_auth(auth.clone());
+    // One rotating token must not be redeemed concurrently by Lite and
+    // Standard.
+    profiles.apply_codemode(
+        &serde_json::from_value(serde_json::json!([
+            {"model":"*/gpt-6.*","mode":"exclusive"}
+        ]))
+        .expect("rules"),
+    );
     let generation = blake3::hash(b"oauth-shared-generation");
     let (key, owner) = stage_prompt_oauth_test_flight(
         &mut runtime,
         "shared-read-a",
         "shared-waiter-a",
+        "gpt-5.3-codex",
         profiles.clone(),
         generation,
     );
@@ -5082,6 +5095,7 @@ fn prompt_oauth_shared_refresh_survives_one_waiter_cancellation() {
         &mut runtime,
         "shared-read-b",
         "shared-waiter-b",
+        "gpt-6.2-sol",
         profiles,
         generation,
     );
@@ -5159,7 +5173,6 @@ fn prompt_credential_read_and_cas_timeouts_ignore_late_reentry() {
         provider: ProviderName::new("chatgpt"),
         path: tau_proto::ExtensionDataPath::new("providers/identity/oauth.json"),
         generation: "generation".to_owned(),
-        lite_compatibility: false,
     };
     oauth_rpcs.insert(
         "cas-rpc".to_owned(),
@@ -5222,8 +5235,8 @@ fn preparation_loads_observe_fresh_credentials() {
         })
     };
     let provider = ProviderName::new("chatgpt");
-    let first = load_fresh_provider_profiles(&mut loader, CodexMode::Standard, &provider);
-    let second = load_fresh_provider_profiles(&mut loader, CodexMode::Standard, &provider);
+    let first = load_fresh_provider_profiles(&mut loader, &Default::default(), &provider);
+    let second = load_fresh_provider_profiles(&mut loader, &Default::default(), &provider);
     let access_token = |profiles: &BuiltinProviderProfiles| {
         let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(&provider)
         else {
@@ -7290,4 +7303,49 @@ fn quota_refresh_deadlines_coalesce_and_back_off() {
     assert_eq!(quota.failure_delay(&provider), QUOTA_REFRESH_INTERVAL);
     quota.ensure_profile(provider.clone(), 8);
     assert!(!quota.refresh_is_current(&provider, &epoch, second));
+}
+
+/// Inspection and fresh credential reads must agree even within one account.
+#[test]
+fn codemode_rules_split_eligible_models_on_one_profile() {
+    let mut configure = provider_configure(false);
+    let rules: tau_config::settings::CodemodePolicy = serde_json::from_value(serde_json::json!([
+        {"model":"work/gpt-5.*","mode":"hybrid"},
+        {"mode":"exclusive"}
+    ]))
+    .expect("codemode policy");
+    configure.config = tau_proto::json_to_cbor(&serde_json::json!({
+        (tau_config::settings::PROVIDER_CODEMODE_KEY): rules.provider_config()
+    }));
+    configure.settings_files.insert("work.json".into(), br#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#.to_vec());
+    let (inspection, policy) = startup::configured_profiles(&configure).expect("configure policy");
+    let models = provider_catalog::models_for_inspection(&inspection);
+    let mut runtime = load_fresh_provider_profiles(
+        &mut |_| validate_configure_settings(&configure.settings_files).expect("reload"),
+        &policy,
+        &ProviderName::new("work"),
+    );
+    let BuiltinProviderProfile::Chatgpt(profile) = runtime
+        .providers
+        .get_mut(&ProviderName::new("work"))
+        .expect("work profile")
+    else {
+        unreachable!()
+    };
+    profile.auth = prompt_async_test_auth();
+    for (name, lite) in [("gpt-5.6-sol", false), ("gpt-6.2-sol", true)] {
+        let model = models
+            .iter()
+            .find(|m| m.id.model.as_str() == name)
+            .expect("published model");
+        assert_eq!(model.supports_parallel_tool_calls, !lite);
+        let Some(PromptBackend::Responses(config)) = resolve_prompt_backend_without_refresh(
+            &model.id,
+            &mut runtime,
+            &mut Default::default(),
+        ) else {
+            panic!("missing backend")
+        };
+        assert_eq!(config.mode().is_lite_compatibility(), lite);
+    }
 }

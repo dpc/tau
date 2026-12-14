@@ -20,7 +20,7 @@ pub struct ForwardedChatGpt {
     lite_models: Vec<ModelName>,
     /// Startup choice for local prompts only.
     #[serde(skip)]
-    pub(super) responses: CodexMode,
+    pub(super) codemode: tau_config::settings::CodemodePolicy,
 }
 
 impl ForwardedChatGpt {
@@ -54,16 +54,16 @@ impl ForwardedChatGpt {
         self.lite_models.iter().any(|id| id.as_str() == model)
     }
 
-    fn mode(&self, model: &str) -> CodexMode {
+    fn mode(&self, provider: &ProviderName, model: &str) -> CodexMode {
         if self.allows_lite(model) {
-            self.responses
+            crate::chatgpt_profile::requested_mode(&self.codemode, provider, model)
         } else {
             CodexMode::Standard
         }
     }
 
     pub(super) fn catalog(&self, provider: &ProviderName) -> Vec<ProviderModelInfo> {
-        tau_provider_codex::models_for_provider_modes(provider, |model| self.mode(model))
+        tau_provider_codex::models_for_provider_modes(provider, |model| self.mode(provider, model))
             .into_iter()
             .filter(|info| self.models.contains(&info.id.model))
             .map(|mut info| {
@@ -79,7 +79,7 @@ impl ForwardedChatGpt {
                 model,
                 self.base_url.clone(),
                 self.unix_socket.clone(),
-                self.mode(model.model.as_str()),
+                self.mode(&model.provider, model.model.as_str()),
             )
         })
     }

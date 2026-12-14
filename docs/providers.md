@@ -2013,17 +2013,24 @@ profiles:
             native: { enable: false }
 ```
 
-Set `codemode: hybrid` or `codemode: true` in the harness to enable
-[code mode](codemode.md). At startup, Tau selects Responses Lite only in
-exclusive code mode (`codemode: true`) and only for the
+Enable [code mode](codemode.md) with `codemode: hybrid`, `codemode: true`, or
+per-model rules in the harness config. To select a Responses mode, Tau uses the
+startup policy and takes the first rule that matches the resolved
+`provider/model` when the policy uses rules. Responses Lite requires exclusive
+code mode (`codemode: true` or `mode: exclusive` on the first matching rule)
+and one of the
 [11 eligible private ChatGPT model IDs](../crates/tau-provider-codex/specs/ARCH-tau-provider-codex.md#responses-modes).
 On a [forwarded ChatGPT route](#forwarding-chatgpt-through-nested-shells),
-every hop must grant Lite for that exact model in `lite_models`. Hybrid,
-traditional (`codemode: false`, the default), and routes without an eligible
-model or required grant use Standard. Remove `responses_lite_compatibility`
-from existing profiles; the provider rejects this obsolete field.
+each hop must also grant Lite for that exact model in `lite_models`. Tau uses
+Standard in hybrid or traditional mode (`codemode: false` is the traditional
+default), or if the route lacks an eligible model or required grant. Remove
+`responses_lite_compatibility` from existing profiles; the provider rejects
+this obsolete field.
 
-The startup choice applies to all roles and account aliases, regardless of
+For per-model Lite, update both the Tau harness and the built-in provider
+binaries. An older provider falls back to Standard when it receives a rule list.
+
+All roles using the same resolved route share that choice, regardless of
 tool grants. Lite has no hosted search or parallel direct calls. A role with
 `exec` can start multiple tools in a single Python snippet. Codex exposes
 granted `exec` as raw Python in both code modes. Traditional mode has no

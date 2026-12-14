@@ -48,8 +48,13 @@ impl Harness {
         else {
             return HashSet::new();
         };
-        // Exact-model aliases on one connection necessarily share the same
-        // startup code mode and therefore the same Responses surface.
+        // Only for the verified private adapter below, parallel-call support
+        // is exactly the Standard/Lite discriminator (Codex model_info).
+        // Compare published surfaces, not requested modes: ineligible models
+        // stay Standard even when an account selects exclusive code mode.
+        let Some(target) = self.provider_runtime.model_info.get(destination) else {
+            return HashSet::new();
+        };
         let private = |model: &ModelId| {
             settings
                 .get(&format!("{}.json", model.provider))
@@ -67,6 +72,13 @@ impl Harness {
                     && source.provider != destination.provider
                     && self.unique_provider_model_publisher(source) == Some(connection)
                     && private(source)
+                    && self
+                        .provider_runtime
+                        .model_info
+                        .get(*source)
+                        .is_some_and(|info| {
+                            info.supports_parallel_tool_calls == target.supports_parallel_tool_calls
+                        })
             })
             .map(|(source, _)| source.clone())
             .collect()

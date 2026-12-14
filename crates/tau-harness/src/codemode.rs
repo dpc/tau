@@ -887,10 +887,22 @@ impl crate::Harness {
     }
 }
 
-struct Handler {
-    /// Select guidance for the active model interface.
-    mode: Codemode,
+/// Select Python guidance for the prompt's resolved model.
+pub(crate) fn prompt_fragment(mode: Codemode) -> tau_proto::PromptFragment {
+    tau_proto::PromptFragment::new(
+        "exec.python",
+        tau_proto::PromptPriority::new(0),
+        match mode {
+            Codemode::Hybrid => concat!(
+                "Prefer `exec` when combining tools and only the final result matters. ",
+                "Keep intermediate values in the sandbox, and turn repeated sequences of tool calls into reusable functions.\n\n",
+                include_str!("codemode/prompt.md")
+            ),
+            _ => include_str!("codemode/prompt.md"),
+        },
+    )
 }
+struct Handler;
 
 impl InternalToolHandler for Handler {
     fn tool_specs(&self) -> Vec<ToolSpec> {
@@ -918,20 +930,6 @@ impl InternalToolHandler for Handler {
             provider_scope: None,
             examples: vec![],
         }]
-    }
-    fn tool_prompt_fragment(&self, _: &ToolName) -> Option<tau_proto::PromptFragment> {
-        Some(tau_proto::PromptFragment::new(
-            "exec.python",
-            tau_proto::PromptPriority::new(0),
-            match self.mode {
-                Codemode::Hybrid => concat!(
-                    "Prefer `exec` when combining tools and only the final result matters. ",
-                    "Keep intermediate values in the sandbox, and turn repeated sequences of tool calls into reusable functions.\n\n",
-                    include_str!("codemode/prompt.md")
-                ),
-                _ => include_str!("codemode/prompt.md"),
-            },
-        ))
     }
     fn handles(&self, name: &ToolName) -> bool {
         name.as_str() == NAME
@@ -967,6 +965,6 @@ impl InternalToolHandler for Handler {
     }
 }
 
-pub(crate) fn handler(mode: Codemode) -> Arc<dyn InternalToolHandler> {
-    Arc::new(Handler { mode })
+pub(crate) fn handler() -> Arc<dyn InternalToolHandler> {
+    Arc::new(Handler)
 }

@@ -572,6 +572,7 @@ impl Harness {
             };
             self.prepare_standalone_terminal(&cid, &response, plan)
         });
+        let mode = self.prompt_codemode(&response.agent_prompt_id);
         response.streamed_tool_items = self
             .prompt_coordination
             .prompt_runtime
@@ -596,7 +597,7 @@ impl Harness {
                         specs
                             .iter()
                             .any(|spec| {
-                                self.direct_tool(spec) && self.tool_model_visible_name(spec) == &call.name
+                                self.direct_tool(mode, spec) && self.tool_model_visible_name(spec) == &call.name
                             // This is a text-only lane. Native image-bearing
                             // results retain their existing provider closure.
                             && !spec.tags.iter().any(|tag| tag.as_str() == "provider-content:image")
@@ -610,9 +611,7 @@ impl Harness {
                     .collect()
             })
             .unwrap_or_default();
-        if self.config.accepted_harness_settings.startup.codemode
-            == path_tau_config_settings::Codemode::ExecOnly
-        {
+        if mode == path_tau_config_settings::Codemode::ExecOnly {
             response.full_tool_call_displays = response
                 .output_items
                 .iter()

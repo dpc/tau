@@ -141,3 +141,81 @@ fn stale_quota_completions_preserve_replacement_fetch_and_keep_draining() {
         )
     )));
 }
+
+/// Standard and Lite on one account have distinct compact evidence but one
+/// provider-wide admission epoch. Only credential rotation should reset pacing.
+#[test]
+fn mixed_codemode_isolates_compact_downgrade_without_resetting_admission() {
+    let frames = with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let state = runtime.state_mut();
+        state.configuration.codemode = serde_json::from_value(serde_json::json!([
+            {"model":"*/gpt-5.6-sol","mode":"exclusive"}
+        ]))
+        .expect("rules");
+        let mut selected = state.load_all_profiles(&handle).expect("profiles");
+        let mut prompt = prompt();
+        prompt.model.model = ModelName::new("gpt-5.6-sol");
+        let Some(PromptBackend::Responses(config)) = resolve_prompt_backend_without_refresh(
+            &prompt.model,
+            &mut selected,
+            &mut OAuthRefreshRejectionCache::default(),
+        ) else {
+            panic!("fixture route")
+        };
+        assert!(config.mode().is_lite_compatibility());
+        state
+            .reconcile_unavailable_compact_route(config.inference_identity(), &handle)
+            .expect("downgrade");
+        for (id, model) in [
+            ("one", "gpt-5.6-sol"),
+            ("two", "gpt-5.6-luna"),
+            ("three", "gpt-5.6-sol"),
+            ("rotated", "gpt-5.6-sol"),
+        ] {
+            prompt.model.model = ModelName::new(model);
+            if id == "rotated" {
+                let BuiltinProviderProfile::Chatgpt(profile) = selected
+                    .providers
+                    .get_mut(&prompt.model.provider)
+                    .expect("provider")
+                else {
+                    panic!("fixture")
+                };
+                profile.auth.access_token = "replacement".into();
+            }
+            state
+                .finish_provider_preparation(
+                    crate::tests::test_preparation(&prompt, id),
+                    &mut selected,
+                    None,
+                    &handle,
+                )
+                .expect("admit");
+        }
+    });
+    let models = frames
+        .iter()
+        .find_map(|frame| match input_event(frame) {
+            Some(Event::ProviderModelsDeclared(declaration)) if !declaration.models.is_empty() => {
+                Some(&declaration.models)
+            }
+            _ => None,
+        })
+        .expect("downgrade published");
+    for (id, available) in [("gpt-5.6-sol", false), ("gpt-5.6-luna", true)] {
+        let model = models
+            .iter()
+            .find(|model| model.id.model.as_str() == id)
+            .expect("route");
+        assert_eq!(model.standalone_compaction_threshold.is_some(), available);
+    }
+    let epochs: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match input_event(frame) {
+            Some(Event::ProviderAttemptAdmissionReported(report)) => Some(report.profile_epoch),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(epochs, [1, 1, 1, 2]);
+}

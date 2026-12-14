@@ -407,7 +407,7 @@ fn compatibility_event_snapshot() -> serde_json::Value {
 fn model_routing_and_event_compatibility_snapshot() {
     let mut profiles = compatibility_profiles();
     // The frozen snapshot exercises Lite routing, now selected by the harness.
-    profiles.apply_responses_mode(CodexMode::LiteCompatibility);
+    profiles.apply_codemode(&tau_config::settings::Codemode::ExecOnly.into());
     let models = models_for_profiles(&profiles);
     let mut refresh_rejections = OAuthRefreshRejectionCache::default();
     let routes = [

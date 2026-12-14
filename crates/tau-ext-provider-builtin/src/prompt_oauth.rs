@@ -2,8 +2,8 @@ use tau_proto::ProviderName;
 
 use crate::OpenAiAuth;
 
-/// Provider, startup mode, and exact Secret generation used to coalesce OAuth
-/// refresh.
+/// Coalesce the exact Secret generation within one immutable startup policy.
+/// Standard and Lite on one profile consume the same rotating refresh token.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct PromptOAuthRefreshKey {
     /// Provider namespace whose rejection and identity state owns this refresh.
@@ -12,9 +12,6 @@ pub(super) struct PromptOAuthRefreshKey {
     pub(super) path: tau_proto::ExtensionDataPath,
     /// BLAKE3 generation expected by Secret compare-and-swap.
     pub(super) generation: String,
-    /// Startup-selected Responses Lite mode, retained without making
-    /// `CodexMode` part of the hash key.
-    pub(super) lite_compatibility: bool,
 }
 
 /// Process-local identity of one installed OAuth refresh flight.

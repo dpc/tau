@@ -316,8 +316,11 @@ anchor, while an exact match retains suffix-only incremental reuse.
 
 ## Responses modes
 
-At startup, Tau selects Lite only in exclusive code mode (`codemode: true`)
-and only for these exact private ChatGPT model IDs:
+Tau uses the startup `codemode` policy to select a Responses mode. If the
+policy uses rules, Tau takes the first rule that matches the resolved
+`provider/model`. Lite requires exclusive code mode (`codemode: true` or
+`mode: exclusive` on the first matching rule) and one of these exact private
+ChatGPT model IDs:
 
 - GPT-5.6: `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`
 - GPT-6: `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`

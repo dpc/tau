@@ -53,15 +53,20 @@ fn forwarded_chatgpt_negotiates_catalog_and_backend_per_model() {
         parse_settings_profile(&name, profile.to_string().as_bytes()).expect("profile");
     let mut profiles = BuiltinProviderProfiles::default();
     profiles.providers.insert(name.clone(), profile);
-    for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
-        profiles.apply_responses_mode(mode);
+    for rules in [
+        json!(false),
+        json!(true),
+        json!([{"model":"bench/gpt-5.*","mode":"exclusive"}]),
+    ] {
+        profiles.apply_codemode(&serde_json::from_value(rules.clone()).expect("policy"));
         let BuiltinProviderProfile::ForwardedChatgpt(profile) = &profiles.providers[&name] else {
             panic!("profile")
         };
         let models = models_for_profiles(&profiles);
         assert_eq!(models.len(), 4);
         for model in models {
-            let lite = mode.is_lite_compatibility()
+            let lite = (rules == true
+                || (rules.is_array() && model.id.model.as_str().starts_with("gpt-5.")))
                 && matches!(model.id.model.as_str(), "gpt-5.6-sol" | "gpt-6.2-sol");
             assert_eq!(model.supports_parallel_tool_calls, !lite);
             assert!(model.hosted_tool_capabilities.is_empty());

@@ -70,7 +70,7 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
 }
 
 fn enable_worker(h: &mut Harness, mode: Codemode) {
-    h.config.accepted_harness_settings.startup.codemode = mode;
+    h.config.accepted_harness_settings.startup.codemode = mode.into();
     h.install_internal_tool_handlers(Vec::new());
     let path = std::env::current_exe()
         .expect("test executable")
@@ -909,7 +909,7 @@ fn switching_to_a_function_only_model_projects_raw_exec_without_rewriting_histor
     drive(&mut h, 1);
     let mut previous = read_nth_prompt_created(&h, 1);
     // Simulate the registration state after a restart without code mode.
-    h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled;
+    h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled.into();
     assert!(
         h.tool_routing
             .registry

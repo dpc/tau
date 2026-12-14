@@ -7213,7 +7213,7 @@ fn rendered_tool_definitions_do_not_include_examples() {
         subcommand: None,
     }];
 
-    let definitions = h.tool_definitions_from_specs(&[spec]);
+    let definitions = h.tool_definitions_from_specs(Default::default(), &[spec]);
     let rendered = serde_json::to_string(&definitions).expect("definitions serialize");
 
     assert!(rendered.contains("visible description"));

@@ -18,7 +18,7 @@ fn codemode_drives_provider_configuration_for_runtime_and_inspection() {
 
     for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
         let mut settings = HarnessSettings::built_in();
-        settings.startup.codemode = mode;
+        settings.startup.codemode = mode.into();
         let exclusive = mode == Codemode::ExecOnly;
         settings.extensions.insert(
             "provider-builtin".into(),

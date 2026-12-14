@@ -6541,7 +6541,8 @@ profiles:
         )
         .expect("load harness settings");
         assert_eq!(
-            settings.startup.codemode, expected,
+            settings.startup.codemode.select(None),
+            expected,
             "{selection:?} {overrides:?}"
         );
     }
@@ -7747,5 +7748,73 @@ fn idle_compaction_validates_effective_conditions() {
             error.to_string().contains("only supports after_response"),
             "{error}"
         );
+    }
+}
+
+/// A selected profile replaces, rather than appends to, the base policy.
+#[test]
+fn codemode_rules_match_resolved_names_in_order() {
+    let td = TempDir::new().expect("temporary config");
+    let path = td.path().join("harness.yaml");
+    std::fs::write(
+        &path,
+        r#"
+aliases:
+  providers:
+    current: work
+  models:
+    fast: vendor/qwen-fast
+agents:
+  model: current/fast
+  role_groups:
+    demo:
+      roles:
+        example: {}
+codemode: [{mode: hybrid}]
+profiles:
+  scoped:
+    codemode:
+      - {model: "current/*", mode: disabled}
+      - {model: "work/*", mode: exclusive}
+      - {model: "*/qwen*", mode: hybrid}
+"#,
+    )
+    .expect("write rules");
+    let dirs = dirs_with_config(td.path());
+    let settings = load_harness_settings_with_profile_and_cli_overrides_in(
+        &dirs,
+        Some(&profile_selection("scoped")),
+        &[],
+        &[],
+    )
+    .expect("load profile");
+    let policy = &settings.startup.codemode;
+    let id = settings.provider_aliases.preview_model(
+        settings.roles["example"]
+            .model
+            .as_ref()
+            .expect("configured role model"),
+    );
+    assert_eq!(
+        policy.select(Some((id.provider.as_str(), id.model.as_str()))),
+        Codemode::ExecOnly
+    );
+    assert_eq!(
+        policy.select(Some(("other", "qwen/test"))),
+        Codemode::Hybrid
+    );
+    assert_eq!(
+        policy.select(Some(("other", "ordinary"))),
+        Codemode::Disabled
+    );
+    for rules in [
+        r#"[{model: "work/[", mode: hybrid}]"#,
+        "[{mode: disabled}, {mode: hybrid}]",
+        "[{mode: mixed}]",
+        "[{models: '*', mode: exclusive}]",
+    ] {
+        std::fs::write(&path, format!("codemode: {rules}\n")).expect("write invalid policy");
+        let err = load_harness_settings_in(&dirs).expect_err("reject invalid rule");
+        assert!(err.to_string().contains("codemode"), "{err}");
     }
 }

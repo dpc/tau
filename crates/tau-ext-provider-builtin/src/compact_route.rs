@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tau_proto::{ModelId, ProviderModelInfo, ProviderName};
+use tau_proto::{ModelId, ProviderModelInfo};
 use tau_provider_codex::{CompactOutcome, InferenceProfileIdentity};
 
 use crate::{BuiltinProviderProfile, BuiltinProviderProfiles};
@@ -50,12 +50,12 @@ pub(super) fn compact_with_local_fallback(
 /// adapter still owns a local-summary lowerer for the common operation.
 pub(super) fn apply_compact_route_downgrades(
     models: &mut [ProviderModelInfo],
-    identities: &HashMap<ProviderName, InferenceProfileIdentity>,
+    identities: &HashMap<ModelId, InferenceProfileIdentity>,
     unavailable: &HashSet<InferenceProfileIdentity>,
 ) {
     for model in models {
         if identities
-            .get(&model.id.provider)
+            .get(&model.id)
             .is_some_and(|identity| unavailable.contains(identity))
             && model.supports_standalone_compaction
         {
@@ -80,10 +80,7 @@ pub(super) fn compact_identity_models(profiles: &BuiltinProviderProfiles) -> Vec
             let BuiltinProviderProfile::Chatgpt(profile) = profile else {
                 return None;
             };
-            Some(tau_provider_codex::models_for_provider_mode(
-                provider,
-                profile.responses_mode(),
-            ))
+            Some(profile.catalog(provider))
         })
         .flatten()
         .map(|model| model.id)

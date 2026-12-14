@@ -4,10 +4,24 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
-use tau_proto::ProviderName;
+use tau_config::settings::{Codemode, CodemodePolicy};
+use tau_proto::{ModelId, ProviderModelInfo, ProviderName};
 use tau_provider::cache_diagnostic::CacheDiagnostics;
 
 use super::{BuiltinProviderProfile, BuiltinProviderProfiles, CodexMode, OpenAiAuth};
+
+/// Request Lite only on exclusive routes. The adapter still gates eligibility.
+pub(super) fn requested_mode(
+    policy: &CodemodePolicy,
+    provider: &ProviderName,
+    model: &str,
+) -> CodexMode {
+    if policy.select(Some((provider.as_str(), model))) == Codemode::ExecOnly {
+        CodexMode::LiteCompatibility
+    } else {
+        CodexMode::Standard
+    }
+}
 
 /// ChatGPT/Codex provider profile.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,7 +43,7 @@ pub struct ChatGptProfile {
     pub auth: OpenAiAuth,
     /// Runtime-only surface request, derived from the harness at Configure.
     #[serde(skip)]
-    pub(crate) responses: CodexMode,
+    pub(crate) codemode: CodemodePolicy,
     /// Enables the provider-owned, prompt-only image tool for this account.
     /// Startup declaration alone never dispatches a generation request.
     #[serde(default = "default_image_generation", skip_serializing_if = "is_true")]
@@ -42,7 +56,7 @@ impl Default for ChatGptProfile {
             application_idle_timeout_secs: default_application_idle_timeout_secs(),
             cache_diagnostics: CacheDiagnostics::default(),
             auth: OpenAiAuth::default(),
-            responses: Default::default(),
+            codemode: Default::default(),
             image_generation: default_image_generation(),
         }
     }
@@ -60,8 +74,16 @@ fn is_default_application_idle_timeout(seconds: &NonZeroU32) -> bool {
 
 impl ChatGptProfile {
     /// Return the requested surface; the adapter checks model support.
-    pub(crate) fn responses_mode(&self) -> CodexMode {
-        self.responses
+    pub(crate) fn responses_mode(&self, model: &ModelId) -> CodexMode {
+        requested_mode(&self.codemode, &model.provider, model.model.as_str())
+    }
+
+    /// Publish the same per-route negotiation used by prompt and compact
+    /// workers.
+    pub(crate) fn catalog(&self, provider: &ProviderName) -> Vec<ProviderModelInfo> {
+        tau_provider_codex::models_for_provider_modes(provider, |id| {
+            requested_mode(&self.codemode, provider, id)
+        })
     }
 
     /// Replace test credentials without altering startup profile controls.
@@ -82,11 +104,13 @@ fn is_true(value: &bool) -> bool {
 impl BuiltinProviderProfiles {
     /// Apply the harness's startup choice uniformly, including credential
     /// reloads.
-    pub(crate) fn apply_responses_mode(&mut self, mode: CodexMode) {
+    pub(crate) fn apply_codemode(&mut self, policy: &CodemodePolicy) {
         for profile in self.providers.values_mut() {
             match profile {
-                BuiltinProviderProfile::Chatgpt(profile) => profile.responses = mode,
-                BuiltinProviderProfile::ForwardedChatgpt(profile) => profile.responses = mode,
+                BuiltinProviderProfile::Chatgpt(profile) => profile.codemode = policy.clone(),
+                BuiltinProviderProfile::ForwardedChatgpt(profile) => {
+                    profile.codemode = policy.clone()
+                }
                 _ => {}
             }
         }

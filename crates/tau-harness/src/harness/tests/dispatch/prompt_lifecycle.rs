@@ -3610,7 +3610,7 @@ fn agent_start_definition_lists_visible_available_roles_without_prompt_catalog()
         &role,
     );
     let specs = h.gather_effective_tool_specs_for_role_model(&role, model.as_ref());
-    let definitions = h.tool_definitions_from_specs(&specs);
+    let definitions = h.tool_definitions_from_specs(Default::default(), &specs);
     let description = definitions
         .iter()
         .find(|spec| spec.name.as_str() == "agent_start")
@@ -3634,7 +3634,7 @@ fn agent_start_definition_lists_visible_available_roles_without_prompt_catalog()
         path_tau_config_settings::AgentRole::default(),
     );
     let specs = h.gather_effective_tool_specs_for_role_model(&role, model.as_ref());
-    let definitions = h.tool_definitions_from_specs(&specs);
+    let definitions = h.tool_definitions_from_specs(Default::default(), &specs);
     let description = definitions
         .iter()
         .find(|spec| spec.name.as_str() == "agent_start")

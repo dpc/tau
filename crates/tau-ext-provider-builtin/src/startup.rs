@@ -21,19 +21,21 @@ use crate::{
 /// Resolve inspection and runtime catalogs from the same Configure payload.
 pub(super) fn configured_profiles(
     configure: &tau_proto::Configure,
-) -> tau_client::ClientResult<(BuiltinProviderProfiles, crate::CodexMode)> {
+) -> tau_client::ClientResult<(
+    BuiltinProviderProfiles,
+    tau_config::settings::CodemodePolicy,
+)> {
     let mut profiles = validate_configure_settings(&configure.settings_files)?;
-    let mode = if tau_proto::cbor_bool_field(
+    let policy = tau_proto::cbor_field(
         &configure.config,
         tau_config::settings::PROVIDER_CODEMODE_KEY,
-    ) == Some(true)
-    {
-        crate::CodexMode::LiteCompatibility
-    } else {
-        crate::CodexMode::Standard
-    };
-    profiles.apply_responses_mode(mode);
-    Ok((profiles, mode))
+    )
+    .map(|value| value.deserialized::<tau_config::settings::CodemodePolicy>())
+    .transpose()
+    .map_err(|error| tau_client::ClientError::handler(format!("invalid codemode policy: {error}")))?
+    .unwrap_or_default();
+    profiles.apply_codemode(&policy);
+    Ok((profiles, policy))
 }
 
 /// Runs the extension with injected executors and settings.
@@ -128,7 +130,7 @@ where
             exports: Default::default(),
             state_dir: None,
             extension_instance: None,
-            responses_mode: Default::default(),
+            codemode: Default::default(),
         },
         load_prompt_profiles,
         prompt_concurrency_limit,

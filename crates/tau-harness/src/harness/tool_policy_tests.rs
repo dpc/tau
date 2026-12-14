@@ -105,7 +105,7 @@ fn exec_only_requires_the_selected_backing_to_support_python() {
             },
         );
         let h = &mut policy.harness;
-        h.config.accepted_harness_settings.startup.codemode = Codemode::ExecOnly;
+        h.config.accepted_harness_settings.startup.codemode = Codemode::ExecOnly.into();
         h.install_internal_tool_handlers(Vec::new());
         let mut generic = tagged_tool("generic_asset", true, &[]);
         generic.model_visible_name = Some(ToolName::new("render_asset"));

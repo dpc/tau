@@ -7,6 +7,8 @@ use crate::harness::codemode_routing::PrintGrant;
 /// Connection and invocation authority frozen with the effective prompt tools.
 #[derive(Default)]
 pub(in crate::harness) struct PromptToolRouting {
+    /// The direct/nested split outlives provider completion and model switches.
+    pub(in crate::harness) codemode: HashMap<AgentPromptId, tau_config::settings::Codemode>,
     /// Exact chosen connections for aliases participating in scoped selection.
     pub(in crate::harness) backing_tool_connections:
         HashMap<AgentPromptId, HashMap<ToolName, ConnectionId>>,
@@ -25,6 +27,7 @@ pub(in crate::harness) struct PromptToolRouting {
 impl PromptToolRouting {
     /// Retire routing state for a prompt whose tool snapshot is being removed.
     pub(super) fn remove(&mut self, prompt_id: &AgentPromptId) {
+        self.codemode.remove(prompt_id);
         self.backing_tool_connections.remove(prompt_id);
         self.automatic_exec_connections.remove(prompt_id);
         self.print_images.remove(prompt_id);

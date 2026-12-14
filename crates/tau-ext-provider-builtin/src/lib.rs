@@ -289,7 +289,8 @@ impl BuiltinProviderProfiles {
                 let BuiltinProviderProfile::Chatgpt(profile) = profile else {
                     return None;
                 };
-                tau_provider_codex::models_for_provider_mode(provider, profile.responses_mode())
+                profile
+                    .catalog(provider)
                     .into_iter()
                     .next()
                     .map(|model| model.id)
@@ -704,6 +705,25 @@ impl BackendProfileIdentity {
     /// Constructs a deterministic backend identity for focused state tests.
     fn from_test_value(value: u64) -> Self {
         Self { hash: value }
+    }
+}
+
+/// Provider epochs and pooled-connection invalidation follow account changes,
+/// not the Standard/Lite surface of an individual inference or compact request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProviderGeneration {
+    /// Shared across private Responses modes.
+    Chatgpt(QuotaProfileIdentity),
+    /// Other adapters have one inference identity per provider.
+    Other(BackendProfileIdentity),
+}
+
+fn provider_generation(backend: &PromptBackend) -> Option<ProviderGeneration> {
+    match backend {
+        PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config) => {
+            Some(ProviderGeneration::Chatgpt(config.profile_identity()))
+        }
+        _ => backend_profile_identity(backend).map(ProviderGeneration::Other),
     }
 }
 
@@ -2653,7 +2673,7 @@ fn profiles_with_chatgpt_auth(auth: OpenAiAuth) -> BuiltinProviderProfiles {
         BuiltinProviderProfile::Chatgpt(ChatGptProfile {
             image_generation: false,
             auth,
-            responses: Default::default(),
+            codemode: Default::default(),
             cache_diagnostics: Default::default(),
             ..Default::default()
         }),
@@ -2873,7 +2893,7 @@ where
                     .images
                     .tools
                     .configure(&profiles, cx.configure, &cx.handle)?;
-                cx.state.configuration.responses_mode = mode;
+                cx.state.configuration.codemode = mode;
                 let usable_profiles = if publish_models_after_configure {
                     cx.state
                         .codex_runtime
@@ -3167,8 +3187,8 @@ struct ProviderConfigurationState {
     state_dir: Option<std::path::PathBuf>,
     /// Configured extension instance that owns this runtime's Secret scope.
     extension_instance: Option<tau_proto::ExtensionName>,
-    /// Harness-wide surface request captured at startup.
-    responses_mode: CodexMode,
+    /// Per-model codemode policy captured at startup.
+    codemode: tau_config::settings::CodemodePolicy,
 }
 
 /// Live provider event loop state after the Tau extension handshake completes.
@@ -3200,11 +3220,11 @@ struct ProviderRuntime<F> {
     codex_runtime: Arc<CodexRuntime>,
     /// Main-loop ownership and cancellation for prewarm workers.
     prewarm_supervisor: PrewarmSupervisor,
-    /// Last resolved inference identity for every configured provider
+    /// Last resolved account generation for every configured provider
     /// namespace.
-    provider_profile_identities: BTreeMap<ProviderName, Option<BackendProfileIdentity>>,
+    provider_profile_identities: BTreeMap<ProviderName, Option<ProviderGeneration>>,
     /// Last Responses identity used to supervise prewarm transport state.
-    prewarm_profile_identities: BTreeMap<ProviderName, InferenceProfileIdentity>,
+    prewarm_profile_identities: BTreeMap<ProviderName, QuotaProfileIdentity>,
     /// Cooperative cancellation state shared with prompt workers.
     cancellation: Arc<CancellationState>,
     /// Number of prompt workers currently running.
@@ -3218,10 +3238,11 @@ struct ProviderRuntime<F> {
     quota: QuotaCoordinator,
     /// Permanent refresh rejections scoped to exact credential generations.
     oauth_refresh_rejections: OAuthRefreshRejectionCache,
-    /// Provider namespaces downgraded after a generic compact-route 404.
+    /// Mode-specific inference identities downgraded after a generic
+    /// compact-route 404.
     unavailable_compact_identities: HashSet<InferenceProfileIdentity>,
-    /// Latest resolved compaction generation for each provider namespace.
-    compact_profile_identities: HashMap<ProviderName, InferenceProfileIdentity>,
+    /// Latest resolved compaction generation for each exact route.
+    compact_profile_identities: HashMap<ModelId, InferenceProfileIdentity>,
     /// Runtime Secret-scope RPC client, installed after startup transport
     /// setup.
     extension_data_client: Option<ExtensionDataClient>,
@@ -3250,7 +3271,7 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<BuiltinProviderProfiles> {
         let mut profiles = (self.load_prompt_profiles)(None);
-        profiles.apply_responses_mode(self.configuration.responses_mode);
+        profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
             self.configuration.exports.observe_sync(
@@ -3275,7 +3296,7 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<BuiltinProviderProfiles> {
         let mut profiles = (self.load_prompt_profiles)(Some(provider));
-        profiles.apply_responses_mode(self.configuration.responses_mode);
+        profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
             self.configuration.exports.observe_sync(
@@ -3525,13 +3546,13 @@ where
                 .then(|| model.provider.clone()),
         });
         self.attach_chatgpt_plan_session(&mut backend, profiles, &model.provider);
-        self.reconcile_provider_profile(&model.provider, backend_profile_identity(&backend));
+        self.reconcile_provider_profile(&model.provider, provider_generation(&backend));
         if let PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config) = &backend
         {
             let identity = config.inference_identity();
             let changed = self
                 .compact_profile_identities
-                .insert(model.provider.clone(), identity)
+                .insert(model.clone(), identity)
                 .is_some_and(|previous| previous != identity);
             if changed {
                 let mut models = self.declared.models.as_ref().map_or_else(
@@ -3691,8 +3712,10 @@ where
             }
             return Ok(());
         };
-        let identity = backend_profile_identity(&PromptBackend::Responses(config.clone()));
-        self.reconcile_provider_profile(&model.provider, identity);
+        self.reconcile_provider_profile(
+            &model.provider,
+            Some(ProviderGeneration::Chatgpt(config.profile_identity())),
+        );
         self.reconcile_prewarm_profile(&model.provider, &config);
         let key = PrewarmKey {
             provider: model.provider,
@@ -3745,10 +3768,13 @@ where
     fn reconcile_provider_profile(
         &mut self,
         provider: &ProviderName,
-        identity: Option<BackendProfileIdentity>,
+        identity: Option<ProviderGeneration>,
     ) {
-        let changed =
-            reconcile_inference_identity(&mut self.provider_profile_identities, provider, identity);
+        let changed = reconcile_provider_generation(
+            &mut self.provider_profile_identities,
+            provider,
+            identity,
+        );
         self.provider_admission.observe_profile(provider, changed);
         if changed {
             self.prewarm_supervisor.cancel_provider(provider);
@@ -3762,7 +3788,7 @@ where
     }
 
     fn reconcile_prewarm_profile(&mut self, provider: &ProviderName, config: &ResolvedConfig) {
-        let identity = responses_profile_identity(config);
+        let identity = config.profile_identity();
         let changed = self
             .prewarm_profile_identities
             .insert(provider.clone(), identity)
@@ -3871,7 +3897,7 @@ where
         let provider = kind.model().provider.clone();
         let profiles = load_fresh_provider_profiles(
             &mut self.load_prompt_profiles,
-            self.configuration.responses_mode,
+            &self.configuration.codemode,
             &provider,
         );
         if let (Some(observation), Some(started)) = (receipt_observation.as_mut(), settings_started)
@@ -4151,7 +4177,7 @@ where
             return;
         };
         let current = profile.auth.clone();
-        let mode = profile.responses_mode();
+        let mode = profile.responses_mode(&model);
         let current_config = tau_provider_codex::resolved_config_for_provider_model(
             &model.provider,
             &model.model,
@@ -4174,7 +4200,6 @@ where
             provider: provider.clone(),
             path: reference.path().clone(),
             generation: generation.to_hex().to_string(),
-            lite_compatibility: mode.is_lite_compatibility(),
         };
         // Only harness-owned work may consume an unauthorized retry grant.
         let may_force = !matches!(
@@ -4227,7 +4252,7 @@ where
             });
         if self
             .oauth_refresh_rejections
-            .rejection(&provider, &current, mode)
+            .rejection(&provider, &current)
             .is_some()
         {
             if forced
@@ -4403,7 +4428,6 @@ where
                     self.oauth_refresh_rejections.record_if_permanent(
                         &provider,
                         &profile.auth,
-                        profile.responses_mode(),
                         error,
                     );
                 }
@@ -4930,7 +4954,7 @@ where
                 self.extension_data_client.as_ref(),
             ) {
                 self.compact_profile_identities
-                    .insert(model.provider, config.inference_identity());
+                    .insert(model, config.inference_identity());
             }
         }
         self.observe_all_oauth_resolutions(observes_oauth_refresh, handle)?;
@@ -5114,14 +5138,14 @@ fn prompt_oauth_has_waiter(
 /// the generation captured by the previous attempt.
 fn load_fresh_provider_profiles<F>(
     load_prompt_profiles: &mut F,
-    responses_mode: CodexMode,
+    codemode: &tau_config::settings::CodemodePolicy,
     provider: &ProviderName,
 ) -> BuiltinProviderProfiles
 where
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles,
 {
     let mut profiles = load_prompt_profiles(Some(provider));
-    profiles.apply_responses_mode(responses_mode);
+    profiles.apply_codemode(codemode);
     profiles
 }
 
@@ -5194,27 +5218,31 @@ fn prompt_oauth_cas_requires_reload(result: &tau_proto::ExtensionDataResultPaylo
 fn reconcile_compact_state_after_credential_changes(
     previous: &BTreeMap<ProviderName, CredentialObservation>,
     current: &BTreeMap<ProviderName, CredentialObservation>,
-    identities: &mut HashMap<ProviderName, InferenceProfileIdentity>,
+    identities: &mut HashMap<ModelId, InferenceProfileIdentity>,
     unavailable: &mut HashSet<InferenceProfileIdentity>,
 ) -> Vec<InferenceProfileIdentity> {
-    let mut superseded_negative_identities = Vec::new();
-    for provider in previous.keys().chain(current.keys()) {
-        if previous.get(provider) != current.get(provider)
-            && let Some(identity) = identities.remove(provider)
-            && !identities.values().any(|current| current == &identity)
-        {
-            unavailable.remove(&identity);
-            superseded_negative_identities.push(identity);
+    // Each changed provider may own several models on each mode. Retire a
+    // generation once and only after its final unchanged alias disappears.
+    let mut removed = HashSet::new();
+    identities.retain(|model, identity| {
+        let keep = previous.get(&model.provider) == current.get(&model.provider);
+        if !keep {
+            removed.insert(*identity);
         }
+        keep
+    });
+    for retained in identities.values() {
+        removed.remove(retained);
     }
-    superseded_negative_identities
+    unavailable.retain(|identity| !removed.contains(identity));
+    removed.into_iter().collect()
 }
 
 /// Returns whether a route-negative result still belongs to any current
 /// provider alias sharing its inference identity.
 fn compact_negative_identity_is_owned(
     identity: InferenceProfileIdentity,
-    identities: &HashMap<ProviderName, InferenceProfileIdentity>,
+    identities: &HashMap<ModelId, InferenceProfileIdentity>,
 ) -> bool {
     identities.values().any(|current| current == &identity)
 }
@@ -5243,11 +5271,11 @@ fn observe_oauth_resolution_with(
     Ok(())
 }
 
-/// Reconciles one material inference identity without exporting private hashes.
-fn reconcile_inference_identity(
-    identities: &mut BTreeMap<ProviderName, Option<BackendProfileIdentity>>,
+/// Reconciles one provider-wide generation without exporting private hashes.
+fn reconcile_provider_generation(
+    identities: &mut BTreeMap<ProviderName, Option<ProviderGeneration>>,
     provider: &ProviderName,
-    identity: Option<BackendProfileIdentity>,
+    identity: Option<ProviderGeneration>,
 ) -> bool {
     identities
         .insert(provider.clone(), identity)
@@ -6399,7 +6427,7 @@ fn resolve_prompt_backend(
             profile.config(model).map(PromptBackend::ForwardedChatgpt)
         }
         BuiltinProviderProfile::Chatgpt(profile) => {
-            let mode = profile.responses_mode();
+            let mode = profile.responses_mode(model);
             let credential_reference = credential_reference?;
             resolve_chatgpt_backend(
                 model,
@@ -6486,7 +6514,7 @@ fn resolve_prompt_backend_without_refresh(
                         profile.auth.access_token.clone(),
                         profile.auth.account_id.clone(),
                     ),
-                    profile.responses_mode(),
+                    profile.responses_mode(model),
                 ),
             ))
         }
@@ -6545,7 +6573,7 @@ fn resolve_responses_backend(
     };
     match profile {
         BuiltinProviderProfile::Chatgpt(profile) => {
-            let mode = profile.responses_mode();
+            let mode = profile.responses_mode(model);
             let credential_reference = credential_reference?;
             resolve_chatgpt_backend(
                 model,
@@ -6588,11 +6616,10 @@ fn resolve_chatgpt_backend(
         auth_store,
         mode,
         refresh_rejections,
-        |provider, credential_reference, mode, rejections, force| {
+        |provider, credential_reference, rejections, force| {
             refresh_chatgpt_credentials_rpc(
                 provider,
                 credential_reference,
-                mode,
                 rejections,
                 force,
                 network,
@@ -6612,7 +6639,6 @@ fn resolve_chatgpt_backend_with_refresh(
     refresh: impl FnOnce(
         &ProviderName,
         &ProviderCredentialReference,
-        CodexMode,
         &mut OAuthRefreshRejectionCache,
         bool,
     ) -> Result<OpenAiAuth, RefreshCredentialsError>,
@@ -6641,7 +6667,6 @@ fn resolve_chatgpt_backend_with_refresh(
         match refresh(
             provider_name,
             credential_reference,
-            mode,
             refresh_rejections,
             forced,
         ) {
@@ -6727,7 +6752,6 @@ enum OAuthCredentialStorageError {
 fn refresh_chatgpt_credentials_rpc(
     provider_name: &ProviderName,
     credential_reference: &ProviderCredentialReference,
-    mode: CodexMode,
     refresh_rejections: &mut OAuthRefreshRejectionCache,
     force: bool,
     network: &tau_provider::OutboundNetworkPolicy,
@@ -6742,7 +6766,6 @@ fn refresh_chatgpt_credentials_rpc(
     refresh_chatgpt_credentials_with(
         provider_name,
         credential_reference,
-        mode,
         refresh_rejections,
         force,
         |operation| {
@@ -6769,7 +6792,6 @@ fn refresh_chatgpt_credentials_rpc(
 fn refresh_chatgpt_credentials_with(
     provider_name: &ProviderName,
     credential_reference: &ProviderCredentialReference,
-    mode: CodexMode,
     refresh_rejections: &mut OAuthRefreshRejectionCache,
     force: bool,
     mut request: impl FnMut(
@@ -6802,7 +6824,7 @@ fn refresh_chatgpt_credentials_with(
             ))
         })?;
     let current = record.into_auth();
-    if let Some(error) = refresh_rejections.rejection(provider_name, &current, mode) {
+    if let Some(error) = refresh_rejections.rejection(provider_name, &current) {
         return Err(RefreshCredentialsError::Suppressed {
             credentials: Box::new(current),
             error,
@@ -6815,7 +6837,7 @@ fn refresh_chatgpt_credentials_with(
     let tokens = match refresh(&current.refresh_token) {
         Ok(tokens) => tokens,
         Err(error) => {
-            refresh_rejections.record_if_permanent(provider_name, &current, mode, &error);
+            refresh_rejections.record_if_permanent(provider_name, &current, &error);
             return Err(RefreshCredentialsError::OAuth {
                 credentials: Box::new(current),
                 error,
