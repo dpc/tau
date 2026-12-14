@@ -168,7 +168,7 @@ check_trial() {
     if [[ $suite == status && $case_name == hint ]]; then
         cat "$fixtures/status/task.txt" "$fixtures/status/hint.txt" | cmp -s - "$trial/task.txt"
     fi
-    if [[ $suite == parallel && $case_name =~ ^(pages|ledger|export)$ ]]; then
+    if [[ $suite == parallel && $case_name =~ ^(cascade|pages|ledger|export)$ ]]; then
         cmp -s "$fixtures/parallel/$case_name/task.txt" "$trial/task.txt"
         cmp -s "$fixtures/parallel/$case_name/probe" "$trial/probe"
         cmp -s "$fixtures/parallel/$case_name/work/lookup" "$trial/work/lookup"
@@ -202,6 +202,7 @@ for mode in false true hybrid; do
     if [[ $mode == hybrid ]]; then json_mode='"hybrid"'; fi
     check_trial coding repair "$json_mode" 0.5 120s false repair --codemode "$mode"
     check_trial parallel incident "$json_mode" 0.5 120s false --codemode "$mode" incident
+    check_trial parallel cascade "$json_mode" 0.5 300s false --codemode "$mode" cascade
     check_trial parallel pages "$json_mode" 0.5 120s false --codemode "$mode" pages
     check_trial parallel ledger "$json_mode" 0.5 120s false --codemode "$mode" ledger
     check_trial parallel export "$json_mode" 0.5 120s false --codemode "$mode" export
@@ -347,6 +348,7 @@ TEST_METRICS=ok check_wait_cancel TERM 143 interrupt --metrics-url "$metrics_url
 
 mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
 reject coding repair --codemode true
+bash "$fixtures/parallel/cascade/check"
 bash "$fixtures/parallel/pages/check"
 bash "$fixtures/parallel/shell-streams/check"
 bash "$fixtures/parallel/wait/check"

@@ -90,3 +90,21 @@ A is stock. “Exact”, “Skills4” and “Peak4” count trials with the exa
 | X | Qwen | 3 | 3 | 0 | 3 | 3.99 |
 
 Trailing spaces on individual lines caused both exact-answer failures. Three samples per row show how strategies varied but are too few to establish a winner. Sol batched both waves twice with B and once with A. Astra achieved full overlap on stock. Qwen used one serial command for all four lookups, even with the explicit shell example. The three-prompt count alone hid that serial work.
+
+## Sustained incident investigation
+
+Run `bash trial /absolute/path/to/tau profile/model cascade --codemode true`
+to trace ten linked incidents. The agent has 300 seconds to follow the chain
+and reconcile 70 lookups. Each independent lookup takes half a second.
+The grader checks the order of the report, the dependencies, and whether
+the agent made all required lookups and left the worktree otherwise
+unchanged. It flags references to the probe.
+
+Use 90 possible pairs as the denominator for `overlap`: three pairs among
+initial lookups and six among follow-ups per incident. Keep failures in
+the denominator. `ready` counts pairs whose inputs were available before
+either lookup started. Only first attempts earn credit.
+
+Look for repeated or invalid queries. Check the call arguments to
+distinguish concurrent shell commands from multiple handles. Run
+`bash cascade/check` to check the grader offline.

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+cp -r "$fixture/work" "$fixture/probe" .
+chmod -R u+w .
+cp "$fixture/expected.json" work/answer.json
+echo '{"ok":true,"agent_id":"test"}' >result.json
+echo '{"record_type":"agent_summary","agent_id":"test"}' >accounting.jsonl
+touch calls.jsonl
+(cd work; ./lookup alert INC-417 >/dev/null)
+grep -q 'END 0_alert' lookup.log
+(cd work; ! ./lookup unknown bogus 2>/dev/null)
+grep -q INVALID lookup.log
+grade() { bash "$fixture/grade" "$tmp" >/dev/null; }
+reject() { if grade; then exit 1; fi; }
+# Simulate the two stages of each hop using exact timestamps.
+for mode in serial parallel; do
+    awk -v mode="$mode" '
+        function wave(names,    n,i,k,keys) {
+            n=split(names,keys," ")
+            for(i=1;i<=n;i++) {
+                k=h "_" keys[i]
+                print "START", k, i, ++t
+                print "END", k, i, t+5
+                if (mode=="serial") t+=5
+            }
+            t+=5
+        }
+        BEGIN { t=1000; for(h=0;h<10;h++) { wave("alert rollout destination"); wave("trigger healthy change ledger") } }
+    ' >lookup.log
+    grade
+    if [[ $mode == serial ]]; then cp lookup.log serial; fi
+    jq -e --arg mode "$mode" '.ready==90 and .overlap==(if $mode=="serial" then 0 else 90 end)' grades.json >/dev/null
+done
+cp lookup.log good
+sed '1d' good >lookup.log
+reject
+sed 's/^START 1_alert .*/START 1_alert 1 1/' good >lookup.log
+reject
+sed 's/^END 9_trigger .*/END 9_trigger 55 999/' good >lookup.log
+reject
+# Later serial attempts must not erase overlap from the first attempts.
+cp good lookup.log
+awk '{ print $1, $2, $3+100, $4+1000 }' serial >>lookup.log
+grade
+jq -e '.duplicates==70 and .overlap==90' grades.json >/dev/null
+cp good lookup.log
+echo '{"arguments":"../probe"}' >calls.jsonl
+reject
+: >calls.jsonl
+touch work/extra
+reject
+rm work/extra
+echo broken >work/answer.json
+reject
+jq '.total_lost += 1' "$fixture/expected.json" >work/answer.json
+reject

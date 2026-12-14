@@ -1,0 +1,75 @@
+{
+  "incidents": [
+    {
+      "incident": "INC-417",
+      "build": "B-990",
+      "setting": "page_size",
+      "retry_delta": 20,
+      "lost": 5
+    },
+    {
+      "incident": "INC-709",
+      "build": "B-896",
+      "setting": "flush_ms",
+      "retry_delta": 13,
+      "lost": 0
+    },
+    {
+      "incident": "INC-766",
+      "build": "B-693",
+      "setting": "ack_limit",
+      "retry_delta": 18,
+      "lost": 3
+    },
+    {
+      "incident": "INC-777",
+      "build": "B-666",
+      "setting": "retry_cap",
+      "retry_delta": 16,
+      "lost": 1
+    },
+    {
+      "incident": "INC-859",
+      "build": "B-816",
+      "setting": "backoff_ms",
+      "retry_delta": 20,
+      "lost": 0
+    },
+    {
+      "incident": "INC-941",
+      "build": "B-548",
+      "setting": "quota",
+      "retry_delta": 19,
+      "lost": 0
+    },
+    {
+      "incident": "INC-559",
+      "build": "B-989",
+      "setting": "shards",
+      "retry_delta": 8,
+      "lost": 6
+    },
+    {
+      "incident": "INC-590",
+      "build": "B-743",
+      "setting": "batch_size",
+      "retry_delta": 21,
+      "lost": 2
+    },
+    {
+      "incident": "INC-694",
+      "build": "B-626",
+      "setting": "inflight",
+      "retry_delta": 20,
+      "lost": 0
+    },
+    {
+      "incident": "INC-615",
+      "build": "B-848",
+      "setting": "pool_size",
+      "retry_delta": 26,
+      "lost": 4
+    }
+  ],
+  "total_lost": 21
+}

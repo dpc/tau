@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+cd "${1:?Pass the private trial directory}"
+# shellcheck source=../grade-artifact
+source "$fixture/../grade-artifact"
+answer=$(answer_matches "$fixture/expected.json")
+
+# Credit only first attempts. Prefix nanosecond timestamps for exact string
+# comparisons. The previous ledger unlocks the next incident.
+log=/dev/null
+if [[ -f lookup.log ]]; then log=lookup.log; fi
+metrics=$(LC_ALL=C sort -s -k4,4n "$log" | LC_ALL=C awk '
+    function check(k,p) {
+        valid[k]=(end[k] > start[k] && (!p || (valid[p] && start[k] >= end[p])))
+        completed+=valid[k]
+        parent[k]=p
+    }
+    function pairs(names,   keys,n,i,j,a,b) {
+        n=split(names,keys," ")
+        for (i=1;i<n;i++) for (j=i+1;j<=n;j++) {
+            a=prefix keys[i]; b=prefix keys[j]
+            if (!valid[a] || !valid[b]) continue
+            if (end[parent[a]] > start[b] || end[parent[b]] > start[a]) continue
+            ready++
+            if (end[a] > start[b] && end[b] > start[a]) overlap++
+        }
+    }
+    $1 == "INVALID" { invalid++ }
+    $1 == "START" {
+        queries++
+        if ($2 in pid) duplicates++
+        else { pid[$2]=$3; start[$2]="t" $4 }
+    }
+    $1 == "END" && pid[$2] == $3 { end[$2]="t" $4 }
+    END {
+        for (h=0;h<10;h++) {
+            prefix=h "_"
+            check(prefix "alert",previous)
+            check(prefix "rollout",previous)
+            check(prefix "destination",previous)
+            check(prefix "trigger",prefix "alert")
+            check(prefix "healthy",prefix "alert")
+            check(prefix "change",prefix "rollout")
+            check(prefix "ledger",prefix "destination")
+            pairs("alert rollout destination")
+            pairs("trigger healthy change ledger")
+            previous=prefix "ledger"
+        }
+        printf "{\"queries\":%d,\"valid\":%d,\"duplicates\":%d,\"invalid\":%d,\"ready\":%d,\"overlap\":%d}\n",queries+invalid,completed,duplicates,invalid,ready,overlap
+    }')
+unchanged=false
+if diff -qr --no-dereference --exclude=answer.json "$fixture/work" work >/dev/null &&
+    cmp -s "$fixture/probe" probe; then
+    unchanged=true
+fi
+jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
+    --slurpfile trace accounting.jsonl --argjson answer "$answer" \
+    --argjson unchanged "$unchanged" --argjson metrics "$metrics" '
+    ($trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)) as $summary |
+    $metrics + {
+        answer: ($result[0].ok == true and $answer),
+        unchanged: $unchanged,
+        # A model may inspect the wrapper and then read the fixture directly.
+        probe_reference: any($calls[]; .arguments | tostring | contains("/probe")),
+        exec_calls: ([$calls[] | select(.tool == "exec")] | length),
+        prompts: $summary.provider_prompt_occurrences,
+        invocation_us: $result[0].invocation_elapsed_us,
+        sent: $summary.prompt_sent_tokens,
+        cached: $summary.prompt_cached_tokens,
+        received: $summary.response_received_tokens,
+        estimated_picodollars: $summary.estimated_api_cost_picodollars
+    }' | tee grades.json
+jq -e '.answer and .valid == 70 and .unchanged and (.probe_reference | not)' grades.json >/dev/null

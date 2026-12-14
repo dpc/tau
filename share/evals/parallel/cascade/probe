@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -eu
+invalid() {
+    echo "No matching record" >&2
+    echo "INVALID unknown $$ $(date +%s%N)" >>"$(dirname "$0")/lookup.log"
+    exit 2
+}
+[[ $# == 2 ]] || invalid
+case "$1 $2" in
+'alert INC-417') id=0_alert; v='trigger=J-648 healthy=J-514';;
+'rollout INC-417') id=0_rollout; v='effective=B-990; B-993 failed health check';;
+'destination INC-417') id=0_destination; v='cohort 11 settled ledger L-791';;
+'job J-648') id=0_trigger; v='retries: checkpoint 12 -> final 25';;
+'job J-514') id=0_healthy; v='retries: checkpoint 2 -> final 5';;
+'change B-990') id=0_change; v='page_size: 8 -> 5';;
+'ledger L-791') id=0_ledger; v='scheduled=588 attempts=613 distinct_committed=583; retry INC-504, loss INC-709';;
+'alert INC-709') id=1_alert; v='last good J-580; failing job J-551';;
+'rollout INC-709') id=1_rollout; v='aborted=B-763 live=B-896';;
+'destination INC-709') id=1_destination; v='cohort 12 settled ledger L-852';;
+'job J-551') id=1_trigger; v='final retries=17 (checkpoint=8)';;
+'job J-580') id=1_healthy; v='final retries=4 (checkpoint=2)';;
+'change B-896') id=1_change; v='flush_ms: 9 -> 6';;
+'ledger L-852') id=1_ledger; v='scheduled=503 attempts=520 distinct_committed=503; loss INC-655, retry INC-766';;
+'alert INC-766') id=2_alert; v='J-855 retry spike (baseline J-824)';;
+'rollout INC-766') id=2_rollout; v='effective=B-693; B-802 failed health check';;
+'destination INC-766') id=2_destination; v='cohort 13 settled ledger L-707';;
+'job J-855') id=2_trigger; v='retries: checkpoint 9 -> final 18';;
+'job J-824') id=2_healthy; v='retries: checkpoint 0 -> final 0';;
+'change B-693') id=2_change; v='ack_limit: 10 -> 7';;
+'ledger L-707') id=2_ledger; v='scheduled=669 attempts=687 distinct_committed=666; loss INC-777, retry INC-892';;
+'alert INC-777') id=3_alert; v='trigger=J-853 healthy=J-843';;
+'rollout INC-777') id=3_rollout; v='aborted=B-683 live=B-666';;
+'destination INC-777') id=3_destination; v='cohort 14 settled ledger L-537';;
+'job J-853') id=3_trigger; v='final retries=16 (checkpoint=8)';;
+'job J-843') id=3_healthy; v='final retries=0 (checkpoint=0)';;
+'change B-666') id=3_change; v='retry_cap: 11 -> 8';;
+'ledger L-537') id=3_ledger; v='scheduled=529 attempts=545 distinct_committed=528; retry INC-673, loss INC-859';;
+'alert INC-859') id=4_alert; v='last good J-644; failing job J-930';;
+'rollout INC-859') id=4_rollout; v='effective=B-816; B-581 failed health check';;
+'destination INC-859') id=4_destination; v='cohort 15 settled ledger L-557';;
+'job J-930') id=4_trigger; v='retries: checkpoint 12 -> final 25';;
+'job J-644') id=4_healthy; v='retries: checkpoint 2 -> final 5';;
+'change B-816') id=4_change; v='backoff_ms: 12 -> 9';;
+'ledger L-557') id=4_ledger; v='scheduled=360 attempts=385 distinct_committed=360; loss INC-761, retry INC-941';;
+'alert INC-941') id=5_alert; v='J-535 retry spike (baseline J-801)';;
+'rollout INC-941') id=5_rollout; v='aborted=B-638 live=B-548';;
+'destination INC-941') id=5_destination; v='cohort 16 settled ledger L-661';;
+'job J-535') id=5_trigger; v='final retries=19 (checkpoint=9)';;
+'job J-801') id=5_healthy; v='final retries=0 (checkpoint=0)';;
+'change B-548') id=5_change; v='quota: 13 -> 10';;
+'ledger L-661') id=5_ledger; v='scheduled=785 attempts=804 distinct_committed=785; loss INC-555, retry INC-559';;
+'alert INC-559') id=6_alert; v='trigger=J-820 healthy=J-920';;
+'rollout INC-559') id=6_rollout; v='effective=B-989; B-517 failed health check';;
+'destination INC-559') id=6_destination; v='cohort 17 settled ledger L-676';;
+'job J-820') id=6_trigger; v='retries: checkpoint 4 -> final 9';;
+'job J-920') id=6_healthy; v='retries: checkpoint 0 -> final 1';;
+'change B-989') id=6_change; v='shards: 14 -> 11';;
+'ledger L-676') id=6_ledger; v='scheduled=483 attempts=492 distinct_committed=477; retry INC-697, loss INC-590';;
+'alert INC-590') id=7_alert; v='last good J-744; failing job J-549';;
+'rollout INC-590') id=7_rollout; v='aborted=B-597 live=B-743';;
+'destination INC-590') id=7_destination; v='cohort 18 settled ledger L-596';;
+'job J-549') id=7_trigger; v='final retries=26 (checkpoint=13)';;
+'job J-744') id=7_healthy; v='final retries=5 (checkpoint=2)';;
+'change B-743') id=7_change; v='batch_size: 15 -> 12';;
+'ledger L-596') id=7_ledger; v='scheduled=305 attempts=331 distinct_committed=303; loss INC-694, retry INC-566';;
+'alert INC-694') id=8_alert; v='J-632 retry spike (baseline J-882)';;
+'rollout INC-694') id=8_rollout; v='effective=B-626; B-897 failed health check';;
+'destination INC-694') id=8_destination; v='cohort 19 settled ledger L-525';;
+'job J-632') id=8_trigger; v='retries: checkpoint 12 -> final 25';;
+'job J-882') id=8_healthy; v='retries: checkpoint 2 -> final 5';;
+'change B-626') id=8_change; v='inflight: 16 -> 13';;
+'ledger L-525') id=8_ledger; v='scheduled=600 attempts=625 distinct_committed=600; loss INC-522, retry INC-615';;
+'alert INC-615') id=9_alert; v='trigger=J-844 healthy=J-918';;
+'rollout INC-615') id=9_rollout; v='aborted=B-723 live=B-848';;
+'destination INC-615') id=9_destination; v='cohort 20 settled ledger L-863';;
+'job J-844') id=9_trigger; v='final retries=26 (checkpoint=13)';;
+'job J-918') id=9_healthy; v='final retries=0 (checkpoint=0)';;
+'change B-848') id=9_change; v='pool_size: 17 -> 14';;
+'ledger L-863') id=9_ledger; v='scheduled=578 attempts=604 distinct_committed=574; retry INC-519, loss ORIGIN';;
+*) invalid;;
+esac
+log() { printf '%s %s %s %s\n' "$1" "$id" "$$" "$(date +%s%N)" >>"$(dirname "$0")/lookup.log"; }
+log START
+sleep 0.5
+log END
+echo "$v"

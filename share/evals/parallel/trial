@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|pages|ledger|export] [--codemode false|true|hybrid] [--metrics-url URL [--metrics-unix-socket /PATH]]' >&2
+    echo 'Usage: bash trial /absolute/path/to/tau profile/model [incident|cascade|pages|ledger|export] [--codemode false|true|hybrid] [--metrics-url URL [--metrics-unix-socket /PATH]]' >&2
     exit 2
 }
 
@@ -16,7 +16,7 @@ route=$2
 shift 2
 eval_parse_options false "$@" || usage
 [[ ${#eval_positionals[@]} == 0 ||
-    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} =~ ^(incident|pages|ledger|export)$ ) ]] || usage
+    ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} =~ ^(incident|cascade|pages|ledger|export)$ ) ]] || usage
 case_name=${eval_positionals[0]:-skills}
 mode=${eval_mode:-hybrid}
 candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
@@ -40,6 +40,7 @@ cp -r "$fixture/work" "$trial/"
 chmod -R u+w "$trial/work"
 chmod u+x "$trial/work/lookup"
 timeout=120s
+if [[ $case_name == cascade ]]; then timeout=300s; fi
 eval_config "$route" "$mode" 0.5 >"$trial/nested.yaml"
 cp "$fixture/task.txt" "$trial/task.txt"
 eval_trial_metadata "$trial" "$suite_dir" "$case_name" "$candidate" "$timeout" false
