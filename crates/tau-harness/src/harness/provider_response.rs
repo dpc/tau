@@ -203,6 +203,7 @@ impl Harness {
         // supplied across that trust boundary before evaluating eligibility.
         response.final_status_disposition = tau_proto::FinalStatusDisposition::Accepted;
         response.streamed_tool_items.clear();
+        response.full_tool_call_displays.clear();
         response.accepted_trailer_text.clear();
         response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
         response.output_length_disposition = tau_proto::OutputLengthDisposition::None;
@@ -609,6 +610,31 @@ impl Harness {
                     .collect()
             })
             .unwrap_or_default();
+        if self.config.accepted_harness_settings.startup.codemode
+            == tau_config::settings::Codemode::ExecOnly
+        {
+            response.full_tool_call_displays = response
+                .output_items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let ContextItem::ToolCall(call) = item else {
+                        return None;
+                    };
+                    let spec = self.resolve_enabled_tool_spec_for_prompt(
+                        &call.name,
+                        &response.agent_prompt_id,
+                    )?;
+                    if spec.name.as_str() != crate::codemode::NAME {
+                        return None;
+                    }
+                    Some(crate::codemode::invocation_display(
+                        u32::try_from(index).ok()?,
+                        &call.arguments,
+                    ))
+                })
+                .collect();
+        }
         // Every immediately output-bearing canonical field is now fixed.
         // Applying the prepared effects preserves their established source
         // order.

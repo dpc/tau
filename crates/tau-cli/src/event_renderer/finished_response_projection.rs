@@ -22,6 +22,8 @@ pub(super) struct FinishedResponseProjection {
     declared_tool_calls: usize,
     /// Number of calls admitted for placeholder execution.
     admitted_tool_calls: usize,
+    /// Number of admitted calls included in tool summary rows.
+    summarized_tool_calls: usize,
     /// Optional settled response placeholder.
     placeholder: Option<tau_cli_term::StyledBlock>,
     /// Turn latency sampled before the short publication commit.
@@ -48,6 +50,8 @@ enum FinishedContextProjection {
         name: tau_proto::ToolName,
         /// Whether the stop reason permits an executable placeholder.
         admitted: bool,
+        /// Invocation diagnostics excluded from compact and summary modes.
+        invocation_display: Option<Box<tau_proto::ToolUseState>>,
     },
     /// Settled provider compaction marker.
     Compaction(tau_cli_term::StyledBlock),
@@ -249,6 +253,23 @@ impl EventRenderer {
         });
         let declared_tool_calls = terminal_tool_calls.len();
         let admitted_tool_calls = terminal_tool_calls.admitted_len();
+        let summarized_tool_calls = if finished.full_tool_call_displays.is_empty() {
+            admitted_tool_calls
+        } else {
+            items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        FinishedContextProjection::ToolCall {
+                            admitted: true,
+                            invocation_display: None,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
         let status_block = self.stage_finished_status_block(
             finished,
             terminal_tool_calls,
@@ -265,6 +286,7 @@ impl EventRenderer {
             items,
             declared_tool_calls,
             admitted_tool_calls,
+            summarized_tool_calls,
             placeholder,
             turn_latency,
             turn_stats,
@@ -540,7 +562,12 @@ impl EventRenderer {
             has_declared_tool_call || !self.transcript.status.main_backgrounded_tools.is_empty();
         self.transcript.status.main_tools_total += tool_call_count as u64;
         self.transcript.status.main_tools_visible = tool_call_count != 0;
-        let summary_block_id = self.prepare_tool_summary_for_finished_calls(tool_call_count);
+        // A full-only batch keeps an existing prompt summary open.
+        let summary_block_id = if projection.summarized_tool_calls != 0 || tool_call_count == 0 {
+            self.prepare_tool_summary_for_finished_calls(projection.summarized_tool_calls)
+        } else {
+            None
+        };
         for item in projection.items {
             self.render_finished_context_item(item, summary_block_id);
         }
@@ -566,6 +593,7 @@ impl EventRenderer {
         use tau_themes::names;
 
         let mut projected_calls = terminal_tool_calls.iter();
+        let mut displays = finished.full_tool_call_displays.iter().peekable();
         #[cfg(test)]
         let mut message_materializations = 0;
         #[cfg(test)]
@@ -573,7 +601,8 @@ impl EventRenderer {
         let items = finished
             .output_items
             .iter()
-            .filter_map(|item| match item {
+            .enumerate()
+            .filter_map(|(index, item)| match item {
                 ContextItem::Message(message) => assistant_text_with_citations(
                     message,
                     #[cfg(test)]
@@ -592,14 +621,26 @@ impl EventRenderer {
                         self.presentation.osc8_links,
                     ))
                 }),
-                ContextItem::ToolCall(_) => {
+                ContextItem::ToolCall(item) => {
                     let call = projected_calls
                         .next()
                         .expect("terminal projection preserves tool-call order");
+                    while displays
+                        .peek()
+                        .is_some_and(|display| (display.item_index as usize) < index)
+                    {
+                        displays.next();
+                    }
+                    let invocation_display = displays
+                        .next_if(|display| display.item_index as usize == index)
+                        .map(|display| {
+                            Box::new(invocation_tool_use_state(display, &item.arguments))
+                        });
                     Some(FinishedContextProjection::ToolCall {
                         call_id: call.call_id.clone(),
                         name: call.name.clone(),
                         admitted: call.admitted,
+                        invocation_display,
                     })
                 }
                 ContextItem::Compaction(_) => Some(FinishedContextProjection::Compaction(
@@ -766,8 +807,19 @@ impl EventRenderer {
                 call_id,
                 name,
                 admitted: true,
+                invocation_display,
             } => {
-                self.render_tool_call_placeholder(&call_id, &name, summary_block_id);
+                let summary_block_id = if invocation_display.is_some() {
+                    None
+                } else {
+                    summary_block_id
+                };
+                self.render_tool_call_placeholder(
+                    &call_id,
+                    &name,
+                    summary_block_id,
+                    invocation_display,
+                );
             }
             FinishedContextProjection::ToolCall {
                 admitted: false, ..
@@ -785,19 +837,29 @@ impl EventRenderer {
         call_id: &tau_proto::ToolCallId,
         name: &tau_proto::ToolName,
         summary_block_id: Option<tau_cli_term::BlockId>,
+        invocation_display: Option<Box<tau_proto::ToolUseState>>,
     ) {
         let mut live_display = None;
         if let Some(state) = self.transcript.runtime.tool_calls.get_mut(call_id) {
+            let newly_qualified =
+                invocation_display.is_some() && state.invocation_display.is_none();
+            if newly_qualified {
+                state.invocation_display = invocation_display;
+            }
             if state.summary_block_id.is_none() {
                 state.summary_block_id = summary_block_id;
             }
-            if state.display_name.as_ref() != Some(name) {
+            if state.display_name.as_ref() != Some(name) || newly_qualified {
                 state.display_name = Some(name.clone());
-                if let (Some(block_id), Some(display)) =
-                    (state.block_id, state.live_display.as_mut())
+                if let (Some(block_id), Some(mut display)) =
+                    (state.block_id, state.live_display.take())
                 {
                     display.tool_name = name.to_string();
+                    if newly_qualified {
+                        Self::apply_invocation_display(&mut display, state);
+                    }
                     live_display = Some((block_id, display.clone()));
+                    state.live_display = Some(display);
                 }
             }
             if let Some((block_id, display)) = live_display {
@@ -815,11 +877,39 @@ impl EventRenderer {
             call_id.clone(),
             ToolCallState {
                 display_name: Some(name.clone()),
+                invocation_display,
                 history_block_id: Some(history_id),
                 summary_block_id,
                 ..ToolCallState::default()
             },
         );
+    }
+}
+
+/// Read invocation text from the already-retained tool call arguments.
+fn invocation_tool_use_state(
+    display: &tau_proto::FullToolCallDisplay,
+    arguments: &CborValue,
+) -> tau_proto::ToolUseState {
+    let text = if let Some(argument) = &display.text_argument {
+        arguments.as_map().and_then(|fields| {
+            fields
+                .iter()
+                .find(|(name, _)| name.as_text() == Some(argument.as_str()))
+                .and_then(|(_, value)| value.as_text())
+        })
+    } else {
+        arguments.as_text()
+    };
+    tau_proto::ToolUseState {
+        args: display.label.clone(),
+        stats: text
+            .map(tau_proto::ToolUseStats::for_text)
+            .unwrap_or_default(),
+        payload: text.map(|text| tau_proto::ToolUsePayload::Text {
+            text: text.to_owned(),
+        }),
+        ..Default::default()
     }
 }
 

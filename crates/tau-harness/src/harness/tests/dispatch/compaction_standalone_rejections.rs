@@ -378,6 +378,7 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
             context_limit_telemetry: None,
             interrupted_retry: false,
             accepted_trailer_text: Vec::new(),
+            full_tool_call_displays: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

@@ -86,6 +86,35 @@ impl Arguments {
     }
 }
 
+/// Describe the invocation without duplicating the source in the journal.
+pub(crate) fn invocation_display(
+    item_index: u32,
+    arguments: &CborValue,
+) -> tau_proto::FullToolCallDisplay {
+    let (vm_id, text_argument) = match arguments {
+        CborValue::Text(source) => (raw_options(source).ok().and_then(|opts| opts.vm_id), None),
+        _ => (
+            arguments.as_map().and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|(key, _)| key.as_text() == Some("vm_id"))
+                    .and_then(|(_, value)| value.as_text())
+                    .filter(|name| !name.is_empty() && name.len() <= 64)
+                    .map(str::to_owned)
+            }),
+            Some("code".to_owned()),
+        ),
+    };
+    let label = vm_id
+        .filter(|name| !name.is_empty() && name.len() <= 64)
+        .unwrap_or_else(|| "main".into());
+    tau_proto::FullToolCallDisplay {
+        item_index,
+        label,
+        text_argument,
+    }
+}
+
 /// Project prior raw rounds for a Function-only destination without changing
 /// the stored source or executing it. Keep even malformed snippets visible.
 pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {

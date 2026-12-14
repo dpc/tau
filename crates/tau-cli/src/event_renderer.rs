@@ -949,6 +949,8 @@ fn checked_streamed_text_capacity(
 /// as suppressed) and torn down on `ToolResult`/`ToolError`.
 #[derive(Default)]
 struct ToolCallState {
+    /// Full-only invocation label, source text and source statistics.
+    invocation_display: Option<Box<tau_proto::ToolUseState>>,
     /// Render calls made by another tool with a nested identity.
     is_nested: bool,
     /// Provider-declared public name retained for presentation while lifecycle
@@ -3007,7 +3009,10 @@ impl EventRenderer {
     }
 
     fn render_tool_history_block(&self, display: &ToolCallDisplay) -> tau_cli_term::StyledBlock {
-        if !self.presentation.verbose_mode {
+        if !self.presentation.verbose_mode
+            || (display.full_only
+                && self.presentation.show_tools != path_tau_config_settings::ShowTools::Full)
+        {
             return Self::empty_block();
         }
         match self.presentation.show_tools {
@@ -3025,6 +3030,9 @@ impl EventRenderer {
     fn render_live_tool_block(&self, display: &ToolCallDisplay) -> tau_cli_term::StyledBlock {
         if self.presentation.verbose_mode {
             return self.render_tool_history_block(display);
+        }
+        if display.full_only {
+            return Self::empty_block();
         }
         self.render_compact_tool_block(display)
     }
@@ -8051,10 +8059,18 @@ impl EventRenderer {
         let effective_shell_timeout = effective_shell_timeout(started);
         let is_activating_input_wait = is_activating_input_wait(started);
         let mut display = pending_tool_call_display(display_name.as_str());
+        if let Some(state) = self.transcript.runtime.tool_calls.get(&call_id) {
+            Self::apply_invocation_display(&mut display, state);
+        }
         let is_nested = started.parent_call_id.is_some();
         display.mark_nested(is_nested);
         sanitize_blocker_display(&mut display, is_blocker, blocker_action);
-        Self::upsert_tool_duration_suffix(&mut display, Duration::ZERO, effective_shell_timeout);
+        Self::normalize_live_tool_duration(
+            self.freeze_multiline_live_payloads(),
+            &mut display,
+            Some(Duration::ZERO),
+            effective_shell_timeout,
+        );
         let live_block = self.render_live_tool_block(&display);
         let live_id = self.resources.handle.new_block(
             format!("tool-call-live:{}:{}", started.tool_name, started.call_id),
@@ -8195,6 +8211,7 @@ impl EventRenderer {
             return;
         };
         if state.is_sub_agent
+            || state.invocation_display.is_some()
             || state.is_blocker
             || state.output_sequence.is_some_and(|(call, sequence)| {
                 call != update.call || sequence >= update.output.sequence
@@ -8259,6 +8276,7 @@ impl EventRenderer {
                 } else {
                     render_tool_use_state(display_name, progress_display)
                 };
+                Self::apply_invocation_display(&mut display, state);
                 display.mark_nested(state.is_nested);
                 display.stream_items = state
                     .output_sequence
@@ -8558,7 +8576,7 @@ impl EventRenderer {
         };
         let display_name = prior.display_name.as_ref().unwrap_or(tool_name);
         let is_blocker = prior.is_blocker || is_blocker_tool_name(tool_name.as_str());
-        let diff = (!is_blocker)
+        let diff = (!is_blocker && prior.invocation_display.is_none())
             .then(|| Self::tool_result_diff(descriptor))
             .flatten();
         let mut display = if let Some((status, status_text)) = self
@@ -8578,6 +8596,7 @@ impl EventRenderer {
         } else {
             Self::tool_result_display(display_name, descriptor, diff.as_ref())
         };
+        Self::apply_invocation_display(&mut display, &prior);
         self.apply_self_compaction_name_style(call_id, &mut display);
         display.mark_nested(prior.is_nested);
         display.stream_items = prior
@@ -8771,6 +8790,7 @@ impl EventRenderer {
                 error.descriptor,
             )
         };
+        Self::apply_invocation_display(&mut display, &prior);
         self.apply_self_compaction_name_style(error.call_id, &mut display);
         display.mark_nested(prior.is_nested);
         display.stream_items = prior
@@ -8862,6 +8882,7 @@ impl EventRenderer {
         let descriptor =
             normalize_terminal_tool_use_state(descriptor, TerminalToolOutcome::Cancelled);
         let mut display = render_tool_use_state(display_name, &descriptor);
+        Self::apply_invocation_display(&mut display, &prior);
         self.apply_self_compaction_name_style(&cancelled.call_id, &mut display);
         display.mark_nested(prior.is_nested);
         display.stream_items = prior
@@ -8881,6 +8902,18 @@ impl EventRenderer {
         self.record_tool_summary_result(prior.summary_block_id, None, None, true);
         self.record_plain_finished_tool_block(prior.history_block_id, display, "tool-cancelled");
         self.render_model_status_after_tool_completion(known_main_tool);
+    }
+
+    /// Add the invocation's diagnostics without replacing the lifecycle status.
+    fn apply_invocation_display(display: &mut ToolCallDisplay, state: &ToolCallState) {
+        let Some(invocation) = &state.invocation_display else {
+            return;
+        };
+        let invocation = render_tool_use_state_without_status(&display.tool_name, invocation);
+        display.full_only = true;
+        display.args = invocation.args;
+        display.payload = invocation.payload;
+        display.suffixes.splice(..0, invocation.suffixes);
     }
 
     /// Keeps generic terminal ownership while retaining the presentation-only

@@ -197,7 +197,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 46);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 47);
 
 /// Maximum number of prepared images on one sandbox execution.
 pub const MAX_EXEC_IMAGES: usize = 4;

@@ -199,10 +199,12 @@ users may override `C-v` like any other built-in binding.
 - `prompt-undo` — undo an edit in the current prompt/history entry.
 - `prompt-redo` — redo an undone edit in the current prompt/history entry.
 - `fast-toggle` — toggle fast mode without editing the prompt draft.
-- `verbose-mode-toggle` — toggle the process-local transcript projection. Verbose
-  mode honors the configured `show-*` settings. Compact mode additionally hides
-  thinking, completed tools, and turn stats, while retaining one payload-free
-  line for each running tool. Also available as `:action verbose-mode-toggle`.
+- `verbose-mode-toggle` — switch between compact and verbose transcript views
+  for the current process. Verbose mode follows the configured `show-*` settings.
+  In compact mode, you see one payload-free line per ordinary running tool.
+  Compact mode hides thinking, completed tools, and turn stats. You see exclusive
+  codemode `exec` only in verbose mode with `show-tools=full`.
+  Also available as `:action verbose-mode-toggle`.
 - `cycle-role` — cycle roles within the current role group.
 - `cycle-role-group` — cycle to the first role in the next role group.
 - `agent-previous` — cycle to the previous active agent or all-agent overview.

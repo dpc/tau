@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+
+Protocol 29.47 adds `full_tool_call_displays` to `ProviderResponseFinished`.
+Use an empty vector for the field in ordinary Rust literals. The harness fills
+it in for invocation diagnostics in full-tool UI mode. Provider reports stay
+unchanged. The field is optional on the wire, and older readers ignore it.
 With protocol 29.46, initialize `MessageItem.provider_content` and
 `ToolBackgroundResult.provider_content` to an empty vector in Rust literals.
 Only the harness originates background images. Older peers see the text.

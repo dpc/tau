@@ -95,6 +95,106 @@ fn nested_tool_rows_stay_flat_and_outlive_their_parent() {
     assert!(!active.load(std::sync::atomic::Ordering::Relaxed));
 }
 
+/// Full-only tool invocation presentation survives completion and replay
+/// without changing how nested tools are displayed.
+#[test]
+fn exclusive_exec_displays_source_only_in_full_mode() {
+    let code = "print('é')\nprint(42)";
+    let arguments = tau_proto::json_to_cbor(&serde_json::json!({
+        "code": code,
+        "vm_id": "research",
+    }));
+    let mut finished = finished_response(
+        "exec-round",
+        vec![ContextItem::ToolCall(ToolCallItem {
+            call_id: "exec-call".into(),
+            name: tau_proto::ToolName::new("exec"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: arguments.clone(),
+            raw_arguments_json: None,
+            responses_envelope: None,
+        })],
+    );
+    finished
+        .full_tool_call_displays
+        .push(tau_proto::FullToolCallDisplay {
+            item_index: 0,
+            label: "research".into(),
+            text_argument: Some("code".into()),
+        });
+    let result = Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+        call_id: "exec-call".into(),
+        tool_name: tau_proto::ToolName::new("exec"),
+        tool_type: tau_proto::ToolType::Function,
+        kind: tau_proto::ToolResultKind::Final,
+        display: None,
+        originator: tau_proto::PromptOriginator::User,
+    });
+    let assert_source = |rows: Vec<String>, settled: bool, raw_source: Option<&str>| {
+        let header = rows
+            .iter()
+            .position(|row| row.contains("exec research"))
+            .expect("exec header");
+        let source = raw_source.unwrap_or(code);
+        assert!(
+            rows[header].contains(&format!("{}L, {}B", source.lines().count(), source.len())),
+            "{rows:?}"
+        );
+        if settled {
+            assert!(rows[header].contains("ok"), "{rows:?}");
+        }
+        for (offset, line) in source.lines().enumerate() {
+            assert!(rows[header + offset + 1].contains(line), "{rows:?}");
+        }
+    };
+    for live in [true, false] {
+        let (_term, handle, vt) = setup(100, 24);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        renderer.apply_setting("show-tools", "compact");
+        let mut finished = finished.clone();
+        let raw_source = (!live).then(|| format!("# tau: {{\"vm_id\":\"research\"}}\n{code}"));
+        if let Some(source) = &raw_source {
+            let ContextItem::ToolCall(call) = &mut finished.output_items[0] else {
+                unreachable!()
+            };
+            call.tool_type = tau_proto::ToolType::Custom;
+            call.arguments = CborValue::Text(source.clone());
+            finished.full_tool_call_displays[0].text_argument = None;
+        }
+        renderer.handle(&Event::ProviderResponseFinished(finished));
+        if live {
+            renderer.handle(&tool_started("exec-call", "exec", arguments.clone()));
+            let mut child = tool_started("child", "nested_reader", CborValue::Null);
+            let Event::ToolStarted(start) = &mut child else {
+                unreachable!()
+            };
+            start.parent_call_id = Some("exec-call".into());
+            renderer.handle(&child);
+            sync(&handle);
+            assert!(vt.screen_contains(100, "nested_reader"));
+            assert!(!vt.screen_contains(100, "exec"));
+            renderer.apply_setting("show-tools", "full");
+            sync(&handle);
+            assert_source(vt.screen_text(100), false, None);
+        }
+        renderer.handle(&result);
+        for mode in ["off", "summarize-turn", "summarize-prompt", "compact"] {
+            renderer.apply_setting("show-tools", mode);
+            sync(&handle);
+            assert!(!vt.screen_contains(100, "exec"), "{mode}");
+            assert!(!vt.screen_contains(100, "print(42)"), "{mode}");
+            assert!(!vt.screen_contains(100, "tools 1/1"), "{mode}");
+        }
+        renderer.apply_setting("show-tools", "full");
+        sync(&handle);
+        assert_source(vt.screen_text(100), true, raw_source.as_deref());
+    }
+}
+
 /// Any extension's ordered text updates share the existing live payload path.
 /// They keep the argument label and disappear with the terminal, including late
 /// duplicate deliveries which must not create an orphan history row.
@@ -1472,6 +1572,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         context_limit_telemetry: None,
         interrupted_retry: false,
         accepted_trailer_text: Vec::new(),
+        full_tool_call_displays: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -2097,6 +2198,7 @@ fn watched_agent_response_finished_keeps_status_row() {
         context_limit_telemetry: None,
         interrupted_retry: false,
         accepted_trailer_text: Vec::new(),
+        full_tool_call_displays: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -2376,6 +2478,7 @@ fn watched_agent_provider_response_update_hides_unreported_row_after_terminal() 
         context_limit_telemetry: None,
         interrupted_retry: false,
         accepted_trailer_text: Vec::new(),
+        full_tool_call_displays: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -3596,6 +3699,7 @@ fn watched_agent_provider_prompt_terminal_hides_unreported_row() {
         context_limit_telemetry: None,
         interrupted_retry: false,
         accepted_trailer_text: Vec::new(),
+        full_tool_call_displays: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

@@ -221,6 +221,81 @@ pub(super) fn enable_exclusive_codemode(h: &mut Harness) {
     h.install_internal_tool_handlers(handlers);
 }
 
+/// Stamp only exclusive exec invocations before publication, including calls
+/// that fail validation before reaching a worker.
+#[test]
+fn exclusive_exec_terminal_carries_invocation_display() {
+    use path_tau_config_settings::Codemode::{ExecOnly, Hybrid};
+
+    for (mode, raw) in [(ExecOnly, false), (ExecOnly, true), (Hybrid, false)] {
+        let state = TempDir::new().expect("test state");
+        let mut h = quiet_provider_harness(state.path()).expect("harness");
+        h.config.accepted_harness_settings.startup.codemode = mode;
+        h.install_internal_tool_handlers(Vec::new());
+        h.config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("configured role")
+            .enable_tools
+            .push(ToolName::new("exec"));
+        if raw {
+            h.provider_runtime
+                .model_info
+                .get_mut(&"test/model".into())
+                .expect("model")
+                .supported_tool_types
+                .push(tau_proto::ToolType::Custom);
+        }
+        let cid = ensure_test_user_agent(&mut h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("test".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let mut response = provider_tool_response(
+            &prompt,
+            "python",
+            "exec",
+            tau_proto::json_to_cbor(&serde_json::json!({
+                "code": "print('submitted')",
+                "vm_id": "research",
+                "wait_seconds": 1,
+            })),
+        );
+        if raw {
+            let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+                unreachable!()
+            };
+            call.tool_type = tau_proto::ToolType::Custom;
+            call.arguments = CborValue::Text(
+                "# tau: {\"vm_id\":\"research\",\"wait_seconds\":1}\nprint('submitted')".into(),
+            );
+        }
+        response
+            .full_tool_call_displays
+            .push(tau_proto::FullToolCallDisplay {
+                item_index: 0,
+                label: "untrusted".into(),
+                text_argument: None,
+            });
+        h.handle_provider_response_finished(response)
+            .expect("publish provider terminal");
+        assert!(event_log_contains_any_source(&h, |event| matches!(
+            event,
+            Event::ProviderResponseFinished(finished)
+                if finished.agent_prompt_id == prompt.agent_prompt_id
+                    && if mode == ExecOnly {
+                        finished.full_tool_call_displays == [tau_proto::FullToolCallDisplay {
+                            item_index: 0,
+                            label: "research".into(),
+                            text_argument: (!raw).then(|| "code".into()),
+                        }]
+                    } else {
+                        finished.full_tool_call_displays.is_empty()
+                    }
+        )));
+        h.shutdown().expect("shutdown");
+    }
+}
+
 #[test]
 fn exec_only_routes_native_wait_without_a_python_grant() {
     let state = TempDir::new().expect("test state");

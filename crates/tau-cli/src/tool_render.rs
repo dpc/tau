@@ -482,6 +482,8 @@ pub(crate) struct ToolLineSegment {
 /// <suffix...>`.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ToolCallDisplay {
+    /// Render this invocation only in full tool mode.
+    pub(crate) full_only: bool,
     /// Optional atomic semantic status rendered before the stable identity.
     pub(crate) status_prefix: Option<(String, ToolStatus)>,
     pub(crate) tool_name: String,
@@ -589,6 +591,7 @@ fn tool_suffix(text: String, status: ToolStatus) -> ToolLineSegment {
 
 pub(crate) fn pending_tool_call_display(tool_name: &str) -> ToolCallDisplay {
     ToolCallDisplay {
+        full_only: false,
         status_prefix: None,
         tool_name: tool_name.to_owned(),
         tool_name_style: None,
@@ -812,6 +815,7 @@ fn render_tool_use_state_inner(
         suffixes.push(tool_suffix(status_text, status_kind));
     }
     ToolCallDisplay {
+        full_only: false,
         status_prefix: None,
         tool_name: tool_name.to_owned(),
         tool_name_style: None,
@@ -996,6 +1000,7 @@ pub(crate) fn build_tool_summary_display(summary: &ToolSummaryDisplay) -> ToolCa
         ));
     }
     ToolCallDisplay {
+        full_only: false,
         status_prefix: None,
         tool_name: "tools".to_owned(),
         tool_name_style: None,

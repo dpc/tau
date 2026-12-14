@@ -7113,6 +7113,7 @@ impl ProviderResponseFinishedReport {
             dispatch_to_first_semantic_us: self.dispatch_to_first_semantic_us,
             interrupted_retry: false,
             accepted_trailer_text: Vec::new(),
+            full_tool_call_displays: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition,
             agent_prompt_id: self.agent_prompt_id,
@@ -7204,9 +7205,27 @@ pub enum FinalStatusDisposition {
     Challenged,
 }
 
+/// Presentation-only invocation data for one provider output item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FullToolCallDisplay {
+    /// Index of the corresponding tool call in the provider terminal's output.
+    pub item_index: u32,
+    /// Short invocation label shown next to the tool name.
+    pub label: String,
+    /// For structured arguments, selects the text to display below the row.
+    /// Raw text arguments can be displayed directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_argument: Option<String>,
+}
+
 /// Harness-canonical `provider.response_finished` fact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderResponseFinished {
+    /// Harness-authored invocation displays shown only in full tool mode.
+    /// Entries are ordered by increasing output item index. Source text
+    /// remains in the corresponding call rather than being repeated here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub full_tool_call_displays: Vec<FullToolCallDisplay>,
     /// Provider monotonic microseconds from first dispatch to first semantic
     /// output for this inference attempt, when observed. Accounting only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
