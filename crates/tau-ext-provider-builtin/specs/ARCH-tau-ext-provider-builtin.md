@@ -173,12 +173,12 @@ refresh eligibility, preemption, scheduling, repair or lifecycle authority.
 The executable passes its existing build identity in process, never through
 prompt/configuration IPC.
 
-ChatGPT profiles capture Responses mode at process startup. Model publication,
-prompt, prewarm, retry, and quota resolution share that value; credential reload
-and OAuth refresh do not change it. An on-disk mode edit takes effect after
-restart, and different namespaces may select different modes. The selected
-Codex surface is constrained by
-[GATE-tau-provider-codex-responses-surface-selection](../../tau-provider-codex/specs/GATE-tau-provider-codex-responses-surface-selection.md).
+The harness passes its startup code-mode setting in the built-in provider's
+private Configure payload for runtime use and inspection. All private ChatGPT
+namespaces share the setting. The [Codex adapter](../../tau-provider-codex/specs/ARCH-tau-provider-codex.md)
+uses it to select a Responses surface for each exact model. Model publication,
+prompt handling, prewarm, retry, and quota resolution use the same surface.
+Credential reload and OAuth refresh preserve the selection.
 
 All built-in ChatGPT models support standalone compaction. The Codex adapter
 privately selects native compaction where supported, otherwise local summary.

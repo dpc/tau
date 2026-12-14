@@ -12,7 +12,6 @@
 //! live in `tau-harness` — this crate just owns the on-disk schema.
 
 pub mod atomic;
-pub mod chatgpt_responses_settings;
 pub mod inter_session_policy;
 pub mod paths;
 pub mod provider_aliases;

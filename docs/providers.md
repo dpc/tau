@@ -1767,9 +1767,9 @@ standalone local-summary compaction. Adding Sol 6.1 does **not** change the
 default `gpt-6-sol` selection. Its advertised window is 1,050,000 tokens
 (997,500 effective input ceiling), maximum output 128,000, and effort choices
 are `low`, `medium`, `high`, `xhigh`, `max`—not `none` or `minimal`.
-The private route stays Standard even if the profile requests Lite. Native
-and inline compaction, phase, and verbosity controls remain unadvertised for
-this exact model pending private-route evidence.
+The private route uses Standard with or without code mode. Tau does not
+advertise native or inline compaction, phase, or verbosity controls for this
+exact model pending private-route evidence.
 The built-in provider can resolve typed prepared-image references through the
 existing Blob channel for inference, compaction and cache prewarm. Its bounded
 process-local cache holds verified encoded bytes, not model tokens or embeddings;
@@ -1862,9 +1862,9 @@ override.
 
 `tau-provider-codex` implements the private ChatGPT OAuth/Codex Responses
 contract. Ordinary inference is WebSocket-only: it has no HTTP/SSE selector or
-fallback. HTTPS remains in that backend for OAuth and `/wham/usage`. It supports
-Standard Responses by default and
-explicit Lite compatibility, Function and Custom tools, response-id chaining,
+fallback. HTTPS remains in that backend for OAuth and `/wham/usage`. The adapter
+supports Standard Responses and selects Lite in code mode for supported models.
+It supports Function and Custom tools, response-id chaining,
 prompt caching, pool/prewarm reuse, opaque replay items, and provider-owned
 reasoning state. It is not a public API-key OpenAI Responses client.
 
@@ -1965,29 +1965,20 @@ profiles:
             native: { enable: false }
 ```
 
-GPT-5.6 ChatGPT profiles use standard Responses by default. The Responses Lite
-contract is available only as an explicit profile compatibility setting:
+Set `codemode: hybrid` or `codemode: true` in the harness to enable
+[code mode](codemode.md). With code mode enabled, Tau selects Responses Lite at
+startup for the private ChatGPT routes `gpt-5.6-sol`, `gpt-5.6-terra`, and
+`gpt-5.6-luna`. Other models and forwarded ChatGPT v1 stay on Standard.
+With `codemode: false` (the default), every model
+uses Standard. Remove `responses_lite_compatibility` from existing profiles;
+the provider rejects this obsolete field.
 
-```json
-{
-  "kind": "chatgpt",
-  "auth": {
-    "access_token": "<existing access token>",
-    "refresh_token": "<existing refresh token>"
-  },
-  "responses_lite_compatibility": true
-}
-```
-
-Add the top-level flag to an existing ChatGPT profile without changing its
-current `auth` fields. The selected mode is captured at startup, so edits require
-a Tau restart. OAuth refresh preserves
-the setting. Tau never changes modes during retry, reconnect, replay, chaining,
-or compaction and never falls back to Lite after a standard-route rejection.
-Existing profiles without the field use standard mode. Upgrading intentionally
-causes one prompt-cache/WebSocket cold start for both modes so prior Lite and
-current standard threads cannot collide; quota and retry identity remain shared
-by account/provider.
+The startup choice applies to all roles and account aliases, regardless of
+tool grants. Lite has no hosted search or parallel direct calls. A role with
+`exec` can start multiple tools in a single Python snippet. All Codex models
+accept granted `exec` calls as raw Python on either Responses surface. Retries,
+reconnects, replay, chaining, credential refresh, and compaction preserve
+the startup selection.
 
 An existing opaque-compacted conversation can continue across account aliases
 such as `chatgpt/gpt-5.6-luna` and `chatgpt-fedi/gpt-5.6-luna` when both routes
@@ -2116,8 +2107,7 @@ Standard mode publishes and requests parallel direct tool calls; Lite
 compatibility publishes its one-call limit. Neither mode emits provider-inline
 context management. GPT-5.6 and Astra use native standalone compaction, with a
 945,000-token default threshold derived from 90 percent of the shared raw
-window. Astra retains
-standard Responses even when the profile enables Lite compatibility. Named
+window. Astra uses Standard Responses with or without code mode. Named
 policies such as `100k` at `outer_turn_finished` may compact earlier.
 Manual and threshold-driven compaction use a fresh ordinary
 Responses WebSocket request with the full window and a final

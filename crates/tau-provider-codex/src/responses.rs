@@ -188,7 +188,7 @@ pub enum ResponsesMode {
     /// Standard Responses request lowering with ordinary parallel tool calls.
     #[default]
     Standard,
-    /// Responses Lite lowering selected by explicit profile compatibility.
+    /// Responses Lite lowering for code mode on supported models.
     LiteCompatibility,
 }
 
@@ -3914,7 +3914,7 @@ fn convert_tool_result_output(
     if !matches!(result.status, ToolResultStatus::Success) || result.provider_content.is_empty() {
         return serde_json::Value::String(text);
     }
-    if !image_budget.supported || result.tool_type != tau_proto::ToolType::Function {
+    if !image_budget.supported {
         return serde_json::Value::String(format!(
             "{text}\n[image omitted: this provider route does not support native image tool output]"
         ));

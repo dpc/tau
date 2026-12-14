@@ -11,6 +11,35 @@ use tempfile::TempDir;
 
 use super::*;
 
+/// A private provider knob cannot override the selected harness profile.
+#[test]
+fn codemode_drives_provider_configuration_for_runtime_and_inspection() {
+    use tau_config::settings::{Codemode, PROVIDER_CODEMODE_KEY};
+
+    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
+        let mut settings = HarnessSettings::built_in();
+        settings.startup.codemode = mode;
+        let enabled = mode != Codemode::Disabled;
+        settings.extensions.insert(
+            "provider-builtin".into(),
+            ExtensionEntry {
+                config: Some(serde_json::json!({(PROVIDER_CODEMODE_KEY): !enabled, "forward": {}})),
+                ..Default::default()
+            },
+        );
+        let inspection = resolve_inspection_extensions(&settings, builtin_extensions(), &[], &[]);
+        let runtime = resolve_extensions(&settings, builtin_extensions()).expect("extensions");
+        for extensions in [inspection.extensions, runtime] {
+            let provider = extensions
+                .iter()
+                .find(|ext| ext.component == Some(BuiltinComponentIdentity::Provider))
+                .expect("provider");
+            assert_eq!(provider.config[PROVIDER_CODEMODE_KEY], enabled);
+            assert!(provider.config["forward"].is_object());
+        }
+    }
+}
+
 #[test]
 fn extension_filesystem_isolation_resolves_globally_or_rejects_unknown_modes() {
     use path_tau_config_settings::ExtensionFilesystemIsolation::{External, Harness};

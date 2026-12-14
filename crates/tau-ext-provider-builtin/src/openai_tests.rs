@@ -1783,8 +1783,8 @@ fn context_window_rejection_finishes_once_without_retry_status() {
 }
 
 /// Verifies every due attempt re-resolves mutable profile state while retaining
-/// the startup-selected Responses mode: repaired credentials replace stale
-/// captures, an opposite on-disk mode edit is ignored, deletion becomes
+/// the harness-selected Responses mode: repaired credentials replace stale
+/// captures, deletion becomes
 /// Unavailable, and a re-added profile is resolved as a fresh identity.
 #[test]
 fn finite_successors_reload_repaired_and_deleted_profile_state() {
@@ -1797,15 +1797,7 @@ fn finite_successors_reload_repaired_and_deleted_profile_state() {
         account_id: Some("account".to_owned()),
         ..chatgpt_auth()
     };
-    let mut startup_profiles = profiles_with_chatgpt_auth(old.clone());
-    let BuiltinProviderProfile::Chatgpt(startup_profile) = startup_profiles
-        .providers
-        .get_mut(&ProviderName::new(CHATGPT_PROVIDER_NAME))
-        .expect("startup ChatGPT profile")
-    else {
-        unreachable!()
-    };
-    startup_profile.responses.responses_lite_compatibility = true;
+    let startup_profiles = profiles_with_chatgpt_auth(old.clone());
     let mutable_profiles = Arc::new(Mutex::new(startup_profiles.clone()));
     let profiles_for_loader = Arc::clone(&mutable_profiles);
     let profiles_for_executor = Arc::clone(&mutable_profiles);
@@ -1825,7 +1817,7 @@ fn finite_successors_reload_repaired_and_deleted_profile_state() {
                 assert_eq!(
                     config.mode(),
                     CodexMode::LiteCompatibility,
-                    "retry must retain the startup mode after a standard-mode disk edit"
+                    "retry must retain code mode after credential reload"
                 );
                 *profiles_for_executor.lock().expect("mutable profiles") =
                     BuiltinProviderProfiles::default();
@@ -1869,17 +1861,21 @@ fn finite_successors_reload_repaired_and_deleted_profile_state() {
         )
         .expect("report finite failure");
     });
-    let mut runtime = finite_attempt::FiniteProvider::start_with_runner(move |input, output| {
-        run_inner_with_prompt_executor(
-            input,
-            output,
-            startup_profiles,
-            move |_| profiles_for_loader.lock().expect("profile loader").clone(),
-            1,
-            executor,
-        )
-        .map_err(|error| error.to_string())
-    });
+    let configure = HarnessOutputMessage::Configure(crate::tests::provider_configure(true));
+    let mut runtime = finite_attempt::FiniteProvider::start_with_configuration(
+        vec![configure],
+        move |input, output| {
+            run_inner_with_prompt_executor(
+                input,
+                output,
+                startup_profiles,
+                move |_| profiles_for_loader.lock().expect("profile loader").clone(),
+                1,
+                executor,
+            )
+            .map_err(|error| error.to_string())
+        },
+    );
     let episode: tau_proto::AgentPromptId = "reload-1".parse().expect("episode");
     let mut previous = episode.clone();
     for ordinal in 1..=4 {

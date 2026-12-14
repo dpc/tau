@@ -150,10 +150,12 @@ Because any `exec` call can finish in the background, `print_image` also
 requires the `tools:background-images` model tag. For a background completion,
 the same typed images follow the timed envelope in Codex's unpaired
 `agent.tool_data` output or Chat Completions' chronological `user` fallback.
-Responses lowering uses `function_call_output.output[]` with text followed by
-`input_image`; standard ChatGPT Responses preserves `detail: high`, while
-Responses Lite receives prepared high-detail pixels but omits
-the `detail` field. For paired results audited Chat Completions uses a `tool` message whose
+The Codex adapter puts text followed by `input_image` in
+`function_call_output.output[]` for Function tools or
+`custom_tool_call_output.output[]` for raw `exec`. It preserves `detail: high`
+on Standard ChatGPT Responses. On Responses Lite it sends the prepared
+high-detail pixels without the `detail` field. For paired results, audited
+Chat Completions uses a `tool` message whose
 `content` array contains the normalized `text` part followed by `image_url`
 parts with high-detail data URLs, the multimodal tool-result shape accepted by
 llama.cpp. Unsupported projections contain a bounded omission marker and never

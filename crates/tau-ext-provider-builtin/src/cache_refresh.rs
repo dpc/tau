@@ -36,7 +36,7 @@ where
             );
         };
         let mut profiles = (self.load_prompt_profiles)(Some(&model.provider));
-        profiles.apply_startup_responses_modes(&self.configuration.startup_responses_modes);
+        profiles.apply_responses_mode(self.configuration.responses_mode);
         let request_id = if let (Some(ProviderCredential::Stored(reference)), Some(client)) = (
             profiles.credentials.get(&model.provider),
             self.extension_data_client.as_ref(),

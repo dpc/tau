@@ -85,13 +85,15 @@ ChatGPT/Codex models: GPT-6 Sol, Sol 6.1, Terra 6.1, Luna, and Astra; GPT-5.6
 Sol, Terra, and Luna; and GPT-5.3 Codex. Tau no longer advertises retired GPT-5.5,
 GPT-5.4, and GPT-5.4 Mini. Explicitly configured historical IDs retain their
 audited image support without claiming current account entitlement.
-One exact-model predicate controls both publication and wire lowering; catalog
-addition alone does not grant image disclosure. Successful typed function
-results lower to one `function_call_output` whose `output` array contains the
-normalized `input_text` followed by `input_image` data URLs. Canonical binary
-bytes remain in Tau; base64 exists only in the outgoing request. Responses Lite
-omits `detail` after local high-detail preparation. Other model/routes project a
-bounded omission marker and never receive bytes.
+Tau uses the same exact-model predicate to publish support and lower results to
+the wire. Adding a model to the catalog does not grant image disclosure. Tau
+lowers successful typed results to `function_call_output` or
+`custom_tool_call_output`, matching the call type. The `output` array lists
+normalized `input_text` followed by `input_image` data URLs. Tau retains the
+canonical binary bytes and encodes them as base64 only in the outgoing request.
+For Responses Lite, Tau prepares high-detail images locally and omits `detail`.
+On models or routes without image tool-result support, Tau sends a bounded omission marker in place of
+image bytes.
 
 Attributed background output uses the same array on the unpaired
 `agent.tool_data` carrier. The timed envelope precedes the images; no
@@ -125,9 +127,9 @@ establishes native, typed image function output. Tau retains Standard client
 tools and local-summary compaction. It uses Codex’s default 272,000-token
 context window as its budget, rather than the public API limit.
 The upstream client selects Lite with code-mode tools for this model. Tau
-keeps Standard because its workflow requires top-level Function and Custom
-tools and Tau does not support upstream code-mode. The source comparison
-leaves Standard tool rounds on individual subscription accounts unverified.
+keeps Standard pending an audit of this exact model's Lite route. The source
+comparison leaves Standard tool rounds on individual subscription accounts
+unverified.
 
 The Terra 6.1 audit uses the same modality and native function-output evidence from
 [Codex revision 19d730175](https://github.com/openai/codex/tree/19d730175f68d56aba23eae6c765b4e133299069)
@@ -317,22 +319,25 @@ anchor, while an exact match retains suffix-only incremental reuse.
 
 ## GPT-5.6 Responses modes
 
-The surface choice follows
-[GATE-tau-provider-codex-responses-surface-selection](GATE-tau-provider-codex-responses-surface-selection.md).
-Each profile captures an explicit mode at startup. Both modes send the durable
-system prompt as a developer input message before transcript history, not as
-per-request `instructions`. Chaining omits the prefix only while the represented
-prompt still matches. Standard mode uses top-level tools, requests parallel tool calls, omits forced all-turn reasoning
-context, preserves image detail, and carries no Lite marker. Lite compatibility
-places tool declarations before the prompt in developer input, requests serial
-tool calls, forces all-turn reasoning context, omits image detail, and carries the
-HTTP header or per-request WebSocket metadata marker. Retries, reconnect, replay,
-and previous-response chaining retain the selected mode; there is no mode fallback.
+At startup, Tau selects Lite for private GPT-5.6 Sol, Terra, and Luna when
+harness code mode is `hybrid` or `true`, and Standard otherwise. The choice
+applies to every role regardless of tool grants. In both modes, Tau sends the
+durable system prompt as a developer input message before transcript history,
+rather than as per-request `instructions`. Chaining omits the prefix only while
+the represented prompt still matches.
+
+In Standard, Tau declares tools at the top level, requests parallel tool calls,
+and preserves image detail. It leaves out forced all-turn reasoning context and
+the Lite marker. In Lite, Tau declares tools in developer input before the
+prompt, requests serial tool calls, forces all-turn reasoning context, and
+omits image detail. It sends the Lite marker in an HTTP header or in
+per-request WebSocket metadata. Retries, reconnect, replay, and previous-response
+chaining retain the selected mode without fallback.
 
 Both modes suppress provider-inline `context_management` for GPT-5.6 and advertise
 standalone compaction. Astra uses the same native standalone contract, with a
 945,000-token default threshold (90 percent of the shared raw-window default);
-its surface remains standard regardless of the profile's Lite compatibility flag.
+it uses Standard Responses with or without code mode.
 Compaction eligibility, image support, and Lite compatibility are separate capabilities.
 V2 success requires `response.completed` and exactly one
 opaque provider compaction item. Tau installs exactly that validated item as
@@ -354,9 +359,8 @@ direction-specific metadata listed in
 The harness admits only compatible provider-owned material into the request under
 [REQ-best-effort-provider-switching](../../../specs/REQ-best-effort-provider-switching.md);
 the lowerer does not guess origin or repair foreign opaque JSON.
-Older models retain inline context management and ignore the profile's Lite
-compatibility flag.
-Standard ChatGPT/Codex Responses routes additionally advertise provider-hosted
+Older models retain inline context management and Standard Responses.
+Standard ChatGPT/Codex Responses routes advertise provider-hosted
 web search. The harness selects it separately from client-executed Function and
 Custom definitions and snapshots it in each transient provider prompt. Lite
 never advertises or lowers hosted search. Completed hosted-call items remain

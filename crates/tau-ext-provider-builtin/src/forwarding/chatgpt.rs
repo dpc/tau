@@ -41,12 +41,11 @@ impl Pin {
         else {
             return false;
         };
-        if profile.responses_mode().is_lite_compatibility()
-            || chatgpt_account_identity(&profile.auth)
-                .ok()
-                .flatten()
-                .as_ref()
-                != Some(&self.account)
+        if chatgpt_account_identity(&profile.auth)
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&self.account)
             || profile.auth.access_token.trim().is_empty()
         {
             return false;
@@ -222,7 +221,9 @@ impl Request {
                 profile.auth.access_token.clone(),
                 Some(account),
             ),
-            profile.responses_mode(),
+            // Forwarding v1 is a Standard-only wire, independent of local
+            // prompts.
+            crate::CodexMode::Standard,
         )
         .with_application_idle_timeout_secs(profile.application_idle_timeout_secs);
         self.generation.borrow_and_update();

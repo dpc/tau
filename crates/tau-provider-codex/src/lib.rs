@@ -205,7 +205,7 @@ impl ResolvedCredentials {
     }
 }
 
-/// Startup-stable Responses mode selected by the owning profile.
+/// Startup-stable Responses mode selected by the harness's code mode.
 pub type CodexMode = responses::ResponsesMode;
 
 /// Fully resolved, non-serialized configuration for one Codex operation.
@@ -2132,11 +2132,7 @@ fn effective_context_window_for_model(model: &str) -> tau_proto::TokenCount {
 }
 
 fn effective_mode(model: &str, requested: responses::ResponsesMode) -> responses::ResponsesMode {
-    if (tau_config::chatgpt_responses_settings::ChatgptResponsesSettings {
-        responses_lite_compatibility: requested.is_lite_compatibility(),
-    })
-    .uses_lite(model)
-    {
+    if requested.is_lite_compatibility() && is_gpt_5_6(model) {
         responses::ResponsesMode::LiteCompatibility
     } else {
         responses::ResponsesMode::Standard

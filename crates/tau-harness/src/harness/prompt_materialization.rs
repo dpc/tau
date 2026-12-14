@@ -1397,6 +1397,7 @@ impl Harness {
             || recall_notice.is_some();
         let history_provenance = contains_payload_envelope_provenance_projection;
         let mut context = prompt_context.context;
+        self.project_exec_history(&model, &mut context);
         if let Some((notice, time)) = recall_notice {
             // A separate harness-owned part preserves native/local replacement
             // bytes and does not let archived text manufacture provenance.
@@ -3194,6 +3195,12 @@ impl Harness {
     ) -> Vec<tau_proto::ToolSpec> {
         let model_info = model.and_then(|model| self.provider_runtime.model_info.get(model));
         let supported_tool_types = model_info.map(|info| info.supported_tool_types.as_slice());
+        let raw_exec = |provider: &tau_core::ToolProvider| {
+            provider.kind == tau_core::ToolProviderKind::Internal
+                && provider.tool.name.as_str() == crate::codemode::NAME
+                && supported_tool_types
+                    .is_some_and(|types| types.contains(&tau_proto::ToolType::Custom))
+        };
         providers
             .iter()
             .copied()
@@ -3221,7 +3228,7 @@ impl Harness {
                     })
                 });
                 scope_available
-                    && provider_supports_type
+                    && (provider_supports_type || raw_exec(provider))
                     && provider_supports_image_content
                     && self.is_tool_enabled_for_role_model(
                         &provider.tool,
@@ -3230,7 +3237,13 @@ impl Harness {
                         model,
                     )
             })
-            .map(|provider| provider.tool.clone())
+            .map(|provider| {
+                if raw_exec(provider) {
+                    crate::codemode::raw_spec(provider.tool.clone())
+                } else {
+                    provider.tool.clone()
+                }
+            })
             .collect()
     }
 

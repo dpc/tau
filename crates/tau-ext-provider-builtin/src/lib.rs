@@ -277,36 +277,6 @@ impl BuiltinProviderProfiles {
         }
     }
 
-    fn startup_responses_modes(&self) -> BTreeMap<ProviderName, CodexMode> {
-        self.providers
-            .iter()
-            .filter_map(|(provider, profile)| match profile {
-                BuiltinProviderProfile::Chatgpt(profile) => {
-                    Some((provider.clone(), profile.responses_mode()))
-                }
-                BuiltinProviderProfile::ForwardedChatgpt(_)
-                | BuiltinProviderProfile::ChatCompletions(_)
-                | BuiltinProviderProfile::ChatgptPlan(_)
-                | BuiltinProviderProfile::Grok(_)
-                | BuiltinProviderProfile::OpenRouter(_)
-                | BuiltinProviderProfile::Responses(_) => None,
-            })
-            .collect()
-    }
-
-    fn apply_startup_responses_modes(&mut self, startup_modes: &BTreeMap<ProviderName, CodexMode>) {
-        for (provider, profile) in &mut self.providers {
-            let BuiltinProviderProfile::Chatgpt(profile) = profile else {
-                continue;
-            };
-            profile.responses.responses_lite_compatibility = startup_modes
-                .get(provider)
-                .copied()
-                .unwrap_or_default()
-                .is_lite_compatibility();
-        }
-    }
-
     #[cfg(test)]
     fn resolve_initial_quota_backends<R>(
         &mut self,
@@ -1650,7 +1620,7 @@ fn cmd_list_from_store(
                 output,
                 "{extension_instance}\t{name}\tforwarded_chatgpt\tkeyless\t{source}"
             )?,
-            BuiltinProviderProfile::Chatgpt(parsed) => {
+            BuiltinProviderProfile::Chatgpt(_) => {
                 let ProviderCredential::Stored(reference) = &credential else {
                     return Err("ChatGPT profile has no stored credential".into());
                 };
@@ -1673,14 +1643,9 @@ fn cmd_list_from_store(
                     }
                     _ => String::new(),
                 };
-                let mode = if parsed.responses.responses_lite_compatibility {
-                    "responses-lite-compatibility"
-                } else {
-                    "responses-standard"
-                };
                 writeln!(
                     output,
-                    "{extension_instance}\t{name}\tchatgpt\t{status}\t{mode}\t{source}{remediation}"
+                    "{extension_instance}\t{name}\tchatgpt\t{status}\t{source}{remediation}"
                 )?;
             }
             BuiltinProviderProfile::ChatCompletions(parsed) => {
@@ -2892,7 +2857,7 @@ where
                     return Ok(());
                 }
                 configured = true;
-                let profiles = validate_configure_settings(&cx.configure.settings_files)?;
+                let (profiles, mode) = startup::configured_profiles(cx.configure)?;
                 tau_provider_codex::configure_request_difference_capture(
                     cx.configure.harness_protocol_version,
                 );
@@ -2907,9 +2872,8 @@ where
                     .images
                     .tools
                     .configure(&profiles, cx.configure, &cx.handle)?;
+                cx.state.configuration.responses_mode = mode;
                 let usable_profiles = if publish_models_after_configure {
-                    cx.state
-                        .set_startup_responses_modes(profiles.startup_responses_modes());
                     cx.state
                         .codex_runtime
                         .initialize_cache_diagnostics(profiles.startup_cache_diagnostics());
@@ -3202,8 +3166,8 @@ struct ProviderConfigurationState {
     state_dir: Option<std::path::PathBuf>,
     /// Configured extension instance that owns this runtime's Secret scope.
     extension_instance: Option<tau_proto::ExtensionName>,
-    /// Per-profile Responses mode captured at process startup.
-    startup_responses_modes: BTreeMap<ProviderName, CodexMode>,
+    /// Harness-wide surface request captured at startup.
+    responses_mode: CodexMode,
 }
 
 /// Live provider event loop state after the Tau extension handshake completes.
@@ -3285,7 +3249,7 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<BuiltinProviderProfiles> {
         let mut profiles = (self.load_prompt_profiles)(None);
-        profiles.apply_startup_responses_modes(&self.configuration.startup_responses_modes);
+        profiles.apply_responses_mode(self.configuration.responses_mode);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
             self.configuration.exports.observe_sync(
@@ -3310,7 +3274,7 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<BuiltinProviderProfiles> {
         let mut profiles = (self.load_prompt_profiles)(Some(provider));
-        profiles.apply_startup_responses_modes(&self.configuration.startup_responses_modes);
+        profiles.apply_responses_mode(self.configuration.responses_mode);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
             self.configuration.exports.observe_sync(
@@ -3410,12 +3374,6 @@ where
         }))?;
         self.declared.models = Some(models);
         Ok(())
-    }
-
-    /// Captures ChatGPT route modes from the profiles resolved at extension
-    /// startup.
-    fn set_startup_responses_modes(&mut self, modes: BTreeMap<ProviderName, CodexMode>) {
-        self.configuration.startup_responses_modes = modes;
     }
 
     fn set_worker_waker(&mut self, waker: ManualRuntimeWaker) {
@@ -3912,7 +3870,7 @@ where
         let provider = kind.model().provider.clone();
         let profiles = load_fresh_provider_profiles(
             &mut self.load_prompt_profiles,
-            &self.configuration.startup_responses_modes,
+            self.configuration.responses_mode,
             &provider,
         );
         if let (Some(observation), Some(started)) = (receipt_observation.as_mut(), settings_started)
@@ -5155,14 +5113,14 @@ fn prompt_oauth_has_waiter(
 /// the generation captured by the previous attempt.
 fn load_fresh_provider_profiles<F>(
     load_prompt_profiles: &mut F,
-    startup_responses_modes: &BTreeMap<ProviderName, CodexMode>,
+    responses_mode: CodexMode,
     provider: &ProviderName,
 ) -> BuiltinProviderProfiles
 where
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles,
 {
     let mut profiles = load_prompt_profiles(Some(provider));
-    profiles.apply_startup_responses_modes(startup_responses_modes);
+    profiles.apply_responses_mode(responses_mode);
     profiles
 }
 

@@ -23,6 +23,27 @@ pub(super) struct PrintGrant {
 }
 
 impl Harness {
+    /// Keep prior code-mode tool rounds portable when switching providers.
+    pub(super) fn project_exec_history(
+        &self,
+        model: &ModelId,
+        context: &mut tau_proto::PromptContext,
+    ) {
+        // The historical Custom/Text shape survives disabling code mode.
+        // Projecting its source grants no current execution authority.
+        if self
+            .provider_runtime
+            .model_info
+            .get(model)
+            .is_some_and(|info| {
+                info.supported_tool_types.contains(&ToolType::Function)
+                    && !info.supported_tool_types.contains(&ToolType::Custom)
+            })
+        {
+            crate::codemode::project_function_history(context);
+        }
+    }
+
     pub(super) fn print_grant(
         &self,
         model: &ModelId,

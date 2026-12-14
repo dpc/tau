@@ -45,9 +45,119 @@ pub(crate) struct Arguments {
     wait_seconds: Option<u64>,
 }
 
+/// A Python comment keeps the snippet valid source on the raw interface.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOptions {
+    /// Optional interpreter name.
+    vm_id: Option<String>,
+    /// Same dispatch preference as the function interface.
+    wait_seconds: Option<u64>,
+}
+
+fn raw_options(source: &str) -> Result<RawOptions, &'static str> {
+    let Some(json) = source
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# tau:"))
+    else {
+        return Ok(RawOptions::default());
+    };
+    if !json.trim_start().starts_with('{') {
+        return Err("expected # tau: followed by a JSON object");
+    }
+    serde_json::from_str(json)
+        .map_err(|_| "invalid # tau: options; expected vm_id and/or wait_seconds")
+}
+
+impl Arguments {
+    fn parse(arguments: &CborValue) -> Result<Self, &'static str> {
+        if let CborValue::Text(code) = arguments {
+            let options = raw_options(code)?;
+            return Ok(Self {
+                code: code.clone(),
+                vm_id: options.vm_id,
+                wait_seconds: options.wait_seconds,
+            });
+        }
+        arguments
+            .deserialized()
+            .map_err(|_| "invalid exec arguments")
+    }
+}
+
+/// Project prior raw rounds for a Function-only destination without changing
+/// the stored source or executing it. Keep even malformed snippets visible.
+pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {
+    use tau_proto::{ContextBlock, ContextItem};
+
+    let mut raw = HashSet::new();
+    for block in &mut context.blocks {
+        let items = match block {
+            ContextBlock::AssistantResponse(response) => &mut response.output_items,
+            ContextBlock::UserInput(input) => &mut input.items,
+            ContextBlock::ToolResults(results) => {
+                for result in &mut results.items {
+                    if raw.remove(&result.call_id) {
+                        result.tool_type = ToolType::Function;
+                    }
+                }
+                continue;
+            }
+        };
+        for item in items {
+            match item {
+                ContextItem::ToolCall(call)
+                    if call.name.as_str() == NAME && call.tool_type == ToolType::Custom =>
+                {
+                    let CborValue::Text(source) = &mut call.arguments else {
+                        continue;
+                    };
+                    let options = raw_options(source).unwrap_or_default();
+                    let mut args = vec![(
+                        CborValue::Text("code".into()),
+                        CborValue::Text(std::mem::take(source)),
+                    )];
+                    if let Some(vm) = options.vm_id {
+                        args.push((CborValue::Text("vm_id".into()), CborValue::Text(vm)));
+                    }
+                    if let Some(seconds) = options.wait_seconds {
+                        args.push((
+                            CborValue::Text("wait_seconds".into()),
+                            CborValue::Integer(seconds.into()),
+                        ));
+                    }
+                    call.arguments = CborValue::Map(args);
+                    call.raw_arguments_json = None;
+                    call.responses_envelope = None;
+                    call.tool_type = ToolType::Function;
+                    raw.insert(call.call_id.clone());
+                }
+                ContextItem::ToolResult(result) if raw.remove(&result.call_id) => {
+                    result.tool_type = ToolType::Function;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Select the raw interface only on the effective, harness-owned declaration.
+pub(crate) fn raw_spec(mut spec: ToolSpec) -> ToolSpec {
+    spec.tool_type = ToolType::Custom;
+    spec.parameters = None;
+    spec.format = Some(tau_proto::ToolFormat::Text);
+    spec.description = Some(r#"Send restricted Python source directly, without JSON or fences. Use the Python tool catalog in the system prompt. Optional first line: # tau: {"vm_id":"main","wait_seconds":120}
+Both fields are optional. Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#.into());
+    spec
+}
+
 /// Read only the dispatch preference, leaving Python source in place.
 pub(crate) fn quiet_wait(arguments: &CborValue) -> Option<Duration> {
-    let seconds = u64::try_from(tau_proto::cbor_int_field(arguments, "wait_seconds")?).ok()?;
+    let seconds = match arguments {
+        CborValue::Text(source) => raw_options(source).ok()?.wait_seconds?,
+        _ => u64::try_from(tau_proto::cbor_int_field(arguments, "wait_seconds")?).ok()?,
+    };
     (MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS)
         .contains(&seconds)
         .then(|| Duration::from_secs(seconds))
@@ -728,10 +838,7 @@ impl InternalToolHandler for Handler {
             .agent_owned_internal_started_call(started)
             .ok_or("Only an agent can invoke exec")
             .and_then(|owner| {
-                let args: Arguments = call
-                    .arguments
-                    .deserialized()
-                    .map_err(|_| "invalid exec arguments")?;
+                let args = Arguments::parse(&call.arguments)?;
                 if args
                     .wait_seconds
                     .is_some_and(|s| !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&s))

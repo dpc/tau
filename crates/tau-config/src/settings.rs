@@ -1195,6 +1195,9 @@ pub enum Codemode {
     ExecOnly,
 }
 
+/// Harness-owned key in the built-in provider's private Configure payload.
+pub const PROVIDER_CODEMODE_KEY: &str = "_tau_codemode";
+
 impl TryFrom<serde_json::Value> for Codemode {
     type Error = &'static str;
 

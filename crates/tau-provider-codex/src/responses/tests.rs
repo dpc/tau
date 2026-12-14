@@ -310,7 +310,7 @@ fn shell_command_wire_definition_uses_only_call_local_workdir() {
     );
 }
 
-/// Ensures every source-audited model lowers native image function output with
+/// Ensures every source-audited model lowers native image tool output with
 /// tool-call causality intact. Only the effective Lite mode omits high detail;
 /// account aliases such as the Zulip bot's route must retain the same contract.
 #[test]
@@ -335,6 +335,12 @@ fn audited_models_lower_typed_image_inside_function_output() {
         unreachable!()
     };
     message.provider_content = items[0].provider_content().to_vec();
+    let ContextItem::ToolResult(mut raw) = items[0].clone() else {
+        unreachable!()
+    };
+    raw.tool_type = tau_proto::ToolType::Custom;
+    raw.call_id = "call-raw".into();
+    items.push(ContextItem::ToolResult(raw));
     items.push(ContextItem::Message(message));
     let request = PromptPayload {
         system_prompt: "",
@@ -371,6 +377,14 @@ fn audited_models_lower_typed_image_inside_function_output() {
                     .find(|item| item["type"] == "function_call_output")
                     .expect("function output");
                 assert_eq!(output["call_id"], "call-image");
+                let raw = body["input"]
+                    .as_array()
+                    .expect("input")
+                    .iter()
+                    .find(|item| item["type"] == "custom_tool_call_output")
+                    .expect("raw exec output");
+                assert_eq!(raw["call_id"], "call-raw");
+                assert_eq!(raw["output"], output["output"]);
                 let standalone = body["input"]
                     .as_array()
                     .expect("input")

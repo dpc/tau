@@ -85,9 +85,13 @@ not effective `print-tools`/`print-prompt` output.
 
 ## ChatGPT/Codex
 
-Private `chatgpt` never falls back to HTTP/SSE or a paid API key. Set
-`responses_lite_compatibility: true` in the profile and restart to request Lite;
-capability still depends on the exact model. Tau never changes modes as a retry
+Private `chatgpt` never falls back to HTTP/SSE or a paid API key. With harness
+`codemode: hybrid` or `codemode: true`, Tau selects Lite at startup for private
+GPT-5.6 Sol, Terra, and Luna across all roles. Other models and forwarded
+ChatGPT v1 stay on Standard.
+Remove the obsolete `responses_lite_compatibility` field from profiles. Codex
+uses raw Python for granted `exec` calls on either surface.
+Tau never changes modes as a retry
 fallback. Both modes omit provider-inline context management.
 
 Set top-level `application_idle_timeout_secs: 900` in the credential-free

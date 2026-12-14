@@ -534,9 +534,8 @@ fn provider_list_shows_actionable_chatgpt_login_remediation() {
         let mut output = Vec::new();
         cmd_list_from_store(&[], &extension, &store, &mut output).expect("list");
         let output = String::from_utf8(output).expect("UTF-8 output");
-        let row_prefix = format!(
-            "provider-work\tportable-chatgpt\tchatgpt\t{expected_status}\tresponses-standard\tconfig"
-        );
+        let row_prefix =
+            format!("provider-work\tportable-chatgpt\tchatgpt\t{expected_status}\tconfig");
         assert!(output.starts_with(&row_prefix), "{output}");
         assert_eq!(
             output.contains(expected_remediation),
@@ -3048,46 +3047,6 @@ fn provider_kind_catalog_has_exact_canonical_tokens() {
     );
 }
 
-/// ChatGPT's route compatibility flag is optional, omits its standard default,
-/// and round-trips only when explicitly enabled.
-#[test]
-fn chatgpt_profile_responses_lite_compatibility_serde_contract() {
-    let missing: BuiltinProviderProfile = serde_json::from_value(serde_json::json!({
-        "kind": "chatgpt",
-        "auth": {}
-    }))
-    .expect("legacy profile");
-    let BuiltinProviderProfile::Chatgpt(missing) = missing else {
-        panic!("chatgpt profile");
-    };
-    assert!(!missing.responses.responses_lite_compatibility);
-
-    let standard = serde_json::to_value(BuiltinProviderProfile::Chatgpt(ChatGptProfile::default()))
-        .expect("standard profile");
-    assert!(standard.get("responses_lite_compatibility").is_none());
-
-    let lite = BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-        image_generation: false,
-        auth: OpenAiAuth::default(),
-        responses: tau_config::chatgpt_responses_settings::ChatgptResponsesSettings {
-            responses_lite_compatibility: true,
-        },
-        cache_diagnostics: Default::default(),
-        ..Default::default()
-    });
-    let value = serde_json::to_value(&lite).expect("lite profile");
-    assert_eq!(value["responses_lite_compatibility"], true);
-    assert!(matches!(
-        serde_json::from_value::<BuiltinProviderProfile>(value).expect("round trip"),
-        BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-            responses: tau_config::chatgpt_responses_settings::ChatgptResponsesSettings {
-                responses_lite_compatibility: true,
-            },
-            ..
-        })
-    ));
-}
-
 /// Old profiles keep five minutes; explicit positive integer seconds propagate
 /// through profile resolution without changing credentials or route identity.
 #[test]
@@ -3233,16 +3192,13 @@ fn responses_transport_recommendation_is_endpoint_exact() {
     }
 }
 
-/// OAuth refresh replaces only credentials, so serializing and reloading the
-/// saved full profile preserves the sibling Responses compatibility setting.
+/// OAuth refresh must never persist the harness's runtime surface choice.
 #[test]
-fn oauth_auth_replacement_preserves_responses_lite_compatibility() {
+fn oauth_auth_replacement_omits_runtime_surface() {
     let mut profile = ChatGptProfile {
         image_generation: false,
         auth: OpenAiAuth::default(),
-        responses: tau_config::chatgpt_responses_settings::ChatgptResponsesSettings {
-            responses_lite_compatibility: true,
-        },
+        responses: CodexMode::LiteCompatibility,
         cache_diagnostics: Default::default(),
         ..Default::default()
     };
@@ -3260,9 +3216,7 @@ fn oauth_auth_replacement_preserves_responses_lite_compatibility() {
     assert!(matches!(
         reloaded,
         BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-            responses: tau_config::chatgpt_responses_settings::ChatgptResponsesSettings {
-                responses_lite_compatibility: true,
-            },
+            responses: CodexMode::Standard,
             auth: OpenAiAuth { access_token, .. },
             ..
         }) if access_token == "fresh"
@@ -3924,67 +3878,47 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
     }
 }
 
-/// Startup-selected modes independently control same-process publication and
-/// overwrite later disk edits until restart.
-#[test]
-fn chatgpt_profile_modes_are_independent_and_startup_stable() {
-    let standard = ProviderName::new("standard");
-    let lite = ProviderName::new("lite");
-    let mut startup = BuiltinProviderProfiles {
-        credentials: Default::default(),
-        missing_logins: Default::default(),
-        providers: BTreeMap::from([
-            (
-                standard.clone(),
-                BuiltinProviderProfile::Chatgpt(ChatGptProfile::default()),
-            ),
-            (
-                lite.clone(),
-                BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-                    image_generation: false,
-                    auth: OpenAiAuth::default(),
-                    responses: tau_config::chatgpt_responses_settings::ChatgptResponsesSettings {
-                        responses_lite_compatibility: true,
-                    },
-                    cache_diagnostics: Default::default(),
-                    ..Default::default()
-                }),
-            ),
-        ]),
-    };
-    let modes = startup.startup_responses_modes();
-    let models = models_for_profiles(&startup);
-    let standard_sol = models
-        .iter()
-        .find(|model| model.id.provider == standard && model.id.model.as_str() == "gpt-5.6-sol")
-        .expect("standard Sol");
-    let lite_sol = models
-        .iter()
-        .find(|model| model.id.provider == lite && model.id.model.as_str() == "gpt-5.6-sol")
-        .expect("lite Sol");
-    assert!(standard_sol.supports_parallel_tool_calls);
-    assert!(!lite_sol.supports_parallel_tool_calls);
-    assert!(!standard_sol.supports_compaction && standard_sol.supports_standalone_compaction);
-    assert!(!lite_sol.supports_compaction && lite_sol.supports_standalone_compaction);
-
-    for profile in startup.providers.values_mut() {
-        let BuiltinProviderProfile::Chatgpt(profile) = profile else {
-            unreachable!()
-        };
-        profile.responses.responses_lite_compatibility =
-            !profile.responses.responses_lite_compatibility;
+/// Construct a harness startup snapshot without an account-specific mode.
+pub(super) fn provider_configure(codemode: bool) -> tau_proto::Configure {
+    tau_proto::Configure {
+        purpose: tau_proto::ConfigurePurpose::Runtime,
+        blob_limits: Default::default(),
+        harness_protocol_version: None,
+        tool_prefix: None,
+        config: tau_proto::json_to_cbor(
+            &serde_json::json!({(tau_config::settings::PROVIDER_CODEMODE_KEY): codemode}),
+        ),
+        instance_name: tau_proto::ExtensionName::parse("test-extension").expect("extension"),
+        state_dir: None,
+        secrets: Default::default(),
+        absent_optional_secrets: Default::default(),
+        settings_files: Default::default(),
     }
-    startup.apply_startup_responses_modes(&modes);
-    assert!(matches!(
-        startup.providers.get(&standard),
-        Some(BuiltinProviderProfile::Chatgpt(profile))
-            if !profile.responses.responses_lite_compatibility
-    ));
-    assert!(matches!(
-        startup.providers.get(&lite),
-        Some(BuiltinProviderProfile::Chatgpt(profile))
-            if profile.responses.responses_lite_compatibility
-    ));
+}
+
+/// Account aliases share a startup selection, but unsupported models stay
+/// Standard.
+#[test]
+fn codemode_selects_lite_for_supported_private_models() {
+    for enabled in [false, true] {
+        let mut configure = provider_configure(enabled);
+        for alias in ["work", "personal"] {
+            configure.settings_files.insert(format!("{alias}.json"), br#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#.to_vec());
+        }
+        let (profiles, _) = startup::configured_profiles(&configure).expect("profiles");
+        let models = provider_catalog::models_for_inspection(&profiles);
+        for alias in ["work", "personal"] {
+            for id in ["gpt-5.6-sol", "gpt-6.2-sol"] {
+                let info = models
+                    .iter()
+                    .find(|m| m.id.provider.as_str() == alias && m.id.model.as_str() == id)
+                    .expect("published model");
+                let lite = enabled && id == "gpt-5.6-sol";
+                assert_eq!(info.supports_parallel_tool_calls, !lite);
+                assert_eq!(info.hosted_tool_capabilities.is_empty(), lite);
+            }
+        }
+    }
 }
 
 /// Chat Completions setup defaults to legacy token and streaming compatibility.
@@ -4027,7 +3961,6 @@ fn provider_profiles_reject_unknown_fields() {
         serde_json::json!({
             "kind": "chatgpt",
             "responses_lite_compatibility": true,
-            "extra": true,
         }),
     ] {
         let error = serde_json::from_value::<BuiltinProviderProfile>(profile)
@@ -5283,10 +5216,8 @@ fn preparation_loads_observe_fresh_credentials() {
         })
     };
     let provider = ProviderName::new("chatgpt");
-    let modes = BTreeMap::from([(provider.clone(), CodexMode::Standard)]);
-
-    let first = load_fresh_provider_profiles(&mut loader, &modes, &provider);
-    let second = load_fresh_provider_profiles(&mut loader, &modes, &provider);
+    let first = load_fresh_provider_profiles(&mut loader, CodexMode::Standard, &provider);
+    let second = load_fresh_provider_profiles(&mut loader, CodexMode::Standard, &provider);
     let access_token = |profiles: &BuiltinProviderProfiles| {
         let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(&provider)
         else {

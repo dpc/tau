@@ -1,9 +1,16 @@
 //! Account-alias admission under `REQ-best-effort-provider-switching`.
 
-use tau_config::chatgpt_responses_settings::ChatgptResponsesSettings;
 use tau_config::settings::BuiltinComponentIdentity;
 
 use super::*;
+
+/// Projection of already validated built-in settings, not profile validation.
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum PrivateProfile {
+    /// Only private ChatGPT accounts can share opaque replay.
+    Chatgpt,
+}
 
 impl Harness {
     /// Additional exact producing models allowed to replay into this route.
@@ -41,14 +48,16 @@ impl Harness {
         else {
             return HashSet::new();
         };
-        let route = |model: &ModelId| {
-            let bytes = settings.get(&format!("{}.json", model.provider))?;
-            ChatgptResponsesSettings::from_private_profile(bytes)
-                .map(|settings| settings.uses_lite(model.model.as_str()))
+        // Exact-model aliases on one connection necessarily share the same
+        // startup code mode and therefore the same Responses surface.
+        let private = |model: &ModelId| {
+            settings
+                .get(&format!("{}.json", model.provider))
+                .is_some_and(|bytes| serde_json::from_slice::<PrivateProfile>(bytes).is_ok())
         };
-        let Some(destination_lite) = route(destination) else {
+        if !private(destination) {
             return HashSet::new();
-        };
+        }
         self.provider_runtime
             .model_routes
             .iter()
@@ -57,7 +66,7 @@ impl Harness {
                     && source.model == destination.model
                     && source.provider != destination.provider
                     && self.unique_provider_model_publisher(source) == Some(connection)
-                    && route(source) == Some(destination_lite)
+                    && private(source)
             })
             .map(|(source, _)| source.clone())
             .collect()

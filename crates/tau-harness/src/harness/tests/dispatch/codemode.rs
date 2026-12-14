@@ -806,13 +806,22 @@ fn snippet_result_for(h: &mut Harness, call_id: &str) -> CborValue {
 }
 
 fn batch(h: &mut Harness, prompt: &AgentPromptCreated, items: &[(&str, &str, &str)]) {
+    let raw = prompt
+        .tools
+        .iter()
+        .any(|spec| spec.name.as_str() == "exec" && spec.tool_type == tau_proto::ToolType::Custom);
     let mut calls = items.iter().map(|(id, vm, code)| {
-        provider_tool_response(
+        let mut response = provider_tool_response(
             prompt,
             id,
             "exec",
             tau_proto::json_to_cbor(&serde_json::json!({"vm_id": vm, "code": code})),
-        )
+        );
+        if raw && let ContextItem::ToolCall(call) = &mut response.output_items[0] {
+            call.tool_type = tau_proto::ToolType::Custom;
+            call.arguments = CborValue::Text(format!("# tau: {{\"vm_id\":\"{vm}\"}}\n{code}"));
+        }
+        response
     });
     let mut response = calls.next().expect("nonempty response");
     response
@@ -842,9 +851,115 @@ fn drive(h: &mut Harness, count: usize) {
 }
 
 #[test]
+fn switching_to_a_function_only_model_projects_raw_exec_without_rewriting_history() {
+    let td = TempDir::new().expect("directory");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::Hybrid);
+    let source: tau_proto::ModelId = "test/model".into();
+    let destination: tau_proto::ModelId = "public/model".into();
+    h.provider_runtime
+        .model_info
+        .get_mut(&source)
+        .expect("source")
+        .supported_tool_types
+        .push(tau_proto::ToolType::Custom);
+    let prompt = start_exec_prompt(&mut h, true);
+    assert_eq!(prompt.model, source);
+    let mut info = h.provider_runtime.model_info[&source].clone();
+    info.id = destination.clone();
+    info.supported_tool_types = vec![tau_proto::ToolType::Function];
+    h.provider_runtime
+        .model_info
+        .insert(destination.clone(), info);
+    let owner = h.provider_runtime.model_routes[&source].clone();
+    h.provider_runtime
+        .model_routes
+        .insert(destination.clone(), owner);
+    h.provider_runtime
+        .available_models
+        .push(destination.clone());
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    batch(&mut h, &prompt, &[("outer", "state", "42")]);
+    drive(&mut h, 1);
+    let mut previous = read_nth_prompt_created(&h, 1);
+    // Simulate the registration state after a restart without code mode.
+    h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled;
+    assert!(
+        h.tool_routing
+            .registry
+            .unregister(crate::harness::harness_connection_id(), "exec")
+    );
+    h.install_internal_tool_handlers(Vec::new());
+    assert!(!h.has_internal_capability("exec"));
+    for (index, model, expected) in [
+        (2, destination, tau_proto::ToolType::Function),
+        (3, source, tau_proto::ToolType::Custom),
+    ] {
+        h.handle_provider_response_finished(provider_text_response(
+            &previous.agent_prompt_id,
+            previous.agent_id,
+            "done",
+        ))
+        .expect("finish");
+        h.handle_ui_agent_model_select(
+            crate::harness::harness_connection_id(),
+            tau_proto::UiAgentModelSelect {
+                session_id: test_session_id("s1"),
+                target_agent_id: Some(agent_id.clone()),
+                model: model.clone(),
+            },
+        )
+        .expect("switch");
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("continue".to_owned()))
+            .expect("dispatch");
+        previous = read_nth_prompt_created(&h, index);
+        assert_eq!(previous.model, model);
+        assert!(
+            !previous
+                .tools
+                .iter()
+                .any(|spec| spec.name.as_str() == "exec")
+        );
+        let items = previous.context.flatten();
+        let call = items
+            .iter()
+            .find_map(|item| match item {
+                ContextItem::ToolCall(c) if c.name.as_str() == "exec" => Some(c),
+                _ => None,
+            })
+            .expect("call");
+        assert_eq!(call.tool_type, expected);
+        let code = "# tau: {\"vm_id\":\"state\"}\n42";
+        if expected == tau_proto::ToolType::Function {
+            assert_eq!(
+                tau_proto::cbor_text_field(&call.arguments, "vm_id").as_deref(),
+                Some("state")
+            );
+            assert_eq!(
+                tau_proto::cbor_text_field(&call.arguments, "code").as_deref(),
+                Some(code)
+            );
+        } else {
+            assert_eq!(call.arguments.as_text(), Some(code));
+        }
+        assert!(items.iter().any(|item| matches!(item, ContextItem::ToolResult(r) if r.call_id==call.call_id && r.tool_type == expected)));
+    }
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn named_exec_dispatches_real_worker_retains_globals_and_isolates_other_names() {
     let td = TempDir::new().expect("test directory");
-    let (mut h, prompt) = setup(td.path(), true);
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::Hybrid);
+    for model in h.provider_runtime.model_info.values_mut() {
+        model.supported_tool_types.push(tau_proto::ToolType::Custom);
+    }
+    let prompt = start_exec_prompt(&mut h, true);
+    assert!(prompt.tools.iter().any(|spec| spec.name.as_str() == "exec"
+        && spec.tool_type == tau_proto::ToolType::Custom
+        && spec.parameters.is_none()));
     batch(
         &mut h,
         &prompt,
@@ -2172,7 +2287,12 @@ fn exec_quiet_wait_keeps_native_result_unless_input_or_fallback_seals_the_round(
 #[test]
 fn exec_quiet_wait_applies_before_intercepted_start_commits() {
     let td = TempDir::new().expect("directory");
-    let (mut h, prompt) = setup(td.path(), true);
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::ExecOnly);
+    for model in h.provider_runtime.model_info.values_mut() {
+        model.supported_tool_types.push(tau_proto::ToolType::Custom);
+    }
+    let prompt = start_exec_prompt(&mut h, true);
     connect_test_tool(&mut h, "start-interceptor");
     h.handle_extension_event(
         "start-interceptor",
@@ -2182,13 +2302,18 @@ fn exec_quiet_wait_applies_before_intercepted_start_commits() {
         })),
     )
     .expect("intercept starts");
-    h.handle_provider_response_finished(provider_tool_response(
+    let mut response = provider_tool_response(
         &prompt,
         "outer",
         "exec",
-        tau_proto::json_to_cbor(&serde_json::json!({"code":"42","wait_seconds":120})),
-    ))
-    .expect("dispatch");
+        CborValue::Text("# tau: {\"wait_seconds\":120}\n42".into()),
+    );
+    let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+        unreachable!()
+    };
+    call.tool_type = tau_proto::ToolType::Custom;
+    h.handle_provider_response_finished(response)
+        .expect("dispatch");
     assert!(h.runtime_io.publication.pending_intercept.is_some());
     h.process_background_deadlines_at(Instant::now() + Duration::from_secs(16));
     h.handle_extension_event(

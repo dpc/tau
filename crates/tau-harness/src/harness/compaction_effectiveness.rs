@@ -88,7 +88,10 @@ impl Harness {
                 &compatible,
             )
             .ok()
-            .map(|(context, _)| context.context.flatten())
+            .map(|(mut context, _)| {
+                self.project_exec_history(&owner.model, &mut context.context);
+                context.context.flatten()
+            })
         };
         let prefix = project(Some(cut))?;
         let before = project(None)?;

@@ -64,7 +64,6 @@ fn install_private_aliases(h: &mut Harness) -> (ModelId, ModelId) {
 fn provider_switch_private_alias_compatibility_requires_frozen_route_authority() {
     for invalid in [
         "none",
-        "both-lite",
         "external",
         "other-owner",
         "ambiguous-source",
@@ -73,8 +72,6 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
         "removed-source",
         "public-source",
         "public-destination",
-        "lite-source",
-        "lite-destination",
         "other-model",
     ] {
         let td = TempDir::new().expect("tempdir");
@@ -129,18 +126,6 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
                     br#"{"kind":"responses","tags":["shell:chatgpt"]}"#.to_vec(),
                 );
             }
-            "lite-source" => {
-                settings.insert(
-                    "test.json".to_owned(),
-                    br#"{"kind":"chatgpt","responses_lite_compatibility":true}"#.to_vec(),
-                );
-            }
-            "lite-destination" => {
-                settings.insert(
-                    "foreign.json".to_owned(),
-                    br#"{"kind":"chatgpt","responses_lite_compatibility":true}"#.to_vec(),
-                );
-            }
             "other-model" => {
                 let owner = h
                     .provider_runtime
@@ -152,20 +137,12 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
                     .insert("test/gpt-5.6-sol".into(), owner);
             }
             "none" => {}
-            "both-lite" => {
-                for name in ["test.json", "foreign.json"] {
-                    settings.insert(
-                        name.to_owned(),
-                        br#"{"kind":"chatgpt","responses_lite_compatibility":true}"#.to_vec(),
-                    );
-                }
-            }
             _ => unreachable!(),
         }
         assert_eq!(
             h.compatible_provider_replay_sources(&destination)
                 .contains(&source),
-            matches!(invalid, "none" | "both-lite"),
+            invalid == "none",
             "{invalid}",
         );
         h.shutdown().expect("shutdown");

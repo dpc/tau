@@ -22,6 +22,7 @@ fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, Age
         model.input_modalities.push(InputModality::Image);
         model.tool_result_modalities.push(InputModality::Image);
         if capable {
+            model.supported_tool_types.push(tau_proto::ToolType::Custom);
             model
                 .tags
                 .push(tau_proto::ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG));
@@ -110,6 +111,7 @@ except RuntimeError:
     });
     let outer = results.next().expect("outer");
     assert_eq!(outer.call_id.as_str(), "outer");
+    assert_eq!(outer.tool_type, tau_proto::ToolType::Custom);
     assert_eq!(outer.provider_content.len(), 4);
     assert_eq!(
         outer.result.as_text(),

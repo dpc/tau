@@ -8029,13 +8029,17 @@ impl AgentTree {
                 self.validate_background_tool_completion(head, &result.call_id)
                     .and_then(|()| {
                         if !result.provider_content.is_empty()
-                            && !self.is_exec_output(&result.call_id, &result.tool_name)
+                            && !self.is_exec_output(
+                                &result.call_id,
+                                &result.tool_name,
+                                result.tool_type,
+                            )
                         {
                             return Err(AgentEventValidationError::new(
                                 "background images require an attributed exec output",
                             ));
                         }
-                        validate_image_batch(result.tool_type, &result.provider_content)
+                        validate_image_batch(&result.provider_content)
                     }),
             ),
             Event::ToolBackgroundError(error) => {
@@ -8621,7 +8625,12 @@ impl AgentTree {
         Some(head)
     }
 
-    fn is_exec_output(&self, call_id: &ToolCallId, name: &ToolName) -> bool {
+    fn is_exec_output(
+        &self,
+        call_id: &ToolCallId,
+        name: &ToolName,
+        tool_type: tau_proto::ToolType,
+    ) -> bool {
         let Some(reference) = self.indexes.tool_output_calls.get(call_id) else {
             return false;
         };
@@ -8630,7 +8639,7 @@ impl AgentTree {
             .and_then(|node| self.node(*node))
             .is_some_and(|node| matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
                 if matches!(output_items.get(reference.item_index as usize), Some(ContextItem::ToolCall(call))
-                    if call.name == *name && call.call_id == *call_id && call.tool_type == tau_proto::ToolType::Function)))
+                    if call.name == *name && call.call_id == *call_id && call.tool_type == tool_type)))
     }
 
     fn validate_background_tool_completion(
@@ -8714,13 +8723,12 @@ fn validate_tool_result_provider_content(
         ));
     }
     if result.tool_name.as_str() == "exec" {
-        return validate_image_batch(result.tool_type, &result.provider_content);
+        return validate_image_batch(&result.provider_content);
     }
     validate_provider_content_parts(result.tool_type, &result.provider_content)
 }
 
 fn validate_image_batch(
-    tool_type: tau_proto::ToolType,
     parts: &[tau_proto::ToolResultContentPart],
 ) -> Result<(), AgentEventValidationError> {
     if parts.len() > tau_proto::MAX_EXEC_IMAGES {
@@ -8728,7 +8736,7 @@ fn validate_image_batch(
     }
     // Four individually bounded images cap aggregate content at 32 MiB.
     for part in parts {
-        validate_provider_content_parts(tool_type, std::slice::from_ref(part))?;
+        validate_single_image(std::slice::from_ref(part))?;
     }
     Ok(())
 }
@@ -8740,9 +8748,8 @@ fn validate_context_items_provider_content(
     for item in items {
         if let ContextItem::ToolCall(call) = item
             && call.name.as_str() == "exec"
-            && call.tool_type == tau_proto::ToolType::Function
         {
-            exec_calls.insert(&call.call_id);
+            exec_calls.insert((&call.call_id, call.tool_type));
         }
         let ContextItem::ToolResult(result) = item else {
             continue;
@@ -8754,8 +8761,8 @@ fn validate_context_items_provider_content(
                 "non-successful tool result contains provider image content",
             ));
         }
-        if exec_calls.contains(&result.call_id) {
-            validate_image_batch(result.tool_type, &result.provider_content)?;
+        if exec_calls.contains(&(&result.call_id, result.tool_type)) {
+            validate_image_batch(&result.provider_content)?;
         } else {
             validate_provider_content_parts(result.tool_type, &result.provider_content)?;
         }
@@ -8793,6 +8800,17 @@ fn validate_provider_content_parts(
     tool_type: tau_proto::ToolType,
     provider_content: &[tau_proto::ToolResultContentPart],
 ) -> Result<(), AgentEventValidationError> {
+    if !provider_content.is_empty() && tool_type != tau_proto::ToolType::Function {
+        return Err(AgentEventValidationError::new(
+            "typed image output requires a function tool result",
+        ));
+    }
+    validate_single_image(provider_content)
+}
+
+fn validate_single_image(
+    provider_content: &[tau_proto::ToolResultContentPart],
+) -> Result<(), AgentEventValidationError> {
     const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
     const MAX_IMAGE_SIDE: u32 = 8192;
     const MAX_IMAGE_PIXELS: u64 = 16_777_216;
@@ -8813,11 +8831,6 @@ fn validate_provider_content_parts(
                 &metadata
             }
         };
-        if tool_type != tau_proto::ToolType::Function {
-            return Err(AgentEventValidationError::new(
-                "typed image output requires a function tool result",
-            ));
-        }
         let pixels = u64::from(image.width)
             .checked_mul(u64::from(image.height))
             .ok_or_else(|| AgentEventValidationError::new("image dimensions overflow"))?;

@@ -49,7 +49,22 @@ up to four images after the text, in print order. This also applies to backgroun
 completions. Print truncation leaves the images intact, and `_tau_last_print`
 stores only text. Tau omits the images if the snippet fails or is canceled.
 
-`exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
+With `hybrid` or `true`, Tau exposes granted `exec` as raw Python on models
+that support Custom tools, including Codex. Send the snippet directly. To
+select a VM or set a foreground wait, put a JSON object in a comment on the
+first line. Both fields are optional:
+
+```python
+# tau: {"vm_id":"build","wait_seconds":120}
+print(42)
+```
+
+On models without Custom tool support, Tau exposes `exec` as the JSON function
+`exec(code, vm_id="main", wait_seconds=15)`. With code mode enabled, Tau also
+selects [Responses Lite](providers.md) at startup for supported private ChatGPT
+models. Lite allows one direct tool call per turn and has no hosted search.
+
+`exec` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 
 If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. If nothing else happens, Tau waits up to two minutes before asking the model what to do next. The default fallback is 15 seconds. Choose an integer from 2 to 1440. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds, and an earlier fallback deadline for a sibling call can move the whole round into the background once all calls are eligible. The snippet keeps running in the background. If the snippet finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Use Python `wait` inside the snippet to collect any child results you need.
 

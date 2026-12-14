@@ -18,6 +18,24 @@ use crate::{
     run_provider_loop, validate_configure_settings,
 };
 
+/// Resolve inspection and runtime catalogs from the same Configure payload.
+pub(super) fn configured_profiles(
+    configure: &tau_proto::Configure,
+) -> tau_client::ClientResult<(BuiltinProviderProfiles, crate::CodexMode)> {
+    let mut profiles = validate_configure_settings(&configure.settings_files)?;
+    let mode = if tau_proto::cbor_bool_field(
+        &configure.config,
+        tau_config::settings::PROVIDER_CODEMODE_KEY,
+    ) == Some(true)
+    {
+        crate::CodexMode::LiteCompatibility
+    } else {
+        crate::CodexMode::Standard
+    };
+    profiles.apply_responses_mode(mode);
+    Ok((profiles, mode))
+}
+
 /// Runs the extension with injected executors and settings.
 pub(super) fn run_inner_with_executors_and_settings<R, W, F>(
     reader: R,
@@ -48,7 +66,7 @@ where
         };
         let Some(connection) =
             tau_client::prepare_inspection(reader, writer, hello, |configure| {
-                let profiles = validate_configure_settings(&configure.settings_files)?;
+                let (profiles, _) = configured_profiles(configure)?;
                 Ok(tau_proto::InspectionComplete {
                     tools: crate::image_tools::declarations(&profiles),
                     providers: vec![tau_proto::InspectionProviderModels {
@@ -99,7 +117,6 @@ where
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
 {
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMessage>();
-    let startup_responses_modes = startup.profiles.startup_responses_modes();
     let network = Arc::new(tau_provider::OutboundNetworkPolicy::from_env());
     let codex_runtime = Arc::new(CodexRuntime::new(network));
     if !startup.publish_models_after_configure {
@@ -111,7 +128,7 @@ where
             exports: Default::default(),
             state_dir: None,
             extension_instance: None,
-            startup_responses_modes,
+            responses_mode: Default::default(),
         },
         load_prompt_profiles,
         prompt_concurrency_limit,

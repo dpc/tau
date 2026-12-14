@@ -382,7 +382,22 @@ fn prepare_extension_entries(
             .ok_or_else(|| ResolveExtensionsError::UnknownEnvironmentOverride(name.clone()))?;
         entry.enable = true;
     }
-    let entries = apply_extension_cli_overrides(entries, cli_overrides)?;
+    let mut entries = apply_extension_cli_overrides(entries, cli_overrides)?;
+    // Publish the same startup capabilities in inspection and live use, even
+    // under a provider alias. User config cannot override this private bit.
+    for entry in entries.values_mut() {
+        if entry.component == Some(BuiltinComponentIdentity::Provider) {
+            if entry.config.is_null() {
+                entry.config = serde_json::json!({});
+            }
+            if let Some(config) = entry.config.as_object_mut() {
+                config.insert(
+                    tau_config::settings::PROVIDER_CODEMODE_KEY.into(),
+                    (settings.startup.codemode != tau_config::settings::Codemode::Disabled).into(),
+                );
+            }
+        }
+    }
     Ok((order, entries))
 }
 

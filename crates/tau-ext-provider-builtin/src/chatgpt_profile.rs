@@ -27,9 +27,9 @@ pub struct ChatGptProfile {
     /// OAuth credentials used for ChatGPT/Codex Responses calls.
     #[serde(default)]
     pub auth: OpenAiAuth,
-    /// Startup-stable wire selection, shared with harness replay admission.
-    #[serde(flatten)]
-    pub responses: tau_config::chatgpt_responses_settings::ChatgptResponsesSettings,
+    /// Runtime-only surface request, derived from the harness at Configure.
+    #[serde(skip)]
+    pub(crate) responses: CodexMode,
     /// Enables the provider-owned, prompt-only image tool for this account.
     /// Startup declaration alone never dispatches a generation request.
     #[serde(default = "default_image_generation", skip_serializing_if = "is_true")]
@@ -59,13 +59,9 @@ fn is_default_application_idle_timeout(seconds: &NonZeroU32) -> bool {
 }
 
 impl ChatGptProfile {
-    /// Return the route selected by this profile's immutable settings.
+    /// Return the requested surface; the adapter checks model support.
     pub(crate) fn responses_mode(&self) -> CodexMode {
-        if self.responses.responses_lite_compatibility {
-            CodexMode::LiteCompatibility
-        } else {
-            CodexMode::Standard
-        }
+        self.responses
     }
 
     /// Replace test credentials without altering startup profile controls.
@@ -84,6 +80,16 @@ fn is_true(value: &bool) -> bool {
 }
 
 impl BuiltinProviderProfiles {
+    /// Apply the harness's startup choice uniformly, including credential
+    /// reloads.
+    pub(crate) fn apply_responses_mode(&mut self, mode: CodexMode) {
+        for profile in self.providers.values_mut() {
+            if let BuiltinProviderProfile::Chatgpt(profile) = profile {
+                profile.responses = mode;
+            }
+        }
+    }
+
     /// Project only supported adapters' immutable startup metadata settings.
     pub(crate) fn startup_cache_diagnostics(&self) -> BTreeMap<ProviderName, CacheDiagnostics> {
         self.providers
