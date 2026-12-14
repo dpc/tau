@@ -338,7 +338,7 @@ impl AgentOwnedInternalToolCall {
         let cid = self.conversation_id();
         let call = self.call();
         if let Some(prompt) = &self.exec_prompt {
-            h.exec_info_prompt(&call.id, &call.name, cid) == Some(prompt)
+            h.exec_agent_owned_prompt(&call.id, &call.name, cid) == Some(prompt)
         } else {
             call.call_ref.is_some()
                 && h.wait_tool_call_ref(cid, &call.id) == call.call_ref
@@ -1022,7 +1022,7 @@ impl<'a> InternalToolHost<'a> {
             let cid = runtime.peer_internal_tool_agents.get(&started.call_id)?;
             Some(
                 self.harness
-                    .exec_info_prompt(&started.call_id, &started.tool_name, cid)?
+                    .exec_agent_owned_prompt(&started.call_id, &started.tool_name, cid)?
                     .clone(),
             )
         };

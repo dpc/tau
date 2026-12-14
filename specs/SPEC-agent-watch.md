@@ -104,10 +104,13 @@ no compatibility representation.
 
 Tau enables the internal `status` tool by default. It accepts `state` and
 `description`. The internal `request_attention` tool is opt-in and accepts
-`reason`. Tau omits both tools from model tool lists, suggestions, and
-required-tool selection. When enabled, each tool accepts agent-owned calls
-and authorizes its trailer on the frozen prompt. Calls and trailers share
-validation and have the same live effect.
+`reason`. Tau omits both tools from direct model tool lists, direct-call
+suggestions, and required-tool selection. In both hybrid and exclusive code
+mode, Tau lists `status` in the Python catalog and accepts sandbox calls to it
+only when the agent has a grant for it. The catalog omits `request_attention`.
+When enabled, each tool accepts agent-owned calls and authorizes its trailer
+on the frozen prompt. Calls and trailers share validation and have the same
+live effect.
 
 When status reporting is enabled, the harness can advise a non-working agent
 after the third qualifying tool round settles in the same outer turn. A model

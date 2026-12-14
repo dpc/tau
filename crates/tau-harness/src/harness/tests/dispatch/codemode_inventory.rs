@@ -206,7 +206,6 @@ fn exec_inventory_matches_granted_direct_backings() {
             .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
         for name in [
             "exec",
-            "status",
             "request_attention",
             "message_release",
             "message_reject",
@@ -232,7 +231,9 @@ fn exec_inventory_matches_granted_direct_backings() {
                 );
             }
         }
-        let mut expected = Vec::new();
+        let status = ToolName::new("status");
+        let status_target = h.exec_target(&cid, &outer, &status).expect("nested status");
+        let mut expected = vec![status_target.signature(&h, &status)];
         for (visible, backing) in direct {
             let supported = !DIRECT_ONLY.contains(&backing.as_str());
             h.config

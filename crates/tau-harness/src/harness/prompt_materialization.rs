@@ -2303,12 +2303,12 @@ impl Harness {
             return Err(PromptSurfaceError::DuplicateToolName(name.to_string()));
         }
         self.validate_identity_withheld_requirements(role_name, &withheld_names, &specs)?;
-        let mut capability_specs = if hide_tool_capabilities {
+        let capability_specs = if hide_tool_capabilities {
             Vec::new()
         } else {
             specs.clone()
         };
-        let effective_tool_names = self.split_prompt_capabilities(&mut capability_specs);
+        let effective_tool_names = self.prompt_capability_selectors(&capability_specs);
         let status_enabled =
             effective_tool_names.contains("status") && self.has_internal_status_capability();
         let attention_enabled = effective_tool_names.contains("request_attention")
@@ -2431,8 +2431,7 @@ impl Harness {
         contains_payload_envelope_provenance_projection: bool,
     ) -> Result<String, handlebars::RenderError> {
         let providers = self.sorted_prompt_tool_providers();
-        let mut callable_specs = tool_specs.to_vec();
-        let effective_tool_names = self.split_prompt_capabilities(&mut callable_specs);
+        let effective_tool_names = self.prompt_capability_selectors(tool_specs);
         let model_metadata = PromptModelMetadata::capture(
             model.and_then(|id| self.provider_runtime.model_info.get(id)),
         );
@@ -2440,7 +2439,7 @@ impl Harness {
             role_name,
             agent_id,
             context_agent_id,
-            &callable_specs,
+            tool_specs,
             model,
             &model_metadata,
             false,
@@ -2566,7 +2565,9 @@ impl Harness {
         // Hosted search has a visible name but no ordinary registration.
         let mut direct = tool_specs
             .iter()
-            .filter(|spec| effective_tool_names.contains(&spec.name))
+            .filter(|spec| {
+                effective_tool_names.contains(&spec.name) && !self.is_model_hidden_tool(spec)
+            })
             .map(|spec| self.tool_model_visible_name(spec).to_string())
             .chain(hosted_search.then(|| "web_search".to_owned()))
             .peekable();
@@ -2591,6 +2592,7 @@ impl Harness {
             let mut shell_alias: Option<&ToolName> = None;
             let mut catalog: Vec<_> = tool_specs
                 .iter()
+                .filter(|spec| !self.is_model_hidden_tool(spec) || self.is_status_capability(spec))
                 .filter_map(|spec| {
                     let provider = self
                         .tool_routing
@@ -2996,16 +2998,14 @@ impl Harness {
             ) && self.has_internal_capability(name))
     }
 
-    /// Keep hidden trailer selectors alongside direct tools. The remaining
-    /// specs also feed the Python catalog in both previews and dispatch.
-    fn split_prompt_capabilities(&self, specs: &mut Vec<tau_proto::ToolSpec>) -> HashSet<ToolName> {
-        let selectors = specs
+    /// Select direct tools and hidden controls for tool prompt fragments.
+    /// Keep the specs intact for the separate Python catalog projection.
+    fn prompt_capability_selectors(&self, specs: &[tau_proto::ToolSpec]) -> HashSet<ToolName> {
+        specs
             .iter()
             .filter(|spec| self.direct_tool(spec) || self.is_model_hidden_tool(spec))
             .map(|spec| spec.name.clone())
-            .collect();
-        specs.retain(|spec| !self.is_model_hidden_tool(spec));
-        selectors
+            .collect()
     }
 
     pub(super) fn tool_definitions_from_specs(

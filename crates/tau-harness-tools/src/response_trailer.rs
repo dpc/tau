@@ -44,7 +44,9 @@ pub(crate) fn tool_spec(status: bool) -> ToolSpec {
         )
     };
     ToolSpec {
-        exec_signature: None,
+        exec_signature: status.then(|| {
+            "(*, state: 'working' | 'waiting' | 'blocked' | 'done', description: str) -> str; report your working state with a short, standalone description (up to 160 UTF-8 bytes)".into()
+        }),
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),

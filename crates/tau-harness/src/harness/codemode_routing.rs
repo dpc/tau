@@ -244,6 +244,7 @@ fn supports_internal_exec(name: &ToolName) -> bool {
             | "agent_list"
             | "agent_watch"
             | "session_list"
+            | "status"
             | SELF_INFO_TOOL_NAME
             | TRACE_EXPORT
             | TRACE_SUMMARY
@@ -371,9 +372,9 @@ impl Harness {
                     .is_some_and(|p| p.cancellable)
     }
 
-    /// Only these intrinsic reads accept Python's runtime-only proof in
+    /// Only these handlers accept Python's runtime-only owner proof in
     /// place of a provider declaration. Never infer it from a peer's agent.
-    pub(crate) fn exec_info_prompt(
+    pub(crate) fn exec_agent_owned_prompt(
         &self,
         call: &ToolCallId,
         name: &ToolName,
@@ -381,7 +382,7 @@ impl Harness {
     ) -> Option<&tau_proto::AgentPromptId> {
         if !matches!(
             name.as_str(),
-            SELF_INFO_TOOL_NAME | TRACE_EXPORT | TRACE_SUMMARY
+            "status" | SELF_INFO_TOOL_NAME | TRACE_EXPORT | TRACE_SUMMARY
         ) || self.live_exec_internal_owner(call, name.as_str()) != Some(cid)
         {
             return None;

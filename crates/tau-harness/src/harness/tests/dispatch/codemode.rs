@@ -13,6 +13,7 @@ mod images;
 mod information;
 mod messaging;
 mod pressure;
+mod status;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(dir).expect("harness");
