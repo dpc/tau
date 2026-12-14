@@ -6,6 +6,10 @@ use crate::blob_store::{BlobStore, put_fixture};
 use crate::harness::tests::dedup;
 
 fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, AgentPromptCreated) {
+    if durable {
+        // Keep startup retention out of the blob verification cuts.
+        crate::retention_cleanup::finish_next_cleanup_during_startup();
+    }
     let mut h = quiet_provider_harness_with_start_reason_and_storage_mode(
         dir,
         tau_proto::SessionStartReason::Initial,
@@ -40,6 +44,16 @@ fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, Age
         .registry
         .register(&crate::test_connection_id("reader"), spec);
     let prompt = start_exec_prompt(&mut h, true);
+    if durable {
+        // The private read_image dispatch freezes its storage mode. Wait
+        // for the journal worker to prepare the agent's lease before it
+        // can choose Inline while the fixture expects Blob.
+        let owner = h.session_runtime.persistence_owner.as_ref().expect("owner");
+        assert_eq!(
+            owner.wait_for_latest_durability_for_test(Duration::from_secs(3)),
+            tau_core::DurabilityBarrierOutcome::Durable,
+        );
+    }
     assert!(!prompt.tools.iter().any(|s| s.name.as_str() == "read_image"));
     assert_eq!(prompt.system_prompt.contains("print_image("), capable);
     (h, prompt)
@@ -49,6 +63,15 @@ fn report(h: &mut Harness, durable: bool) {
     let call = nested_calls(h, "outer", "read_image")
         .pop()
         .expect("private call");
+    assert_eq!(
+        h.tool_routing.tool_runtime.pending_tools[&call].image_storage,
+        if durable {
+            tau_proto::PreparedImageStorage::Blob
+        } else {
+            tau_proto::PreparedImageStorage::Inline
+        },
+        "prepared-image storage must agree with the producer fixture",
+    );
     let bytes = dedup::encoded_test_png();
     let mut result = dedup::image_result(&call, bytes.clone());
     if durable {
