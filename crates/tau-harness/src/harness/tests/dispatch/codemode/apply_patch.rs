@@ -38,7 +38,13 @@ fn nested_patch_alias_applies_exact_text_and_reports_partial_changes() {
         .clone();
     let mut aliased = backing.tool;
     assert_eq!(aliased.tool_type, ToolType::Custom);
-    assert_eq!(aliased.format, Some(ToolFormat::Text));
+    assert!(matches!(
+        aliased.format,
+        Some(ToolFormat::Grammar {
+            syntax: tau_proto::ToolGrammarSyntax::Lark,
+            ..
+        })
+    ));
     aliased.model_visible_name = Some(ToolName::new("patch_files"));
     assert!(
         registry

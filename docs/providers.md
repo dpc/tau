@@ -2027,8 +2027,8 @@ The startup choice applies to all roles and account aliases, regardless of
 tool grants. Lite has no hosted search or parallel direct calls. A role with
 `exec` can start multiple tools in a single Python snippet. Codex exposes
 granted `exec` as raw Python in both code modes. Traditional mode has no
-built-in Python `exec` tool. Native `apply_patch` stays raw where available, including in
-traditional mode. Raw input lets the model send multiline Python and patches
+built-in Python `exec` tool. Native `apply_patch` stays raw where available,
+including in traditional mode. Both tools use Codex-style Lark grammars and accept multiline input
 without JSON escaping. Standard can still batch independent Function calls.
 Mixing raw calls with Function calls may take an extra round when the
 model could have batched the same calls as Function calls. Retries,

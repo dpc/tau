@@ -255,7 +255,10 @@ fn supports_internal_exec(name: &ToolName) -> bool {
 /// Match the backing tag rather than the visible name, which may be aliased.
 fn is_exec_patch(spec: &tau_proto::ToolSpec) -> bool {
     spec.tool_type == ToolType::Custom
-        && spec.format == Some(tau_proto::ToolFormat::Text)
+        && matches!(
+            spec.format,
+            Some(tau_proto::ToolFormat::Text | tau_proto::ToolFormat::Grammar { .. })
+        )
         && spec
             .tags
             .iter()

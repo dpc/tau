@@ -14,7 +14,8 @@ use crate::tools::world::{MAX_SAFE_FILE_READ_BYTES, ShellWorld};
 const MAX_CONTEXT_MISMATCH_DETAIL_BYTES: usize = 4 * 1024;
 const MAX_CONTEXT_MISMATCH_PATH_BYTES: usize = 1024;
 
-#[expect(unused)]
+/// The single-environment grammar from openai/codex's
+/// codex-rs/core/assets/tools/apply_patch.lark.
 pub(crate) const APPLY_PATCH_LARK_GRAMMAR: &str = include_str!("apply_patch.lark");
 
 pub(crate) fn apply_patch(
@@ -807,9 +808,8 @@ fn parse_patch(patch: &str) -> Result<Vec<Hunk>, String> {
     PatchParser::new(patch)?.parse()
 }
 
-// Parser section. This manually implements `apply_patch.lark`: begin/end
-// sentinels are validated before parsing starts, and `index` only advances
-// through body lines between the begin header and end footer.
+// The Lark grammar guides generation; the parser enforces nonempty update
+// hunks and chunks. Validate the sentinels before walking the body lines.
 struct PatchParser<'a> {
     lines: Vec<&'a str>,
     index: usize,
@@ -898,7 +898,7 @@ impl<'a> PatchParser<'a> {
         let mut chunks = Vec::new();
 
         while self.has_body_line() && !self.current_line().starts_with("*** ") {
-            chunks.push(self.parse_update_chunk(path)?);
+            chunks.push(self.parse_update_chunk(path, chunks.is_empty())?);
         }
 
         if chunks.is_empty() {
@@ -927,8 +927,13 @@ impl<'a> PatchParser<'a> {
         }
     }
 
-    fn parse_update_chunk(&mut self, path: &str) -> Result<UpdateChunk, String> {
-        let change_context = self.parse_update_header()?;
+    fn parse_update_chunk(&mut self, path: &str, first: bool) -> Result<UpdateChunk, String> {
+        // Codex lets the first chunk start directly with change lines.
+        let change_context = if first && !self.current_line().starts_with("@@") {
+            None
+        } else {
+            self.parse_update_header()?
+        };
         let mut chunk = ParsedUpdateChunk::default();
 
         while self.has_body_line()

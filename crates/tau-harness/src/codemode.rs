@@ -176,7 +176,12 @@ pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {
 pub(crate) fn raw_spec(mut spec: ToolSpec) -> ToolSpec {
     spec.tool_type = ToolType::Custom;
     spec.parameters = None;
-    spec.format = Some(tau_proto::ToolFormat::Text);
+    // Adapt openai/codex's codex-rs/core/src/tools/code_mode/execute_spec.rs
+    // to the exact first-line comment accepted by raw_options.
+    spec.format = Some(tau_proto::ToolFormat::Grammar {
+        syntax: tau_proto::ToolGrammarSyntax::Lark,
+        definition: include_str!("codemode/exec.lark").to_owned(),
+    });
     spec.description = Some(r#"Send restricted Python source directly, without JSON or fences. Use the Python tool catalog in the system prompt. Optional first line: # tau: {"vm_id":"main","wait_seconds":120}
 Both fields are optional. Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#.into());
     spec

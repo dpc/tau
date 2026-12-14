@@ -152,7 +152,13 @@ fn exec_inventory_matches_granted_direct_backings() {
         assert_eq!(patch.is_some(), style == ShellToolStyle::Codex);
         if let Some(patch) = patch {
             assert_eq!(patch.tool_type, tau_proto::ToolType::Custom);
-            assert_eq!(patch.format, Some(tau_proto::ToolFormat::Text));
+            assert!(matches!(
+                patch.format,
+                Some(tau_proto::ToolFormat::Grammar {
+                    syntax: tau_proto::ToolGrammarSyntax::Lark,
+                    ..
+                })
+            ));
         }
         let direct: HashMap<_, _> = definitions
             .into_iter()

@@ -81,6 +81,10 @@ diff for changed UTF-8 files. Harness lifecycle coverage preserves visible
 and an `output` body of escaped `A`/`M`/`D` path records, grouped in that order.
 Lifecycle tests assert the exact canonical rendering for single-file, multi-file,
 and escaped-path patches, without the old prose preamble.
+The native `apply_patch` declaration uses the Codex single-environment Lark
+grammar. Parser and filesystem tests cover updates without a first `@@`
+marker, including after a move. They also cover explicit markers on later
+chunks, end-of-file markers, and rejection of empty chunks.
 Harness worker tests call the same patch handler through `tools.apply_patch(patch=...)`.
 They cover alias routing, partial changes, manual locks, and intercepted starts.
 `apply_patch` tests retain path-labelled UI-only diffs for every changed file,

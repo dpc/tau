@@ -47,6 +47,53 @@ fn parse_update_hunk_end_of_file_marker() {
     assert!(chunks[0].is_end_of_file);
 }
 
+#[test]
+fn implicit_first_chunk_before_later_context_and_eof() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let source = temp.path().join("old.txt");
+    let destination = temp.path().join("new.txt");
+    for moved in [false, true] {
+        std::fs::write(&source, "old\nanchor\nlast\nunchanged\nlast\n").expect("write source");
+        let move_line = if moved {
+            format!("*** Move to: {}\n", destination.display())
+        } else {
+            String::new()
+        };
+        let patch = CborValue::Text(format!(
+            "*** Begin Patch\n*** Update File: {}\n{move_line}-old\n+new\n@@ anchor\n-last\n+end\n*** End of File\n*** End Patch",
+            source.display()
+        ));
+
+        apply_patch(&patch, &mut ShellWorld::real()).expect("apply raw patch");
+
+        let output = if moved { &destination } else { &source };
+        assert_eq!(
+            std::fs::read_to_string(output).expect("read updated file"),
+            "new\nanchor\nlast\nunchanged\nend\n"
+        );
+        assert_eq!(source.exists(), !moved);
+    }
+}
+
+#[test]
+fn rejects_empty_update_chunks_and_implicit_later_chunk() {
+    for chunks in [
+        "",
+        "*** Move to: dest.txt\n",
+        "@@\n",
+        "@@ anchor\n",
+        "@@\n@@\n-old\n+new\n",
+        "@@invalid\n-old\n+new\n",
+        "-old\n+new\n*** End of File\n-another\n+replacement\n",
+    ] {
+        let patch = format!("*** Begin Patch\n*** Update File: file.txt\n{chunks}*** End Patch");
+        assert!(
+            parse_patch(&patch).is_err(),
+            "accepted malformed patch: {patch}"
+        );
+    }
+}
+
 /// Ensures delete hunks still parse as single-line operations, preventing the
 /// parser refactor from requiring chunk content for file deletion.
 #[test]

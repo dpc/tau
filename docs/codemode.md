@@ -108,9 +108,11 @@ stores only text. Tau omits the images if the snippet fails or is canceled.
 
 In both code modes (`codemode: hybrid` and `codemode: true`), Tau exposes
 granted `exec` as raw Python on models that support Custom tools, including
-Codex. Send the snippet directly, without JSON-escaping the Python code. To
-select a VM or set a foreground wait, put a JSON object in a comment on the
-first line. Both fields are optional:
+Codex. Send the Python snippet as-is, without JSON escaping. The Lark grammar
+follows Codex’s pattern of an optional pragma followed by raw source. For
+Tau, the pragma is a first-line Python comment that starts with `# tau:`.
+Put a JSON object in that comment to select a VM or set a foreground wait.
+Both fields are optional:
 
 ```python
 # tau: {"vm_id":"build","wait_seconds":120}
@@ -149,7 +151,13 @@ For a bound tool, `signature(lookup)` returns its catalog line, including any al
 
 The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `cancel`, `skill`, `message`, `channel_action`, `route`, `session_connect`, `agent_list`, `agent_watch`, `agent_start`, `session_list`, `status`, `self_info`, `agent_trace_summary`, and `agent_trace_export` tools, subject to your grants. In both hybrid and exclusive code mode, Tau lists `status` only if you have a grant for it. The catalog omits `request_attention`. In addition to shell, ordinary extension functions tagged `tool:output-stream` support ordered text updates in `exec` when both sides support protocol 29.44, even if the function has no explicit signature. Tools can also report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
 
-If you have an `apply_patch` grant, pass the Codex patch text as a keyword argument: `wait(tools.apply_patch(patch=patch_text))`. Direct calls still take the same Freeform input. Both forms follow the same authorization, file mutation, and locking rules. On success, `wait` returns the changed-file summary as text. If a hunk fails after earlier changes, look for the partial changes in `ToolError.details`.
+If you have an `apply_patch` grant, pass the Codex patch text as the `patch`
+keyword argument: `wait(tools.apply_patch(patch=patch_text))`. For direct
+calls, send the same text as raw input using the Codex single-environment
+Lark grammar. Both forms follow the same authorization, file mutation, and
+locking rules. On success, `wait` returns the changed-file summary as text.
+If a hunk fails after earlier changes, look for the partial changes in
+`ToolError.details`.
 
 Use `wait(tools.skill(query="project-guide"))` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The skill tool reads at most 64 KiB of source content per skill and returns at most 50 ranked matches. For large results, print slices to stay within the display limit.
 

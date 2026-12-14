@@ -328,6 +328,11 @@ notices, report exact native totals, and save exactly the selected 100-record
 native rendering (not the sentinel or notices). Also verify the neighboring
 no-sentinel, already-over-budget, and multibyte-path cases.
 
+Check that native `apply_patch` declares the single-environment Lark grammar
+and accepts raw patch text without a JSON wrapper. Verify that an update can
+omit the first `@@` marker, including after `*** Move to:`, and that each
+later chunk requires one.
+
 For `apply_patch` success, verify that the explicit output has the header
 `format: status path...` and escaped `A`/`M`/`D` path records grouped in that
 order in the body.

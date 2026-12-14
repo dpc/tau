@@ -523,6 +523,9 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         if mode != Codemode::Disabled {
             enable_worker(&mut h, mode);
         }
+        for model in h.provider_runtime.model_info.values_mut() {
+            model.supported_tool_types.push(tau_proto::ToolType::Custom);
+        }
         connect_ready_configured_extension(
             &mut h,
             "direct-controls",
@@ -550,6 +553,24 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             .enable_tools
             .extend(["wait", "cancel", "skill", "background"].map(ToolName::new));
         let prompt = start_exec_prompt(&mut h, mode != Codemode::Disabled);
+        let exec = prompt
+            .tools
+            .iter()
+            .find(|spec| spec.name.as_str() == "exec");
+        if mode == Codemode::Disabled {
+            assert!(exec.is_none());
+        } else {
+            let exec = exec.expect("granted exec");
+            assert_eq!(exec.tool_type, tau_proto::ToolType::Custom);
+            assert!(exec.parameters.is_none());
+            assert!(matches!(
+                exec.format.as_ref(),
+                Some(tau_proto::ToolFormat::Grammar {
+                    syntax: tau_proto::ToolGrammarSyntax::Lark,
+                    definition,
+                }) if definition.contains("PRAGMA_LINE: /# tau:")
+            ));
+        }
         let instructions = &prompt.system_prompt;
         let direct = mode != Codemode::ExecOnly;
         let hybrid = mode == Codemode::Hybrid;

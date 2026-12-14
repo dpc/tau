@@ -773,10 +773,16 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         provider_scope: None,
         name: tau_proto::ToolName::new(APPLY_PATCH_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Use the `apply_patch` tool to edit files.".to_owned()),
+        description: Some(
+            "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
+                .to_owned(),
+        ),
         tool_type: tau_proto::ToolType::Custom,
         parameters: None,
-        format: Some(tau_proto::ToolFormat::Text),
+        format: Some(tau_proto::ToolFormat::Grammar {
+            syntax: tau_proto::ToolGrammarSyntax::Lark,
+            definition: crate::tools::apply_patch::APPLY_PATCH_LARK_GRAMMAR.to_owned(),
+        }),
         tags: tool_tags(&[
             "shell:edit",
             "shell:edit:apply_patch",

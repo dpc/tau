@@ -281,3 +281,89 @@ fn standard_and_lite_production_compact_request_goldens() {
         );
     }
 }
+
+/// Verify the final response.create shape for raw grammar tools without
+/// replacing the historical freeform-text goldens.
+#[test]
+fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
+    // Representatives of the native patch and Python declarations; the
+    // producer suites pin which modes actually publish each tool.
+    let grammar_tools = [
+        ("apply_patch", "start: \"*** Begin Patch\""),
+        ("exec", r"start: /[\s\S]+/"),
+    ];
+    let tools = grammar_tools.map(|(name, grammar)| tau_proto::ToolDefinition {
+        name: tau_proto::ToolName::new(name),
+        model_visible_name: None,
+        description: None,
+        tool_type: tau_proto::ToolType::Custom,
+        parameters: None,
+        format: Some(tau_proto::ToolFormat::Grammar {
+            syntax: tau_proto::ToolGrammarSyntax::Lark,
+            definition: grammar.to_owned(),
+        }),
+    });
+    let expected = grammar_tools.map(|(name, grammar)| {
+        serde_json::json!({
+            "type": "custom", "name": name,
+            "format": {"type": "grammar", "syntax": "lark", "definition": grammar}
+        })
+    });
+    for (mode, range) in [
+        (ResponsesMode::Standard, 0..2),
+        (ResponsesMode::LiteCompatibility, 1..2),
+    ] {
+        let lite = mode.is_lite_compatibility();
+        let config = ResponsesConfig {
+            mode,
+            model_id: "gpt-5.6-sol".to_owned(),
+            ..chain_test_config()
+        };
+        let request = PromptPayload {
+            tools: &tools[range.clone()],
+            system_prompt: "system",
+            context: context_with_response_id(
+                "resp_parent",
+                vec![user_text("first")],
+                vec![assistant_text("answer")],
+                vec![user_text("second")],
+            ),
+            hosted_tools: &[],
+            params: tau_proto::ModelParams::default(),
+            tool_choice: tau_proto::ToolChoice::Auto,
+            compaction: None,
+            originator: &tau_proto::PromptOriginator::User,
+            session_id: &tau_proto::SessionId::parse("test-session").expect("session id"),
+            agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
+            debug_provider_requests: false,
+        };
+        let fresh = serde_json::to_value(build_ws_envelope(&config, &request, None, None))
+            .expect("serialize fresh response.create");
+        assert_eq!(fresh["type"], "response.create");
+        let wire_tools = if lite {
+            assert!(fresh.get("tools").is_none());
+            assert_eq!(fresh["input"][0]["type"], "additional_tools");
+            assert_eq!(fresh["input"][0]["role"], "developer");
+            &fresh["input"][0]["tools"]
+        } else {
+            &fresh["tools"]
+        };
+        assert_eq!(wire_tools, &serde_json::json!(expected[range]));
+
+        if lite {
+            let anchor = response_anchor_from_context(&request, "resp_parent").expect("anchor");
+            let chained =
+                serde_json::to_value(build_ws_envelope(&config, &request, Some(&anchor), None))
+                    .expect("serialize chained response.create");
+            assert_eq!(chained["previous_response_id"], "resp_parent");
+            assert!(chained.get("tools").is_none());
+            assert!(
+                chained["input"]
+                    .as_array()
+                    .expect("chained input")
+                    .iter()
+                    .all(|item| item["type"] != "additional_tools")
+            );
+        }
+    }
+}
