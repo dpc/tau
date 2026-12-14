@@ -2190,7 +2190,15 @@ impl Harness {
         self.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
-                delivery_delay: None,
+                // Keep progress in isolated watch context without scheduling a
+                // turn.
+                delivery_delay: (!initial
+                    && matches!(
+                        status.phase(),
+                        tau_proto::AgentWorkStatusPhase::Working
+                            | tau_proto::AgentWorkStatusPhase::Waiting
+                    ))
+                .then_some(Duration::MAX),
                 peer_address: None,
                 intended_recipient: None,
                 route_request: None,

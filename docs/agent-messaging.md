@@ -322,9 +322,13 @@ keeps the normal refresh behavior, while disabling a relation never performs
 cycle analysis. The reachability check and accepted mutation are serialized in
 one harness event-loop operation.
 The durable notification carries a watch-subscription id, an initial-snapshot
-marker, and a runtime-local work epoch. The initial snapshot is client-visible
-status only and is not injected into the watching agent's model context; later
-genuine transitions are injected as isolated internal notifications.
+marker, and a runtime-local work epoch. Tau shows the initial snapshot only as
+client-visible status and adds later genuine transitions to the watcher's model
+context as isolated internal notifications. The watcher sees `working` and
+`waiting` updates on its next turn or after an explicit UI flush. These updates
+never start a turn or interrupt a wait on their own. Tau can wake the watcher
+for `done`, `blocked`, `unknown`, and long-wait reminders according to the
+configured status delays.
 
 While provider work is retrying, the harness suppresses early live
 notifications through `agent_watch_retry_notification_threshold` in

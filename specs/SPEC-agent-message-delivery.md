@@ -356,11 +356,12 @@ Activation classes are:
 - no activation for initial or redundant structured watch snapshots.
 
 Ordinary `Message` and `WatchResponse` default to the agent-message policy.
-New `WatchPrompt` notices carry pull-only source advice; historical receipts
-keep their original advice. Noninitial provider, work, long-wait, and lifecycle
-notifications use status. Canonical external message facts use external-message
-unless source advice replaces it. Pull-only facts never independently become
-ready. Unclassified and control sources retain immediate behavior.
+New `WatchPrompt` notices and noninitial `Working` and `Waiting` updates carry
+pull-only source advice. Historical receipts keep their original advice.
+Other noninitial work, provider, long-wait, and lifecycle notifications use the
+status policy. Canonical external message facts use the external-message policy
+unless source advice overrides it. Pull-only facts never become ready on their
+own. Unclassified and control sources retain immediate behavior.
 
 Explicit message intake never becomes watch-prompt fanout. Isolated current
 provider/work-status watch turns retain cascade suppression.

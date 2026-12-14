@@ -182,6 +182,11 @@ fn long_wait_thresholds_use_fake_monotonic_deadlines_without_late_replay() {
     }
 
     let deliveries = long_wait_deliveries(&harness);
+    assert!(
+        deliveries
+            .iter()
+            .all(|message| message.delivery_delay.is_none())
+    );
     let thresholds_for = |recipient: &str| {
         deliveries
             .iter()

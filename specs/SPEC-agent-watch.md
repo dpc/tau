@@ -138,13 +138,15 @@ rest of that outer turn. This applies even if the report leaves the phase and
 description unchanged or the agent later reports Working. Such a report does
 not prevent an advisory if sustained work follows.
 
-Noninitial provider, work, long-wait, and lifecycle notifications use the
-harness-owned status delivery policy. An exact tool wait selects its wait-tool
-deadline; a bare or activating-input wait, or a current `Waiting` report, selects
-wait-any. `Done` and `Blocked` select idle. These scheduling meanings affect only
-trigger readiness and wait interruption; they do not turn a status report into a
-mechanical suspension. Replay never recreates watch topology or refans a watch
-notification.
+New noninitial `Working` and `Waiting` updates are pull-only, even when the status
+delay is zero. They accompany independently authorized work or an explicit UI
+flush. The harness applies its status delivery policy to noninitial `Done`,
+`Blocked`, `Unknown`, provider, long-wait, and lifecycle notifications. An exact
+tool wait by the watcher selects the wait-tool deadline. A bare or
+activating-input wait, or a current `Waiting` report, selects wait-any.
+`Done` and `Blocked` select idle. These rules govern trigger readiness and wait
+interruption; reporting status does not suspend the agent. Replay never
+recreates watch topology or fans out a watch notification again.
 When Tau permits status trailers, it asks agents to report meaningful changes,
 including a changed state or description before pausing or finishing. Internal
 events and projections call the canonical description `title`.

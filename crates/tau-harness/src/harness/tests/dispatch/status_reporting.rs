@@ -1167,6 +1167,106 @@ fn agent_watch_reports_structured_work_status() {
     h.shutdown().expect("shutdown");
 }
 
+/// Watch a second agent from the resumable primary agent. The quiet provider
+/// fixture sets all notification delays to zero.
+fn watch_test_worker(h: &mut Harness) -> (AgentId, AgentId) {
+    let watcher = ensure_test_user_agent(h);
+    let worker = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    h.set_agent_watch(
+        durable_agent_id_for_conversation(h, &watcher).as_str(),
+        durable_agent_id_for_conversation(h, &worker).as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    (watcher, worker)
+}
+
+/// Even with immediate status delivery, progress only accompanies authorized
+/// work, including after recovering uncovered receives.
+#[test]
+fn watch_progress_stays_passive_until_other_input_live_and_after_restart() {
+    use tau_proto::AgentWorkStatusPhase::{Waiting, Working};
+
+    for restart in [false, true] {
+        let td = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let (watcher, worker) = watch_test_worker(&mut h);
+        let target = durable_agent_id_for_conversation(&h, &watcher);
+        for (phase, title) in [(Working, "prepare-patch"), (Waiting, "await-review")] {
+            h.report_agent_work_status(
+                &worker,
+                crate::WorkStatusReport::new(phase, title.to_owned()).expect("status"),
+            )
+            .expect("report");
+        }
+        if restart {
+            h.shutdown().expect("flush");
+            h = quiet_provider_harness_with_start_reason(
+                td.path(),
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("resume");
+        }
+        h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(86_400));
+        h.try_advance_queue();
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        h.publish_agent_delivery_with_advice(
+            &watcher,
+            target.to_string(),
+            "independent-trigger".into(),
+            tau_proto::AgentMessageKind::Message,
+            Some(Duration::ZERO),
+        )
+        .expect("trigger");
+        let prompt = serde_json::to_string(&read_nth_prompt_created(&h, 0)).expect("prompt");
+        for title in ["prepare-patch", "await-review", "independent-trigger"] {
+            assert_eq!(
+                prompt.matches(title).count(),
+                1,
+                "{title}, restart={restart}"
+            );
+        }
+    }
+}
+
+/// Progress leaves the watcher suspended, while both actionable phases
+/// interrupt its wait under immediate status delivery.
+#[test]
+fn watch_progress_preserves_input_wait_until_done_or_blocked() {
+    use tau_proto::AgentWorkStatusPhase::{Blocked, Done, Waiting, Working};
+
+    for terminal in [Done, Blocked] {
+        let td = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let (watcher, worker) = watch_test_worker(&mut h);
+        h.handle_wait_tool_call(
+            &watcher,
+            &wait_input_call("watch-wait"),
+            ToolName::new("wait"),
+        )
+        .expect("install wait");
+        for phase in [Working, Waiting, terminal] {
+            h.report_agent_work_status(
+                &worker,
+                crate::WorkStatusReport::new(phase, "review".to_owned()).expect("status"),
+            )
+            .expect("report");
+            h.process_notification_delivery_deadlines_at(Instant::now());
+            assert_eq!(
+                h.input_wait_pending_for(&watcher),
+                phase != terminal,
+                "{phase:?}"
+            );
+        }
+    }
+}
+
 /// Watch prompts activate like direct messages and final responses, while
 /// status/progress notifications remain isolated.
 #[test]
