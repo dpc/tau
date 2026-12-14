@@ -2409,6 +2409,7 @@ fn cli_state_round_trip_through_save_and_load() {
         redraw_history_size: 123,
         show_ui_io: true,
         show_tools: path_crate_settings::ShowTools::SummarizeTurn,
+        show_codemode_tools: Some(ShowTools::Off),
         show_messages: path_crate_settings::ShowMessages::AllSummary,
         show_internal_prompts: true,
         notice_level: tau_proto::NoticeLevel::Debug,
@@ -2509,7 +2510,7 @@ fn cli_state_defaults_to_cli_config_when_state_file_is_missing() {
     std::fs::create_dir_all(&state_dir).expect("mkdir state");
     std::fs::write(
         config_dir.join("cli.yaml"),
-        r#"{ show_diff: true, show_thinking: false, show_turn_stats: true, redraw_counter: true, redraw_history_size: 321, show_ui_io: true, show_tools: "compact", show_messages: "self-full", show_internal_prompts: true, notice_level: "warning", show_status: "minimal", show_prompt_scroll_indicator: false }"#,
+        r#"{ show_diff: true, show_thinking: false, show_turn_stats: true, redraw_counter: true, redraw_history_size: 321, show_ui_io: true, show_tools: "compact", show_codemode_tools: "off", show_messages: "self-full", show_internal_prompts: true, notice_level: "warning", show_status: "minimal", show_prompt_scroll_indicator: false }"#,
     )
     .expect("write");
 
@@ -2527,6 +2528,7 @@ fn cli_state_defaults_to_cli_config_when_state_file_is_missing() {
             redraw_history_size: 321,
             show_ui_io: true,
             show_tools: ShowTools::Compact,
+            show_codemode_tools: Some(ShowTools::Off),
             show_messages: ShowMessages::SelfFull,
             show_internal_prompts: true,
             notice_level: tau_proto::NoticeLevel::Warning,
@@ -2535,6 +2537,30 @@ fn cli_state_defaults_to_cli_config_when_state_file_is_missing() {
             ..CliState::default()
         }
     );
+}
+
+/// Older state preserves the configured codemode preference, but saving
+/// inheritance explicitly overrides it.
+#[test]
+fn cli_state_codemode_tools_can_restore_inheritance_over_config() {
+    let td = TempDir::new().expect("tempdir");
+    let dirs = TauDirs {
+        config_dir: None,
+        state_dir: Some(td.path().to_path_buf()),
+    };
+    let configured = CliState {
+        show_tools: ShowTools::Full,
+        show_codemode_tools: Some(ShowTools::Off),
+        ..CliState::default()
+    };
+    std::fs::write(td.path().join("cli.json"), r#"{"show_tools":"compact"}"#).expect("write");
+    let mut state = CliState::load_with_default(&dirs, configured.clone());
+    assert_eq!(state.show_tools, ShowTools::Compact);
+    assert_eq!(state.show_codemode_tools, Some(ShowTools::Off));
+
+    state.show_codemode_tools = None;
+    state.save(&dirs);
+    assert_eq!(CliState::load_with_default(&dirs, configured), state);
 }
 
 /// Saving another runtime preference must not pin the mode inherited from YAML.

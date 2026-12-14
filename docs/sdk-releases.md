@@ -1,5 +1,9 @@
 # Extension SDK releases
 
+Protocol 29.51 adds optional \`ToolUseState.parent_call_id\` for harness
+display correlation on codemode child terminals. Leave it \`None\` in tool
+reports and Rust literals. Older subscribers ignore the field.
+
 
 Protocol 29.50 adds the optional `ToolUseState.conversation_text` field for
 transcript output from the harness. Set the field to `None` in Rust literals.

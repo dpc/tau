@@ -138,6 +138,14 @@ struct BackgroundCompletionPromptSource {
     call: Option<tau_proto::ToolCallRef>,
 }
 
+/// Authenticated caller of a runtime-only tool invocation.
+pub(super) struct ExecChildOwner {
+    /// Provider prompt that declared the outer tool call.
+    pub(super) prompt: tau_proto::AgentPromptId,
+    /// Outer tool call that admitted the Python child.
+    pub(super) parent_call_id: ToolCallId,
+}
+
 /// Runtime-only ownership and coordination state for tool calls in the active
 /// session.
 ///
@@ -200,7 +208,7 @@ pub(crate) struct ToolRuntimeState {
     pub(super) peer_tool_requests: HashSet<ToolCallId>,
     /// Runtime-only Python calls and their authenticated outer prompt. Keep
     /// this identity through settlement, even after the outer call retires.
-    pub(super) exec_inner_calls: HashMap<ToolCallId, tau_proto::AgentPromptId>,
+    pub(super) exec_inner_calls: HashMap<ToolCallId, ExecChildOwner>,
     /// Session-local debug tombstones, starting at admission. Late reports and
     /// replacement replies can outlive both live routing and the Python VM.
     pub(super) exec_debug_exclusions: HashSet<ToolCallId>,

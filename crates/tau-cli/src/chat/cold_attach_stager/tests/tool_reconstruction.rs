@@ -196,6 +196,114 @@ fn active_silent_tool_reconstructs_once() {
     ));
 }
 
+/// Historical child starts alone are not evidence of live work. A child
+/// terminal uses its own parent correlation after the attach boundary.
+#[test]
+fn codemode_tool_terminal_after_attach_uses_its_own_parent_correlation() {
+    let (_term, handle, vt) = crate::tests::setup(100, 24);
+    let mut renderer = crate::event_renderer::EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        crate::tests::cli_test_theme(),
+    );
+    let child = |call_id| {
+        let mut event = tool_started(call_id);
+        let Event::ToolStarted(started) = &mut event else {
+            unreachable!()
+        };
+        started.parent_call_id = Some("outer".into());
+        event
+    };
+    assert!(
+        ColdAttachStager::pass_through()
+            .admit(replay(child("stale"), 1, 0))
+            .is_empty()
+    );
+
+    renderer.apply_setting("show-tools", "full");
+    renderer.apply_setting("show-codemode-tools", "off");
+    let mut stager = ColdAttachStager::staging();
+    let child_terminal = |call_id| {
+        let mut terminal = tool_error(call_id);
+        let Event::ToolError(error) = &mut terminal else {
+            unreachable!()
+        };
+        error.display = Some(tau_proto::ToolUseState {
+            parent_call_id: Some("outer".into()),
+            ..Default::default()
+        });
+        terminal
+    };
+    let started_prompt = |id: &str| {
+        Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+            compaction_recall_blob: None,
+            agent_prompt_id: id.parse().expect("prompt id"),
+            agent_id: "agent-1".parse().expect("agent id"),
+            session_id: "session-1".parse().expect("session id"),
+            model: "test/model".parse().expect("model"),
+            model_params: None,
+            outer_turn_id: Some(tau_proto::AgentOuterTurnId::for_prompt(
+                &"prompt-1".parse().expect("outer prompt"),
+            )),
+            operation: tau_proto::PromptOperation::Inference,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        })
+    };
+    let mut next_round = tool_call_response("next-outer");
+    let Event::ProviderResponseFinished(response) = &mut next_round else {
+        unreachable!()
+    };
+    response.agent_prompt_id = "prompt-2".parse().expect("prompt id");
+    let mut next_child = child("next-child");
+    let Event::ToolStarted(next) = &mut next_child else {
+        unreachable!()
+    };
+    next.parent_call_id = Some("next-outer".into());
+
+    let events = [
+        replay(session_started(), 1, 1),
+        replay(agent_loaded(), 1, 2),
+        replay(started_prompt("prompt-1"), 1, 3),
+        replay(tool_call_response("outer"), 1, 4),
+        replay(child("old"), 1, 5),
+        replay(child("settling"), 1, 6),
+        replay(child("late"), 1, 7),
+        live(replay_complete(), 8),
+        live(child_terminal("settling"), 9),
+        live(tool_error("outer"), 10),
+        live(tool_progress("late"), 11),
+        live(child_terminal("late"), 12),
+        live(started_prompt("prompt-2"), 13),
+        live(next_round, 14),
+        live(next_child, 15),
+        live(tool_error("next-child"), 16),
+    ];
+    for delivery in events {
+        for ready in stager.admit(delivery) {
+            render_delivery(&mut renderer, ready);
+        }
+    }
+    renderer.switch_agent("agent-1".parse().expect("agent id"));
+    crate::tests::sync(&handle);
+    assert!(!vt.screen_contains(100, "fixture"));
+    assert!(!vt.screen_contains(100, "working"));
+    renderer.apply_setting("show-codemode-tools", "summarize-turn");
+    crate::tests::sync(&handle);
+    let text = vt.screen_text(100).join("\n");
+    assert_eq!(text.matches("codemode 2/2").count(), 1, "{text}");
+    assert_eq!(text.matches("codemode 1/1").count(), 1, "{text}");
+
+    renderer.apply_setting("show-codemode-tools", "summarize-prompt");
+    crate::tests::sync(&handle);
+    let text = vt.screen_text(100).join("\n");
+    assert_eq!(text.matches("codemode 3/3").count(), 1, "{text}");
+    assert!(!text.contains("codemode 1/"), "{text}");
+    renderer.apply_setting("show-codemode-tools", "full");
+    crate::tests::sync(&handle);
+    assert_eq!(vt.screen_text(100).join("\n").matches("fixture").count(), 3);
+}
+
 /// A live progress update followed by a terminal while attach replay is pending
 /// must materialize the replayed start before both live frames. Otherwise the
 /// renderer treats progress as ownerless and leaves its multiline block visible

@@ -4418,6 +4418,7 @@ fn renderer_tracks_custom_prompts_from_harness_event() {
 fn known_static_commands_are_identified_for_history_rendering() {
     assert!(is_known_static_command(":model engineer"));
     assert!(is_known_static_command(":set show-tools compact"));
+    assert!(is_known_static_command(":set show-codemode-tools inherit"));
     assert!(is_known_static_command(":theme dpc"));
     assert!(is_known_static_command(":session-stats"));
     assert!(is_known_static_command(":debug ui-event-stats"));

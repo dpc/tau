@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.51 adds optional harness-authored \`ToolUseState.parent_call_id\`
+on live codemode child terminals. Older subscribers ignore the
+display correlation. This does not change tool admission or persistence.
+
 Protocol 29.49 adds `agent.exec_final`, a harness-only durable assistant
 answer. The harness sends it only to peers that support it. Older subscribers
 continue to receive the provider and tool events.
@@ -158,9 +162,8 @@ Older readers ignore both fields. The harness routes calls by the registered
 backing name.
 
 Protocol 29.27 adds the optional `parent_call_id` field to `tool.started`.
-UIs use its presence only to mark a live codemode child row as nested. Older UIs
-ignore the field and show the child as an ordinary call. Newer UIs still
-show starts without a parent as ordinary calls.
+Its presence identifies a codemode child for UI presentation, including
+visibility and summaries. Starts without a parent remain ordinary calls.
 
 Protocol 29.26 adds the prompt-only `websocket_request_difference` private
 provider capture class. Providers submit it only if the live Configure advertises

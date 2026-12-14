@@ -24,6 +24,7 @@ use tau_proto::{
 
 const MAX_SUBMITTED_PROMPT_CORRELATIONS: usize = 64;
 
+use self::codemode_tool_summary::{CodemodeSummary, CodemodeSummaryGroup, CodemodeToolOwner};
 use self::compaction_presentation::update_compaction_status;
 use self::completed_prompt_ids::CompletedPromptIds;
 use self::prepared_renderer_event::{DeferredRendererEvent, PreparedRendererEvent};
@@ -951,8 +952,8 @@ fn checked_streamed_text_capacity(
 struct ToolCallState {
     /// Full-only invocation label, source text and source statistics.
     invocation_display: Option<Box<tau_proto::ToolUseState>>,
-    /// Render calls made by another tool with a nested identity.
-    is_nested: bool,
+    /// Independent turn and prompt summaries that count this Python child.
+    codemode_summary_blocks: Option<[tau_cli_term::BlockId; 2]>,
     /// Provider-declared public name retained for presentation while lifecycle
     /// events use the harness-routed internal tool name.
     display_name: Option<tau_proto::ToolName>,
@@ -998,6 +999,12 @@ struct ToolCallState {
     /// events (`ToolResult`, `ToolError`, `ToolProgress`) share the bus
     /// with the main agent's, but the UI filters them out.
     is_sub_agent: bool,
+}
+
+impl ToolCallState {
+    fn is_nested(&self) -> bool {
+        self.codemode_summary_blocks.is_some()
+    }
 }
 
 /// Presentation correlation retained for one self-compaction tool call.
@@ -1491,6 +1498,7 @@ impl EventRenderer {
                 last_full_render_count: 0,
                 last_full_render_at: None,
                 show_tools: state.show_tools,
+                show_codemode_tools: state.show_codemode_tools,
                 show_messages: state.show_messages,
                 show_internal_prompts: state.show_internal_prompts,
                 notice_level: state.notice_level,
@@ -2627,6 +2635,7 @@ impl EventRenderer {
             redraw_history_size: self.presentation.redraw_history_size,
             show_ui_io: self.presentation.show_ui_io,
             show_tools: self.presentation.show_tools,
+            show_codemode_tools: self.presentation.show_codemode_tools,
             show_messages: self.presentation.show_messages,
             show_internal_prompts: self.presentation.show_internal_prompts,
             notice_level: self.presentation.notice_level,
@@ -2841,6 +2850,15 @@ impl EventRenderer {
                 }
             }
             "show-ui-io" => self.set_show_ui_io(on),
+            "show-codemode-tools" => {
+                let mode = path_tau_config_settings::ShowTools::parse(value);
+                if (mode.is_some() || value == "inherit")
+                    && self.presentation.show_codemode_tools != mode
+                {
+                    self.presentation.show_codemode_tools = mode;
+                    self.refresh_tool_visibility();
+                }
+            }
             "show-tools" => {
                 if let Some(show_tools) = path_tau_config_settings::ShowTools::parse(value) {
                     self.set_show_tools(show_tools);
@@ -3008,14 +3026,24 @@ impl EventRenderer {
         tau_cli_term::StyledBlock::new(tau_cli_term::StyledText::from(String::new()))
     }
 
+    fn tool_visibility(&self, is_nested: bool) -> tau_config::settings::ShowTools {
+        if is_nested {
+            self.presentation
+                .show_codemode_tools
+                .unwrap_or(self.presentation.show_tools)
+        } else {
+            self.presentation.show_tools
+        }
+    }
+
     fn render_tool_history_block(&self, display: &ToolCallDisplay) -> tau_cli_term::StyledBlock {
+        let mode = self.tool_visibility(display.is_nested);
         if !self.presentation.verbose_mode
-            || (display.full_only
-                && self.presentation.show_tools != path_tau_config_settings::ShowTools::Full)
+            || (display.full_only && mode != path_tau_config_settings::ShowTools::Full)
         {
             return Self::empty_block();
         }
-        match self.presentation.show_tools {
+        match self.tool_visibility(display.is_nested) {
             path_tau_config_settings::ShowTools::Full => {
                 render_tool_block(&self.resources.theme, display)
             }
@@ -3049,7 +3077,7 @@ impl EventRenderer {
         if !self.presentation.verbose_mode {
             return Self::empty_block();
         }
-        match self.presentation.show_tools {
+        match self.tool_visibility(display.is_nested) {
             path_tau_config_settings::ShowTools::Full => match diff {
                 tau_proto::ToolUsePayload::Diff(summary) => render_diff_tool_block(
                     &self.resources.theme,
@@ -3108,22 +3136,7 @@ impl EventRenderer {
             return;
         };
         if let Some(summary) = self.transcript.status.tool_summaries.get_mut(&block_id) {
-            summary.completed += 1;
-            if is_error {
-                summary.err += 1;
-            } else {
-                summary.ok += 1;
-            }
-            if let Some(display) = display {
-                summary.matches += display.stats.matches.unwrap_or(0);
-                summary.lines += display.stats.lines.unwrap_or(0);
-                summary.bytes += display.stats.bytes.unwrap_or(0);
-            }
-            if let Some(diff) = diff {
-                let (added, removed) = diff_payload_counts(diff);
-                summary.added += u64::from(added);
-                summary.removed += u64::from(removed);
-            }
+            Self::accumulate_tool_summary_result(summary, display, diff, is_error);
         }
         let finished = self
             .transcript
@@ -3155,6 +3168,30 @@ impl EventRenderer {
         }
     }
 
+    fn accumulate_tool_summary_result(
+        summary: &mut ToolSummaryDisplay,
+        display: Option<&tau_proto::ToolUseState>,
+        diff: Option<&tau_proto::ToolUsePayload>,
+        is_error: bool,
+    ) {
+        summary.completed += 1;
+        if is_error {
+            summary.err += 1;
+        } else {
+            summary.ok += 1;
+        }
+        if let Some(display) = display {
+            summary.matches += display.stats.matches.unwrap_or(0);
+            summary.lines += display.stats.lines.unwrap_or(0);
+            summary.bytes += display.stats.bytes.unwrap_or(0);
+        }
+        if let Some(diff) = diff {
+            let (added, removed) = diff_payload_counts(diff);
+            summary.added += u64::from(added);
+            summary.removed += u64::from(removed);
+        }
+    }
+
     fn rerender_visible_for_current_settings(&mut self) {
         self.rerender_message_history();
         for entry in &self.transcript.history.compaction_history {
@@ -3175,6 +3212,7 @@ impl EventRenderer {
                 self.render_diff_history_block(&entry.display, &entry.diff),
             );
         }
+        self.rerender_codemode_summaries();
         for (block_id, summary) in &self.transcript.status.tool_summaries {
             self.resources
                 .handle
@@ -3485,6 +3523,10 @@ impl EventRenderer {
             return;
         }
         self.presentation.show_tools = show_tools;
+        self.refresh_tool_visibility();
+    }
+
+    fn refresh_tool_visibility(&mut self) {
         for entry in &self.transcript.history.tool_history {
             self.resources.handle.set_block(
                 entry.block_id,
@@ -3497,12 +3539,14 @@ impl EventRenderer {
                 self.render_diff_history_block(&entry.display, &entry.diff),
             );
         }
+        self.rerender_codemode_summaries();
         for (block_id, summary) in &self.transcript.status.tool_summaries {
             self.resources
                 .handle
                 .set_block(*block_id, self.render_summary_block(summary));
         }
-        let freeze_multiline_payloads = self.freeze_multiline_live_payloads();
+        let freeze_native = self.freeze_multiline_live_payloads(false);
+        let freeze_nested = self.freeze_multiline_live_payloads(true);
         let mut live_updates = Vec::new();
         for state in self.transcript.runtime.tool_calls.values_mut() {
             if let Some(block_id) = state.block_id {
@@ -3510,7 +3554,11 @@ impl EventRenderer {
                     let mut display = display.clone();
                     let duration = Self::live_tool_duration(state);
                     Self::normalize_live_tool_duration(
-                        freeze_multiline_payloads,
+                        if display.is_nested {
+                            freeze_nested
+                        } else {
+                            freeze_native
+                        },
                         &mut display,
                         duration,
                         state.effective_tool_timeout,
@@ -4111,7 +4159,7 @@ impl EventRenderer {
                 .runtime
                 .tool_calls
                 .get(call_id)
-                .is_some_and(|state| state.is_nested)
+                .is_some_and(|state| state.is_nested())
             {
                 self.transcript
                     .status
@@ -4437,9 +4485,8 @@ impl EventRenderer {
                 self.transcript.status.prompt_tool_summary_active = false;
             }
         }
-        if self.transcript.status.prompt_tool_summary_active {
-            self.finish_prompt_tool_summary();
-        }
+        self.finish_prompt_tool_summary();
+        self.retire_interrupted_codemode_summaries();
         self.transcript.runtime.tool_calls.clear();
         for state in self.transcript.runtime.native_tool_calls.values() {
             if let Some(block_id) = state.block_id {
@@ -5907,45 +5954,45 @@ impl EventRenderer {
                     .cloned(),
             ),
             Event::ToolResultDisplay(result) => EventAgentIdResolution::from_agent_id(
-                self.event_owners
-                    .tool_agents
-                    .get(&result.call_id)
-                    .cloned()
+                self.tool_terminal_agent(&result.call_id, result.display.as_ref())
                     .or_else(|| self.agent_id_for_originator(&result.originator)),
             ),
             Event::ToolResult(result) | Event::ProviderToolResult(result) => {
                 EventAgentIdResolution::from_agent_id(
-                    self.event_owners
-                        .tool_agents
-                        .get(&result.call_id)
-                        .cloned()
+                    self.tool_terminal_agent(&result.call_id, result.display.as_ref())
                         .or_else(|| self.agent_id_for_originator(&result.originator)),
                 )
             }
             Event::ToolError(error) => EventAgentIdResolution::from_agent_id(
-                self.event_owners
-                    .tool_agents
-                    .get(&error.call_id)
-                    .cloned()
+                self.tool_terminal_agent(&error.call_id, error.display.as_ref())
                     .or_else(|| self.agent_id_for_originator(&error.originator)),
             ),
             Event::ToolBackgroundResultDisplay(result) => EventAgentIdResolution::from_agent_id(
-                self.event_owners.tool_agents.get(&result.call_id).cloned(),
+                self.tool_terminal_agent(&result.call_id, result.display.as_ref()),
             ),
             Event::ToolBackgroundResult(result) => EventAgentIdResolution::from_agent_id(
-                self.event_owners.tool_agents.get(&result.call_id).cloned(),
+                self.tool_terminal_agent(&result.call_id, result.display.as_ref()),
             ),
             Event::ToolBackgroundError(error) => EventAgentIdResolution::from_agent_id(
-                self.event_owners.tool_agents.get(&error.call_id).cloned(),
+                self.tool_terminal_agent(&error.call_id, error.display.as_ref()),
             ),
             Event::ToolCancelled(cancelled) => EventAgentIdResolution::from_agent_id(
-                self.event_owners
-                    .tool_agents
-                    .get(&cancelled.call_id)
-                    .cloned(),
+                self.tool_terminal_agent(&cancelled.call_id, cancelled.display.as_ref()),
             ),
             _ => EventAgentIdResolution::Unhandled,
         }
+    }
+
+    fn tool_terminal_agent(
+        &self,
+        call_id: &tau_proto::ToolCallId,
+        display: Option<&tau_proto::ToolUseState>,
+    ) -> Option<tau_proto::AgentId> {
+        let owners = &self.event_owners.tool_agents;
+        owners
+            .get(call_id)
+            .or_else(|| owners.get(display?.parent_call_id.as_ref()?))
+            .cloned()
     }
 
     fn agent_message_event_agent_id(event: &Event) -> EventAgentIdResolution {
@@ -6131,14 +6178,20 @@ impl EventRenderer {
             self.show_compaction_recall_blob(&ready.blob);
             return;
         }
-        if self.replaying_prompt_start
-            && let Event::AgentPromptStarted(prompt) = event
-        {
-            self.retire_retry_predecessors(&prompt.agent_prompt_id);
-            if let Some(blob) = &prompt.compaction_recall_blob {
-                self.show_compaction_recall_blob(blob);
+        if let Event::AgentPromptStarted(prompt) = event {
+            if let Some(outer_turn) = &prompt.outer_turn_id {
+                self.transcript
+                    .runtime
+                    .codemode_outer_turns
+                    .insert(prompt.agent_prompt_id.clone(), outer_turn.clone());
             }
-            return;
+            if self.replaying_prompt_start {
+                self.retire_retry_predecessors(&prompt.agent_prompt_id);
+                if let Some(blob) = &prompt.compaction_recall_blob {
+                    self.show_compaction_recall_blob(blob);
+                }
+                return;
+            }
         }
         self.sync_agent_activity_for_lifecycle(prepared);
 
@@ -7387,6 +7440,10 @@ impl EventRenderer {
     }
 
     fn handle_agent_prompt_terminated(&mut self, terminated: &tau_proto::AgentPromptTerminated) {
+        self.transcript
+            .runtime
+            .codemode_outer_turns
+            .remove(&terminated.agent_prompt_id);
         self.retire_retry_predecessors(&terminated.agent_prompt_id);
         self.transcript.history.turn_stats_predecessor = None;
         if self.finish_standalone_compaction_prompt(
@@ -8070,11 +8127,27 @@ impl EventRenderer {
         if let Some(state) = self.transcript.runtime.tool_calls.get(&call_id) {
             Self::apply_invocation_display(&mut display, state);
         }
-        let is_nested = started.parent_call_id.is_some();
+        let codemode_summary_blocks = started
+            .parent_call_id
+            .as_ref()
+            .map(|parent| self.count_codemode_tool_start(parent));
+        let is_nested = codemode_summary_blocks.is_some();
+        if !is_nested {
+            self.transcript
+                .history
+                .codemode_tool_owners
+                .entry(call_id.clone())
+                .or_insert_with(|| {
+                    CodemodeToolOwner::fallback(
+                        call_id.clone(),
+                        self.transcript.status.codemode_prompt_group,
+                    )
+                });
+        }
         display.mark_nested(is_nested);
         sanitize_blocker_display(&mut display, is_blocker, blocker_action);
         Self::normalize_live_tool_duration(
-            self.freeze_multiline_live_payloads(),
+            self.freeze_multiline_live_payloads(is_nested),
             &mut display,
             Some(Duration::ZERO),
             effective_shell_timeout,
@@ -8116,7 +8189,7 @@ impl EventRenderer {
         state.effective_tool_timeout = effective_shell_timeout;
         state.is_activating_input_wait = is_activating_input_wait;
         state.block_id = Some(live_id);
-        state.is_nested = is_nested;
+        state.codemode_summary_blocks = codemode_summary_blocks;
         state.live_display = Some(display);
         state.started_at = Some(Instant::now());
         state.recorded_started_at = Some(recorded_at);
@@ -8209,7 +8282,13 @@ impl EventRenderer {
     /// Update the generic live payload without inventing a start or changing
     /// tool arguments, status, timers, or terminal history.
     fn handle_tool_output(&mut self, update: &tau_proto::ToolOutputUpdate) {
-        let freeze_multiline_payloads = self.freeze_multiline_live_payloads();
+        let is_nested = self
+            .transcript
+            .runtime
+            .tool_calls
+            .get(&update.output.call_id)
+            .is_some_and(|state| state.is_nested());
+        let freeze_multiline_payloads = self.freeze_multiline_live_payloads(is_nested);
         let Some(state) = self
             .transcript
             .runtime
@@ -8270,7 +8349,8 @@ impl EventRenderer {
 
         if let Some(progress_display) = progress.display.as_ref() {
             let mut update = None;
-            let freeze_multiline_payloads = self.freeze_multiline_live_payloads();
+            let freeze_multiline_payloads =
+                self.freeze_multiline_live_payloads(state.is_some_and(|state| state.is_nested()));
             if let Some(state) = self
                 .transcript
                 .runtime
@@ -8285,7 +8365,7 @@ impl EventRenderer {
                     render_tool_use_state(display_name, progress_display)
                 };
                 Self::apply_invocation_display(&mut display, state);
-                display.mark_nested(state.is_nested);
+                display.mark_nested(state.is_nested());
                 display.stream_items = state
                     .output_sequence
                     .map(|(_, sequence)| sequence.saturating_add(1));
@@ -8326,10 +8406,12 @@ impl EventRenderer {
         }
 
         let state = self.transcript.runtime.tool_calls.get(&progress.call_id);
-        if state.is_none_or(|s| s.block_id.is_none()) {
-            if !self.presentation.verbose_mode {
-                return;
-            }
+        // Without a visible call declaration, progress cannot establish a
+        // row or select its caller-specific visibility policy.
+        if state.is_some_and(|state| state.block_id.is_none())
+            && self.presentation.verbose_mode
+            && self.tool_visibility(false) == path_tau_config_settings::ShowTools::Full
+        {
             let text = tau_harness::format_tool_progress(progress);
             self.resources.handle.print_output(
                 "tool-progress",
@@ -8346,7 +8428,10 @@ impl EventRenderer {
             else {
                 continue;
             };
-            if Self::use_static_live_duration(self.freeze_multiline_live_payloads(), display) {
+            if Self::use_static_live_duration(
+                self.freeze_multiline_live_payloads(display.is_nested),
+                display,
+            ) {
                 continue;
             }
             let Some(duration) = Self::live_tool_duration(state) else {
@@ -8384,9 +8469,9 @@ impl EventRenderer {
         }
     }
 
-    fn freeze_multiline_live_payloads(&self) -> bool {
+    fn freeze_multiline_live_payloads(&self, is_nested: bool) -> bool {
         matches!(
-            self.presentation.show_tools,
+            self.tool_visibility(is_nested),
             tau_config::settings::ShowTools::Full
         )
     }
@@ -8517,7 +8602,7 @@ impl EventRenderer {
         let prior = self.transcript.runtime.tool_calls.remove(call_id);
         let known_main_tool = prior
             .as_ref()
-            .is_some_and(|prior| !prior.is_sub_agent && !prior.is_nested && originator_is_user);
+            .is_some_and(|prior| !prior.is_sub_agent && !prior.is_nested() && originator_is_user);
         let prior = prior.unwrap_or_default();
         if prior.is_sub_agent {
             return None;
@@ -8618,7 +8703,8 @@ impl EventRenderer {
         };
         Self::apply_invocation_display(&mut display, &prior);
         self.apply_self_compaction_name_style(call_id, &mut display);
-        display.mark_nested(prior.is_nested);
+        let summary_blocks = self.codemode_terminal_summaries(&prior, descriptor);
+        display.mark_nested(summary_blocks.is_some());
         display.stream_items = prior
             .output_sequence
             .map(|(_, sequence)| sequence.saturating_add(2));
@@ -8655,6 +8741,7 @@ impl EventRenderer {
             diff.as_ref(),
             false,
         );
+        self.record_codemode_summary_result(summary_blocks, descriptor, diff.as_ref(), false);
         self.record_tool_result_block(prior.history_block_id, display, diff);
         self.render_model_status_after_tool_completion(known_main_tool);
     }
@@ -8663,7 +8750,7 @@ impl EventRenderer {
         let Some(state) = self.transcript.runtime.tool_calls.get(call_id) else {
             return;
         };
-        if state.is_sub_agent || state.is_nested {
+        if state.is_sub_agent || state.is_nested() {
             return;
         }
         self.transcript
@@ -8711,6 +8798,7 @@ impl EventRenderer {
     /// retained rich payload.
     fn clone_tool_use_header(display: &tau_proto::ToolUseState) -> tau_proto::ToolUseState {
         tau_proto::ToolUseState {
+            parent_call_id: display.parent_call_id.clone(),
             args: display.args.clone(),
             mode: display.mode.clone(),
             range: display.range.clone(),
@@ -8813,7 +8901,8 @@ impl EventRenderer {
         };
         Self::apply_invocation_display(&mut display, &prior);
         self.apply_self_compaction_name_style(error.call_id, &mut display);
-        display.mark_nested(prior.is_nested);
+        let summary_blocks = self.codemode_terminal_summaries(&prior, error.descriptor);
+        display.mark_nested(summary_blocks.is_some());
         display.stream_items = prior
             .output_sequence
             .map(|(_, sequence)| sequence.saturating_add(2));
@@ -8833,6 +8922,7 @@ impl EventRenderer {
             None,
             true,
         );
+        self.record_codemode_summary_result(summary_blocks, error.descriptor, None, true);
         self.record_plain_finished_tool_block(prior.history_block_id, display, "tool-error");
         self.render_model_status_after_tool_completion(known_main_tool);
     }
@@ -8905,7 +8995,8 @@ impl EventRenderer {
         let mut display = render_tool_use_state(display_name, &descriptor);
         Self::apply_invocation_display(&mut display, &prior);
         self.apply_self_compaction_name_style(&cancelled.call_id, &mut display);
-        display.mark_nested(prior.is_nested);
+        let summary_blocks = self.codemode_terminal_summaries(&prior, cancelled.display.as_ref());
+        display.mark_nested(summary_blocks.is_some());
         display.stream_items = prior
             .output_sequence
             .map(|(_, sequence)| sequence.saturating_add(2));
@@ -8921,6 +9012,7 @@ impl EventRenderer {
             );
         }
         self.record_tool_summary_result(prior.summary_block_id, None, None, true);
+        self.record_codemode_summary_result(summary_blocks, None, None, true);
         self.record_plain_finished_tool_block(prior.history_block_id, display, "tool-cancelled");
         self.render_model_status_after_tool_completion(known_main_tool);
     }
@@ -9996,6 +10088,7 @@ mod agent_message_block;
 mod agent_status;
 mod attach_presentation;
 mod avatar_utterance;
+mod codemode_tool_summary;
 mod compaction_presentation;
 mod completed_prompt_ids;
 mod effort_completion;

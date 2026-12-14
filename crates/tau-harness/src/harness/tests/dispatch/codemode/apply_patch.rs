@@ -285,6 +285,11 @@ fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
     assert!(event_log_contains_any_source(&h, |event| matches!(event,
         Event::ToolResult(r) if r.call_id == child && r.tool_type == ToolType::Custom
     )));
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResultDisplay(r) if r.call_id == child
+            && r.display.as_ref().and_then(|display| display.parent_call_id.as_ref())
+                .is_some_and(|parent| parent.as_str() == "wait-patch")
+    )));
     assert_eq!(
         std::fs::read_to_string(&file).expect("patched"),
         "patched\n"
@@ -329,6 +334,8 @@ fn intercepted_patch_start_keeps_custom_terminal_and_does_not_edit() {
     assert!(event_log_contains_any_source(&h, |event| matches!(event,
         Event::ToolError(e) if e.tool_name.as_str() == "apply_patch"
             && e.tool_type == ToolType::Custom && e.message.contains("start was rejected")
+            && e.display.as_ref().and_then(|display| display.parent_call_id.as_ref())
+                .is_some_and(|parent| parent.as_str() == "outer")
     )));
     assert!(!path.exists());
     h.shutdown().expect("shutdown");

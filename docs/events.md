@@ -784,7 +784,9 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   provider content. The protected `provider.tool_result` transcript fact retains
   the validated result, or bounded captured source for an opted-in stream. Live
   publication follows the canonical provider commit, and UI replay derives the
-  same display shape from that durable fact.
+  same display shape from that durable fact. Codemode child terminals are
+  live-only. Their harness-owned `display.parent_call_id` identifies the
+  calling tool even when the UI did not see the start.
   The harness sets the optional `display.conversation_text` field only on
   successful foreground results. It carries assistant Markdown for the
   owning transcript, even when tool rows are hidden. The Markdown does not

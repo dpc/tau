@@ -3791,12 +3791,13 @@ impl Harness {
     fn enqueue_publish_inner_with_message_acceptance(
         &mut self,
         source: Option<&tau_proto::ConnectionId>,
-        event: Event,
+        mut event: Event,
         options: EnqueuePublishOptions,
         message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
         received_at: Option<PublicationReceipt>,
         tool_cancellation_expiry: bool,
     ) {
+        self.stamp_exec_terminal_parent(&mut event);
         let EnqueuePublishOptions {
             exec,
             reload,

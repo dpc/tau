@@ -387,7 +387,11 @@ impl Harness {
         {
             return None;
         }
-        self.tool_routing.tool_runtime.exec_inner_calls.get(call)
+        self.tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .get(call)
+            .map(|owner| &owner.prompt)
     }
 
     pub(super) fn live_exec_internal_owner(
@@ -505,6 +509,36 @@ impl Harness {
                 originator: expected.originator.clone(),
             },
         );
+    }
+
+    /// Stamp display correlation from the authenticated route before a
+    /// canonical terminal can settle the child. The transient UI projections
+    /// inherit it even if a subscriber missed the corresponding start.
+    pub(super) fn stamp_exec_terminal_parent(&self, event: &mut Event) {
+        use tau_proto::ToolUseStatus;
+
+        let (call_id, display, status) = match event {
+            Event::ProviderToolResult(r) => (&r.call_id, &mut r.display, ToolUseStatus::Success),
+            Event::ProviderToolError(e) => (&e.call_id, &mut e.display, ToolUseStatus::Error),
+            Event::ToolCancelled(c) => (&c.call_id, &mut c.display, ToolUseStatus::Warning),
+            Event::ToolBackgroundResult(r) => (&r.call_id, &mut r.display, ToolUseStatus::Success),
+            Event::ToolBackgroundError(e) => (&e.call_id, &mut e.display, ToolUseStatus::Error),
+            _ => return,
+        };
+        let parent = self
+            .tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .get(call_id)
+            .map(|owner| owner.parent_call_id.clone());
+        if parent.is_some() || display.is_some() {
+            display
+                .get_or_insert_with(|| tau_proto::ToolUseState {
+                    status,
+                    ..Default::default()
+                })
+                .parent_call_id = parent;
+        }
     }
 
     /// Resolve an authorized tool with a Python adapter. Nested ordered text
@@ -787,9 +821,13 @@ impl Harness {
         runtime
             .peer_internal_tool_agents
             .insert(request.call_id.clone(), intent.owner().clone());
-        runtime
-            .exec_inner_calls
-            .insert(request.call_id.clone(), target.prompt);
+        runtime.exec_inner_calls.insert(
+            request.call_id.clone(),
+            super::tool_runtime::ExecChildOwner {
+                prompt: target.prompt,
+                parent_call_id: intent.outer().clone(),
+            },
+        );
         runtime
             .exec_debug_exclusions
             .insert(request.call_id.clone());

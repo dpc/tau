@@ -185,6 +185,9 @@ pub(super) struct TranscriptRuntimeState {
     pub(super) watched_agent_blocks: HashMap<tau_proto::AgentId, tau_cli_term::BlockId>,
     /// Editor response context for this transcript.
     pub(super) editor_conversation_context: EditorConversationContext,
+    /// Canonical user turns for unfinished provider attempts, independent
+    /// of whether this UI observed any of the response stream.
+    pub(super) codemode_outer_turns: HashMap<tau_proto::AgentPromptId, tau_proto::AgentOuterTurnId>,
     /// Prompt lifecycle records.
     pub(super) prompts: HashMap<tau_proto::AgentPromptId, PromptState>,
     /// Standalone compaction prompt correlations.
@@ -234,6 +237,13 @@ pub(super) struct TranscriptHistoryState {
     /// Usage from the immediately preceding provider terminal, or absence when
     /// a usage-less/standalone terminal broke cache-estimate continuity.
     pub(super) turn_stats_predecessor: Option<TurnStatsPredecessor>,
+    /// Parent scopes outlive their active rows so terminal-only children
+    /// can still join the right summary after their parent has settled.
+    pub(super) codemode_tool_owners: HashMap<tau_proto::ToolCallId, CodemodeToolOwner>,
+    /// Python child summaries by assistant turn or submitted prompt.
+    pub(super) codemode_summaries: HashMap<CodemodeSummaryGroup, tau_cli_term::BlockId>,
+    /// Aggregate stats for each retained Python child summary block.
+    pub(super) codemode_summary_stats: HashMap<tau_cli_term::BlockId, CodemodeSummary>,
     /// Completed tool blocks.
     pub(super) tool_history: Vec<ToolBlockEntry>,
     /// Standalone lifecycle rows stay visible independently of tool filters.
@@ -272,6 +282,8 @@ pub(super) struct TranscriptStatusState {
     pub(super) main_tools_visible: bool,
     /// Tool summaries keyed by block.
     pub(super) tool_summaries: HashMap<tau_cli_term::BlockId, ToolSummaryDisplay>,
+    /// Sequence of user-prompt tool summary scopes in this transcript.
+    pub(super) codemode_prompt_group: u64,
     /// Active prompt-level tool summary.
     pub(super) prompt_tool_summary: Option<tau_cli_term::BlockId>,
     /// Whether the prompt summary is in the active area.
@@ -359,8 +371,10 @@ pub(super) struct PresentationSettingsState {
     pub(super) last_full_render_count: u64,
     /// Timestamp of the last full render.
     pub(super) last_full_render_at: Option<Instant>,
-    /// Tool visibility mode.
+    /// Top-level harness tool visibility mode.
     pub(super) show_tools: tau_config::settings::ShowTools,
+    /// Explicit visibility mode for tool calls from Python.
+    pub(super) show_codemode_tools: Option<tau_config::settings::ShowTools>,
     /// Message visibility mode.
     pub(super) show_messages: tau_config::settings::ShowMessages,
     /// Whether internal prompts are shown.

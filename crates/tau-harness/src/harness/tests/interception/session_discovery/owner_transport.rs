@@ -35,7 +35,10 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
         let runtime = &mut h.tool_routing.tool_runtime;
         runtime.exec_inner_calls.insert(
             call.clone(),
-            tau_proto::AgentPromptId::parse("skill-outer")?,
+            crate::harness::tool_runtime::ExecChildOwner {
+                prompt: tau_proto::AgentPromptId::parse("skill-outer")?,
+                parent_call_id: "outer".into(),
+            },
         );
         runtime
             .peer_internal_tool_agents

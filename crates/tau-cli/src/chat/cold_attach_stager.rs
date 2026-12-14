@@ -661,6 +661,13 @@ impl ColdAttachStager {
     /// Folds replayed dispatched starts against terminals and withholds live
     /// tool frames until replay establishes the pending baseline.
     fn fold_tool_delivery(&mut self, delivery: RendererDelivery) -> ToolFold {
+        // Child terminals are live-only. A historical child start cannot
+        // establish live work in either explicit attach or ordinary resume.
+        if delivery.replay
+            && matches!(delivery.event.as_ref(), Event::ToolStarted(started) if started.parent_call_id.is_some())
+        {
+            return ToolFold::Consumed;
+        }
         match self.tool_reconciliation {
             ToolReconciliation::FailedClosed
                 if delivery.replay && matches!(delivery.event.as_ref(), Event::ToolStarted(_)) =>

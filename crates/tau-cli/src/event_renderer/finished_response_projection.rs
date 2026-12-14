@@ -401,7 +401,12 @@ impl EventRenderer {
             .status_block
             .take()
             .expect("finished response status was staged");
-        self.render_user_provider_response_items(finished, projection);
+        let outer_turn = self
+            .transcript
+            .runtime
+            .codemode_outer_turns
+            .remove(&finished.agent_prompt_id);
+        self.render_user_provider_response_items(finished, projection, outer_turn);
         self.publish_model_status_block(status_block);
         #[cfg(test)]
         if let Some(hook) = &self.finished_published_hook {
@@ -565,6 +570,7 @@ impl EventRenderer {
         &mut self,
         finished: &tau_proto::ProviderResponseFinished,
         projection: FinishedResponseProjection,
+        outer_turn: Option<tau_proto::AgentOuterTurnId>,
     ) {
         // The event has already been routed into the owning agent transcript.
         // Only the main agent's tool calls land in the UI as their own blocks.
@@ -590,8 +596,13 @@ impl EventRenderer {
         } else {
             None
         };
+        let owner = CodemodeToolOwner::provider(
+            finished.agent_prompt_id.clone(),
+            outer_turn,
+            self.transcript.status.codemode_prompt_group,
+        );
         for item in projection.items {
-            self.render_finished_context_item(item, summary_block_id);
+            self.render_finished_context_item(item, summary_block_id, &owner);
         }
         if let Some(block) = projection.placeholder {
             self.render_provider_response_placeholder(block);
@@ -777,6 +788,7 @@ impl EventRenderer {
     }
 
     pub(super) fn finish_prompt_tool_summary(&mut self) {
+        self.transcript.status.codemode_prompt_group += 1;
         let Some(block_id) = self.transcript.status.prompt_tool_summary.take() else {
             self.transcript.status.prompt_tool_summary_active = false;
             return;
@@ -812,6 +824,7 @@ impl EventRenderer {
         &mut self,
         item: FinishedContextProjection,
         summary_block_id: Option<tau_cli_term::BlockId>,
+        codemode_owner: &CodemodeToolOwner,
     ) {
         match item {
             FinishedContextProjection::Message(block) => {
@@ -831,6 +844,7 @@ impl EventRenderer {
                 self.render_tool_call_placeholder(
                     &call_id,
                     &name,
+                    codemode_owner.clone(),
                     summary_block_id,
                     invocation_display,
                 );
@@ -850,9 +864,14 @@ impl EventRenderer {
         &mut self,
         call_id: &tau_proto::ToolCallId,
         name: &tau_proto::ToolName,
+        codemode_tool_owner: CodemodeToolOwner,
         summary_block_id: Option<tau_cli_term::BlockId>,
         invocation_display: Option<Box<tau_proto::ToolUseState>>,
     ) {
+        self.transcript
+            .history
+            .codemode_tool_owners
+            .insert(call_id.clone(), codemode_tool_owner);
         let mut live_display = None;
         if let Some(state) = self.transcript.runtime.tool_calls.get_mut(call_id) {
             let newly_qualified =

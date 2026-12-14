@@ -93,7 +93,11 @@ const SHOW_MESSAGES_VALUES: &[SettingValue] = &[
     },
 ];
 
-const SHOW_TOOLS_VALUES: &[SettingValue] = &[
+const SHOW_CODEMODE_TOOLS_VALUES: &[SettingValue] = &[
+    SettingValue {
+        value: "inherit",
+        description: "follow show-tools",
+    },
     SettingValue {
         value: "off",
         description: "hide tool blocks",
@@ -115,6 +119,8 @@ const SHOW_TOOLS_VALUES: &[SettingValue] = &[
         description: "show every tool block",
     },
 ];
+
+const SHOW_TOOLS_VALUES: &[SettingValue] = SHOW_CODEMODE_TOOLS_VALUES.split_first().unwrap().1;
 
 const NOTICE_LEVEL_VALUES: &[SettingValue] = &[
     SettingValue {
@@ -229,11 +235,23 @@ pub const SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         name: "show-tools",
-        description: "Tool block visibility",
+        description: "Top-level harness tool visibility",
         value_hint: "off|summarize-turn|summarize-prompt|compact|full",
         values: SHOW_TOOLS_VALUES,
         validate: |value| validate_list(value, SHOW_TOOLS_VALUES),
         get: |s| s.show_tools.as_str().to_owned(),
+    },
+    SettingDef {
+        name: "show-codemode-tools",
+        description: "Tool visibility for calls made inside Python",
+        value_hint: "inherit|off|summarize-turn|summarize-prompt|compact|full",
+        values: SHOW_CODEMODE_TOOLS_VALUES,
+        validate: |value| validate_list(value, SHOW_CODEMODE_TOOLS_VALUES),
+        get: |s| {
+            s.show_codemode_tools
+                .map_or("inherit", |mode| mode.as_str())
+                .to_owned()
+        },
     },
     SettingDef {
         name: "show-messages",

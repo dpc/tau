@@ -496,8 +496,10 @@ pub struct CliSettings {
     /// Whether to render UI↔harness socket throughput in the model
     /// status bar by default.
     pub show_ui_io: bool,
-    /// How tool calls are rendered in the transcript by default.
+    /// How top-level harness tool calls are rendered by default.
     pub show_tools: ShowTools,
+    /// How calls from Python are rendered; `None` follows `show_tools`.
+    pub show_codemode_tools: Option<ShowTools>,
     /// How inter-agent and user-agent messages are rendered in the transcript.
     pub show_messages: ShowMessages,
     /// Whether to render harness-internal prompt facts in the transcript.
@@ -563,6 +565,7 @@ impl CliSettings {
             redraw_history_size: self.redraw_history_size,
             show_ui_io: self.show_ui_io,
             show_tools: self.show_tools,
+            show_codemode_tools: self.show_codemode_tools,
             show_messages: self.show_messages,
             show_internal_prompts: self.show_internal_prompts,
             notice_level: self.notice_level,
@@ -641,9 +644,11 @@ pub struct CliState {
     /// Whether to render UI↔harness socket throughput in the model
     /// status bar. Controlled by `:set show-ui-io <true|false>`.
     pub show_ui_io: bool,
-    /// How tool calls are rendered in the transcript. Controlled by
+    /// How top-level harness tool calls are rendered. Controlled by
     /// `:set show-tools <off|summarize-turn|summarize-prompt|compact|full>`.
     pub show_tools: ShowTools,
+    /// How calls from Python are rendered; `None` follows `show_tools`.
+    pub show_codemode_tools: Option<ShowTools>,
     /// How messages between agents are rendered in the transcript. Controlled
     /// by `:set show-messages <mode>`.
     pub show_messages: ShowMessages,
@@ -675,6 +680,8 @@ struct CliStatePatch {
     redraw_history_size: Option<usize>,
     show_ui_io: Option<bool>,
     show_tools: Option<ShowTools>,
+    #[serde(default, deserialize_with = "present_option")]
+    show_codemode_tools: Option<Option<ShowTools>>,
     show_messages: Option<ShowMessages>,
     /// Optional persisted diagnostic visibility override for harness prompts.
     show_internal_prompts: Option<bool>,
@@ -706,6 +713,9 @@ impl CliStatePatch {
         }
         if let Some(value) = self.show_tools {
             state.show_tools = value;
+        }
+        if let Some(value) = self.show_codemode_tools {
+            state.show_codemode_tools = value;
         }
         if let Some(value) = self.show_messages {
             state.show_messages = value;
@@ -928,6 +938,7 @@ impl Default for CliState {
             redraw_history_size: 2000,
             show_ui_io: false,
             show_tools: ShowTools::Full,
+            show_codemode_tools: None,
             show_messages: ShowMessages::AllFull,
             show_internal_prompts: false,
             notice_level: tau_proto::NoticeLevel::Info,

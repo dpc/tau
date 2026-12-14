@@ -158,6 +158,7 @@ fn exclusive_exec_displays_source_only_in_full_mode() {
             cli_test_theme(),
         );
         renderer.apply_setting("show-tools", "compact");
+        renderer.apply_setting("show-codemode-tools", "full");
         let mut finished = finished.clone();
         let raw_source = (!live).then(|| format!("# tau: {{\"vm_id\":\"research\"}}\n{code}"));
         if let Some(source) = &raw_source {
@@ -184,12 +185,24 @@ fn exclusive_exec_displays_source_only_in_full_mode() {
             sync(&handle);
             assert_source(vt.screen_text(100), false, None);
         }
+        renderer.apply_setting("show-codemode-tools", "off");
         renderer.handle(&result);
+        let prompt_id = test_agent_prompt_id("exec-round");
+        renderer.handle(&Event::AgentExecFinal(tau_proto::AgentExecFinal {
+            agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
+            outer_turn_id: tau_proto::AgentOuterTurnId::for_prompt(&prompt_id),
+            agent_prompt_id: prompt_id,
+            call_id: "exec-call".into(),
+            through: tau_proto::AgentHead::Root,
+            text: "computed answer".into(),
+        }));
         for mode in ["off", "summarize-turn", "summarize-prompt", "compact"] {
             renderer.apply_setting("show-tools", mode);
             sync(&handle);
             assert!(!vt.screen_contains(100, "exec"), "{mode}");
             assert!(!vt.screen_contains(100, "print(42)"), "{mode}");
+            assert!(!vt.screen_contains(100, "nested_reader"), "{mode}");
+            assert!(vt.screen_contains(100, "computed answer"), "{mode}");
             assert!(!vt.screen_contains(100, "tools 1/1"), "{mode}");
             assert_eq!(
                 vt.screen_text(100)
@@ -204,6 +217,234 @@ fn exclusive_exec_displays_source_only_in_full_mode() {
         sync(&handle);
         assert_source(vt.screen_text(100), true, raw_source.as_deref());
     }
+}
+
+/// Classify the same tool by its caller, keeping active rows, history and
+/// conversation output independently switchable.
+#[test]
+fn codemode_tool_visibility_switches_live_and_finished_rows_by_caller() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.apply_setting("show-tools", "off");
+    let start = |id: &str, parent: Option<&str>| {
+        let mut event = tool_started(id, "same_reader", CborValue::Null);
+        let Event::ToolStarted(start) = &mut event else {
+            unreachable!()
+        };
+        start.parent_call_id = parent.map(Into::into);
+        event
+    };
+    let progress = |id, args| initial_tool_progress(id, "same_reader", args, "");
+    let result = |id: &str, args: &str| {
+        Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+            call_id: id.into(),
+            tool_name: tau_proto::ToolName::new("same_reader"),
+            tool_type: tau_proto::ToolType::Function,
+            kind: tau_proto::ToolResultKind::Final,
+            display: Some(tau_proto::ToolUseState {
+                args: args.into(),
+                payload: Some(tau_proto::ToolUsePayload::Text {
+                    text: format!("{id} payload"),
+                }),
+                ..Default::default()
+            }),
+            originator: tau_proto::PromptOriginator::User,
+        })
+    };
+    renderer.handle(&start("direct", None));
+    renderer.handle(&start("nested", Some("exec-call")));
+    renderer.handle(&progress("direct", "direct invocation"));
+    renderer.handle(&progress("nested", "nested invocation"));
+    sync(&handle);
+    assert!(!vt.screen_contains(100, "same_reader"));
+    renderer.apply_setting("show-codemode-tools", "full");
+    sync(&handle);
+    assert!(vt.screen_contains(100, "nested invocation"));
+    assert!(!vt.screen_contains(100, "direct invocation"));
+
+    // The process-local compact view overrides both configured settings
+    // for running tools, without showing either history payload.
+    renderer.toggle_verbose_mode();
+    sync(&handle);
+    assert!(vt.screen_contains(100, "direct invocation"));
+    assert!(vt.screen_contains(100, "nested invocation"));
+    renderer.handle(&result("nested", "nested invocation"));
+    renderer.handle(&result("direct", "direct invocation"));
+    sync(&handle);
+    assert!(!vt.screen_contains(100, "same_reader"));
+    renderer.toggle_verbose_mode();
+    sync(&handle);
+    assert!(vt.screen_contains(100, "nested payload"));
+    assert!(!vt.screen_contains(100, "direct payload"));
+
+    renderer.apply_setting("show-codemode-tools", "compact");
+    renderer.apply_setting("show-tools", "full");
+    sync(&handle);
+    assert!(vt.screen_contains(100, "direct payload"));
+    assert!(vt.screen_contains(100, "nested invocation"));
+    assert!(!vt.screen_contains(100, "nested payload"));
+
+    renderer.apply_setting("show-codemode-tools", "inherit");
+    sync(&handle);
+    assert!(vt.screen_contains(100, "nested payload"));
+}
+
+/// A refused child start has no live row but retains its caller on the error.
+#[test]
+fn codemode_tool_error_without_a_start_obeys_codemode_visibility() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.apply_setting("show-tools", "full");
+    renderer.apply_setting("show-codemode-tools", "off");
+    renderer.handle(&tool_started("outer", "exec", CborValue::Null));
+    renderer.handle(&Event::ToolError(tau_proto::ToolError {
+        captured_output: None,
+        presentation: Default::default(),
+        call_id: "child".into(),
+        tool_name: tau_proto::ToolName::new("refused_child"),
+        tool_type: tau_proto::ToolType::Function,
+        message: "nested tool start was rejected".into(),
+        details: None,
+        display: Some(tau_proto::ToolUseState {
+            parent_call_id: Some("outer".into()),
+            status: tau_proto::ToolUseStatus::Error,
+            ..Default::default()
+        }),
+        originator: tau_proto::PromptOriginator::User,
+    }));
+    sync(&handle);
+    assert!(!vt.screen_contains(100, "refused_child"));
+
+    renderer.apply_setting("show-tools", "off");
+    renderer.apply_setting("show-codemode-tools", "full");
+    sync(&handle);
+    assert!(vt.screen_contains(100, "refused_child"));
+    assert!(!vt.screen_contains(100, "exec"));
+}
+
+/// Python summaries use the response that dispatched their parent even
+/// when a child finishes later, and aggregate only Python calls.
+#[test]
+fn codemode_tool_summary_groups_turns_and_prompts_from_retained_events() {
+    let (_term, handle, vt) = setup(100, 36);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.apply_setting("show-tools", "off");
+    let declare = |turn, parents: &[&str]| {
+        let items = parents
+            .iter()
+            .map(|&id| {
+                ContextItem::ToolCall(ToolCallItem {
+                    call_id: id.into(),
+                    name: tau_proto::ToolName::new("exec"),
+                    tool_type: tau_proto::ToolType::Function,
+                    arguments: CborValue::Null,
+                    raw_arguments_json: None,
+                    responses_envelope: None,
+                })
+            })
+            .collect();
+        Event::ProviderResponseFinished(finished_response(turn, items))
+    };
+    let start = |id: &str, parent: &str| {
+        let mut event = tool_started(id, "nested_reader", CborValue::Null);
+        let Event::ToolStarted(start) = &mut event else {
+            unreachable!()
+        };
+        start.parent_call_id = Some(parent.into());
+        start.agent_id = agent_id("main");
+        event
+    };
+    let complete = |id: &str, tool_name: &str| {
+        Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+            call_id: id.into(),
+            tool_name: tau_proto::ToolName::new(tool_name),
+            tool_type: tau_proto::ToolType::Function,
+            kind: tau_proto::ToolResultKind::Final,
+            display: None,
+            originator: tau_proto::PromptOriginator::User,
+        })
+    };
+    let start_prompt = |turn, outer| {
+        let mut started = agent_prompt_started(turn, "session-1");
+        started.outer_turn_id = Some(tau_proto::AgentOuterTurnId::for_prompt(
+            &test_agent_prompt_id(outer),
+        ));
+        Event::AgentPromptStarted(started)
+    };
+    renderer.handle(&start_prompt("turn-1", "prompt-1"));
+    renderer.handle(&declare("turn-1", &["a", "b"]));
+    renderer.handle(&start("one", "a"));
+    renderer.handle(&start("two", "b"));
+    renderer.handle(&complete("a", "exec"));
+    renderer.handle(&complete("b", "exec"));
+    renderer.handle(&complete("one", "nested_reader"));
+    let mut limit = finished_response("output-limit", vec![]);
+    limit.output_length_disposition = tau_proto::OutputLengthDisposition::ContinuationPlanned {
+        outer_turn_id: tau_proto::AgentOuterTurnId::for_prompt(&test_agent_prompt_id("prompt-1")),
+        successor_agent_prompt_id: test_agent_prompt_id("turn-2"),
+        ordinal: 1,
+        limit: 1,
+    };
+    renderer.handle(&start_prompt("output-limit", "prompt-1"));
+    renderer.handle(&Event::ProviderResponseFinished(limit));
+    renderer.handle(&start_prompt("turn-2", "prompt-1"));
+    renderer.handle(&declare("turn-2", &["c"]));
+    renderer.handle(&start("three", "c"));
+    renderer.handle(&complete("c", "exec"));
+    renderer.handle(&complete("three", "nested_reader"));
+    renderer.handle(&Event::ProviderResponseFinished(finished_response(
+        "answer-1",
+        vec![assistant_message_item("First final answer")],
+    )));
+    // Completion after the final answer must still update the first prompt.
+    renderer.handle(&complete("two", "nested_reader"));
+    renderer.handle(&start_prompt("turn-3", "prompt-2"));
+    renderer.handle(&declare("turn-3", &["d"]));
+    renderer.handle(&start("four", "d"));
+    renderer.handle(&complete("d", "exec"));
+    renderer.handle(&complete("four", "nested_reader"));
+    renderer.handle(&start_prompt("canceled", "prompt-2"));
+    renderer.handle(&Event::AgentPromptTerminated(
+        tau_proto::AgentPromptTerminated {
+            agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
+            agent_prompt_id: test_agent_prompt_id("canceled"),
+            reason: tau_proto::AgentPromptTerminationReason::Canceled,
+            originator: tau_proto::PromptOriginator::User,
+            automatic_compaction_decision: None,
+        },
+    ));
+    renderer.handle(&start_prompt("turn-4", "prompt-3"));
+    renderer.handle(&declare("turn-4", &["e"]));
+    renderer.handle(&start("five", "e"));
+    renderer.handle(&complete("e", "exec"));
+    renderer.handle(&complete("five", "nested_reader"));
+
+    renderer.apply_setting("show-codemode-tools", "summarize-turn");
+    sync(&handle);
+    let text = vt.screen_text(100).join("\n");
+    assert_eq!(text.matches("codemode 2/2").count(), 1, "{text}");
+    assert_eq!(text.matches("codemode 1/1").count(), 3, "{text}");
+    assert!(!text.contains("nested_reader"), "{text}");
+    assert!(!text.contains("exec"), "{text}");
+
+    renderer.apply_setting("show-codemode-tools", "summarize-prompt");
+    sync(&handle);
+    let text = vt.screen_text(100).join("\n");
+    assert_eq!(text.matches("codemode 3/3").count(), 1, "{text}");
+    assert_eq!(text.matches("codemode 1/1").count(), 2, "{text}");
+    assert_eq!(text.matches("First final answer").count(), 1, "{text}");
 }
 
 /// Any extension's ordered text updates share the existing live payload path.

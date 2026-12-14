@@ -1817,6 +1817,10 @@ impl From<ToolBackgroundErrorOutcome> for crate::ToolCompletionOutcome {
 /// state at that lifecycle point, not a patch that renderers need to merge.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolUseState {
+    /// Harness-authored parent correlation for a codemode child terminal.
+    /// This is UI metadata and grants no tool or routing authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<ToolCallId>,
     /// Short label rendered alongside the tool name (e.g.
     /// `"src/main.rs"`, `"\"foo\" in src"`, `"git status"`). Empty
     /// when the tool has nothing useful to surface beyond its name.

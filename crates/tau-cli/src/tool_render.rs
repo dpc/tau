@@ -482,6 +482,8 @@ pub(crate) struct ToolLineSegment {
 /// <suffix...>`.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ToolCallDisplay {
+    /// Whether this call was made inside another tool.
+    pub(crate) is_nested: bool,
     /// Render this invocation only in full tool mode.
     pub(crate) full_only: bool,
     /// Optional atomic semantic status rendered before the stable identity.
@@ -504,6 +506,7 @@ pub(crate) struct ToolCallDisplay {
 impl ToolCallDisplay {
     /// Give a nested invocation a distinct name color on an ordinary tool row.
     pub(crate) fn mark_nested(&mut self, nested: bool) {
+        self.is_nested = nested;
         if nested {
             self.tool_name_style = Some(tau_themes::names::NESTED_TOOL_NAME);
         }
@@ -591,6 +594,7 @@ fn tool_suffix(text: String, status: ToolStatus) -> ToolLineSegment {
 
 pub(crate) fn pending_tool_call_display(tool_name: &str) -> ToolCallDisplay {
     ToolCallDisplay {
+        is_nested: false,
         full_only: false,
         status_prefix: None,
         tool_name: tool_name.to_owned(),
@@ -815,6 +819,7 @@ fn render_tool_use_state_inner(
         suffixes.push(tool_suffix(status_text, status_kind));
     }
     ToolCallDisplay {
+        is_nested: false,
         full_only: false,
         status_prefix: None,
         tool_name: tool_name.to_owned(),
@@ -1000,6 +1005,7 @@ pub(crate) fn build_tool_summary_display(summary: &ToolSummaryDisplay) -> ToolCa
         ));
     }
     ToolCallDisplay {
+        is_nested: false,
         full_only: false,
         status_prefix: None,
         tool_name: "tools".to_owned(),

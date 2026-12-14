@@ -9,6 +9,32 @@ handling in `crates/tau-cli-term/src/lib.rs` and
 sample `config/cli.yaml`.
 
 
+## Tool visibility
+
+Use these settings to choose what you see in the verbose transcript:
+
+- `:set show-tools <mode>` controls top-level harness calls, including `exec`
+  and `wait`.
+- `:set show-codemode-tools <mode>` controls calls made from inside Python.
+
+Both settings accept `off`, `summarize-turn`, `summarize-prompt`, `compact`
+(headers only), and `full` (headers and payloads). Each summary counts calls
+from its own category only.
+
+Calls from inside Python follow `show-tools` by default. Run
+`:set show-codemode-tools inherit` to restore that behavior. To set a default
+in `cli.yaml`, give `show_codemode_tools` a mode. Leave the key unset or set it
+to `null` to inherit. Tau saves changes you make with `:set` in `cli.json`.
+
+The compact transcript view overrides both settings. In that view, you see
+only the headers of ordinary running calls. The view hides completed calls and
+tool summaries. You see exclusive `exec` only in the verbose view with
+`show-tools=full`.
+
+Text from `print_user` and final answers from `finish` appear as conversation
+output regardless of either tool visibility setting.
+
+
 ## Helix-style editing
 
 Run `:set editing-mode helix-dpc` to switch to Helix-style editing without

@@ -84,6 +84,10 @@ impl EventRenderer {
         let event = prepared.event();
         match event {
             Event::ProviderAttemptFailed(failed) => {
+                self.transcript
+                    .runtime
+                    .codemode_outer_turns
+                    .remove(&failed.agent_prompt_id);
                 let state = self
                     .transcript
                     .runtime

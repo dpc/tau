@@ -325,7 +325,7 @@ pub(crate) fn setup(w: u16, h: u16) -> (Term, TermHandle, VtWriter) {
     (term, handle, vt)
 }
 
-fn sync(handle: &TermHandle) {
+pub(crate) fn sync(handle: &TermHandle) {
     handle.redraw_sync();
 }
 

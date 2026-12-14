@@ -84,6 +84,34 @@ fn folded_unknown_prompt_retains_ellipsis_prefix() {
     assert!(vt.screen_contains(80, "…hello world"));
 }
 
+/// Historical prompt ownership does not imply that this UI observed the
+/// beginning of the response stream.
+#[test]
+fn replayed_codemode_tool_scope_preserves_missing_response_prefix() {
+    let (_term, handle, vt) = setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    let mut started = agent_prompt_started("sp-unknown", "s1");
+    started.outer_turn_id = Some(tau_proto::AgentOuterTurnId::for_prompt(
+        &started.agent_prompt_id,
+    ));
+    renderer.handle_replay_socket_delivery(
+        &Event::AgentPromptStarted(started),
+        tau_proto::UnixMicros::new(1),
+        tau_cli_term::RendererDeliveryId::new(1),
+    );
+    renderer.switch_agent(agent_id("main"));
+    renderer.handle(&Event::ProviderResponseUpdated(indexed_update(
+        "sp-unknown",
+        &[(0, "midstream response")],
+    )));
+    sync(&handle);
+    assert!(vt.screen_contains(80, "…midstream response"));
+}
+
 /// Folding cannot bypass private standalone-compaction suppression because the
 /// combined update still follows the owning prompt's ordinary renderer guard.
 #[test]
