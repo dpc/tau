@@ -248,7 +248,7 @@ impl PendingIntercept {
 
     /// Return immutable original-route privacy captured before any interceptor
     /// replacement in this publication chain.
-    pub(crate) fn original_publication_targets_ephemeral(&self) -> bool {
+    pub(crate) fn original_publication_suppresses_debug(&self) -> bool {
         self.source.peer_context.suppress_debug
     }
 
@@ -3815,7 +3815,7 @@ impl Harness {
             recorded_at: None,
             message_acceptance,
             publisher,
-            suppress_debug: self.event_targets_ephemeral_agent(&event, sync_head_for.as_ref()),
+            suppress_debug: self.suppress_event_debug(&event, sync_head_for.as_ref()),
             extension: extension.map(|entry| AuthenticatedExtensionPublication {
                 publisher: entry.name.clone(),
                 source: entry.connection_id.clone(),

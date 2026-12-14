@@ -5803,7 +5803,7 @@ impl Harness {
         })
     }
 
-    pub(super) fn event_targets_ephemeral_agent(
+    pub(super) fn suppress_event_debug(
         &self,
         event: &Event,
         sync_head_for: Option<&ConversationHeadSync>,
@@ -5815,7 +5815,7 @@ impl Harness {
             || self.provider_event_targets_ephemeral_agent(event)
             || self.agent_addressed_event_targets_ephemeral_agent(event)
             || self.agent_operational_event_targets_ephemeral_agent(event)
-            || self.tool_event_targets_ephemeral_agent(event)
+            || self.suppress_tool_event_debug(event)
             || self.agent_scoped_event_targets_ephemeral_agent(event, sync_head_for)
     }
 
@@ -5907,11 +5907,6 @@ impl Harness {
             .is_some_and(|agent_id| self.agent_is_ephemeral(agent_id))
     }
 
-    /// Classify interceptor payloads using ordinary event scope metadata.
-    pub(super) fn debug_intercept_event_targets_ephemeral(&self, event: &Event) -> bool {
-        self.event_targets_ephemeral_agent(event, None)
-    }
-
     pub(super) fn agent_addressed_event_agent_id(event: &Event) -> Option<&tau_proto::AgentId> {
         match event {
             Event::UiPromptSubmitted(prompt) => Some(&prompt.agent_id),
@@ -5932,49 +5927,38 @@ impl Harness {
         }
     }
 
-    pub(super) fn tool_event_targets_ephemeral_agent(&self, event: &Event) -> bool {
-        match event {
-            Event::ToolOutputReported(output) => {
-                self.tool_call_targets_ephemeral_agent(&output.call_id)
-            }
-            Event::ToolOutputUpdated(update) => {
-                self.tool_call_targets_ephemeral_agent(&update.output.call_id)
-            }
-            Event::ToolRejected(rejected) => {
-                self.tool_call_targets_ephemeral_agent(&rejected.call_id)
-            }
-            Event::ToolResult(result) | Event::ProviderToolResult(result) => {
-                self.tool_call_targets_ephemeral_agent(&result.call_id)
-            }
-            Event::ToolError(error) | Event::ProviderToolError(error) => {
-                self.tool_call_targets_ephemeral_agent(&error.call_id)
-            }
-            Event::ToolBackgroundResult(result) => {
-                self.tool_call_targets_ephemeral_agent(&result.call_id)
-            }
-            Event::ToolBackgroundError(error) => {
-                self.tool_call_targets_ephemeral_agent(&error.call_id)
-            }
+    /// Keep child output live-only even for durable agents. Requests and
+    /// starts retain ordinary agent-scoped logging.
+    fn suppress_tool_event_debug(&self, event: &Event) -> bool {
+        let call_id = match event {
+            Event::ToolOutputReported(output) => &output.call_id,
+            Event::ToolOutputUpdated(update) => &update.output.call_id,
+            Event::ToolRejected(rejected) => &rejected.call_id,
+            Event::ToolResult(result)
+            | Event::ProviderToolResult(result)
+            | Event::ToolResultReported(result) => &result.call_id,
+            Event::ToolResultDisplay(display) => &display.call_id,
+            Event::ToolError(error)
+            | Event::ProviderToolError(error)
+            | Event::ToolErrorReported(error) => &error.call_id,
+            Event::ToolBackgroundResult(result) => &result.call_id,
+            Event::ToolBackgroundResultDisplay(display) => &display.call_id,
+            Event::ToolBackgroundError(error) => &error.call_id,
             Event::ToolProgress(progress) | Event::ToolProgressReported(progress) => {
-                self.tool_call_targets_ephemeral_agent(&progress.call_id)
+                &progress.call_id
             }
-            Event::ToolResultReported(result) => {
-                self.tool_call_targets_ephemeral_agent(&result.call_id)
-            }
-            Event::ToolErrorReported(error) => {
-                self.tool_call_targets_ephemeral_agent(&error.call_id)
-            }
-            Event::ToolCancelRequest(cancel) => {
-                self.tool_call_targets_ephemeral_agent(&cancel.target_call_id)
-            }
-            Event::ToolCancellationScheduled(schedule) => {
-                self.tool_call_targets_ephemeral_agent(&schedule.target_call_id)
-            }
+            Event::ToolCancelRequest(cancel) => &cancel.target_call_id,
+            Event::ToolCancellationScheduled(schedule) => &schedule.target_call_id,
             Event::ToolCancelled(cancelled) | Event::ToolCancelledReported(cancelled) => {
-                self.tool_call_targets_ephemeral_agent(&cancelled.call_id)
+                &cancelled.call_id
             }
-            _ => false,
-        }
+            _ => return false,
+        };
+        self.tool_routing
+            .tool_runtime
+            .exec_debug_exclusions
+            .contains(call_id)
+            || self.tool_call_targets_ephemeral_agent(call_id)
     }
 
     pub(super) fn agent_scoped_event_targets_ephemeral_agent(

@@ -481,7 +481,7 @@ impl Harness {
     }
 
     pub(super) fn log_event(&mut self, harness_event: &HarnessEvent) {
-        if self.debug_harness_event_targets_ephemeral_agent(harness_event) {
+        if self.suppress_harness_event_debug(harness_event) {
             return;
         }
         let debug_sensitivity = match harness_event {
@@ -525,10 +525,7 @@ impl Harness {
         }
     }
 
-    pub(super) fn debug_harness_event_targets_ephemeral_agent(
-        &self,
-        harness_event: &HarnessEvent,
-    ) -> bool {
+    fn suppress_harness_event_debug(&self, harness_event: &HarnessEvent) -> bool {
         let HarnessEvent::FromConnection {
             connection_id,
             message,
@@ -540,27 +537,24 @@ impl Harness {
         };
         match message.as_ref() {
             tau_proto::HarnessInputMessage::Emit(emit) => {
-                self.event_targets_ephemeral_agent(&emit.event, None)
+                self.suppress_event_debug(&emit.event, None)
             }
             tau_proto::HarnessInputMessage::InterceptReply(reply) => {
-                let Some(pending) = self
-                    .runtime_io
+                // A stale or unsolicited reply still carries its replacement.
+                if let tau_proto::InterceptAction::Pass(Some(replacement)) = &reply.action
+                    && self.suppress_event_debug(replacement, None)
+                {
+                    return true;
+                }
+                self.runtime_io
                     .publication
                     .pending_intercept
                     .as_ref()
                     .filter(|pending| pending.conn_id == *connection_id)
-                else {
-                    return false;
-                };
-                let replacement_targets_ephemeral = match &reply.action {
-                    tau_proto::InterceptAction::Pass(Some(replacement)) => {
-                        self.debug_intercept_event_targets_ephemeral(replacement)
-                    }
-                    _ => false,
-                };
-                pending.original_publication_targets_ephemeral()
-                    || self.debug_intercept_event_targets_ephemeral(&pending.event)
-                    || replacement_targets_ephemeral
+                    .is_some_and(|pending| {
+                        pending.original_publication_suppresses_debug()
+                            || self.suppress_event_debug(&pending.event, None)
+                    })
             }
             _ => false,
         }

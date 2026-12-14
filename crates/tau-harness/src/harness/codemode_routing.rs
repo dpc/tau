@@ -628,6 +628,9 @@ impl Harness {
         runtime
             .exec_inner_calls
             .insert(request.call_id.clone(), target.prompt);
+        runtime
+            .exec_debug_exclusions
+            .insert(request.call_id.clone());
         if let ToolRouteTarget::Extension(connection) = route.target {
             runtime.peer_tool_requests.insert(request.call_id.clone());
             runtime

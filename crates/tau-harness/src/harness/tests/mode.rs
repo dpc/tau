@@ -872,7 +872,7 @@ fn tool_backed_start_agent_request_targets_ephemeral_agent() {
         .insert(tool_call_id.clone(), cid);
 
     assert!(
-        h.event_targets_ephemeral_agent(
+        h.suppress_event_debug(
             &Event::StartAgentRequest(StartAgentRequest {
                 trusted_internal_spans: Vec::new(),
                 query_id: "ephemeral-tool-delegate".to_owned(),
@@ -971,7 +971,7 @@ fn sync_head_classifies_ephemeral_terminal_tool_events() {
         }),
     ] {
         assert!(
-            h.event_targets_ephemeral_agent(&event, Some(&sync)),
+            h.suppress_event_debug(&event, Some(&sync)),
             "{} must use sync_head_for after call tracking is cleared",
             event.name()
         );

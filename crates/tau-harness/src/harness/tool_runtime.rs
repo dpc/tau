@@ -201,6 +201,9 @@ pub(crate) struct ToolRuntimeState {
     /// Runtime-only Python calls and their authenticated outer prompt. Keep
     /// this identity through settlement, even after the outer call retires.
     pub(super) exec_inner_calls: HashMap<ToolCallId, tau_proto::AgentPromptId>,
+    /// Session-local debug tombstones, starting at admission. Late reports and
+    /// replacement replies can outlive both live routing and the Python VM.
+    pub(super) exec_debug_exclusions: HashSet<ToolCallId>,
     /// Loaded-agent correlation for peer requests routed to internal tools.
     ///
     /// These requests do not own transcript branches, so they must remain

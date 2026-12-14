@@ -122,7 +122,7 @@ fn custom_agent_privacy_survives_interception() {
         unreachable!();
     };
     let event = Event::ExtensionEvent(event.with_agent_id(crate::parse_agent_id("private-agent")));
-    assert!(h.event_targets_ephemeral_agent(&event, None));
+    assert!(h.suppress_event_debug(&event, None));
     h.handle_extension_event_inner(&crate::test_connection_id("publisher"), event)
         .expect("publish");
     let reply = InterceptReply {

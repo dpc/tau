@@ -1727,7 +1727,7 @@ impl Harness {
                 return Err(());
             }
         };
-        let skip_debug_log = self.event_targets_ephemeral_agent(&event, None);
+        let skip_debug_log = self.suppress_event_debug(&event, None);
         if !skip_debug_log && let Some(log) = &mut self.runtime_io.debug_log {
             let result = log.log_published_event(source_id.as_ref(), &event, recorded_at);
             self.observe_debug_log_result(result);
@@ -2992,7 +2992,7 @@ impl Harness {
         let _ = seq;
         let debug_log_started = Instant::now();
         let skip_debug_log = peer_context.suppress_debug
-            || self.event_targets_ephemeral_agent(&event, sync_head_for.as_ref());
+            || self.suppress_event_debug(&event, sync_head_for.as_ref());
         if !skip_debug_log && let Some(log) = &mut self.runtime_io.debug_log {
             let result = log.log_published_event_with_sensitivity(
                 source_id.as_ref(),

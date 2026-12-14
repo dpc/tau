@@ -937,6 +937,7 @@ assert 'retention limit' in wait(large).message
             .expect("terminal");
     }
     assert_snippet_result(&mut h, "independent terminals");
+    assert!(!session_debug(&td).contains("unconsumed"));
     h.shutdown().expect("shutdown");
 }
 
@@ -1096,6 +1097,9 @@ assert value == 'completed out of order', value
             .expect("report terminal");
     }
     assert_snippet_result(&mut h, "mixed results");
+    let debug = session_debug(&td);
+    assert!(!debug.contains("still running"));
+    assert!(!debug.contains("tool.error_reported"));
     h.shutdown().expect("shutdown");
 }
 
@@ -1394,6 +1398,88 @@ fn nested_calls_route_to_owner_and_project_only_explicitly_selected_machine_data
     resumed.shutdown().expect("shutdown");
 }
 
+fn session_debug(td: &TempDir) -> String {
+    std::fs::read_to_string(
+        tau_config::settings::sessions_dir_of(td.path()).join("s1/events.jsonl"),
+    )
+    .expect("session debug log")
+}
+
+#[test]
+fn nested_reports_stay_live_but_out_of_session_debug_jsonl() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[("outer", "main", "len(wait(tools.structured()))")],
+    );
+    callback(&mut h);
+    callback(&mut h);
+    let [id]: [ToolCallId; 1] = nested_calls(&h, "outer", "structured")
+        .try_into()
+        .expect("child");
+    let owner = crate::test_connection_id("nested-owner");
+    connect_test_tool(&mut h, "interceptor");
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::TOOL_RESULT_REPORTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept reports");
+    let report = |call: &str, text: &str| {
+        Event::ToolResultReported(final_tool_result(call, "structured", text))
+    };
+    let reply = |event| InterceptReply {
+        action: InterceptAction::Pass(Some(Box::new(event))),
+    };
+    let log_reply = |h: &mut Harness, reply| {
+        h.log_event(&HarnessEvent::from_connection_for_test(
+            crate::test_connection_id("interceptor"),
+            tau_proto::HarnessInputMessage::InterceptReply(reply),
+        ));
+    };
+    for marker in ["child-dropped", "child-original"] {
+        h.handle_extension_event_inner(&owner, report(id.as_str(), marker))
+            .expect("park report");
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        let response = if marker == "child-dropped" {
+            InterceptReply {
+                action: InterceptAction::Drop,
+            }
+        } else {
+            // Short strings evade per-string debug compaction.
+            let mut result = final_tool_result(id.as_str(), "structured", "");
+            result.display = Some(tau_proto::ToolUseState {
+                args: "child-display".into(),
+                ..Default::default()
+            });
+            result.result =
+                tau_proto::json_to_cbor(&serde_json::json!(vec!["child-replacement"; 16384]));
+            reply(Event::ToolResultReported(result))
+        };
+        log_reply(&mut h, response.clone());
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(response)),
+        )
+        .expect("resolve parked report");
+    }
+    assert_snippet_result(&mut h, "16384");
+    assert!(h.runtime_io.publication.pending_intercept.is_none());
+    log_reply(&mut h, reply(report(id.as_str(), "child-unmatched")));
+    log_reply(&mut h, reply(report("outer", "direct-unmatched")));
+    let debug = session_debug(&td);
+    assert!(debug.contains("direct-unmatched"));
+    assert!(debug.contains("16384"));
+    assert!(!debug.contains("child-"));
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn unloading_vm_keeps_started_extension_charged_until_its_late_result() {
     let td = TempDir::new().expect("test directory");
@@ -1420,12 +1506,23 @@ fn unloading_vm_keeps_started_extension_charged_until_its_late_result() {
             .exec_inner_calls
             .contains_key(&id)
     );
-    let result = final_tool_result(id.as_str(), "structured", "late");
+    let result = final_tool_result(id.as_str(), "structured", "child-after-unload");
     h.handle_extension_event_inner(
         &crate::test_connection_id("nested-owner"),
         Event::ToolResultReported(result),
     )
     .expect("settle orphaned nested call");
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("nested-owner"),
+        Event::ToolResultReported(final_tool_result(
+            id.as_str(),
+            "structured",
+            "child-duplicate",
+        )),
+    )
+    .expect("late duplicate");
+    let debug = session_debug(&td);
+    assert!(!debug.contains("child-after-unload") && !debug.contains("child-duplicate"));
     assert!(
         !h.tool_routing
             .tool_runtime
