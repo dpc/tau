@@ -1137,6 +1137,100 @@ fn captured_output_totals_match_rendered_records() {
     assert_eq!(visible.total_bytes, expected.len());
 }
 
+fn with_decoded_capture() -> CapturedOutput {
+    CapturedOutput {
+        decoded: Some(DecodedCapture::default()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn split_capture_retains_decoded_pipes_before_rendering() {
+    let many_lines = "line\n".repeat(MAX_OUTPUT_LINES + 1);
+    let long_line = "x".repeat(MAX_MODEL_SHELL_OUTPUT_BYTES + 1);
+    let input: &[(OutputStream, &[u8])] = &[
+        (OutputStream::Stdout, many_lines.as_bytes()),
+        (OutputStream::Stdout, b"line\r"),
+        (OutputStream::Stderr, long_line.as_bytes()),
+        (OutputStream::Stdout, b"\nleft\rright\xef\xbf\xbd"),
+        (OutputStream::Stderr, b"\xff\r\xef"),
+    ];
+    let mut enabled = with_decoded_capture();
+    let mut default = CapturedOutput::default();
+    for &(stream, bytes) in input {
+        enabled.push_bytes(stream, bytes);
+        default.push_bytes(stream, bytes);
+    }
+    enabled.finish();
+    default.finish();
+
+    let decoded = enabled.decoded.as_ref().expect("opt-in capture");
+    assert_eq!(
+        decoded.stdout,
+        format!("{many_lines}line\r\nleft\rright\u{fffd}")
+    );
+    assert_eq!(decoded.stderr, format!("{long_line}\u{fffd}\r\u{fffd}"));
+    assert!(!decoded.truncated);
+    assert!(!enabled.stdout.had_invalid_utf8, "literal U+FFFD is valid");
+    assert!(enabled.stderr.had_invalid_utf8);
+
+    assert!(default.decoded.is_none());
+    assert!(enabled.truncate().was_truncated);
+    assert_eq!(enabled.truncate().content, default.truncate().content);
+    assert_eq!(enabled.saved_output, default.saved_output);
+}
+
+#[test]
+fn split_capture_counts_the_shared_prefix_in_decoder_emission_order() {
+    use super::decoded_capture::MAX_DECODED_CAPTURE_BYTES;
+
+    let cases: &[(usize, &[u8], &str)] = &[
+        // Stderr uses the byte that the carried euro sign needs.
+        (3, b"\x82\xac", ""),
+        // The euro sign fits, but the following é in the same span does not.
+        (5, b"\x82\xac\xc3\xa9", "€"),
+    ];
+    for &(remaining, suffix, retained) in cases {
+        let prefix = "a".repeat(MAX_DECODED_CAPTURE_BYTES - remaining);
+        let mut output = with_decoded_capture();
+        output.push_bytes(OutputStream::Stdout, prefix.as_bytes());
+        output.push_bytes(OutputStream::Stdout, b"\xe2");
+        output.push_bytes(OutputStream::Stderr, b"b");
+        output.push_bytes(OutputStream::Stdout, suffix);
+        // Even the smaller ASCII cannot fill the unused space, and invalid
+        // EOF still affects validity.
+        output.push_bytes(OutputStream::Stderr, b"c");
+        output.push_bytes(OutputStream::Stdout, b"\xf0");
+        output.finish();
+
+        let decoded = output.decoded.expect("opt-in capture");
+        assert_eq!(decoded.stdout, format!("{prefix}{retained}"));
+        assert_eq!(decoded.stderr, "b");
+        assert!(decoded.truncated);
+        assert!(output.stdout.had_invalid_utf8);
+        assert!(!output.stderr.had_invalid_utf8);
+    }
+}
+
+#[test]
+fn split_capture_distinguishes_exact_fit_from_omission_and_counts_eof_replacement() {
+    use super::decoded_capture::MAX_DECODED_CAPTURE_BYTES;
+
+    for overflow in [false, true] {
+        let prefix = "a".repeat(MAX_DECODED_CAPTURE_BYTES - 3 + usize::from(overflow));
+        let mut output = with_decoded_capture();
+        output.push_bytes(OutputStream::Stdout, prefix.as_bytes());
+        output.push_bytes(OutputStream::Stderr, b"\xe2");
+        output.finish();
+
+        let decoded = output.decoded.expect("opt-in capture");
+        assert_eq!(decoded.stdout, prefix);
+        assert_eq!(decoded.stderr, if overflow { "" } else { "\u{fffd}" });
+        assert_eq!(decoded.truncated, overflow);
+        assert!(output.stderr.had_invalid_utf8);
+    }
+}
+
 /// Saved and delivered source must agree on pipe-observation order even when
 /// stdout has no final newline before a complete stderr record arrives.
 #[test]

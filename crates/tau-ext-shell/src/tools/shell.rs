@@ -4,6 +4,7 @@ use std::{io as path_std_io, os as path_std_os, sync as path_std_sync, time as p
 
 use crate::tools as path_crate_tools;
 
+mod decoded_capture;
 mod output_stream;
 #[cfg(all(test, unix))]
 mod streaming_control_tests;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::task as path_std_task;
 
+use decoded_capture::DecodedCapture;
 pub(crate) use output_stream::OutputStreamCapture;
 use tau_proto::{
     CborValue, Event, HarnessInputMessage, ShellProcessFacts, ShellTerminationReason,
@@ -2468,6 +2470,8 @@ enum LineEndingKind {
 struct CapturedOutput {
     /// Incremental model-output capture, independent of aggregate/spool limits.
     stream: Option<OutputStreamCapture>,
+    /// Optional split capture before line segmentation and rendering.
+    decoded: Option<DecodedCapture>,
     /// Incremental stdout decoder.
     stdout: StreamDecoder,
     /// Incremental stderr decoder.
@@ -2509,10 +2513,25 @@ impl CapturedOutput {
 
     /// Select the independent byte decoder for one observed pipe.
     fn decoder(&mut self, stream: OutputStream) -> &mut StreamDecoder {
-        match stream {
+        self.decoder_with_capture(stream).0
+    }
+
+    /// Borrow one decoder and a sink sharing the capture budget with the other
+    /// pipe.
+    fn decoder_with_capture(
+        &mut self,
+        stream: OutputStream,
+    ) -> (&mut StreamDecoder, impl FnMut(&str)) {
+        let decoder = match stream {
             OutputStream::Stdout => &mut self.stdout,
             OutputStream::Stderr => &mut self.stderr,
-        }
+        };
+        let capture = &mut self.decoded;
+        (decoder, move |span| {
+            if let Some(capture) = capture {
+                capture.push(stream, span);
+            }
+        })
     }
 
     fn push_bytes(&mut self, stream: OutputStream, bytes: &[u8]) {
@@ -2522,8 +2541,8 @@ impl CapturedOutput {
         if let Some(capture) = self.stream.as_mut() {
             capture.push(stream, bytes, path_std_time::Instant::now());
         }
-        let decoder = self.decoder(stream);
-        let lines = decoder.push_bytes(bytes);
+        let (decoder, emit) = self.decoder_with_capture(stream);
+        let lines = decoder.push_bytes(bytes, emit);
         // An incomplete byte sequence or a lone CR has not produced a visible
         // segment yet. Do not split the other pipe's pending text for it.
         if !lines.is_empty() || decoder.has_pending_text() {
@@ -2633,7 +2652,8 @@ impl CapturedOutput {
         for stream in [OutputStream::Stdout, OutputStream::Stderr] {
             if !self.decoder(stream).pending_utf8.is_empty() {
                 self.select_stream(stream);
-                for line in self.decoder(stream).finish_utf8() {
+                let (decoder, emit) = self.decoder_with_capture(stream);
+                for line in decoder.finish_utf8(emit) {
                     self.push_line(stream, line);
                 }
             }
@@ -2690,7 +2710,7 @@ struct StreamDecoder {
 }
 
 impl StreamDecoder {
-    fn push_bytes(&mut self, bytes: &[u8]) -> Vec<OutputContent> {
+    fn push_bytes(&mut self, bytes: &[u8], mut emit: impl FnMut(&str)) -> Vec<OutputContent> {
         if bytes.is_empty() {
             return Vec::new();
         }
@@ -2708,28 +2728,19 @@ impl StreamDecoder {
         loop {
             match std::str::from_utf8(remaining) {
                 Ok(valid) => {
+                    emit(valid);
                     self.push_str(valid, &mut lines);
                     break;
                 }
                 Err(error) => {
                     let valid_up_to = error.valid_up_to();
                     if 0 < valid_up_to {
-                        self.push_str(
-                            std::str::from_utf8(&remaining[..valid_up_to]).unwrap_or(""),
-                            &mut lines,
-                        );
+                        let valid = std::str::from_utf8(&remaining[..valid_up_to]).unwrap_or("");
+                        emit(valid);
+                        self.push_str(valid, &mut lines);
                     }
                     if let Some(error_len) = error.error_len() {
-                        self.flush_pending_cr_as_cr(&mut lines);
-                        self.had_invalid_utf8 = true;
-                        self.pending_line_invalid = true;
-                        if !self.pending_line_truncated {
-                            self.push_char('\u{fffd}');
-                        } else {
-                            self.pending_line_original_bytes = self
-                                .pending_line_original_bytes
-                                .saturating_add('\u{fffd}'.len_utf8());
-                        }
+                        self.push_replacement(&mut lines, &mut emit);
                         remaining = &remaining[valid_up_to + error_len..];
                     } else {
                         self.pending_utf8 = remaining[valid_up_to..].to_vec();
@@ -2739,6 +2750,16 @@ impl StreamDecoder {
             }
         }
         lines
+    }
+
+    /// Replace one invalid source sequence without mistaking literal U+FFFD for
+    /// an error.
+    fn push_replacement(&mut self, lines: &mut Vec<OutputContent>, emit: &mut impl FnMut(&str)) {
+        emit("\u{fffd}");
+        self.flush_pending_cr_as_cr(lines);
+        self.had_invalid_utf8 = true;
+        self.pending_line_invalid = true;
+        self.push_char('\u{fffd}');
     }
 
     fn push_str(&mut self, text: &str, lines: &mut Vec<OutputContent>) {
@@ -2781,20 +2802,11 @@ impl StreamDecoder {
 
     /// Resolve only the incomplete UTF-8 carry. CRs and the final readable
     /// segment are sealed separately in the shared two-pipe finish order.
-    fn finish_utf8(&mut self) -> Vec<OutputContent> {
+    fn finish_utf8(&mut self, mut emit: impl FnMut(&str)) -> Vec<OutputContent> {
         let mut lines = Vec::new();
         if !self.pending_utf8.is_empty() {
-            self.had_invalid_utf8 = true;
             self.pending_utf8.clear();
-            self.flush_pending_cr_as_cr(&mut lines);
-            self.pending_line_invalid = true;
-            if !self.pending_line_truncated {
-                self.push_char('\u{fffd}');
-            } else {
-                self.pending_line_original_bytes = self
-                    .pending_line_original_bytes
-                    .saturating_add('\u{fffd}'.len_utf8());
-            }
+            self.push_replacement(&mut lines, &mut emit);
         }
         lines
     }
