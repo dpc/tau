@@ -740,6 +740,7 @@ impl crate::Harness {
             lost = std::mem::take(&mut vm.queue);
             runtime.vms.remove(&done.key);
         }
+        let print_user = done.outcome.as_ref().and_then(|v| v.print_user.clone());
         let finish = done
             .outcome
             .as_ref()
@@ -753,7 +754,7 @@ impl crate::Harness {
             },
         );
         if let Some(owner) = owner {
-            self.settle_exec(owner, result, cancelled, images, finish);
+            self.settle_exec(owner, result, cancelled, images, finish, print_user);
         }
         for job in lost {
             self.settle_exec(
@@ -761,6 +762,7 @@ impl crate::Harness {
                 Err("exec VM retired before this snippet ran".into()),
                 false,
                 Vec::new(),
+                None,
                 None,
             );
         }
@@ -773,6 +775,7 @@ impl crate::Harness {
         cancelled: bool,
         images: Vec<tau_proto::ToolResultContentPart>,
         finish: Option<(FinishText, Arc<AtomicBool>)>,
+        print_user: Option<FinishText>,
     ) {
         let cid = owner.conversation_id();
         let call = owner.call();
@@ -841,6 +844,22 @@ impl crate::Harness {
             self.finish_exec_images(&owner, text.clone(), images);
             return;
         }
+        let (result, display) = match (result, print_user) {
+            (Ok(text), Some(message)) if self.can_print_user(cid, &call.id) => (
+                Ok(text),
+                Some(tau_proto::ToolUseState {
+                    conversation_text: Some(message.as_str().to_owned()),
+                    status: tau_proto::ToolUseStatus::Success,
+                    status_text: "ok".into(),
+                    ..Default::default()
+                }),
+            ),
+            (Ok(mut text), Some(_)) => {
+                text.push_str("\nSnippet completed but print_user requires a foreground user turn and compatible UI. Reply normally; do not repeat side effects.");
+                (Err(text), None)
+            }
+            (result, _) => (result, None),
+        };
         let mut host = InternalToolHost::new(self);
         match result {
             Ok(text) => host.finish_tool_with_cbor_result(
@@ -849,7 +868,7 @@ impl crate::Harness {
                 owner.visible_tool_name().clone(),
                 call.tool_type,
                 CborValue::Text(text),
-                None,
+                display,
             ),
             Err(text) => host.finish_tool_with_error(
                 cid,

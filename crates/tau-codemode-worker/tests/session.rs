@@ -694,3 +694,33 @@ fn finish_and_display_fit_host_frame_at_maximum_json_expansion() {
     assert_eq!(reply["result"]["Ok"], "\0".repeat(16384));
     assert!(serde_json::to_vec(&reply).expect("JSON outcome").len() <= 200 * 1024);
 }
+
+#[test]
+fn print_user_stages_only_successful_independent_output() {
+    let replies = run(&[
+        "show = print_user\nshow(text='  🌱\\n')",
+        "show('hidden'); 1/0",
+        "show('visible'); print('k')",
+        "show('x'); finish('y')",
+        "finish('x'); show('y')",
+        "show('x'); print_image('key')",
+        "try:\n    show('one'); show('two')\nexcept ValueError:\n    pass",
+        "show('🌱' * 4097)",
+        "42",
+    ]);
+    assert_eq!(
+        replies[0],
+        json!({"printed":"","result":{"Ok":""},"print_user":"  🌱\n"})
+    );
+    assert_eq!(
+        replies[2],
+        json!({"printed":"k\n","result":{"Ok":""},"print_user":"visible"})
+    );
+    for i in [1, 3, 4, 5, 6, 7, 8] {
+        let reply = &replies[i];
+        assert!(
+            reply.get("print_user").is_none() && reply.get("finish").is_none(),
+            "{reply}"
+        );
+    }
+}

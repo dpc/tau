@@ -40,6 +40,8 @@ pub(super) struct Outcome {
     pub(super) result: Result<String, String>,
     /// Validated candidate only; the harness decides whether to publish it.
     pub(super) finish: Option<FinishText>,
+    /// Nonterminal assistant output for the user transcript only.
+    pub(super) print_user: Option<FinishText>,
 }
 
 /// A single REPL with a private, deadline-bounded framing socket.
@@ -82,7 +84,7 @@ impl Process {
             let mut header = [0; 4];
             self.stream.read_exact(&mut header)?;
             let size = u32::from_be_bytes(header) as usize;
-            // Display and finish are each 16 KiB, at most 6x escaped.
+            // Display and one user string are each 16 KiB, at most 6x escaped.
             if size > 200 * 1024 {
                 return Err(io::Error::other("oversized exec response"));
             }
@@ -96,8 +98,11 @@ impl Process {
             }
             match serde_json::from_slice(&bytes)? {
                 Frame::Done(done) => {
-                    if done.finish.is_some() && (done.result.is_err() || image_requested) {
-                        return Err(io::Error::other("invalid exec finish response"));
+                    if (done.finish.is_some() && done.print_user.is_some())
+                        || ((done.finish.is_some() || done.print_user.is_some())
+                            && (done.result.is_err() || image_requested))
+                    {
+                        return Err(io::Error::other("invalid exec delivery response"));
                     }
                     return Ok(done);
                 }

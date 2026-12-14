@@ -31,6 +31,28 @@ Set `codemode` at the top level or in a profile:
   to collect results from calls started in the same VM. Native `wait` joins
   outer background calls or waits for activating input.
 
+Use `print_user(text)` to show intermediate output in the user's conversation.
+This example shows the user the computed rows and gives the model only a
+short signal:
+
+```python
+print_user("\n".join(rows))
+print("k")
+```
+
+Pass one nonblank Markdown string up to 16 KiB. The call stages the text and
+returns `None`. Call it once per snippet, without `finish` or `print_image`.
+
+Tau publishes the text only for a successful foreground result on a user
+turn. A background call or an older attached UI causes a delivery error, even
+if the code ran. The transcript keeps the text with the result and shows it
+even when tool display is off.
+
+The model gets ordinary prints and final expressions, but neither the
+Markdown nor a delivery receipt. Save values for follow-up questions.
+The Markdown does not set status, end the turn, or supply `tau exec`'s final
+stdout.
+
 When the snippet can compute the entire answer, put `finish(text)` last.
 For example, if the user asked only for the count of matching rows:
 

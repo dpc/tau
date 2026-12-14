@@ -1873,7 +1873,7 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
             (
                 "active",
                 "main",
-                "tool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n select([a])\nfinally:\n print('cleanup' * 2400)\n marker=41",
+                "print_user('cancelled output')\ntool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n select([a])\nfinally:\n print('cleanup' * 2400)\n marker=41",
             ),
             ("queued", "main", "marker=0"),
             (
@@ -1907,6 +1907,10 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
     assert!(event_log_contains_any_source(
         &h,
         |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="successor" && r.result==CborValue::Text("42".into()))
+    ));
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ToolResultDisplay(r) if r.display.as_ref().is_some_and(|d| d.conversation_text.is_some()))
     ));
     assert_eq!(h.tool_routing.tool_runtime.exec_inner_calls.len(), 1);
     let continuation = read_nth_prompt_created(&h, 1);

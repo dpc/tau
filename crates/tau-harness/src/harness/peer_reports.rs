@@ -2042,6 +2042,9 @@ impl Harness {
             Event::ToolResultReported(result) => {
                 let mut result = result.clone();
                 result.captured_output = None;
+                if let Some(display) = &mut result.display {
+                    display.conversation_text = None;
+                }
                 self.handle_extension_tool_result(source_id, result);
             }
             Event::ToolErrorReported(error) => {

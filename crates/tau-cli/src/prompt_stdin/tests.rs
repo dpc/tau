@@ -1255,6 +1255,19 @@ fn one_shot_exec_final_requires_the_exact_turn_and_prompt() {
                 .expect("delivery")
         };
         assert!(!deliver(Event::AgentPromptStarted(start.clone())));
+        assert!(!deliver(Event::ToolResultDisplay(
+            tau_proto::ToolResultDisplay {
+                call_id: "intermediate".into(),
+                tool_name: tau_proto::ToolName::new("exec"),
+                tool_type: tau_proto::ToolType::Function,
+                kind: tau_proto::ToolResultKind::Final,
+                display: Some(tau_proto::ToolUseState {
+                    conversation_text: Some("not the structured answer".into()),
+                    ..Default::default()
+                }),
+                originator: PromptOriginator::User,
+            }
+        )));
         let successor = tau_proto::AgentPromptStarted {
             agent_prompt_id: "ap-main-2".parse().expect("prompt"),
             ctx_id: None,

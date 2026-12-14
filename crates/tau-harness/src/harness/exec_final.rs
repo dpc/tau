@@ -75,15 +75,46 @@ impl Harness {
 
     /// A peer that cannot decode the sole answer still needs a provider
     /// terminal. Check all attached UIs, including clients joining mid-turn.
-    fn ui_supports_exec_final(&self) -> bool {
+    fn all_uis_support(&self, supports: fn(tau_proto::ProtocolVersion) -> bool) -> bool {
         let bus = &self.runtime_io.bus;
         bus.connections()
             .iter()
             .filter(|peer| peer.kind == tau_proto::ClientKind::Ui)
-            .all(|peer| {
-                bus.protocol_version(&peer.id)
-                    .is_some_and(tau_proto::ProtocolVersion::supports_exec_final)
-            })
+            .all(|peer| bus.protocol_version(&peer.id).is_some_and(supports))
+    }
+
+    /// Only the ordinary foreground transcript can deliver user output.
+    pub(crate) fn can_print_user(&self, cid: &AgentId, call: &ToolCallId) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return false;
+        };
+        let Some(prompt) = self
+            .prompt_coordination
+            .prompt_runtime
+            .tool_call_prompt(call)
+        else {
+            return false;
+        };
+        // A side agent can acquire user authority after issuing its call.
+        // Require both the original dispatch and current branch to qualify.
+        agent.identity.originator.is_user()
+            && agent.identity.agent_id.as_deref()
+                .and_then(|id| self.session_runtime.agent_store.agent(id))
+                .and_then(|tree| tree.prompt_started(prompt))
+                .is_some_and(|start| start.originator.is_user())
+            && !agent.turn.lifecycle_notification_only_turn
+            && !agent.dispatch.terminating
+            && agent.dispatch.pending_cancel.is_none()
+            && !self
+                .tool_routing
+                .tool_runtime
+                .tool_turn
+                .background_selected(call)
+            && self.tool_terminal_has_open_durable_owner(cid, call)
+            // Check attached UIs at settlement. Later subscribers, including
+            // those joining during admission retry, read the frozen result
+            // under the normal best-effort protocol skew policy.
+            && self.all_uis_support(tau_proto::ProtocolVersion::supports_conversation_text)
     }
 
     /// A skipped request cannot supply a provider measurement. Use only the
@@ -155,7 +186,7 @@ impl Harness {
                 .any(|accepted| accepted.request.target_agent_id == answer.agent_id)
             && self.runtime_io.codemode.ready_to_finish(cid, vm)
             && threshold.is_none_or(|n| self.exec_below_terminal_threshold(cid, answer, n))
-            && self.ui_supports_exec_final()
+            && self.all_uis_support(tau_proto::ProtocolVersion::supports_exec_final)
             && self.publish_chain_is_idle()
             && self.selected_head_for_agent(cid) == Some(answer.through)
             && self

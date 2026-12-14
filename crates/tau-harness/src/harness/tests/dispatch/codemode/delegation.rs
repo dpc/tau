@@ -247,3 +247,64 @@ fn intercepted_delegation(accept_after_vm_exit: bool) {
     assert!(!runtime.peer_internal_tool_agents.contains_key(id));
     h.shutdown().expect("shutdown");
 }
+
+/// If a user adopts a side agent while its worker is running,
+/// that grants authority to future prompts, not its already issued call.
+#[test]
+fn print_user_cannot_inherit_user_authority_during_execution() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, parent) = coordinator(&td, false);
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("engineer")
+        .enable_tools
+        .push(ToolName::new("exec"));
+    batch(
+        &mut h,
+        &parent,
+        &[(
+            "outer",
+            "main",
+            "wait(tools.agent_start(role='engineer', prompt='side task'))",
+        )],
+    );
+    snippet_result(&mut h);
+    let child = only_child(&h, &parent, false);
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(child.as_str()))
+        .expect("child");
+    let prompt = event_log_events(&h)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::AgentPromptCreated(p) if p.agent_id == child => Some(p),
+            _ => None,
+        })
+        .expect("child prompt");
+    assert!(!prompt.originator.is_user());
+    let mut response = provider_tool_response(
+        &prompt,
+        "running",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"code":"print_user('side task')"})),
+    );
+    response.originator = prompt.originator;
+    h.handle_provider_response_finished(response).expect("run");
+    assert!(h.is_running_tool_call(&"running".into()));
+    // Model the live authority change made by a committed HumanUi input;
+    // UI queue scheduling itself is independent of worker settlement.
+    let agent = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("child");
+    agent.identity.originator = tau_proto::PromptOriginator::User;
+    agent.identity.source_connection = None;
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()=="running" && r.message.contains("print_user"))
+    ));
+    h.shutdown().expect("shutdown");
+}

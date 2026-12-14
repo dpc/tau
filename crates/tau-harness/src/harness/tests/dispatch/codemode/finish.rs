@@ -530,3 +530,141 @@ fn exec_finish_restart_discriminates_receipt_from_accepted_answer() {
         }
     }
 }
+
+#[test]
+fn print_user_commits_with_its_result_and_stays_out_of_context() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, prompt) = fixture(&td);
+    let subscribe = |h: &mut Harness, name: &str| {
+        let sink = connect_test_client(h, name, tau_proto::ClientKind::Ui);
+        let client = crate::test_connection_id(name);
+        h.runtime_io
+            .bus
+            .set_protocol_version(&client, tau_proto::PROTOCOL_VERSION);
+        let selectors = vec![EventSelector::Exact(
+            tau_proto::EventName::TOOL_RESULT_DISPLAY,
+        )];
+        h.complete_subscription(&client, selectors.clone(), selectors)
+            .expect("subscribe");
+        drive_harness_until_history_complete(h);
+        sink
+    };
+    let live = subscribe(&mut h, "live");
+    let _interceptor = connect_ready_configured_extension(
+        &mut h,
+        "finish-interceptor",
+        "finish-interceptor",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "finish-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_TOOL_RESULT,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("interceptor");
+
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            "print_user('🦀' * 4000 + '\\ntau-status: done - example')\nprint('k')",
+        )],
+    );
+    drive(&mut h, 1);
+    assert_eq!(counts(&h), (1, 0, 0));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::ToolResultDisplay(_))),
+        0
+    );
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "finish-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release");
+    assert_eq!(counts(&h), (1, 0, 0));
+    h.handle_publication_capacity_ready();
+    h.handle_publication_capacity_ready();
+    assert_eq!(counts(&h), (2, 0, 0));
+    assert_eq!(snippet_result_for(&mut h, "outer").as_text(), Some("k\n"));
+    let next = read_nth_prompt_created(&h, 1);
+    assert!(
+        !serde_json::to_string(&next.context)
+            .expect("context")
+            .contains("🦀🦀")
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &next.agent_prompt_id,
+        next.agent_id,
+        "normal final",
+    ))
+    .expect("reply");
+    assert_eq!(counts(&h), (2, 0, 1));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(td.path(), "s1");
+    let mut restored =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("restore");
+    let replay = subscribe(&mut restored, "late");
+    for (label, sink) in [("live", live), ("replay", replay)] {
+        let messages: Vec<_> = sink
+            .lock()
+            .expect("deliveries")
+            .iter()
+            .filter_map(|frame| {
+                let Event::ToolResultDisplay(r) = frame.frame.delivered_event()? else {
+                    return None;
+                };
+                r.display.as_ref()?.conversation_text.clone()
+            })
+            .collect();
+        assert_eq!(messages.len(), 1, "{label}");
+        assert_eq!(
+            messages,
+            [format!("{}\ntau-status: done - example", "🦀".repeat(4000))]
+        );
+    }
+    restored.shutdown().expect("shutdown");
+}
+
+#[test]
+fn print_user_rejects_background_and_legacy_ui_without_claiming_success() {
+    for background in [true, false] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, prompt) = fixture(&td);
+        if !background {
+            let _sink = connect_test_client(&mut h, "legacy", tau_proto::ClientKind::Ui);
+            h.runtime_io.bus.set_protocol_version(
+                &crate::test_connection_id("legacy"),
+                tau_proto::ProtocolVersion::new(29, 49),
+            );
+        }
+        batch(
+            &mut h,
+            &prompt,
+            &[("outer", "main", "print_user('not delivered')")],
+        );
+        if background {
+            h.process_background_deadlines_at(Instant::now() + Duration::from_secs(30));
+        }
+        drive(&mut h, 1);
+        assert!(event_log_contains_any_source(&h, |e| matches!(
+            e,
+            Event::ProviderToolError(_) | Event::ToolBackgroundError(_)
+        )));
+        assert!(!event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ToolResultDisplay(r) if r.display.as_ref().is_some_and(|d| d.conversation_text.is_some()))
+        ));
+        h.shutdown().expect("shutdown");
+    }
+}

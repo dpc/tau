@@ -127,7 +127,10 @@ fn exclusive_exec_displays_source_only_in_full_mode() {
         tool_name: tau_proto::ToolName::new("exec"),
         tool_type: tau_proto::ToolType::Function,
         kind: tau_proto::ToolResultKind::Final,
-        display: None,
+        display: Some(tau_proto::ToolUseState {
+            conversation_text: Some("generated exhibit".into()),
+            ..Default::default()
+        }),
         originator: tau_proto::PromptOriginator::User,
     });
     let assert_source = |rows: Vec<String>, settled: bool, raw_source: Option<&str>| {
@@ -188,6 +191,14 @@ fn exclusive_exec_displays_source_only_in_full_mode() {
             assert!(!vt.screen_contains(100, "exec"), "{mode}");
             assert!(!vt.screen_contains(100, "print(42)"), "{mode}");
             assert!(!vt.screen_contains(100, "tools 1/1"), "{mode}");
+            assert_eq!(
+                vt.screen_text(100)
+                    .join("\n")
+                    .matches("generated exhibit")
+                    .count(),
+                1,
+                "{mode}"
+            );
         }
         renderer.apply_setting("show-tools", "full");
         sync(&handle);

@@ -482,7 +482,7 @@ impl EventRenderer {
         self.resources.handle.redraw();
     }
 
-    fn finished_message_block(&self, text: &str) -> tau_cli_term::StyledBlock {
+    pub(super) fn finished_message_block(&self, text: &str) -> tau_cli_term::StyledBlock {
         markdown_prefixed_block_with_osc8(
             &self.resources.theme,
             tau_themes::names::AGENT_RESPONSE,

@@ -1858,6 +1858,10 @@ pub struct ToolUseState {
     /// generic `"err:"` prefix; renderers add that prefix and handle any
     /// width abbreviation needed for the current UI.
     pub status_text: String,
+    /// Harness-authored assistant Markdown beside a foreground result.
+    /// Render independently of tool verbosity, without ending the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_text: Option<String>,
     /// Optional rich content rendered in a block below the chip row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<ToolUsePayload>,

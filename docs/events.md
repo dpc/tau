@@ -785,6 +785,10 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   the validated result, or bounded captured source for an opted-in stream. Live
   publication follows the canonical provider commit, and UI replay derives the
   same display shape from that durable fact.
+  The harness sets the optional `display.conversation_text` field only on
+  successful foreground results. It carries assistant Markdown for the
+  owning transcript, even when tool rows are hidden. The Markdown does not
+  enter provider context, act as a trailer, or complete the turn.
 - **`tool.result`** *(harness)* — Protected transient full-result projection for
   non-UI generic consumers. It retains the validated result or bounded captured
   stream source while clearing provider content. Interactive UIs subscribe to

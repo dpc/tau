@@ -8556,6 +8556,18 @@ impl EventRenderer {
             result.originator.is_user(),
             recorded_at,
         );
+        // The UI owns this projection live and on replay. It is conversation
+        // output even when the tool row is hidden, never a final response.
+        if result.kind == tau_proto::ToolResultKind::Final
+            && result.originator.is_user()
+            && let Some(text) = result
+                .display
+                .as_ref()
+                .and_then(|d| d.conversation_text.as_deref())
+        {
+            let block = self.finished_message_block(text);
+            self.resources.handle.print_output("agent-response", block);
+        }
     }
 
     /// Projects borrowed success-terminal fields without constructing another
@@ -8707,6 +8719,7 @@ impl EventRenderer {
             info_chips: display.info_chips.clone(),
             status: display.status,
             status_text: display.status_text.clone(),
+            conversation_text: None,
             payload: None,
         }
     }

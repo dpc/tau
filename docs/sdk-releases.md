@@ -1,6 +1,11 @@
 # Extension SDK releases
 
 
+Protocol 29.50 adds the optional `ToolUseState.conversation_text` field for
+transcript output from the harness. Set the field to `None` in Rust literals.
+Older readers ignore the field. In UIs, render the text from
+`tool.result_display` even when tool rows are hidden.
+
 Protocol 29.49 adds `Event::AgentExecFinal`. Update exhaustive matches and
 subscribe to `agent.exec_final` alongside `provider.response_finished` to
 receive these assistant answers live and on replay. Upgrade the harness and

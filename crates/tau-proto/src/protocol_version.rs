@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether the UI renders assistant text attached to a tool result.
+    pub const fn supports_conversation_text(self) -> bool {
+        self.major == 29 && self.minor >= 50
+    }
+
     /// Whether a subscriber can decode a harness-accepted exec answer.
     pub const fn supports_exec_final(self) -> bool {
         self.major == 29 && self.minor >= 49

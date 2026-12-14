@@ -50,6 +50,9 @@ struct Outcome {
     /// Optional final answer request, independent of the display budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     finish: Option<String>,
+    /// Optional nonterminal transcript output, mutually exclusive with finish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    print_user: Option<String>,
 }
 
 fn main() -> io::Result<()> {
@@ -82,7 +85,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let code = str::from_utf8(&code).map_err(io::Error::other)?;
         let mut budget = watchdog.feed();
         budget.resume()?;
-        let mut finish = host_bridge::Finish::Open;
+        let mut delivery = host_bridge::Delivery::Open;
         let mut capture = print_capture::PrintCapture::default();
         let mut progress = repl.feed_start(code, vec![], PrintWriter::Callback(&mut capture));
         let mut result = loop {
@@ -92,6 +95,11 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                     value,
                 }) => {
                     repl = next_repl;
+                    if matches!(delivery, host_bridge::Delivery::Conversation(_))
+                        && value == monty_types::MontyObject::none()
+                    {
+                        break Ok(String::new());
+                    }
                     break render(&value);
                 }
                 Err(error) => {
@@ -110,7 +118,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                         &mut output,
                         &mut budget,
                         &mut capture,
-                        &mut finish,
+                        &mut delivery,
                     )?;
                     call.resume_in_turn(result, PrintWriter::Callback(&mut capture))
                 }
@@ -143,12 +151,15 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
             Ok(value) | Err(value) => value,
         };
         let printed = capture.finish(&mut repl, outcome);
+        let (finish, print_user) = match delivery {
+            host_bridge::Delivery::Final(text) if result.is_ok() => (Some(text), None),
+            host_bridge::Delivery::Conversation(text) if result.is_ok() => (None, Some(text)),
+            _ => (None, None),
+        };
         let frame = serde_json::to_vec(&Outcome {
             printed,
-            finish: match finish {
-                host_bridge::Finish::Staged(text) if result.is_ok() => Some(text),
-                _ => None,
-            },
+            finish,
+            print_user,
             result,
         })?;
         budget.pause()?;

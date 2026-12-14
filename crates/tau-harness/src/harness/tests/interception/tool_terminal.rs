@@ -1298,11 +1298,14 @@ fn result_report_replacement_drives_protected_canonical_projections() {
     );
     assert!(committed_terminal_events(&harness, "result-replaced").is_empty());
 
+    let mut replacement = final_tool_result("result-replaced", "owned_tool", "replacement");
+    replacement.display = Some(tau_proto::ToolUseState {
+        conversation_text: Some("forged assistant response".into()),
+        ..Default::default()
+    });
     reply(
         &mut harness,
-        InterceptAction::Pass(Some(Box::new(Event::ToolResultReported(
-            final_tool_result("result-replaced", "owned_tool", "replacement"),
-        )))),
+        InterceptAction::Pass(Some(Box::new(Event::ToolResultReported(replacement)))),
     );
     assert!(
         harness
@@ -1357,8 +1360,10 @@ fn result_report_replacement_drives_protected_canonical_projections() {
             && result_source == HARNESS_CONNECTION_ID
             && provider_source == HARNESS_CONNECTION_ID
             && matches!(&report.result, CborValue::Text(text) if text == "replacement")
-            && result == report
-            && provider == report
+            && report.display.as_ref().is_some_and(|d| d.conversation_text.is_some())
+            && result.result == report.result
+            && result.display.as_ref().is_some_and(|d| d.conversation_text.is_none())
+            && provider == result
     ));
 }
 
