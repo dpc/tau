@@ -22,7 +22,7 @@ where
         model_index,
     } = backend
         && prompt.operation == tau_proto::PromptOperation::StandaloneCompaction
-        && provider.models[*model_index].supports_image_tool_results()
+        && provider.models[*model_index].supports_image_tool_results(provider)
         && prompt.has_image_references()
         && chat_completions::resolved_local_summary_compaction(
             provider.models[*model_index].local_summary_compaction,
@@ -60,7 +60,7 @@ where
         PromptBackend::ChatCompletions {
             provider,
             model_index,
-        } => provider.models[*model_index].supports_image_tool_results(),
+        } => provider.models[*model_index].supports_image_tool_results(provider),
         PromptBackend::Grok {
             profile,
             model_index,
@@ -69,6 +69,30 @@ where
         | PromptBackend::PublicResponses { .. }
         | PromptBackend::Unavailable { .. } => false,
     };
+    // Grok's native opt-in covers paired outputs only. Keep the omission
+    // marker but remove background fetch authority before request admission.
+    let paired_only = (matches!(backend, PromptBackend::Grok { .. })
+        && consumes_images
+        && prompt.has_image_references())
+    .then(|| {
+        let mut owned = prompt.clone();
+        for block in &mut owned.context.blocks {
+            let items = match block {
+                tau_proto::ContextBlock::UserInput(block) => &mut block.items,
+                tau_proto::ContextBlock::AssistantResponse(block) => &mut block.output_items,
+                tau_proto::ContextBlock::ToolResults(_) => continue,
+            };
+            for item in items {
+                if let tau_proto::ContextItem::Message(message) = item {
+                    for part in &mut message.provider_content {
+                        part.clear_payload();
+                    }
+                }
+            }
+        }
+        owned
+    });
+    let prompt = paired_only.as_ref().unwrap_or(prompt);
     let mut resolved_prompt = None;
     if consumes_images
         && prompt.has_image_references()

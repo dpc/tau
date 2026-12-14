@@ -10,9 +10,13 @@ use crate::image_resolution::tests as images;
 fn chat_summary_checks_trigger_before_private_image_resolution() {
     use std::io::BufRead as _;
 
-    for valid_trigger in [true, false] {
+    for (valid_trigger, toolless) in [(true, false), (false, false), (true, true)] {
         let mut request = prompt();
-        request.context = image_context();
+        request.context = if toolless {
+            background_image_context()
+        } else {
+            image_context()
+        };
         request.context.blocks.insert(
             0,
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
@@ -67,6 +71,10 @@ fn chat_summary_checks_trigger_before_private_image_resolution() {
         }));
 
         let mut model = chat_model("model");
+        if toolless {
+            model.supported_tool_types.clear();
+            model.supports_parallel_tool_calls = false;
+        }
         model.input_modalities = vec![tau_proto::InputModality::Image];
         model.tool_result_modalities = vec![tau_proto::InputModality::Image];
         let mut profiles = BuiltinProviderProfiles::default();
@@ -118,13 +126,19 @@ fn chat_summary_checks_trigger_before_private_image_resolution() {
         if valid_trigger {
             assert_eq!(finished.stop_reason, tau_proto::ProviderStopReason::EndTurn);
             assert_eq!(finished.failure_kind, None);
-            assert_eq!(seen.len(), 3, "real Open/Read/Close resolution");
             let wire = server
                 .expect("server")
                 .join()
                 .expect("HTTP request")
                 .to_string();
-            assert!(wire.contains("data:image/png;base64,"));
+            if toolless {
+                assert!(seen.is_empty(), "no blob fetch on a tool-less route");
+                assert!(wire.contains("timed envelope") && wire.contains("[image omitted:"));
+                assert!(!wire.contains("data:image"));
+            } else {
+                assert_eq!(seen.len(), 3, "real Open/Read/Close resolution");
+                assert!(wire.contains("data:image/png;base64,"));
+            }
             assert!(wire.contains("earlier closed prefix"));
             assert!(!wire.contains(images::descriptor(&images::png()).key.as_str()));
             assert!(matches!(
@@ -232,12 +246,39 @@ fn drive_blobs(
     }
 }
 
+/// Exercise attributed output and partial availability on the private request.
+fn background_image_context() -> tau_proto::PromptContext {
+    let mut parts = images::result().provider_content;
+    let tau_proto::ToolResultContentPart::ImageReference(reference) = &parts[0] else {
+        unreachable!()
+    };
+    let mut image = reference.metadata_only_image();
+    image.data = images::png().into();
+    parts.push(tau_proto::ToolResultContentPart::Image(image));
+    tau_proto::PromptContext {
+        blocks: vec![tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    role: tau_proto::ContextRole::ToolData,
+                    content: vec![tau_proto::ContentPart::Text {
+                        text: "timed envelope".into(),
+                    }],
+                    phase: None,
+                    responses_raw_json: None,
+                    provider_content: parts,
+                })],
+            },
+        )],
+    }
+}
+
 /// A fake local Codex socket observes the real lowered data URLs for ordinary
 /// inference, native compact, local-summary fallback and dedicated refresh.
 #[test]
 fn provider_reference_resolution_reaches_all_codex_submission_paths() {
     for (route, missing) in [
         ("ordinary-and-prewarm", false),
+        ("ordinary-and-prewarm", true),
         ("native-compact", false),
         ("native-compact", true),
         ("local-summary", false),
@@ -261,12 +302,21 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
                 };
                 let request: serde_json::Value = serde_json::from_str(&request).expect("JSON");
                 let serialized = request.to_string();
-                assert!(
-                    serialized.contains("data:image/png;base64,") != missing,
-                    "{route}: {request}"
-                );
+                if route == "ordinary-and-prewarm" {
+                    assert!(serialized.contains("timed envelope"));
+                    assert_eq!(serialized.contains("image 1 unavailable"), missing);
+                    assert_eq!(
+                        serialized.matches("data:image/png;base64,").count(),
+                        if missing { 1 } else { 2 }
+                    );
+                } else {
+                    assert!(
+                        serialized.contains("data:image/png;base64,") != missing,
+                        "{route}: {request}"
+                    );
+                    assert_eq!(serialized.contains("Image unavailable"), missing);
+                }
                 assert!(!serialized.contains(images::descriptor(&images::png()).key.as_str()));
-                assert_eq!(serialized.contains("Image unavailable"), missing);
                 if ordinal == 1 {
                     assert_eq!(request["generate"], false);
                 }
@@ -297,7 +347,11 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
         });
 
         let mut request = prompt();
-        request.context = image_context();
+        request.context = if route == "ordinary-and-prewarm" {
+            background_image_context()
+        } else {
+            image_context()
+        };
         request.model = model_id(
             CHATGPT_PROVIDER_NAME,
             if route == "local-summary" {
@@ -318,7 +372,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
                 ));
         }
         let mut warm = prewarm();
-        warm.context = image_context();
+        warm.context = background_image_context();
         warm.model = Some(request.model.clone());
         let input = BlockingInput::default();
         input.push(encode_frames(&[]));
@@ -402,7 +456,13 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
         );
         assert_eq!(
             seen.len(),
-            if missing { 1 } else { 3 },
+            if !missing {
+                3
+            } else if route == "ordinary-and-prewarm" {
+                2
+            } else {
+                1
+            },
             "one Open/Read/Close, including the warm cache hit"
         );
     }

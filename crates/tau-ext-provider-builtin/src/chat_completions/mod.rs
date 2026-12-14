@@ -168,11 +168,16 @@ impl LocalSummaryCompactionConfig {
 }
 
 impl ChatCompletionsModel {
-    /// Uses the exact configured input/output modalities for both resolver
-    /// admission and adapter lowering, never a model-name approximation.
-    pub(crate) fn supports_image_tool_results(&self) -> bool {
-        self.input_modalities
-            .contains(&tau_proto::InputModality::Image)
+    /// Share one disclosure decision between publication, resolution and
+    /// adapter lowering, including retained history after a route switch.
+    pub(crate) fn supports_image_tool_results(&self, provider: &ChatCompletionsProvider) -> bool {
+        !is_toolless_openai_route(provider, self)
+            && self
+                .supported_tool_types
+                .contains(&tau_proto::ToolType::Function)
+            && self
+                .input_modalities
+                .contains(&tau_proto::InputModality::Image)
             && self
                 .tool_result_modalities
                 .contains(&tau_proto::InputModality::Image)

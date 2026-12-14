@@ -66,8 +66,8 @@ impl Client {
         deadline: Instant,
     ) -> Result<(), BlobError> {
         let mut total = 0_u64;
-        visit_results(context, |result| {
-            for part in &mut result.provider_content {
+        visit_images(context, |parts, _| {
+            for part in parts {
                 total = total
                     .checked_add(part.encoded_image_bytes())
                     .ok_or(BlobError::Invalid)?;
@@ -81,8 +81,8 @@ impl Client {
             }
             Ok(())
         })?;
-        visit_results(context, |result| {
-            for part in &mut result.provider_content {
+        visit_images(context, |parts, standalone_image_output| {
+            for part in parts.iter_mut() {
                 self.check(abort, deadline)?;
                 let ToolResultContentPart::ImageReference(reference) = part else {
                     continue;
@@ -90,11 +90,18 @@ impl Client {
                 let bytes = match self.bytes(reference, session, abort, deadline) {
                     Ok(bytes) => bytes,
                     Err(BlobError::NotFound) => {
-                        result.output =
-                            tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
-                                "Image unavailable: the prepared blob was not found.".into(),
-                            ));
-                        result.provider_content.clear();
+                        let Some(output) = standalone_image_output else {
+                            // A missing slot in exec must not replace the
+                            // printed text or shift later ordinals. Only this
+                            // private request uses a metadata-only omission
+                            // marker.
+                            part.clear_payload();
+                            continue;
+                        };
+                        *output = tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
+                            "Image unavailable: the prepared blob was not found.".into(),
+                        ));
+                        parts.clear();
                         break;
                     }
                     Err(error) => return Err(error),
@@ -303,15 +310,22 @@ impl Drop for Pending {
 
 /// Borrow typed parts in all three block families without flattening or copying
 /// opaque data.
-fn visit_results(
+fn visit_images(
     context: &mut PromptContext,
-    mut visit: impl FnMut(&mut tau_proto::ToolResultItem) -> Result<(), BlobError>,
+    mut visit: impl FnMut(
+        &mut Vec<ToolResultContentPart>,
+        Option<&mut tau_proto::ToolResponse>,
+    ) -> Result<(), BlobError>,
 ) -> Result<(), BlobError> {
+    let mut exec = std::collections::HashSet::new();
     for block in &mut context.blocks {
         let items = match block {
             ContextBlock::ToolResults(block) => {
                 for result in &mut block.items {
-                    visit(result)?;
+                    visit(
+                        &mut result.provider_content,
+                        (!exec.contains(&result.call_id)).then_some(&mut result.output),
+                    )?;
                 }
                 continue;
             }
@@ -319,8 +333,18 @@ fn visit_results(
             ContextBlock::AssistantResponse(block) => &mut block.output_items,
         };
         for item in items {
-            if let ContextItem::ToolResult(result) = item {
-                visit(result)?;
+            match item {
+                ContextItem::ToolCall(call) if call.name.as_str() == "exec" => {
+                    exec.insert(call.call_id.clone());
+                }
+                ContextItem::ToolResult(result) => {
+                    visit(
+                        &mut result.provider_content,
+                        (!exec.contains(&result.call_id)).then_some(&mut result.output),
+                    )?;
+                }
+                ContextItem::Message(message) => visit(&mut message.provider_content, None)?,
+                _ => {}
             }
         }
     }

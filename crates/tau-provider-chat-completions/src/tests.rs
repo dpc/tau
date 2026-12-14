@@ -2497,8 +2497,46 @@ fn image_tool_result_lowering_is_exact_and_capability_gated() {
         }))
     );
 
+    let tau_proto::ContextBlock::ToolResults(block) =
+        created.context.blocks.pop().expect("tool results")
+    else {
+        unreachable!()
+    };
+    created
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: block.items[0].provider_content.clone(),
+                    role: ContextRole::ToolData,
+                    content: vec![tau_proto::ContentPart::Text {
+                        text: "timed envelope".into(),
+                    }],
+                    phase: None,
+                    responses_raw_json: None,
+                })],
+            },
+        ));
+    let background = try_build_request(&config, &model, &created).expect("background image");
+    assert_eq!(
+        background.messages.last().expect("background output"),
+        &serde_json::json!({
+            "role":"user",
+            "content":[{"type":"text","text":"timed envelope"},request.messages.last().expect("tool output")["content"][1]]
+        })
+    );
+    created
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::ToolResults(block));
     model.supports_image_tool_results = false;
     let request = try_build_request(&config, &model, &created).expect("text-only request");
+    let messages = &request.messages;
+    let background = messages[messages.len() - 2]["content"]
+        .as_str()
+        .expect("text-only background");
+    assert!(background.starts_with("timed envelope\n[image omitted:"));
     let content = request.messages.last().expect("tool result")["content"]
         .as_str()
         .expect("text-only projection");

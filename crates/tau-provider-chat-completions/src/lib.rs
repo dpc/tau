@@ -2882,9 +2882,14 @@ fn append_context_block(
                 if text.is_empty() || message.role == ContextRole::User && text.trim().is_empty() {
                     continue;
                 }
+                let content = if message.role == ContextRole::ToolData {
+                    tool_output_content(text, &message.provider_content, image_budget)
+                } else {
+                    serde_json::Value::String(text)
+                };
                 messages.push(serde_json::json!({
                     "role": role_wire(&message.role),
-                    "content": text,
+                    "content": content,
                 }));
             }
         }
@@ -2976,8 +2981,20 @@ fn chat_completions_tool_result_content(
     result: &tau_proto::ToolResultItem,
     image_budget: &mut ImageRequestBudget,
 ) -> serde_json::Value {
-    let text = result.render_provider_text();
-    if result.provider_content.is_empty() {
+    tool_output_content(
+        result.render_provider_text(),
+        &result.provider_content,
+        image_budget,
+    )
+}
+
+/// Preserve the chronological carrier while sharing the request image budget.
+fn tool_output_content(
+    text: String,
+    parts: &[tau_proto::ToolResultContentPart],
+    image_budget: &mut ImageRequestBudget,
+) -> serde_json::Value {
+    if parts.is_empty() {
         return serde_json::Value::String(text);
     }
     if !image_budget.supports_image_tool_results {
@@ -2987,10 +3004,14 @@ fn chat_completions_tool_result_content(
     }
 
     let mut content = vec![serde_json::json!({"type": "text", "text": text})];
-    for part in &result.provider_content {
+    for (index, part) in parts.iter().enumerate() {
         let image = part
             .inline_image()
             .expect("request admission rejects unresolved image references");
+        if image.data.is_empty() {
+            content.push(serde_json::json!({"type":"text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
+            continue;
+        }
         if !image_budget.reserve(image) {
             content.push(serde_json::json!({
                 "type": "text",

@@ -315,7 +315,7 @@ fn shell_command_wire_definition_uses_only_call_local_workdir() {
 /// account aliases such as the Zulip bot's route must retain the same contract.
 #[test]
 fn audited_models_lower_typed_image_inside_function_output() {
-    let items = [ContextItem::ToolResult(ToolResultItem {
+    let mut items = vec![ContextItem::ToolResult(ToolResultItem {
         presentation: Default::default(),
         call_id: "call-image".into(),
         tool_type: tau_proto::ToolType::Function,
@@ -331,6 +331,11 @@ fn audited_models_lower_typed_image_inside_function_output() {
             detail: ImageDetail::High,
         })],
     })];
+    let ContextItem::Message(mut message) = tool_data("timed envelope") else {
+        unreachable!()
+    };
+    message.provider_content = items[0].provider_content().to_vec();
+    items.push(ContextItem::Message(message));
     let request = PromptPayload {
         system_prompt: "",
         context: context(&items),
@@ -366,6 +371,17 @@ fn audited_models_lower_typed_image_inside_function_output() {
                     .find(|item| item["type"] == "function_call_output")
                     .expect("function output");
                 assert_eq!(output["call_id"], "call-image");
+                let standalone = body["input"]
+                    .as_array()
+                    .expect("input")
+                    .last()
+                    .expect("background output");
+                assert_eq!(standalone["type"], "function_call_output");
+                assert_eq!(standalone["namespace"], "agent");
+                assert_eq!(standalone["name"], "tool_data");
+                assert!(standalone.get("call_id").is_none());
+                assert_eq!(standalone["output"][0]["text"], "timed envelope");
+                assert_eq!(standalone["output"][1], output["output"][1]);
                 assert_eq!(output["output"][0]["type"], "input_text");
                 assert_eq!(output["output"][1]["type"], "input_image");
                 assert_eq!(

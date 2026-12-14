@@ -227,13 +227,16 @@ Function-only, and parallel support is valid only for a Function-capable model.
 ## Typed image tool-result lowering
 
 The adapter lowers typed images only when the extension marks the exact attempt
-model as accepting native image tool results. It emits one `role: "tool"`
+model as accepting native image tool results. For paired results it emits one `role: "tool"`
 message with the original `tool_call_id` and multimodal `content`: normalized
 text first, then `image_url` parts containing high-detail canonical data URLs.
 This is llama.cpp's documented OpenAI-compatible multimodal tool-result shape;
 the OpenAI Chat Completions schema itself promises only text parts for tool
 messages, so compatible routes must opt in explicitly rather than inheriting a
 provider-wide or model-name-derived default.
+
+Attributed background output keeps the chronological `user` fallback. Its
+timed envelope precedes `image_url` parts charged to the same request budget.
 
 Image bytes and expanded data URLs share the same 24 MiB and 32 MiB aggregate
 request bounds as Tau's Responses lowering. An over-limit image becomes a

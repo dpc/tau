@@ -1950,14 +1950,18 @@ fn model_info(
 ) -> ProviderModelInfo {
     let prices = estimated_api_prices(model);
     let publishes_explicit_cache_prices = is_gpt_6(model);
+    let mut tags = vec![
+        ModelTag::new("backend:codex"),
+        ModelTag::new("shell:chatgpt"),
+        ModelTag::new("tools:custom-text"),
+    ];
+    if supports_image_tool_results(model) {
+        tags.push(ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG));
+    }
     ProviderModelInfo {
         id: ModelId::new(provider.clone(), ModelName::new(model)),
         display_name: None,
-        tags: vec![
-            ModelTag::new("backend:codex"),
-            ModelTag::new("shell:chatgpt"),
-            ModelTag::new("tools:custom-text"),
-        ],
+        tags,
         hosted_tool_capabilities: (!mode.is_lite_compatibility())
             .then_some(tau_proto::ProviderHostedToolCapability::WebSearch {
                 access_modes: vec![

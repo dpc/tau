@@ -134,10 +134,14 @@ route publishes both image-input and image-tool-result modalities. Audited
 routes include the published multimodal ChatGPT/Codex models listed in
 [ARCH-tau-provider-codex](../crates/tau-provider-codex/specs/ARCH-tau-provider-codex.md) and
 operator-declared multimodal llama.cpp Chat Completions models.
+`print_image` additionally requires the model tag `tools:background-images`
+because any exec call can finish in the background. The same typed images
+follow the timed envelope on Codex's unpaired `agent.tool_data` output or
+Chat Completions' chronological `user` fallback.
 Responses lowering uses `function_call_output.output[]` with text followed by
 `input_image`; standard ChatGPT Responses preserves `detail: high`, while
 Responses Lite receives prepared high-detail pixels but omits
-the `detail` field. Audited Chat Completions lowering uses a `tool` message whose
+the `detail` field. For paired results audited Chat Completions uses a `tool` message whose
 `content` array contains the normalized `text` part followed by `image_url`
 parts with high-detail data URLs, the multimodal tool-result shape accepted by
 llama.cpp. Unsupported projections contain a bounded omission marker and never

@@ -93,6 +93,10 @@ bytes remain in Tau; base64 exists only in the outgoing request. Responses Lite
 omits `detail` after local high-detail preparation. Other model/routes project a
 bounded omission marker and never receive bytes.
 
+Attributed background output uses the same array on the unpaired
+`agent.tool_data` carrier. The timed envelope precedes the images; no
+`call_id` is added. Both carriers share the request budget.
+
 The October 5, 2026 source audit uses OpenAI Codex revision
 [`7f892275`](https://github.com/openai/codex/tree/7f892275e31002f0422477c6219189284560e689):
 its [model metadata](https://github.com/openai/codex/blob/7f892275e31002f0422477c6219189284560e689/codex-rs/models-manager/models.json)

@@ -27,12 +27,15 @@ fn sol_toolless_compat_is_exact_and_omits_selectors() {
         };
         let model: ChatCompletionsModel = serde_json::from_value(serde_json::json!({
             "id": model_id,
+            "input_modalities": ["image"],
+            "tool_result_modalities": ["image"],
             "compat": {"tool_choice": true, "parallel_tool_calls": true}
         }))
         .expect("model");
         let compat = model_compat(&provider, &model);
         assert_eq!(compat.tool_choice, supported);
         assert_eq!(compat.parallel_tool_calls, supported);
+        assert_eq!(model.supports_image_tool_results(&provider), supported);
     }
 }
 

@@ -140,6 +140,11 @@ pub fn models_for_provider(
             // Completions. Do not impose OpenAI's endpoint contract
             // on third-party proxies.
             let tools_supported = !is_toolless_openai_route(provider, model);
+            let background_images = tau_proto::ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG);
+            tags.retain(|tag| tag != &background_images);
+            if model.supports_image_tool_results(provider) {
+                tags.push(background_images);
+            }
             tau_proto::ProviderModelInfo {
                 id: tau_proto::ModelId::new(provider_name.clone(), model.id.clone()),
                 display_name: model.display_name.clone(),
@@ -277,7 +282,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
     };
     let wire_model = tau_provider_chat_completions::AttemptModel {
         id: model.id.clone(),
-        supports_image_tool_results: model.supports_image_tool_results(),
+        supports_image_tool_results: model.supports_image_tool_results(provider),
     };
     let mut sampler = ResponseSampler::new();
     let outcome = tau_provider_chat_completions::run_attempt_with_diagnostics(

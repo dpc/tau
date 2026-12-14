@@ -3334,7 +3334,7 @@ fn lower_borrowed_item(
         ContextItem::Message(message)
             if standalone_tool_outputs && message.role == ContextRole::ToolData =>
         {
-            let output: Vec<_> = message
+            let mut output: Vec<_> = message
                 .content
                 .iter()
                 .filter_map(|part| match part {
@@ -3346,6 +3346,9 @@ fn lower_borrowed_item(
                     ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => None,
                 })
                 .collect();
+            if !message.provider_content.is_empty() {
+                output.push(serde_json::json!({"type":"input_text","text":"[image omitted: unsupported background tool image]"}));
+            }
             Ok((!output.is_empty()).then(|| ResponsesInputItem::TauStandaloneOutput(serde_json::json!({
                 "type": "function_call_output", "namespace": "agent", "name": "tool_data", "output": output,
             }))))
@@ -3375,7 +3378,7 @@ fn lower_borrowed_item(
                 ContextRole::User | ContextRole::ToolData => "user",
                 ContextRole::Assistant => "assistant",
             };
-            let text = message
+            let mut text = message
                 .content
                 .iter()
                 .map(|part| match part {
@@ -3386,6 +3389,9 @@ fn lower_borrowed_item(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            if message.role == ContextRole::ToolData && !message.provider_content.is_empty() {
+                text.push_str("\n[image omitted: unsupported background tool image]");
+            }
             let part_type = if message.role == ContextRole::Assistant {
                 "output_text"
             } else {

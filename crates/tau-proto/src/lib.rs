@@ -202,6 +202,10 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 46);
 /// Maximum number of prepared images on one sandbox execution.
 pub const MAX_EXEC_IMAGES: usize = 4;
 
+/// Model routes audited for images on attributed, unpaired tool completions.
+/// Consumers must also check both image modalities.
+pub const BACKGROUND_IMAGES_TAG: &str = "tools:background-images";
+
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";
 /// Numbered archive prefix shared by the operator CLI and history RPC.

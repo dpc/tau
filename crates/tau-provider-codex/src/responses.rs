@@ -3544,7 +3544,7 @@ fn convert_borrowed_context_item(
     };
     match item {
         ContextItem::Message(msg) if msg.role != ContextRole::Assistant => {
-            convert_input_message(msg, out);
+            convert_input_message(msg, image_budget, out);
         }
         ContextItem::Message(msg) if msg.role == ContextRole::Assistant => {
             convert_assistant_message(msg, out);
@@ -3593,8 +3593,12 @@ fn convert_opaque_provider_item(
     out.push(raw_item);
 }
 
-fn convert_input_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
-    let text_items: Vec<serde_json::Value> = msg
+fn convert_input_message(
+    msg: &MessageItem,
+    image_budget: &mut ImageRequestBudget,
+    out: &mut Vec<ResponsesInputItem>,
+) {
+    let mut text_items: Vec<serde_json::Value> = msg
         .content
         .iter()
         .filter_map(|block| match block {
@@ -3609,6 +3613,13 @@ fn convert_input_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
         .collect();
     if text_items.is_empty() {
         return;
+    }
+    if msg.role == ContextRole::ToolData && !msg.provider_content.is_empty() {
+        if image_budget.supported {
+            append_images(&mut text_items, &msg.provider_content, image_budget);
+        } else {
+            text_items.push(serde_json::json!({"type":"input_text","text":"[image omitted: this provider route does not support image tool output]"}));
+        }
     }
     // The name labels the carrier, not a callable tool or a producer inferred
     // from the payload. Paired results take the separate ToolResultItem path.
@@ -3913,10 +3924,24 @@ fn convert_tool_result_output(
         "type": "input_text",
         "text": text,
     })];
-    for part in &result.provider_content {
+    append_images(&mut content, &result.provider_content, image_budget);
+    serde_json::Value::Array(content)
+}
+
+/// Charge paired results and standalone output against the same request.
+fn append_images(
+    content: &mut Vec<serde_json::Value>,
+    parts: &[tau_proto::ToolResultContentPart],
+    image_budget: &mut ImageRequestBudget,
+) {
+    for (index, part) in parts.iter().enumerate() {
         let image = part
             .inline_image()
             .expect("request admission rejects unresolved image references");
+        if image.data.is_empty() {
+            content.push(serde_json::json!({"type":"input_text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
+            continue;
+        }
         let encoded_len = image.data.len().div_ceil(3).saturating_mul(4);
         let prefix_len = "data:;base64,".len() + image.media_type.mime_type().len();
         let data_url_len = prefix_len.saturating_add(encoded_len);
@@ -3946,7 +3971,6 @@ fn convert_tool_result_output(
         }
         content.push(input_image);
     }
-    serde_json::Value::Array(content)
 }
 
 pub(super) fn redact_image_data_urls(value: &mut serde_json::Value) {

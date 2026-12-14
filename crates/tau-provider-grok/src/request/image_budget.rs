@@ -42,10 +42,14 @@ impl ImageBudget {
             ));
         }
         let mut content = vec![json!({"type": "input_text", "text": text})];
-        for part in &result.provider_content {
+        for (index, part) in result.provider_content.iter().enumerate() {
             let image = part
                 .inline_image()
                 .expect("request admission rejects unresolved image references");
+            if image.data.is_empty() {
+                content.push(json!({"type":"input_text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
+                continue;
+            }
             let encoded_len = image.data.len().div_ceil(3).saturating_mul(4);
             let url_len = "data:;base64,"
                 .len()
