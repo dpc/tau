@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.49 adds `agent.exec_final`, a harness-only durable assistant
+answer. The harness sends it only to peers that support it. Older subscribers
+continue to receive the provider and tool events.
+
 Protocol 29.46 adds optional `provider_content` to `ToolBackgroundResult`
 and `MessageItem`. Absence means text only. Older peers can ignore the field;
 the sandbox image helper requires a provider that supports 29.46.

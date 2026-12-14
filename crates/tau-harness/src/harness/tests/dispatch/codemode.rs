@@ -9,6 +9,7 @@ use super::*;
 mod apply_patch;
 mod cancellation;
 mod delegation;
+mod finish;
 mod images;
 mod information;
 mod messaging;

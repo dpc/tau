@@ -208,6 +208,7 @@ fn startup_uses_exact_notification_subscriptions() {
     let expected = vec![
         tau_proto::EventSelector::Exact(tau_proto::EventName::PROVIDER_PROMPT_SUBMITTED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
+        tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_EXEC_FINAL),
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_SUBMITTED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_STARTED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_TERMINATED),
@@ -4163,4 +4164,62 @@ fn unowned_provider_prompt_does_not_clear_other_agent_idle_timer() {
 fn test_extension_name(value: impl AsRef<str>) -> tau_proto::ExtensionName {
     tau_proto::ExtensionName::parse(value.as_ref())
         .expect("test extension name must satisfy the identifier grammar")
+}
+
+/// The provider tool request is not the end. The committed answer supplies
+/// the template text once even if the delivery repeats.
+#[test]
+fn exec_final_emits_one_end_hook_with_literal_answer() {
+    let mut input = Vec::new();
+    let mut writer = EventWriter::new(&mut input);
+    writer
+        .write_frame(&configure_frame(tau_proto::json_to_cbor(
+            &serde_json::json!({
+                "agent_start": [],
+                "agent_end": [{
+                    "osc1337": { "key": SOUND_VAR_NAME, "value": "end:{{turn.agent_response}}" },
+                }],
+                "agent_idle": [],
+            }),
+        )))
+        .expect("config");
+    let response = tool_call_finished_response(
+        "sp-0",
+        ToolCallItem {
+            call_id: "call".into(),
+            name: tau_proto::ToolName::new("exec"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: tau_proto::CborValue::Null,
+            raw_arguments_json: None,
+            responses_envelope: None,
+        },
+        PromptOriginator::User,
+    );
+    let answer = Event::AgentExecFinal(tau_proto::AgentExecFinal {
+        agent_id: response.agent_id.clone(),
+        agent_prompt_id: response.agent_prompt_id.clone(),
+        outer_turn_id: tau_proto::AgentOuterTurnId::for_prompt(&response.agent_prompt_id),
+        call_id: "call".into(),
+        through: tau_proto::AgentHead::Root,
+        text: "checked".to_owned(),
+    });
+    for event in [
+        user_prompt_submitted("hello", PromptOriginator::User),
+        Event::ProviderResponseFinished(response),
+        answer.clone(),
+        answer,
+    ] {
+        writer.write_event(&event).expect("write event");
+    }
+    writer
+        .write_frame(&disconnect_frame(None))
+        .expect("disconnect");
+    writer.flush().expect("flush");
+    let output = run_with_idle_output(input, Duration::from_secs(3600));
+    let mut reader = EventReader::new(Cursor::new(output));
+    assert!(matches!(
+        reader.read_event().expect("end"),
+        Some(Event::Osc1337SetUserVar(osc)) if osc.value == "end:checked"
+    ));
+    assert!(reader.read_event().expect("eof").is_none());
 }

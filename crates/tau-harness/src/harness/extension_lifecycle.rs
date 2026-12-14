@@ -1470,6 +1470,7 @@ impl Harness {
                 | Event::AgentPromptRejected(_)
                 | Event::AgentPromptRecalled(_)
                 | Event::AgentOuterTurnStarted(_)
+                | Event::AgentExecFinal(_)
                 | Event::AgentOuterTurnFinished(_)
                 | Event::AgentPromptCreated(_)
                 | Event::AgentProviderAttemptPrepareRequested(_)

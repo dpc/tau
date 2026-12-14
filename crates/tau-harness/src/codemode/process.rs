@@ -9,6 +9,28 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+/// Host-validated worker answer. Staging cannot accept raw diagnostic text.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct FinishText(std::sync::Arc<str>);
+
+impl TryFrom<String> for FinishText {
+    type Error = &'static str;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.len() > tau_proto::EXEC_FINAL_MAX_BYTES || text.trim().is_empty() {
+            return Err("invalid exec answer");
+        }
+        Ok(Self(text.into()))
+    }
+}
+
+impl FinishText {
+    /// Borrow the exact checked answer, without trailer parsing or trimming.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Bounded output frame from one completed feed.
 #[derive(Deserialize)]
 pub(super) struct Outcome {
@@ -16,6 +38,8 @@ pub(super) struct Outcome {
     pub(super) printed: String,
     /// Rendered expression or exception.
     pub(super) result: Result<String, String>,
+    /// Validated candidate only; the harness decides whether to publish it.
+    pub(super) finish: Option<FinishText>,
 }
 
 /// A single REPL with a private, deadline-bounded framing socket.
@@ -53,11 +77,12 @@ impl Process {
     ) -> io::Result<Outcome> {
         self.stream.write_all(&(code.len() as u32).to_be_bytes())?;
         self.stream.write_all(code.as_bytes())?;
+        let mut image_requested = false;
         loop {
             let mut header = [0; 4];
             self.stream.read_exact(&mut header)?;
             let size = u32::from_be_bytes(header) as usize;
-            // JSON escaping can expand the worker's 16 KiB combined display.
+            // Display and finish are each 16 KiB, at most 6x escaped.
             if size > 200 * 1024 {
                 return Err(io::Error::other("oversized exec response"));
             }
@@ -70,8 +95,14 @@ impl Process {
                 Done(Outcome),
             }
             match serde_json::from_slice(&bytes)? {
-                Frame::Done(done) => return Ok(done),
+                Frame::Done(done) => {
+                    if done.finish.is_some() && (done.result.is_err() || image_requested) {
+                        return Err(io::Error::other("invalid exec finish response"));
+                    }
+                    return Ok(done);
+                }
                 Frame::Callback { host } => {
+                    image_requested |= matches!(host, super::bridge::Request::PrintImage { .. });
                     let events = matches!(
                         host,
                         super::bridge::Request::Wait { .. } | super::bridge::Request::Select { .. }

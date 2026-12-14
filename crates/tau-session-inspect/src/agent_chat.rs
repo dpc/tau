@@ -248,6 +248,9 @@ fn conversation_node(
             tree.node_for_durable_event_seq(record.seq)
                 .map(|node_id| (node_id, AgentChatSpeaker::User))
         }
+        Event::AgentExecFinal(_) => tree
+            .assistant_response_node_for_durable_event_seq(record.seq)
+            .map(|node_id| (node_id, AgentChatSpeaker::Agent)),
         Event::ProviderResponseFinished(response) if response.originator.is_user() => tree
             .assistant_response_node_for_durable_event_seq(record.seq)
             .map(|node_id| (node_id, AgentChatSpeaker::Agent)),

@@ -17,7 +17,7 @@ configured, the four hook groups map to these trigger points:
 | Hook | Trigger | Typical OSC user-var | Typical value |
 |---|---|---|---|
 | `agent_start` | `agent.prompt_submitted` (originator: User) | `user-notification` | `protoss-probe-ack` |
-| `agent_end` | Final `provider.response_finished` (no pending tool calls, no active background tools for that agent, originator: User) | `user-notification` | `protoss-upgrade-complete` |
+| `agent_end` | Final `provider.response_finished` or accepted `agent.exec_final` (no pending tool calls, no active background tools for that agent, originator: User) | `user-notification` | `protoss-upgrade-complete` |
 | `agent_idle` | Idle window elapses after a final response | `user-text-notification` | JSON payload (see below) |
 | `agent_idle_all` | Idle window elapses after every loaded agent in a session is idle | `user-text-notification` | JSON payload (see below) |
 

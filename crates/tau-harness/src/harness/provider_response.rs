@@ -903,6 +903,11 @@ impl Harness {
             successful,
             automatic,
         } = prepared_ordinary.expect("ordinary canonical terminal was prepared before effects");
+        if requested_tool_calls
+            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
+        {
+            agent.turn.terminal_context_size_alerts = context_size_alerts.clone();
+        }
         if missing_tool_calls {
             self.emit_info(&format!(
                 "agent response {} reported tool calls but contained none; treating it as end_turn",

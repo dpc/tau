@@ -9,6 +9,7 @@
 //! - final `provider.response_finished` (only when `stop_reason` does not
 //!   request tools or continuation and no backgrounded tools for the triggering
 //!   agent remain active)
+//! - accepted `agent.exec_final` answers
 //! - idle deadlines after a final response
 //!
 //! A per-agent idle timer resets on that agent's user-originated
@@ -678,10 +679,11 @@ impl TauExtension for StdNotificationsExtension {
     }
 }
 
-fn subscribed_events() -> [tau_proto::EventName; 23] {
+fn subscribed_events() -> [tau_proto::EventName; 24] {
     [
         tau_proto::EventName::PROVIDER_PROMPT_SUBMITTED,
         tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+        tau_proto::EventName::AGENT_EXEC_FINAL,
         tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
         tau_proto::EventName::AGENT_PROMPT_STARTED,
         tau_proto::EventName::AGENT_PROMPT_TERMINATED,
@@ -989,24 +991,6 @@ impl NotificationLoop {
                 self.ignored_summary_agents
                     .insert(accepted.query_id.clone(), accepted.agent_id.clone());
             }
-            Event::ProviderResponseFinished(finished)
-                if finished.originator.is_user()
-                    && !finished.stop_reason.requests_tool_calls()
-                    && finished.stop_reason != tau_proto::ProviderStopReason::Continue =>
-            {
-                let user_prompt = self
-                    .agent_turns
-                    .get(&finished.agent_id)
-                    .map(|turn| turn.last_user_prompt().to_owned())
-                    .unwrap_or_default();
-                self.all_idle_context.insert(
-                    finished.agent_id.clone(),
-                    AllIdleTurnContext {
-                        user_prompt,
-                        agent_response: response_text(&finished.output_items),
-                    },
-                );
-            }
             _ => {}
         }
     }
@@ -1136,6 +1120,14 @@ impl NotificationLoop {
             Event::UiPromptDraft(_) => self.extend_idle_deadlines(self.idle_duration),
             Event::ProviderResponseFinished(finished) => {
                 self.handle_provider_response_finished(finished, handle)?;
+            }
+            Event::AgentExecFinal(answer) => {
+                self.handle_final_response(
+                    answer.agent_id,
+                    answer.agent_prompt_id,
+                    answer.text,
+                    handle,
+                )?;
             }
             Event::ToolRequest(request) => self.handle_tool_request(request),
             Event::ToolResult(result) | Event::ProviderToolResult(result) => {
@@ -1268,47 +1260,18 @@ impl NotificationLoop {
             self.track_tool_call_owners(&finished);
             self.agent_prompt_agents.remove(&finished.agent_prompt_id);
         }
-        if self.should_skip_finished_response(&finished) {
-            return Ok(());
-        }
-        let active_background_tools_empty = self
-            .agent_turns
-            .get(&finished.agent_id)
-            .is_none_or(AgentTurnState::background_tools_are_empty);
-        if active_background_tools_empty {
-            self.emit_finished_response(finished, handle)?;
-        } else {
-            self.defer_finished_response(finished);
-        }
-        Ok(())
-    }
-
-    fn should_skip_finished_response(
-        &self,
-        finished: &tau_proto::ProviderResponseFinished,
-    ) -> bool {
         if finished.stop_reason.requests_tool_calls()
             || finished.stop_reason == tau_proto::ProviderStopReason::Continue
         {
             tracing::trace!(target: LOG_TARGET, stop_reason = ?finished.stop_reason, "skipping mid-turn ProviderResponseFinished");
-            return true;
+            return Ok(());
         }
-        if self
-            .completed_response_prompts
-            .contains(&finished.agent_prompt_id)
-        {
-            tracing::trace!(target: LOG_TARGET, agent_prompt_id = %finished.agent_prompt_id, "skipping already-completed response");
-            return true;
-        }
-        if self
-            .agent_turns
-            .get(&finished.agent_id)
-            .is_some_and(AgentTurnState::is_completed)
-        {
-            tracing::trace!(target: LOG_TARGET, "skipping already-completed turn");
-            return true;
-        }
-        false
+        self.handle_final_response(
+            finished.agent_id,
+            finished.agent_prompt_id,
+            response_text(&finished.output_items),
+            handle,
+        )
     }
 
     fn track_tool_call_owners(&mut self, finished: &tau_proto::ProviderResponseFinished) {
@@ -1318,18 +1281,41 @@ impl NotificationLoop {
         }
     }
 
-    fn emit_finished_response(
+    /// Both kinds of final answers drive the same live hooks and idle
+    /// templates.
+    fn handle_final_response(
         &mut self,
-        finished: tau_proto::ProviderResponseFinished,
+        agent_id: tau_proto::AgentId,
+        prompt_id: tau_proto::AgentPromptId,
+        agent_response: String,
         handle: &ClientHandle,
     ) -> Result<(), Box<dyn Error>> {
-        let agent_id = finished.agent_id.clone();
-        self.agent_prompt_agents
-            .insert(finished.agent_prompt_id.clone(), agent_id.clone());
-        let agent_name = display_name_for_agent(&self.agent_display_names, &agent_id);
-        let agent_response = response_text(&finished.output_items);
         let turn = self.agent_turns.entry(agent_id.clone()).or_default();
-        turn.record_prompt_started(finished.agent_prompt_id.clone());
+        let user_prompt = turn.last_user_prompt().to_owned();
+        self.all_idle_context.insert(
+            agent_id.clone(),
+            AllIdleTurnContext {
+                user_prompt: user_prompt.clone(),
+                agent_response: agent_response.clone(),
+            },
+        );
+        if self.completed_response_prompts.contains(&prompt_id) || turn.is_completed() {
+            tracing::trace!(target: LOG_TARGET, agent_prompt_id = %prompt_id, "skipping already-completed response");
+            return Ok(());
+        }
+        self.agent_prompt_agents
+            .insert(prompt_id.clone(), agent_id.clone());
+        if !turn.background_tools_are_empty() {
+            turn.defer_final_response(prompt_id, agent_response);
+            tracing::debug!(
+                target: LOG_TARGET,
+                active_background_tools = turn.background_tool_count(),
+                "deferring end notification until background tools complete",
+            );
+            return Ok(());
+        }
+        let agent_name = display_name_for_agent(&self.agent_display_names, &agent_id);
+        turn.record_prompt_started(prompt_id.clone());
         emit_agent_end(
             handle,
             turn,
@@ -1338,28 +1324,12 @@ impl NotificationLoop {
             &self.config,
             agent_id,
             agent_name,
-            turn.last_user_prompt().to_owned(),
+            user_prompt,
             agent_response,
         )?;
-        self.completed_response_prompts
-            .insert(finished.agent_prompt_id.clone());
-        self.agent_prompt_agents.remove(&finished.agent_prompt_id);
+        self.completed_response_prompts.insert(prompt_id.clone());
+        self.agent_prompt_agents.remove(&prompt_id);
         Ok(())
-    }
-
-    fn defer_finished_response(&mut self, finished: tau_proto::ProviderResponseFinished) {
-        self.agent_prompt_agents
-            .insert(finished.agent_prompt_id.clone(), finished.agent_id.clone());
-        let turn = self.agent_turns.entry(finished.agent_id).or_default();
-        turn.defer_final_response(
-            finished.agent_prompt_id,
-            response_text(&finished.output_items),
-        );
-        tracing::debug!(
-            target: LOG_TARGET,
-            active_background_tools = turn.background_tool_count(),
-            "deferring end notification until background tools complete",
-        );
     }
 
     fn handle_tool_error(&mut self, error: tau_proto::ToolError) {

@@ -152,7 +152,13 @@ initiating durable occurrence, and terminal disposition are accounting authority
 replay never infers a missing finish except when a validated output-length
 continuation terminal with `outer_turn_finish_owed=true` or a terminal-owned
 automatic-compaction decision explicitly authorizes one matching settled finish
-repair.
+repair, or when the harness committed `agent.exec_final` for that open turn.
+
+`agent.exec_final` binds one harness-accepted literal assistant answer to
+the issuing inference, agent, outer turn, single foreground exec call, and
+selected aggregate head. The harness commits it after the tool result.
+The event represents neither provider work nor a tool result and carries no
+trailer authority.
 
 A canonical `provider.response_finished`, or a harness-authored canceled
 `agent.prompt_terminated` when no provider response exists, may carry one

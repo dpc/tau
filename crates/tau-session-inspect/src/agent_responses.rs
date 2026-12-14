@@ -44,7 +44,12 @@ pub(crate) fn project_agent_responses(
     let tree = replay_chat_tree(agent_id, records)?;
     let response_seqs = records
         .iter()
-        .filter(|record| matches!(record.event, Event::ProviderResponseFinished(_)))
+        .filter(|record| {
+            matches!(
+                record.event,
+                Event::ProviderResponseFinished(_) | Event::AgentExecFinal(_)
+            )
+        })
         .filter_map(|record| {
             let node_id = tree.assistant_response_node_for_durable_event_seq(record.seq)?;
             Some((node_id, record.seq.get()))

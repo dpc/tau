@@ -31,6 +31,41 @@ Set `codemode` at the top level or in a profile:
   to collect results from calls started in the same VM. Native `wait` joins
   outer background calls or waits for activating input.
 
+When the snippet can compute the entire answer, put `finish(text)` last.
+For example, if the user asked only for the count of matching rows:
+
+```python
+matches = [row for row in rows if row["state"] == "open"]
+answer = str(len(matches))
+finish(answer)
+```
+
+Check nested tool results first, including shell exit status and truncation.
+Use `print` instead if you still need to interpret the output. `finish` stages
+one nonblank UTF-8 string up to 16 KiB and returns `None`. Print output and the
+last expression stay separate from the answer. Use `print_image` only in
+snippets without `finish`. The answer cannot issue status or attention commands.
+
+Tau can skip the next model call when a single foreground snippet succeeds
+on a user turn and no other work requires attention. A background call,
+new input, pending work in another VM, or a status challenge can require an
+ordinary follow-up instead. Only an accepted answer enters assistant history;
+future prompts still include it. `tau exec` validates it like any other answer.
+
+Save the answer in a Python variable in case Tau needs a follow-up. A
+successful tool receipt confirms execution, not delivery. If Tau loses the VM
+or restarts before it accepts the answer, only the receipt and ordinary
+diagnostics survive. Use ordinary output or a durable artifact for results you
+cannot reproduce. Never repeat side effects to recover an answer. If you still
+owe a status or attention signal, reply normally.
+
+Tau uses the ordinary model path while an older UI is connected. With turn-end
+compaction policies, Tau can skip the follow-up only if the request that called
+exec reported a nonzero input token count for the selected model and that count
+was below every active threshold. Skipping the follow-up can postpone compaction
+if it would have crossed a threshold. Tau runs the usual preflight checks on
+the next real request.
+
 If your prompt offers `print_image`, call it like `print`: use the bare function
 name and pass a PNG, JPEG, or WebP blob key. There's no tool handle to wait on.
 

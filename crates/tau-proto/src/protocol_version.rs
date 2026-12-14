@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether a subscriber can decode a harness-accepted exec answer.
+    pub const fn supports_exec_final(self) -> bool {
+        self.major == 29 && self.minor >= 49
+    }
+
     /// Whether the harness selects the terminal view from a dual report.
     pub const fn supports_tool_views(self) -> bool {
         self.major == 29 && self.minor >= 44

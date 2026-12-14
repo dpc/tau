@@ -256,6 +256,18 @@ pub enum ScenarioActionV2 {
         /// Maximum hold duration before a typed timeout error is emitted.
         timeout_ms: u64,
     },
+    /// Finish with the checked dummy result as a JSON string in one snippet.
+    #[cfg(feature = "codemode-integration-tests")]
+    ExecFinish {
+        /// Exact task with the CLI schema instruction.
+        user_text: String,
+    },
+    /// Answer a fresh schema correction only after seeing the staged answer.
+    #[cfg(feature = "codemode-integration-tests")]
+    ExecFinishCorrection {
+        /// Exact corrective input with the CLI schema instruction.
+        user_text: String,
+    },
     /// Request the one allowlisted no-side-effect dummy tool.
     DummyToolCall {
         /// Exact latest user text.

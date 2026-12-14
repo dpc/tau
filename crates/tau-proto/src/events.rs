@@ -2995,6 +2995,27 @@ pub struct AgentOuterTurnStarted {
     pub activation: AgentOuterTurnActivation,
 }
 
+/// Maximum UTF-8 byte length of a final answer supplied by foreground exec.
+pub const EXEC_FINAL_MAX_BYTES: usize = 16 * 1024;
+
+/// Harness acceptance of a foreground exec answer in place of another
+/// inference.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentExecFinal {
+    /// Agent whose assistant history receives the answer.
+    pub agent_id: AgentId,
+    /// Inference that issued the exec call.
+    pub agent_prompt_id: AgentPromptId,
+    /// Open outer turn settled by this answer.
+    pub outer_turn_id: AgentOuterTurnId,
+    /// Sole call in the completed round.
+    pub call_id: ToolCallId,
+    /// Selected head through the committed tool result.
+    pub through: AgentHead,
+    /// Literal final assistant text, without status or attention parsing.
+    pub text: String,
+}
+
 /// Terminal disposition of a durably bounded outer turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -8029,6 +8050,8 @@ pub enum Event {
     AgentStarted(AgentStarted),
     #[serde(rename = "agent.outer_turn_started")]
     AgentOuterTurnStarted(AgentOuterTurnStarted),
+    #[serde(rename = "agent.exec_final")]
+    AgentExecFinal(AgentExecFinal),
     #[serde(rename = "agent.outer_turn_finished")]
     AgentOuterTurnFinished(AgentOuterTurnFinished),
     #[serde(rename = "agent.user_interaction_recorded")]
@@ -8528,6 +8551,7 @@ impl Event {
             }
             Self::AgentPromptStarted(_) => EventName::AGENT_PROMPT_STARTED,
             Self::AgentOuterTurnStarted(_) => EventName::AGENT_OUTER_TURN_STARTED,
+            Self::AgentExecFinal(_) => EventName::AGENT_EXEC_FINAL,
             Self::AgentOuterTurnFinished(_) => EventName::AGENT_OUTER_TURN_FINISHED,
             Self::AgentPromptTerminated(_) => EventName::AGENT_PROMPT_TERMINATED,
             Self::AgentPromptFailed(_) => EventName::AGENT_PROMPT_FAILED,

@@ -15,7 +15,7 @@ by default, but no notification hooks are configured.
 OSC 1337 hooks can emit:
 
 - `agent_start`, on user prompt submit: `user-notification = protoss-probe-ack`.
-- `agent_end`, on final provider response when no tool call is requested and no background tools for that triggering agent remain: `user-notification = protoss-upgrade-complete`.
+- `agent_end`, on a final provider response or accepted `agent.exec_final` when no tool call is requested and no background tools for that triggering agent remain: `user-notification = protoss-upgrade-complete`.
 - `agent_idle`, after an idle window following a final response for that agent, whatever `user-text-notification` payload the user configured.
 - `agent_idle_all`, after an idle window once every loaded agent in the session is idle.
 

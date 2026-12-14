@@ -155,7 +155,20 @@ impl Harness {
             return true;
         };
         !matches!(agent.turn.turn_state, AgentTurnState::Idle)
-            || agent.dispatch.in_flight_prompt.is_some()
+            || agent.turn.outer_turn.owned_id().is_some()
+            || self.agent_has_other_work(cid, agent_id)
+    }
+
+    /// Shared quiescence checks excluding only the current foreground turn.
+    pub(super) fn agent_has_other_work(
+        &self,
+        cid: &AgentId,
+        agent_id: &tau_proto::AgentId,
+    ) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return true;
+        };
+        agent.dispatch.in_flight_prompt.is_some()
             || !agent.dispatch.pending_prompts.is_empty()
             || !agent.dispatch.pending_message_wakes.is_empty()
             || agent.dispatch.pending_replay_activation
@@ -165,7 +178,6 @@ impl Harness {
             )
             || agent.dispatch.pending_cancel.is_some()
             || agent.execution.tools_in_flight != 0
-            || agent.turn.outer_turn.owned_id().is_some()
             || !matches!(
                 agent.turn.output_length_continuation,
                 path_crate_agent::OutputLengthContinuationState::None

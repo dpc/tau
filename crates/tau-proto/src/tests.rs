@@ -2220,6 +2220,14 @@ fn representative_events() -> Vec<Event> {
             output_length_continuation: None,
             incomplete_response: None,
         }),
+        Event::AgentExecFinal(AgentExecFinal {
+            agent_id: agent_id("engineer_abcd1234"),
+            agent_prompt_id: test_agent_prompt_id("sp-1"),
+            outer_turn_id: AgentOuterTurnId::for_prompt(&test_agent_prompt_id("sp-1")),
+            call_id: "call-1".into(),
+            through: AgentHead::Node(NodeId::new(7)),
+            text: "Done".to_owned(),
+        }),
         Event::AgentInferenceDispatchStarted(AgentInferenceDispatchStarted {
             agent_id: agent_id("engineer_abcd1234"),
             transaction_id: Some(CompactionTransactionId::parse("ct-1").expect("transaction id")),
@@ -3721,6 +3729,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "agent.compacted",
         "agent.compaction_archive_ready",
         "agent.display_name_set",
+        "agent.exec_final",
         "agent.head_moved",
         "agent.inference_dispatch_started",
         "agent.initialization_context_set",

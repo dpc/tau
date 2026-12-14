@@ -626,3 +626,71 @@ fn oversize_host_reply_retires_worker_without_waiting_for_body() {
         .expect("read stdout");
     assert!(leftover.is_empty());
 }
+
+#[test]
+fn finish_is_literal_and_isolated_to_one_successful_feed() {
+    let replies = run(&[
+        "send = finish\nprint('debug')\nsend(text='  🌱\\n') is None",
+        "print('finish: not a request')",
+        "send('discard')\nraise ValueError('later')",
+        "send('discard')\n'x' * 16385",
+        "42",
+        "send('next')\n17",
+    ]);
+    assert_eq!(
+        replies[0],
+        json!({"printed":"debug\n","result":{"Ok":"True"},"finish":"  🌱\n"})
+    );
+    for reply in &replies[1..5] {
+        assert!(reply.get("finish").is_none(), "{reply}");
+    }
+    for reply in &replies[2..4] {
+        assert!(reply["result"]["Err"].is_string(), "{reply}");
+    }
+    assert_eq!(
+        replies[5],
+        json!({"printed":"","result":{"Ok":"17"},"finish":"next"})
+    );
+}
+
+#[test]
+fn invalid_or_duplicate_finish_disarms_even_when_caught() {
+    for invalid in [
+        "finish()",
+        "finish('a', 'b')",
+        "finish(42)",
+        "finish(' \\t\\n')",
+        "finish('🌱' * 4096 + 'a')",
+        "finish('a'); finish('b')",
+        "finish('a'); print_image('key')",
+    ] {
+        let source = format!(
+            "caught = 0\ntry:\n    {invalid}\nexcept Exception:\n    caught += 1\ntry:\n    finish('retry')\nexcept Exception:\n    caught += 1\ncaught"
+        );
+        let replies = run(&[&source]);
+        assert_eq!(
+            replies[0],
+            json!({"printed":"","result":{"Ok":"2"}}),
+            "{invalid}"
+        );
+    }
+    let mut worker = Session::start();
+    worker.send("print_image('key')\nfinish('not delivered')");
+    worker.exchange(
+        json!({"op":"print_image","arguments":{"key":"key"}}),
+        json!({"ok":"label"}),
+    );
+    let reply = worker.recv();
+    assert!(reply["result"]["Err"].is_string(), "{reply}");
+    assert!(reply.get("finish").is_none(), "{reply}");
+}
+
+#[test]
+fn finish_and_display_fit_host_frame_at_maximum_json_expansion() {
+    let mut worker = Session::start();
+    worker.send("finish('\\x00' * 16384)\n'\\x00' * 16384");
+    let reply = worker.recv();
+    assert_eq!(reply["finish"], "\0".repeat(16384));
+    assert_eq!(reply["result"]["Ok"], "\0".repeat(16384));
+    assert!(serde_json::to_vec(&reply).expect("JSON outcome").len() <= 200 * 1024);
+}

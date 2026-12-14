@@ -110,7 +110,7 @@ The event is consumed and never reaches later interceptors, the event log, or
 normal subscribers. The harness overrides `drop` for must-pass events and
 publishes the original event instead. Current default must-pass events include
 user input and prompt lifecycle facts; agent response facts
-(`provider.response_finished`); terminal tool completion facts (`tool.result`,
+(`provider.response_finished` and `agent.exec_final`); terminal tool completion facts (`tool.result`,
 `tool.result_display`, `tool.error`, `provider.tool_result`,
 `provider.tool_error`, `tool.cancelled`, `tool.background_result`,
 `tool.background_result_display`, and `tool.background_error`); session lifecycle facts; durable
@@ -137,7 +137,7 @@ replacement must have the same event type as the original; if it does not, the
 harness logs a warning and falls back to the original event. Some same-type
 replacements are also rejected to preserve immutable facts. For mandatory
 `harness.notice` alerts and critical notices, immutable prompt lifecycle facts,
-`provider.response_finished`, terminal tool completion facts including the
+`provider.response_finished` and `agent.exec_final`, terminal tool completion facts including the
 payload-free result display projections, session
 lifecycle/membership facts, `agent.started`, and harness-owned agent message
 projections, canonical external `message.*` facts, and generic

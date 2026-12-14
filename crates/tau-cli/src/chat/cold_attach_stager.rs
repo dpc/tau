@@ -1013,6 +1013,7 @@ fn is_transcript_event(event: &Event) -> bool {
             | Event::AgentPromptSubmitted(_)
             | Event::AgentPassiveContextAppended(_)
             | Event::ProviderResponseFinished(_)
+            | Event::AgentExecFinal(_)
     )
 }
 

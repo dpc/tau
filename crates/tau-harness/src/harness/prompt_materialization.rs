@@ -1616,6 +1616,34 @@ impl Harness {
             .iter()
             .any(|spec| spec.name.as_str() == crate::codemode::NAME)
         {
+            // Freeze the lowest eager threshold across statuses. A policy
+            // missing from the resolved snapshot keeps ordinary inference.
+            if let Some(role) = self.config.available_roles.get(&role_name) {
+                use tau_config::settings::{CompactionPolicyThreshold, ContextPolicyPoint};
+                let runtime = &mut self.prompt_coordination.prompt_runtime;
+                let resolved = &runtime.compaction_policies[&agent_prompt_id];
+                let minimum = role
+                    .compactions
+                    .iter()
+                    .filter(|(_, policy)| {
+                        policy.enable && policy.when.at == ContextPolicyPoint::OuterTurnFinished
+                    })
+                    .filter_map(|(name, _)| {
+                        match resolved.get(name).map(|policy| &policy.threshold) {
+                            Some(CompactionPolicyThreshold::Tokens(0)) => None,
+                            Some(CompactionPolicyThreshold::Tokens(n)) => {
+                                Some(tau_proto::TokenCount::new(*n))
+                            }
+                            _ => Some(tau_proto::TokenCount::ZERO),
+                        }
+                    })
+                    .min();
+                if let Some(threshold) = minimum {
+                    runtime
+                        .exec_final_threshold
+                        .insert(agent_prompt_id.clone(), threshold);
+                }
+            }
             let automatic = tool_specs
                 .iter()
                 .filter_map(|spec| {

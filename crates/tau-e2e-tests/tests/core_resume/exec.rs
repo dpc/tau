@@ -546,3 +546,123 @@ fn exec_schema_corrections() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+/// One provider tool call can settle the entire CLI request. A schema mismatch
+/// alone requires a second inference, in a fresh turn with the first in
+/// history.
+#[cfg(feature = "codemode-integration-tests")]
+#[test]
+fn exec_finish_settles_before_schema_validation() -> Result<(), Box<dyn std::error::Error>> {
+    for (schema_type, expected) in [("string", r#""restart succeeded""#), ("integer", "17")] {
+        let schema = format!(r#"{{"type":"{schema_type}"}}"#);
+        let user_text = |task: &str| {
+            format!(
+                "<user source=\"ui\">\n{task}\n\nReturn exactly one JSON value with unique object keys as your final answer, without Markdown or explanation. JSON Schema: {schema}\n</user>"
+            )
+        };
+        let task = "check restart";
+        let mut actions = vec![ScenarioActionV2::ExecFinish {
+            user_text: user_text(task),
+        }];
+        if schema_type == "integer" {
+            actions.push(ScenarioActionV2::ExecFinishCorrection {
+                user_text: user_text(r#"tau exec correction 1/2: type failed at schema path "/type". Correct the answer using prior work. Do not repeat the task or actions."#),
+            });
+        }
+        let turns = actions.len();
+        let fixture = GateFixture::new(&scenario(actions), Path::new(FAKE_PROVIDER))?;
+        let config_path = fixture.harness_config_dir().join("harness.yaml");
+        let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+        config["codemode"] = true.into();
+        let role = &mut config["agents"]["role_groups"]["e2e"]["roles"][DUMMY_ROLE];
+        role["tools"] = serde_json::json!(["exec", DUMMY_TOOL, "status"]);
+        role["required_tools"] = serde_json::json!([DUMMY_TOOL]);
+        std::fs::write(config_path, serde_json::to_vec(&config)?)?;
+        let path = fixture.tau_state().join("schema.json");
+        std::fs::write(&path, schema)?;
+        let output = fixture
+            .command(None)
+            .args([
+                "exec",
+                "--role",
+                DUMMY_ROLE,
+                "--json",
+                "--timeout",
+                "15s",
+                "--require-response-schema",
+            ])
+            .arg(path)
+            .arg(task)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(result["answer"], expected);
+        let session_id: SessionId = result["session_id"].as_str().expect("session id").parse()?;
+        assert_reaped(&fixture, &session_id)?;
+        let durable = DurableSnapshot::load(&fixture.tau_state(), &session_id)?;
+        assert_exec_finish_turns(&durable, turns);
+        let mut agents = tau_core::AgentStore::open(fixture.tau_state().join("agents"))?;
+        let tree = agents
+            .load_agent(durable.agent_id.as_str())?
+            .expect("cold replay");
+        assert!(tree.pending_inference_continuation().is_none());
+        fixture.complete();
+    }
+    Ok(())
+}
+
+/// The canonical provider terminal stays a tool call. Only the selected
+/// foreground result gains a distinct final, before the matching turn closes.
+#[cfg(feature = "codemode-integration-tests")]
+fn assert_exec_finish_turns(durable: &DurableSnapshot, turns: usize) {
+    let events = durable
+        .agent_events
+        .iter()
+        .map(|record| &record.event)
+        .filter(|event| {
+            matches!(
+                event,
+                Event::AgentPromptStarted(_)
+                    | Event::ProviderResponseFinished(_)
+                    | Event::ProviderToolResult(_)
+                    | Event::AgentExecFinal(_)
+                    | Event::AgentOuterTurnFinished(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    let [
+        Event::AgentPromptStarted(prompt),
+        Event::ProviderResponseFinished(response),
+        Event::ProviderToolResult(result),
+        Event::AgentExecFinal(answer),
+        Event::AgentOuterTurnFinished(end),
+        rest @ ..,
+    ] = events.as_slice()
+    else {
+        panic!("unexpected exec turn: {events:?}");
+    };
+    assert_eq!(
+        response.stop_reason,
+        tau_proto::ProviderStopReason::ToolCalls
+    );
+    assert_eq!(response.agent_prompt_id, prompt.agent_prompt_id);
+    assert_eq!(result.tool_name.as_str(), "exec");
+    assert_eq!(result.kind, tau_proto::ToolResultKind::Final);
+    assert_eq!(result.call_id.as_str(), "exec-finish");
+    assert_eq!(answer.call_id, result.call_id);
+    assert_eq!(answer.agent_prompt_id, prompt.agent_prompt_id);
+    assert_eq!(answer.text, r#""restart succeeded""#);
+    assert_eq!(prompt.outer_turn_id.as_ref(), Some(&answer.outer_turn_id));
+    assert_eq!(end.outer_turn_id, answer.outer_turn_id);
+    if turns == 1 {
+        assert!(rest.is_empty(), "{rest:?}");
+    } else {
+        assert!(
+            matches!(rest, [Event::AgentPromptStarted(next), Event::ProviderResponseFinished(reply), Event::AgentOuterTurnFinished(done)]
+            if next.outer_turn_id.as_ref() == Some(&done.outer_turn_id)
+            && next.agent_prompt_id == reply.agent_prompt_id
+            && reply.stop_reason == tau_proto::ProviderStopReason::EndTurn
+            && done.outer_turn_id != end.outer_turn_id)
+        );
+    }
+}

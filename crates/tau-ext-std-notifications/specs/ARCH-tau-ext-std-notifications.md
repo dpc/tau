@@ -14,7 +14,8 @@ fire; explicit disconnect does not drain them.
 ## Turn and idle state
 
 Prompt-start and turn-end notifications apply only to user-originated main
-turns. Side conversations do not emit these hooks or perturb idle timers.
+turns. A final provider response or an accepted `agent.exec_final` supplies
+the answer. Side conversations do not emit these hooks or perturb idle timers.
 Visible-turn state is tracked per agent so interleaved agents cannot suppress
 each other's hooks or mix template data.
 
@@ -30,7 +31,7 @@ completion notification.
 
 Per-agent idle timers follow completed user turns. All-agent idle timers are
 session-scoped and use harness-owned loaded membership and `agent.state`
-snapshots as their busy/idle authority; provider final responses only update
+snapshots as their busy/idle authority; final answers only update
 template context. Session shutdown removes that session's timers and membership.
 `ui.prompt_draft` extends idle timers only before summary work starts, under
 [SPEC-ui-prompt-draft-and-focus-events](../../../specs/SPEC-ui-prompt-draft-and-focus-events.md).

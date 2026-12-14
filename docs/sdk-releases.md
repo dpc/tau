@@ -1,6 +1,11 @@
 # Extension SDK releases
 
 
+Protocol 29.49 adds `Event::AgentExecFinal`. Update exhaustive matches and
+subscribe to `agent.exec_final` alongside `provider.response_finished` to
+receive these assistant answers live and on replay. Upgrade the harness and
+clients together: older clients miss answers from `agent.exec_final`.
+
 Protocol 29.48 adds the optional `response_schema` field to `UiCreateAgent`,
 `UiPromptSubmitted`, and `AgentPromptCreated`. Set it to `None` in ordinary
 Rust literals. Older readers can ignore the transient hint. Callers still

@@ -575,6 +575,7 @@ impl Harness {
                 }
                 AgentPublishCompletion::UncertainSupersession { .. }
                 | AgentPublishCompletion::ProviderAttemptFailed { .. }
+                | AgentPublishCompletion::ExecFinal { .. }
                 | AgentPublishCompletion::ToolTerminal { .. }
                 | AgentPublishCompletion::CorrelatedPrompt { .. }
                 | AgentPublishCompletion::InitialPromptSubmission { .. }
@@ -1178,7 +1179,9 @@ impl Harness {
         if let AgentPublishCompletion::RollingCompactionStart { .. } = completion {
             return;
         }
-        if let AgentPublishCompletion::ToolTerminal { .. } = completion {
+        if let AgentPublishCompletion::ToolTerminal { .. }
+        | AgentPublishCompletion::ExecFinal { .. } = completion
+        {
             return;
         }
         if let AgentPublishCompletion::OrdinarySteer {
@@ -2769,6 +2772,7 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         event: &Event,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
+        completion: Option<&AgentPublishCompletion>,
     ) {
         let call_id = match event {
             Event::ProviderToolResult(result) => &result.call_id,
@@ -3197,6 +3201,32 @@ impl Harness {
             {
                 self.finish_harness_owned_tool_tracking(call_id);
             } else {
+                if let Event::ProviderToolResult(_) = event
+                    && let Some(AgentPublishCompletion::ToolTerminal {
+                        call_id: owner,
+                        finish: Some(request),
+                        ..
+                    }) = completion
+                    && owner == call_id
+                    && let Some(answer) = self.prepare_exec_final(&cid, call_id, request)
+                {
+                    self.finish_tool_call_runtime_state(call_id.as_str());
+                    self.clear_tool_call_tracking(call_id.as_str());
+                    self.drain_pending_tool_invocations_or_report();
+                    self.publish_event_for_agent_with_completion(
+                        &cid,
+                        None,
+                        Event::AgentExecFinal(answer),
+                        Some(AgentPublishCompletion::ExecFinal {
+                            vm: request.vm.clone(),
+                            threshold: request.threshold,
+                            status_available: request.status_available,
+                            owned_publication: None,
+                        }),
+                        false,
+                    );
+                    return;
+                }
                 self.on_tool_call_complete(call_id.as_str());
                 self.clear_tool_call_tracking(call_id.as_str());
                 self.repair_closed_foreground_tool_turn(&cid, call_id);
@@ -3360,6 +3390,7 @@ impl Harness {
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
         received_at: Option<Instant>,
         tool_cancellation_expiry: bool,
+        completion: Option<&AgentPublishCompletion>,
     ) {
         self.observe_live_ui_alert(event);
         if let Event::ProviderResponseFinished(response) = event {
@@ -3374,7 +3405,7 @@ impl Harness {
         }
         if let Event::ToolCancelRequest(cancel) = event {
             if let Some(owner) = self.runtime_io.codemode.cancel(&cancel.target_call_id) {
-                self.settle_exec(owner, Ok(String::new()), true, Vec::new());
+                self.settle_exec(owner, Ok(String::new()), true, Vec::new(), None);
             }
             if !tool_cancellation_expiry {
                 self.cancel_tool_image_admission(&cancel.target_call_id);
@@ -3423,7 +3454,14 @@ impl Harness {
                 tau_proto::ActivationKind::Other,
             );
         }
-        self.react_to_committed_tool_terminal(source, event, append_outcome);
+        self.react_to_committed_tool_terminal(source, event, append_outcome, completion);
+        if let Event::AgentExecFinal(answer) = event
+            && let Some(AgentPublishCompletion::ExecFinal {
+                status_available, ..
+            }) = completion
+        {
+            self.complete_exec_final(answer, *status_available);
+        }
         if let Event::ToolOutputUpdated(update) = event {
             if let Some(outcome) = append_outcome {
                 self.activate_tool_output(update, outcome);
@@ -6049,6 +6087,7 @@ impl Harness {
             Event::AgentPromptStarted(prompt) => Some(prompt.agent_id.clone()),
             Event::ProviderAttemptFailed(failed) => Some(failed.agent_id.clone()),
             Event::AgentOuterTurnStarted(turn) => Some(turn.agent_id.clone()),
+            Event::AgentExecFinal(answer) => Some(answer.agent_id.clone()),
             Event::AgentOuterTurnFinished(turn) => Some(turn.agent_id.clone()),
             Event::AgentPromptCreated(prompt) => Some(prompt.agent_id.clone()),
             Event::AgentPromptTerminated(prompt) => Some(prompt.agent_id.clone()),

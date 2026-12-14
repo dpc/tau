@@ -283,6 +283,8 @@ fn subscribe_to_prompt_stdin_events(writer: &mut OneShotWriter, exec: bool) -> i
     let mut selectors = vec![
         EventSelector::Exact(EventName::PROVIDER_RESPONSE_UPDATED),
         EventSelector::Exact(EventName::PROVIDER_RESPONSE_FINISHED),
+        EventSelector::Exact(EventName::AGENT_EXEC_FINAL),
+        EventSelector::Exact(EventName::AGENT_PROMPT_STARTED),
         EventSelector::Exact(EventName::AGENT_PROMPT_TERMINATED),
         EventSelector::Exact(EventName::AGENT_PROMPT_FAILED),
         EventSelector::Exact(EventName::AGENT_PROMPT_CREATED),
@@ -291,7 +293,6 @@ fn subscribe_to_prompt_stdin_events(writer: &mut OneShotWriter, exec: bool) -> i
     if exec {
         selectors.extend([
             EventSelector::Exact(EventName::HARNESS_ROLE_SELECTED),
-            EventSelector::Exact(EventName::AGENT_PROMPT_STARTED),
             EventSelector::Exact(EventName::PROVIDER_ATTEMPT_FAILED),
             EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED),
         ]);
@@ -540,7 +541,7 @@ fn handle_prompt_stdin_message(
             Event::ProviderAttemptFailed(failed) => {
                 if let Some(state) = &mut output.settlement
                     && output.agent_id.as_ref() == Some(&failed.agent_id)
-                    && state.prompt_id.as_ref() == Some(&failed.agent_prompt_id)
+                    && output.prompt_id.as_ref() == Some(&failed.agent_prompt_id)
                 {
                     state.observe_failure(failed.retry);
                 }
@@ -549,7 +550,7 @@ fn handle_prompt_stdin_message(
             Event::ProviderResponseFinished(finished) => {
                 if let Some(state) = &mut output.settlement
                     && output.agent_id.as_ref() == Some(&finished.agent_id)
-                    && state.prompt_id.as_ref() == Some(&finished.agent_prompt_id)
+                    && output.prompt_id.as_ref() == Some(&finished.agent_prompt_id)
                 {
                     state.retry = None;
                     *crate::locked(&state.progress) = None;
@@ -583,20 +584,30 @@ fn handle_prompt_stdin_message(
                     }
                 }
             }
-            Event::AgentPromptStarted(started) => {
-                if let Some(settlement) = &mut output.settlement
-                    && output.agent_id.as_ref() == Some(&started.agent_id)
-                {
-                    settlement.observe_start(started, output.ctx_id.as_deref());
+            Event::AgentExecFinal(answer)
+                if output.agent_id.as_ref() == Some(&answer.agent_id)
+                    && output.prompt_id.as_ref() == Some(&answer.agent_prompt_id)
+                    && output.outer_turn_id.as_ref() == Some(&answer.outer_turn_id) =>
+            {
+                output.final_response = Some(answer.text);
+                if let Some(settlement) = &mut output.settlement {
+                    settlement.terminal_received = true;
+                    Ok(false)
+                } else {
+                    Ok(true)
                 }
+            }
+            Event::AgentPromptStarted(started) => {
+                output.observe_start(started);
                 Ok(false)
             }
             Event::AgentOuterTurnFinished(finished)
                 if output.agent_id.as_ref() == Some(&finished.agent_id)
+                    && output.outer_turn_id.as_ref() == Some(&finished.outer_turn_id)
                     && output
                         .settlement
                         .as_ref()
-                        .is_some_and(|state| state.owns_finish(&finished)) =>
+                        .is_some_and(|state| state.session_id == finished.session_id) =>
             {
                 if output
                     .settlement
@@ -670,17 +681,11 @@ fn handle_prompt_stdin_message(
     }
 }
 
-/// Correlates the initial literal prompt and its continuations to one durable
-/// turn.
+/// Tracks exec's deadline evidence and waits for the owned turn to settle.
 struct Settlement {
     /// Session bound during the exact UI handshake.
     session_id: tau_proto::SessionId,
-    /// Durable outer turn from the first inference with the submitted context
-    /// ID.
-    outer_turn_id: Option<tau_proto::AgentOuterTurnId>,
-    /// Current inference belonging to that turn.
-    prompt_id: Option<tau_proto::AgentPromptId>,
-    /// The current inference produced a successful final provider response.
+    /// The current turn produced a successful final answer.
     terminal_received: bool,
     /// Retry evidence applies only to its exact successor, not later tool
     /// turns.
@@ -693,36 +698,22 @@ impl Settlement {
     fn new(session_id: tau_proto::SessionId, progress: Arc<Mutex<Option<String>>>) -> Self {
         Self {
             session_id,
-            outer_turn_id: None,
-            prompt_id: None,
             terminal_received: false,
             retry: None,
             progress,
         }
     }
 
-    fn observe_start(&mut self, started: tau_proto::AgentPromptStarted, initial_ctx: Option<&str>) {
-        if started.session_id != self.session_id {
-            return;
-        }
-        let Some(outer_turn_id) = started.outer_turn_id else {
-            return;
+    fn observe_start(&mut self, prompt_id: &tau_proto::AgentPromptId) {
+        // Materialization does not prove receipt by an upstream server.
+        let detail = match self.retry.take() {
+            Some(plan) if &plan.successor_agent_prompt_id == prompt_id => {
+                format!("{}; retry in progress", retry_detail(&plan))
+            }
+            _ => "inference pending; no failed attempt observed".to_owned(),
         };
-        if self.outer_turn_id.is_none() && started.ctx_id.as_deref() == initial_ctx {
-            self.outer_turn_id = Some(outer_turn_id.clone());
-        }
-        if self.outer_turn_id.as_ref() == Some(&outer_turn_id) {
-            // Materialization does not prove receipt by an upstream server.
-            let detail = match self.retry.take() {
-                Some(plan) if plan.successor_agent_prompt_id == started.agent_prompt_id => {
-                    format!("{}; retry in progress", retry_detail(&plan))
-                }
-                _ => "inference pending; no failed attempt observed".to_owned(),
-            };
-            *crate::locked(&self.progress) = Some(detail);
-            self.prompt_id = Some(started.agent_prompt_id);
-            self.terminal_received = false;
-        }
+        *crate::locked(&self.progress) = Some(detail);
+        self.terminal_received = false;
     }
 
     fn observe_failure(&mut self, plan: tau_proto::ProviderRetryPlan) {
@@ -733,11 +724,6 @@ impl Settlement {
         );
         *crate::locked(&self.progress) = Some(detail);
         self.retry = Some(plan);
-    }
-
-    fn owns_finish(&self, finished: &tau_proto::AgentOuterTurnFinished) -> bool {
-        finished.session_id == self.session_id
-            && self.outer_turn_id.as_ref() == Some(&finished.outer_turn_id)
     }
 }
 
@@ -791,6 +777,11 @@ struct OneShotOutput {
     ctx_id: Option<String>,
     /// Lowest prompt counter belonging to this invocation's provider chain.
     initial_prompt_index: Option<u64>,
+    /// Durable outer turn from the first inference with the submitted context
+    /// ID.
+    outer_turn_id: Option<tau_proto::AgentOuterTurnId>,
+    /// Current inference belonging to that turn.
+    prompt_id: Option<tau_proto::AgentPromptId>,
     /// Streaming reasoning accumulated by provider prompt id.
     thinking_by_prompt: HashMap<tau_proto::AgentPromptId, String>,
     /// Streaming assistant text accumulated by provider prompt id.
@@ -802,6 +793,31 @@ struct OneShotOutput {
 }
 
 impl OneShotOutput {
+    /// Bind both one-shot modes to the submitted turn and track its exact
+    /// successor prompt across tool calls, retries, and recovery.
+    fn observe_start(&mut self, started: tau_proto::AgentPromptStarted) {
+        if self.agent_id.as_ref() != Some(&started.agent_id)
+            || self
+                .settlement
+                .as_ref()
+                .is_some_and(|state| started.session_id != state.session_id)
+        {
+            return;
+        }
+        let Some(outer_turn_id) = started.outer_turn_id else {
+            return;
+        };
+        if self.outer_turn_id.is_none() && started.ctx_id == self.ctx_id {
+            self.outer_turn_id = Some(outer_turn_id.clone());
+        }
+        if self.outer_turn_id.as_ref() == Some(&outer_turn_id) {
+            if let Some(state) = &mut self.settlement {
+                state.observe_start(&started.agent_prompt_id);
+            }
+            self.prompt_id = Some(started.agent_prompt_id);
+        }
+    }
+
     fn capture_update(&mut self, update: &ProviderResponseUpdated) {
         if !update.originator.is_user()
             || self
@@ -923,8 +939,8 @@ impl OneShotOutput {
     }
 
     fn prompt_is_in_owned_chain(&self, prompt_id: &tau_proto::AgentPromptId) -> bool {
-        if let Some(settlement) = &self.settlement {
-            return settlement.prompt_id.as_ref() == Some(prompt_id);
+        if self.settlement.is_some() {
+            return self.prompt_id.as_ref() == Some(prompt_id);
         }
         self.ctx_id.is_none()
             || self.initial_prompt_index.is_some_and(|initial| {

@@ -230,7 +230,8 @@ impl AgentTree {
         &self,
         dispatch: &InferenceDispatchFold,
     ) -> bool {
-        self.active_outer_turn.is_some()
+        self.exec_final_finish_owed.is_none()
+            && self.active_outer_turn.is_some()
             && dispatch.checkpoint.operation == tau_proto::PromptOperation::Inference
             && self
                 .prompt_starts

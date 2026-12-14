@@ -23,6 +23,7 @@ mod process;
 mod projection;
 pub(crate) use bridge::{Callback, Intent};
 pub(crate) use events::Admission;
+pub(crate) use process::FinishText;
 
 pub(crate) const NAME: &str = "exec";
 
@@ -298,6 +299,20 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    /// Require the original VM and a quiescent owner, including unread results.
+    pub(crate) fn ready_to_finish(&self, cid: &AgentId, source: &Arc<AtomicBool>) -> bool {
+        let mut current = false;
+        for ((owner, _), vm) in &self.vms {
+            if owner == cid {
+                current |= Arc::ptr_eq(&vm.alive, source);
+                if !vm.reclaimable() {
+                    return false;
+                }
+            }
+        }
+        current && !self.resets.contains_key(cid)
+    }
+
     pub(crate) fn nested_call_limit(&self) -> usize {
         #[cfg(test)]
         if let Some(limit) = self.nested_limit {
@@ -725,6 +740,11 @@ impl crate::Harness {
             lost = std::mem::take(&mut vm.queue);
             runtime.vms.remove(&done.key);
         }
+        let finish = done
+            .outcome
+            .as_ref()
+            .and_then(|v| v.finish.clone())
+            .map(|text| (text, done.incarnation));
         let result = done.outcome.map_or_else(
             || Err("exec worker unavailable or terminated; VM retired".into()),
             |v| match v.result {
@@ -733,7 +753,7 @@ impl crate::Harness {
             },
         );
         if let Some(owner) = owner {
-            self.settle_exec(owner, result, cancelled, images);
+            self.settle_exec(owner, result, cancelled, images, finish);
         }
         for job in lost {
             self.settle_exec(
@@ -741,6 +761,7 @@ impl crate::Harness {
                 Err("exec VM retired before this snippet ran".into()),
                 false,
                 Vec::new(),
+                None,
             );
         }
     }
@@ -751,6 +772,7 @@ impl crate::Harness {
         result: Result<String, String>,
         cancelled: bool,
         images: Vec<tau_proto::ToolResultContentPart>,
+        finish: Option<(FinishText, Arc<AtomicBool>)>,
     ) {
         let cid = owner.conversation_id();
         let call = owner.call();
@@ -772,6 +794,44 @@ impl crate::Harness {
                 cid,
                 &call.id,
                 (!output.is_empty()).then_some(output),
+            );
+            return;
+        }
+        if let Some((answer, vm)) = finish
+            && let Ok(diagnostics) = &result
+        {
+            if !images.is_empty() {
+                self.finish_harness_owned_tool_with_error(
+                    cid,
+                    call.id.clone(),
+                    owner.visible_tool_name().clone(),
+                    call.tool_type,
+                    omitted("finish cannot be combined with print_image".into()),
+                    None,
+                );
+                return;
+            }
+            let mut receipt = diagnostics.clone();
+            if !receipt.is_empty() {
+                receipt.push('\n');
+            }
+            receipt.push_str("Snippet completed; finish requested. If this turn continues, no answer was delivered. Use saved variables or durable evidence; do not repeat side effects.");
+            self.finish_exec_with_request(
+                cid,
+                tau_proto::ToolResult {
+                    captured_output: None,
+                    presentation: Default::default(),
+                    call_id: call.id.clone(),
+                    tool_name: owner.visible_tool_name().clone(),
+                    tool_type: call.tool_type,
+                    result: CborValue::Text(receipt),
+                    provider_content: Vec::new(),
+                    kind: tau_proto::ToolResultKind::Final,
+                    display: None,
+                    originator: tau_proto::PromptOriginator::User,
+                },
+                answer,
+                vm,
             );
             return;
         }

@@ -46,6 +46,10 @@ impl Harness {
     /// Streaming deltas are not completion. Commentary and retained canceled
     /// text qualify; reasoning, tools, status, and private compaction do not.
     pub(super) fn observe_completed_visible_response(&mut self, event: &Event) {
+        if let Event::AgentExecFinal(answer) = event {
+            self.increment_visible_response_generation(&answer.agent_id);
+            return;
+        }
         let Event::ProviderResponseFinished(response) = event else {
             return;
         };
@@ -72,11 +76,11 @@ impl Harness {
         {
             return;
         }
-        if let Some(cid) = self
-            .agent_runtime
-            .agent_registry
-            .agent_routes
-            .get(&response.agent_id)
+        self.increment_visible_response_generation(&response.agent_id);
+    }
+
+    fn increment_visible_response_generation(&mut self, id: &tau_proto::AgentId) {
+        if let Some(cid) = self.agent_runtime.agent_registry.agent_routes.get(id)
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
         {
             agent.dispatch.visible_response_generation = agent

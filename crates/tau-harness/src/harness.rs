@@ -1724,6 +1724,7 @@ mod construction;
 mod context_discovery_state;
 mod discovery_delivery;
 mod discovery_refresh;
+mod exec_final;
 mod extension_activation;
 mod extension_lifecycle;
 mod harness_config_state;
@@ -2664,6 +2665,13 @@ impl Harness {
                                 assistant_text_from_output_items(&response.output_items);
                         }
                     }
+                    Event::AgentExecFinal(answer)
+                        if answer.agent_id == observations.target_agent_id
+                            && observations.target_outer_turn_id.as_ref()
+                                == Some(&answer.outer_turn_id) =>
+                    {
+                        observations.final_text = Some(answer.text.clone());
+                    }
                     Event::AgentOuterTurnStarted(started)
                         if started.agent_id == observations.target_agent_id
                             && started.session_id == observations.target_session_id
@@ -2683,6 +2691,9 @@ impl Harness {
                 }
             })),
         ));
+        self.runtime_io
+            .bus
+            .set_protocol_version(&committed_observer_id, tau_proto::PROTOCOL_VERSION);
         if let Err(error) = self.runtime_io.bus.set_subscriptions(
             &committed_observer_id,
             Vec::new(),
@@ -2690,6 +2701,7 @@ impl Harness {
                 EventSelector::Exact(tau_proto::EventName::TOOL_PROGRESS),
                 EventSelector::Exact(tau_proto::EventName::PROVIDER_TOOL_RESULT),
                 EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
+                EventSelector::Exact(tau_proto::EventName::AGENT_EXEC_FINAL),
                 EventSelector::Exact(tau_proto::EventName::AGENT_OUTER_TURN_STARTED),
                 EventSelector::Exact(tau_proto::EventName::AGENT_OUTER_TURN_FINISHED),
             ],

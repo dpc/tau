@@ -607,6 +607,8 @@ impl EventName {
         Self::from_static(EventCategory::Agent, "prompt_started");
     pub const AGENT_OUTER_TURN_STARTED: Self =
         Self::from_static(EventCategory::Agent, "outer_turn_started");
+    /// A harness-accepted foreground exec answer.
+    pub const AGENT_EXEC_FINAL: Self = Self::from_static(EventCategory::Agent, "exec_final");
     pub const AGENT_OUTER_TURN_FINISHED: Self =
         Self::from_static(EventCategory::Agent, "outer_turn_finished");
     pub const AGENT_PROMPT_TERMINATED: Self =

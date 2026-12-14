@@ -1887,6 +1887,29 @@ exact['name']
             | ScenarioActionV2::HoldUntilCancel { timeout_ms, .. } => {
                 self.emit_hold_until_cancel(prompt, handle, timeout_ms)
             }
+            #[cfg(feature = "codemode-integration-tests")]
+            ScenarioActionV2::ExecFinish { .. } => {
+                let code = r#"result = wait(tools.restart_test_dummy())
+assert result == 'restart succeeded', result
+assert wait(tools.status(state='done', description='Checked restart')) == 'Status reported.'
+print('diagnostic only')
+finish('"' + result + '"')"#;
+                emit_tool_call(
+                    handle,
+                    prompt,
+                    "exec-finish".into(),
+                    "exec",
+                    cbor_map(vec![("code", CborValue::Text(code.to_owned()))]),
+                )
+            }
+            #[cfg(feature = "codemode-integration-tests")]
+            ScenarioActionV2::ExecFinishCorrection { .. } => {
+                handle.emit_transient(Event::ProviderResponseFinishedReported(finished(
+                    prompt,
+                    vec![assistant_message("17".to_owned())],
+                    ProviderStopReason::EndTurn,
+                )))
+            }
             ScenarioActionV2::DummyToolCall { call_id, .. } => emit_dummy_tool_call(
                 prompt,
                 handle,
@@ -2446,6 +2469,38 @@ exact['name']
         action: &ScenarioActionV2,
     ) -> ClientResult<()> {
         match action {
+            #[cfg(feature = "codemode-integration-tests")]
+            ScenarioActionV2::ExecFinish { .. } => {
+                if !matches!(prompt.tools.as_slice(), [tool] if tool.name.as_str() == "exec" && tool.tool_type == ToolType::Function)
+                {
+                    return Err(self.mismatch(cursor, "expected only function exec"));
+                }
+                Ok(())
+            }
+            #[cfg(feature = "codemode-integration-tests")]
+            ScenarioActionV2::ExecFinishCorrection { .. } => {
+                let history = prompt
+                    .context
+                    .flatten_iter()
+                    .filter(|item| match item {
+                        ContextItem::ToolCall(_) | ContextItem::ToolResult(_) => true,
+                        ContextItem::Message(message) => message.role == ContextRole::Assistant,
+                        _ => false,
+                    })
+                    .collect::<Vec<_>>();
+                if !matches!(history.as_slice(),
+                    [ContextItem::ToolCall(call), ContextItem::ToolResult(result), ContextItem::Message(message)]
+                    if call.call_id.as_str() == "exec-finish" && result.call_id == call.call_id
+                        && result.status == tau_proto::ToolResultStatus::Success
+                        && matches!(message.content.as_slice(), [ContentPart::Text { text }] if text == r#""restart succeeded""#)
+                ) {
+                    return Err(self.mismatch(
+                        cursor,
+                        "expected checked exec round and exact final before correction",
+                    ));
+                }
+                Ok(())
+            }
             ScenarioActionV2::OutputLengthContinuation { .. } => {
                 self.validate_v2_output_action(cursor, prompt, action)
             }
@@ -4329,6 +4384,10 @@ impl FakeState {
 impl ScenarioActionV2 {
     fn binding_user_text(&self) -> Option<&str> {
         match self {
+            #[cfg(feature = "codemode-integration-tests")]
+            Self::ExecFinish { user_text } | Self::ExecFinishCorrection { user_text } => {
+                Some(user_text)
+            }
             Self::Text { user_text, .. }
             | Self::TextWithUsage { user_text, .. }
             | Self::OutputLengthReasoning { user_text, .. }

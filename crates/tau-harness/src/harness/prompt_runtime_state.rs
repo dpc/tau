@@ -108,6 +108,8 @@ pub(crate) struct PromptRuntimeState {
     /// Effective context-size alerts captured for each prompt.
     pub(super) context_size_alerts:
         HashMap<AgentPromptId, BTreeMap<String, tau_config::settings::ContextSizeAlert>>,
+    /// Tool prompts that might trigger a terminal compaction policy.
+    pub(super) exec_final_threshold: HashMap<AgentPromptId, tau_proto::TokenCount>,
     /// Automatic-compaction policies frozen with each prompt.
     pub(super) compaction_policies:
         HashMap<AgentPromptId, BTreeMap<String, tau_config::settings::CompactionPolicy>>,
@@ -213,6 +215,7 @@ impl PromptRuntimeState {
     /// Clears one prompt snapshot and every exact call backreference it owns.
     pub(super) fn clear_prompt_tool_snapshot(&mut self, prompt_id: &AgentPromptId) {
         self.tool_specs.remove(prompt_id);
+        self.exec_final_threshold.remove(prompt_id);
         self.trailer_prompts.status.remove(prompt_id);
         self.trailer_prompts.attention.remove(prompt_id);
         self.backing_tool_connections.remove(prompt_id);
@@ -260,6 +263,7 @@ impl PromptRuntimeState {
         if retire {
             self.calls.by_prompt.remove(prompt_id);
             self.tool_specs.remove(prompt_id);
+            self.exec_final_threshold.remove(prompt_id);
             self.trailer_prompts.status.remove(prompt_id);
             self.trailer_prompts.attention.remove(prompt_id);
             self.backing_tool_connections.remove(prompt_id);

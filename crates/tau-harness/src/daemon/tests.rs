@@ -403,6 +403,7 @@ fn daemon_message_trace_subscription_uses_no_prefix_selectors() {
         EventName::UI_CREATE_AGENT_RESULT,
         EventName::AGENT_PROMPT_FAILED,
         EventName::PROVIDER_RESPONSE_FINISHED,
+        EventName::AGENT_EXEC_FINAL,
         EventName::TOOL_PROGRESS,
         EventName::SHELL_COMMAND_PROGRESS,
         EventName::HARNESS_NOTICE,

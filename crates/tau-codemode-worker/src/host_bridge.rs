@@ -92,7 +92,7 @@ pub(super) fn lookup(
             [],
         )
         .into(),
-        (None, "import_tool" | "signature" | "select" | "wait" | "print_image") => {
+        (None, "import_tool" | "signature" | "select" | "wait" | "print_image" | "finish") => {
             MontyObject::function(name, None).into()
         }
         (None, "ToolError") => wait::tool_error_type().into(),
@@ -112,6 +112,40 @@ pub(super) fn lookup(
     })
 }
 
+/// Per-feed state; a caught validation error must not leave an answer armed.
+pub(super) enum Finish {
+    Open,
+    Images,
+    Staged(String),
+    Invalid,
+}
+
+impl Finish {
+    fn stage(&mut self, args: &CallArgs) -> Result<MontyObject, MontyException> {
+        // Mirror tau_proto::EXEC_FINAL_MAX_BYTES in the standalone worker.
+        const MAX_BYTES: usize = 16 * 1024;
+        match std::mem::replace(self, Self::Invalid) {
+            Self::Open => {}
+            Self::Images => return Err(value_error("cannot combine finish and print_image")),
+            Self::Staged(_) | Self::Invalid => {
+                return Err(value_error("finish may be called only once per snippet"));
+            }
+        }
+        let Some(text) = parameters(args, ["text"]).and_then(|[value]| value.as_str()) else {
+            return Err(type_error("finish expects one text string"));
+        };
+        if text.len() > MAX_BYTES || text.trim().is_empty() {
+            return Err(value_error("finish expects nonblank text up to 16 KiB"));
+        }
+        *self = Self::Staged(text.to_owned());
+        Ok(MontyObject::none())
+    }
+}
+
+fn value_error(message: &str) -> MontyException {
+    MontyException::new(ExcType::ValueError, Some(message.to_owned()))
+}
+
 /// Serves an authorized bridge operation or raises a Python exception in place.
 pub(super) fn dispatch(
     call: &ReplFunctionCall,
@@ -119,6 +153,7 @@ pub(super) fn dispatch(
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
     capture: &mut crate::print_capture::PrintCapture,
+    finish: &mut Finish,
 ) -> io::Result<ExtFunctionResult> {
     if call.is_async {
         return Ok(ExtFunctionResult::NotFound(call.function_name.clone()));
@@ -133,10 +168,23 @@ pub(super) fn dispatch(
         (Some(TOOLS_INSTANCE), "__call__") => {
             return Ok(type_error("tools is a namespace, not a callable").into());
         }
-        (None, "print_image") => Ok(Request::PrintImage {
-            arguments: ImageArguments(&call.args),
-            capture,
-        }),
+        (None, "finish") => {
+            return Ok(match finish.stage(&call.args) {
+                Ok(value) => value.into(),
+                Err(error) => error.into(),
+            });
+        }
+        (None, "print_image") => {
+            if matches!(finish, Finish::Staged(_)) {
+                *finish = Finish::Invalid;
+                return Ok(value_error("cannot combine finish and print_image").into());
+            }
+            *finish = Finish::Images;
+            Ok(Request::PrintImage {
+                arguments: ImageArguments(&call.args),
+                capture,
+            })
+        }
         (None, "import_tool") => {
             let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
                 .and_then(|[namespace, name]| Some([namespace.as_str()?, name.as_str()?]))

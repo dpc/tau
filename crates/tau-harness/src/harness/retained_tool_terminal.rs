@@ -11,6 +11,8 @@ pub(super) struct RetainedToolTerminal {
     terminal: tau_proto::ObservationId,
     /// Approved payload and its original semantic parent.
     publication: OwnedPublication,
+    /// Optional private request from the same exec incarnation.
+    finish: Option<exec_final::StagedFinish>,
     /// Original canonical publisher, preserved on retry.
     source: Option<tau_proto::ConnectionId>,
 }
@@ -54,6 +56,10 @@ impl Harness {
             RetainedToolTerminal {
                 cid: sync.cid.clone(),
                 terminal: terminal.observation_id,
+                finish: match sync.completion() {
+                    Some(AgentPublishCompletion::ToolTerminal { finish, .. }) => finish.clone(),
+                    _ => None,
+                },
                 publication: OwnedPublication {
                     approved_event: Box::new(event.clone()),
                     semantic_parent,
@@ -105,6 +111,7 @@ impl Harness {
                 cid,
                 *retained.publication.approved_event,
                 AgentPublishCompletion::ToolTerminal {
+                    finish: retained.finish,
                     call_id,
                     owned_publication: None,
                 },

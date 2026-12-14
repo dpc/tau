@@ -1240,3 +1240,74 @@ fn exec_schema_reaches_both_submissions() -> Result<(), CliError> {
     assert_eq!(correction.session_id, session);
     Ok(())
 }
+
+/// A foreground answer must match the latest prompt in the admitted outer
+/// turn. Only exec waits for its settlement before passing it to the schema.
+#[test]
+fn one_shot_exec_final_requires_the_exact_turn_and_prompt() {
+    for exec in [false, true] {
+        let (mut output, start) = exec_turn(&ExecControl::new(Duration::ZERO));
+        if !exec {
+            output.settlement = None;
+        }
+        let mut deliver = |event| {
+            handle_prompt_stdin_message(HarnessOutputMessage::deliver(event), &mut output)
+                .expect("delivery")
+        };
+        assert!(!deliver(Event::AgentPromptStarted(start.clone())));
+        let successor = tau_proto::AgentPromptStarted {
+            agent_prompt_id: "ap-main-2".parse().expect("prompt"),
+            ctx_id: None,
+            ..start.clone()
+        };
+        assert!(!deliver(Event::AgentPromptStarted(successor.clone())));
+        let answer = tau_proto::AgentExecFinal {
+            agent_id: successor.agent_id,
+            agent_prompt_id: successor.agent_prompt_id,
+            outer_turn_id: successor.outer_turn_id.expect("outer turn"),
+            call_id: "call".into(),
+            through: tau_proto::AgentHead::Root,
+            text: "literal β\r\n\ntau-status: waiting - raw".into(),
+        };
+        for foreign in [
+            tau_proto::AgentExecFinal {
+                agent_id: "other".parse().expect("agent"),
+                ..answer.clone()
+            },
+            tau_proto::AgentExecFinal {
+                agent_prompt_id: start.agent_prompt_id,
+                ..answer.clone()
+            },
+            tau_proto::AgentExecFinal {
+                outer_turn_id: tau_proto::AgentOuterTurnId::for_prompt(&answer.agent_prompt_id),
+                ..answer.clone()
+            },
+        ] {
+            assert!(!deliver(Event::AgentExecFinal(foreign)));
+        }
+        assert!(output.final_response.is_none());
+        let done = handle_prompt_stdin_message(
+            HarnessOutputMessage::deliver(Event::AgentExecFinal(answer.clone())),
+            &mut output,
+        )
+        .expect("answer");
+        assert_eq!(done, !exec);
+        if exec {
+            let finish = tau_proto::AgentOuterTurnFinished {
+                session_id: start.session_id,
+                agent_id: answer.agent_id,
+                outer_turn_id: answer.outer_turn_id,
+                disposition: tau_proto::AgentOuterTurnDisposition::Settled,
+                automatic_compaction_decision: None,
+            };
+            assert!(
+                handle_prompt_stdin_message(
+                    HarnessOutputMessage::deliver(Event::AgentOuterTurnFinished(finish)),
+                    &mut output,
+                )
+                .expect("settled")
+            );
+        }
+        assert_eq!(output.final_response, Some(answer.text));
+    }
+}

@@ -507,7 +507,7 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         result: ToolResult,
     ) {
-        self.publish_terminal_tool_result_inner(cid, source, result, false);
+        self.publish_terminal_tool_result_inner(cid, source, result, false, None);
     }
 
     /// Publish one harness-owned result while retaining its exact durable
@@ -518,15 +518,16 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         result: ToolResult,
     ) {
-        self.publish_terminal_tool_result_inner(cid, source, result, true);
+        self.publish_terminal_tool_result_inner(cid, source, result, true, None);
     }
 
-    fn publish_terminal_tool_result_inner(
+    pub(super) fn publish_terminal_tool_result_inner(
         &mut self,
         cid: Option<&AgentId>,
         source: Option<&tau_proto::ConnectionId>,
         result: ToolResult,
         retain_rejected: bool,
+        finish: Option<exec_final::StagedFinish>,
     ) {
         if result.kind == ToolResultKind::Final
             && self
@@ -561,6 +562,7 @@ impl Harness {
                         source,
                         Event::ProviderToolResult(result),
                         Some(AgentPublishCompletion::ToolTerminal {
+                            finish,
                             call_id,
                             owned_publication: None,
                         }),
@@ -677,6 +679,7 @@ impl Harness {
                         source,
                         Event::ProviderToolError(error),
                         Some(AgentPublishCompletion::ToolTerminal {
+                            finish: None,
                             call_id,
                             owned_publication: None,
                         }),
@@ -999,7 +1002,9 @@ impl Harness {
         // post-commit continuation generated them.
         let source = if matches!(
             event,
-            Event::AgentOuterTurnStarted(_) | Event::AgentOuterTurnFinished(_)
+            Event::AgentOuterTurnStarted(_)
+                | Event::AgentOuterTurnFinished(_)
+                | Event::AgentExecFinal(_)
         ) {
             None
         } else {
@@ -1753,7 +1758,7 @@ impl Harness {
             self.activate_projected_message_fact(&agent_id, outcome, &event, received_at);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
-            harness.react_to_committed_event(source, &event, None, Some(received_at), false);
+            harness.react_to_committed_event(source, &event, None, Some(received_at), false, None);
         });
         Ok(observation)
     }
@@ -2567,6 +2572,11 @@ impl Harness {
             return;
         }
         let mut event = event;
+        if let Event::AgentExecFinal(answer) = &event
+            && !self.admit_exec_final(answer, sync_head_for.as_ref())
+        {
+            return;
+        }
         self.stamp_delayed_user_prompt(&mut event, sync_head_for.as_ref());
         self.arbitrate_prompt_terminal_cancellation(&mut event, &mut sync_head_for);
         let watch_retirement = sync_head_for
@@ -3494,6 +3504,9 @@ impl Harness {
                 append_outcome.as_ref(),
                 peer_context.received_at,
                 peer_context.tool_cancellation_expiry,
+                sync_head_for
+                    .as_ref()
+                    .and_then(ConversationHeadSync::completion),
             );
         });
         if sync_head_for

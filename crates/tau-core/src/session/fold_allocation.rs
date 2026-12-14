@@ -331,6 +331,15 @@ impl AgentTree {
                 // value.
                 charge = charge.saturating_add(owned_value(compacted));
             }
+            Event::AgentExecFinal(answer) => {
+                additions.nodes = 1;
+                additions.responses = 1;
+                charge = charge
+                    .saturating_add(set_growth(&self.indexes.exec_final_nodes, 1))
+                    .saturating_add(answer.text.len())
+                    .saturating_add(new_vec::<ContextItem>(1))
+                    .saturating_add(new_vec::<ContentPart>(1));
+            }
             Event::ProviderResponseFinished(response) => {
                 let rejected = response.standalone_rejection_reason().is_some()
                     && self

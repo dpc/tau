@@ -3333,7 +3333,8 @@ impl Harness {
                 .agent_store
                 .agent(agent_id.as_str())
                 .and_then(|tree| {
-                    tree.output_length_outer_turn_finish_repair()
+                    tree.exec_final_outer_turn_finish_repair()
+                        .or_else(|| tree.output_length_outer_turn_finish_repair())
                         .or_else(|| tree.response_continuation_finish_repair())
                 });
             if dormant_output_length_repair.is_none()
@@ -4006,6 +4007,11 @@ impl Harness {
             let node = tree.node(node_id)?;
             match &node.entry {
                 tau_core::AgentEntry::Compaction { .. } => return None,
+                tau_core::AgentEntry::AssistantResponse { .. }
+                    if tree.is_exec_final_node(node_id) =>
+                {
+                    continue;
+                }
                 tau_core::AgentEntry::AssistantResponse { usage, .. } => {
                     let usage = usage.as_ref()?;
                     let model = usage.model.as_ref()?;

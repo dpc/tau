@@ -3372,6 +3372,7 @@ fn shared_agent_navigation_mode_writes_are_ui_only_and_absolute() {
         None,
         Some(Instant::now()),
         false,
+        None,
     );
     assert!(
         !h.agent_runtime

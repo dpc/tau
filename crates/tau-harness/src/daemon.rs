@@ -1164,6 +1164,7 @@ fn daemon_message_event_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::UI_CREATE_AGENT_RESULT),
         EventSelector::Exact(E::AGENT_PROMPT_FAILED),
         EventSelector::Exact(E::PROVIDER_RESPONSE_FINISHED),
+        EventSelector::Exact(E::AGENT_EXEC_FINAL),
         EventSelector::Exact(E::TOOL_PROGRESS),
         EventSelector::Exact(E::SHELL_COMMAND_PROGRESS),
         EventSelector::Exact(E::HARNESS_NOTICE),
@@ -1309,10 +1310,13 @@ impl DaemonTraceState<'_> {
     fn owns_finished(&self, finished: &tau_proto::ProviderResponseFinished) -> bool {
         tool_calls_from_output_items(&finished.output_items).is_empty()
             && finished.stop_reason != tau_proto::ProviderStopReason::Continue
-            && self.created_agent_id.as_ref() == Some(&finished.agent_id)
+            && self.owns_chain(&finished.agent_id, &finished.agent_prompt_id)
+    }
+
+    fn owns_chain(&self, id: &tau_proto::AgentId, prompt: &tau_proto::AgentPromptId) -> bool {
+        self.created_agent_id.as_ref() == Some(id)
             && self.our_spid_counter.is_some_and(|ours| {
-                parse_agent_prompt_index(finished.agent_prompt_id.as_ref())
-                    .is_some_and(|counter| ours <= counter)
+                parse_agent_prompt_index(prompt.as_ref()).is_some_and(|counter| ours <= counter)
             })
     }
 }
@@ -1379,6 +1383,20 @@ fn handle_daemon_trace_event(
                 .push(format_extension_event(&event));
         }
         Event::AgentPromptCreated(prompt) => state.bind_prompt(&prompt),
+        Event::AgentExecFinal(answer)
+            if state.owns_chain(&answer.agent_id, &answer.agent_prompt_id) =>
+        {
+            peer.send(&HarnessInputMessage::Disconnect(Disconnect {
+                reason: Some("done".to_owned()),
+            }))?;
+            return Ok(Some(InteractionOutcome {
+                lifecycle_messages: std::mem::take(state.lifecycle_messages),
+                progress_messages: std::mem::take(state.progress_messages),
+                tool_calls: Vec::new(),
+                tool_results: Vec::new(),
+                response: answer.text,
+            }));
+        }
         Event::ProviderResponseFinished(finished) if state.owns_finished(&finished) => {
             if matches!(
                 finished.stop_reason,

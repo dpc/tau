@@ -734,9 +734,22 @@ pub(crate) enum AgentPublishCompletion {
     /// Retain one canonical foreground tool terminal until its durable append
     /// commits.
     ToolTerminal {
+        /// Private worker request, never reconstructed from the receipt.
+        finish: Option<super::exec_final::StagedFinish>,
         /// Exact call whose terminal already won runtime arbitration.
         call_id: tau_proto::ToolCallId,
         /// Exact interceptor-approved terminal retained after append rejection.
+        owned_publication: Option<OwnedPublication>,
+    },
+    /// Resolve the foreground round without a successor only on commit.
+    ExecFinal {
+        /// Original VM, for revalidation across interception and retries.
+        vm: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Lowest frozen terminal policy threshold.
+        threshold: Option<tau_proto::TokenCount>,
+        /// Frozen status capability of the originating prompt.
+        status_available: bool,
+        /// Exact approved event after append rejection.
         owned_publication: Option<OwnedPublication>,
     },
     /// Install a submitter's correlation only after the prompt commits.
@@ -939,6 +952,9 @@ impl AgentPublishCompletion {
             | Self::UncertainSupersession {
                 owned_publication, ..
             }
+            | Self::ExecFinal {
+                owned_publication, ..
+            }
             | Self::ToolTerminal {
                 owned_publication, ..
             }
@@ -996,6 +1012,9 @@ impl AgentPublishCompletion {
                 owned_publication, ..
             }
             | Self::UncertainSupersession {
+                owned_publication, ..
+            }
+            | Self::ExecFinal {
                 owned_publication, ..
             }
             | Self::ToolTerminal {
@@ -1059,6 +1078,7 @@ impl AgentPublishCompletion {
             Self::ProviderAttemptFailed { .. }
             | Self::LocalDispatchFailure { .. }
             | Self::UncertainSupersession { .. }
+            | Self::ExecFinal { .. }
             | Self::ToolTerminal { .. }
             | Self::OutputLengthDormantRepair { .. }
             | Self::ReactiveContextRecovery { .. }
@@ -1130,6 +1150,7 @@ impl AgentPublishCompletion {
             },
             Self::ProviderAttemptFailed { .. }
             | Self::LocalDispatchFailure { .. }
+            | Self::ExecFinal { .. }
             | Self::ToolTerminal { .. }
             | Self::UncertainSupersession { .. }
             | Self::CorrelatedPrompt { .. }
@@ -1163,6 +1184,7 @@ impl AgentPublishCompletion {
             Self::ProviderAttemptFailed { .. }
             | Self::LocalDispatchFailure { .. }
             | Self::UncertainSupersession { .. }
+            | Self::ExecFinal { .. }
             | Self::ToolTerminal { .. }
             | Self::GatedFinal { .. }
             | Self::OutputLengthContinuation { .. }
@@ -1272,6 +1294,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     // notification is how subscribed editors get it back.
     EventName::AGENT_PROMPT_RECALLED,
     EventName::AGENT_OUTER_TURN_STARTED,
+    EventName::AGENT_EXEC_FINAL,
     EventName::AGENT_OUTER_TURN_FINISHED,
     // Agent response: dropping this would wedge `c.head` /
     // `prompt_agents` bookkeeping and the conversation
@@ -1477,6 +1500,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::AgentPromptRecalled(_)
             | Event::AgentPromptTerminated(_)
             | Event::AgentOuterTurnStarted(_)
+            | Event::AgentExecFinal(_)
             | Event::AgentOuterTurnFinished(_)
             | Event::ProviderResponseFinished(_)
             | Event::ProviderStandaloneExecutionAccounted(_)
@@ -2441,6 +2465,7 @@ impl Harness {
                 .is_some_and(path_crate_agent::PendingPrompt::should_notify_watchers),
             AgentPublishCompletion::ProviderAttemptFailed { .. }
             | AgentPublishCompletion::LocalDispatchFailure { .. }
+            | AgentPublishCompletion::ExecFinal { .. }
             | AgentPublishCompletion::ToolTerminal { .. }
             | AgentPublishCompletion::UncertainSupersession { .. }
             | AgentPublishCompletion::GatedFinal { .. } => false,

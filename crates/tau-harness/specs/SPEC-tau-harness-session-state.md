@@ -410,8 +410,11 @@ receives no second pair. Canonical terminal publication follows
 
 Once the selected round closes, including through these repair errors, its
 original open outer turn owes fresh inference over the committed results without
-new external activation. A committed successor checkpoint consumes that
-obligation; cancellation or a finished turn must not reopen it. Recovery preserves
+new external activation. A committed successor checkpoint or an accepted
+`agent.exec_final` satisfies that obligation. After accepting `agent.exec_final`,
+Tau repairs only the matching outer-turn finish during recovery. A receipt alone
+never proves answer delivery. Cancellation or a finished turn must not reopen
+the obligation. Recovery preserves
 the captured model and branch and never redispatches completed or interrupted
 tools, as required by the resumed-progress contract in
 [SPEC-compaction-and-context-recovery](../../../specs/SPEC-compaction-and-context-recovery.md).

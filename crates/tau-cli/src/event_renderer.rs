@@ -4891,7 +4891,9 @@ impl EventRenderer {
             return;
         }
         let invalidates_pending = observation.is_some_and(|(_, class)| class.invalidates_pending());
-        if invalidates_pending {
+        // Retire the prompt tool summary and publish the assistant answer
+        // in the same frame, without staging another provider terminal.
+        if invalidates_pending || matches!(event, Event::AgentExecFinal(_)) {
             let handle = self.resources.handle.terminal_handle();
             handle.with_redraw_suppressed(|| {
                 self.handle_recorded_delivery_inner(
@@ -6087,6 +6089,7 @@ impl EventRenderer {
                     .cloned()
                     .or_else(|| Some(update.agent_id.clone())),
             ),
+            Event::AgentExecFinal(answer) => EventAgentIdResolution::Agent(answer.agent_id.clone()),
             Event::ProviderResponseFinished(finished) => {
                 EventAgentIdResolution::Agent(finished.agent_id.clone())
             }
@@ -6151,6 +6154,11 @@ impl EventRenderer {
         // Events are routed to the owning agent transcript before reaching this
         // point, so side-conversation events are rendered into their own hidden
         // or visible state instead of being dropped.
+
+        if let Event::AgentExecFinal(answer) = event {
+            self.render_exec_final(&answer.text);
+            return;
+        }
 
         if self.handle_session_events(event)
             || self.handle_passive_context_event(event)

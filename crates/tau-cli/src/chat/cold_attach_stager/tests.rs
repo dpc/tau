@@ -997,3 +997,40 @@ fn only_direct_create_receipts_reach_renderer() {
     }
     assert!(renderer_event_from_delivery(direct, 1, RendererDeliveryId::new(1)).is_some());
 }
+
+/// Live answers and replayed history both update only the owner's transcript
+/// and editor trailer, even when the provider stream was not observed.
+#[test]
+fn exec_final_follows_the_owning_transcript_live_and_on_attach() {
+    for historical in [false, true] {
+        let (_term, handle, _vt) = crate::tests::setup(100, 24);
+        let mut renderer = crate::tests::marker_test_renderer(handle);
+        let owner = tau_proto::AgentId::parse("worker").expect("agent");
+        let prompt = "ap-worker-1".parse().expect("prompt");
+        let event = Event::AgentExecFinal(tau_proto::AgentExecFinal {
+            agent_id: owner.clone(),
+            outer_turn_id: tau_proto::AgentOuterTurnId::for_prompt(&prompt),
+            agent_prompt_id: prompt,
+            call_id: "call".into(),
+            through: tau_proto::AgentHead::Root,
+            text: "**checked**".to_owned(),
+        });
+        renderer.switch_agent("other".parse().expect("agent"));
+        if historical {
+            let mut stager = ColdAttachStager::staging();
+            assert!(stager.admit(replay(event, 1, 1)).is_empty());
+            for delivery in stager.admit(live(replay_complete(), 2)) {
+                render_delivery(&mut renderer, delivery);
+            }
+        } else {
+            render_delivery(&mut renderer, live(event, 1));
+        }
+        let editor = renderer.editor_context();
+        assert!(editor.lock().expect("editor").last_response.is_none());
+        renderer.switch_agent(owner);
+        assert_eq!(
+            editor.lock().expect("editor").last_response.as_deref(),
+            Some("**checked**")
+        );
+    }
+}

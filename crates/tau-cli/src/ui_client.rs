@@ -437,6 +437,7 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::PROVIDER_ATTEMPT_FAILED),
         EventSelector::Exact(E::PROVIDER_RESPONSE_UPDATED),
         EventSelector::Exact(E::PROVIDER_RESPONSE_FINISHED),
+        EventSelector::Exact(E::AGENT_EXEC_FINAL),
         // Model tool progress shown in generic ToolUseState blocks.
         EventSelector::Exact(E::TOOL_STARTED),
         EventSelector::Exact(E::TOOL_REJECTED),

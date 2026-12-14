@@ -200,7 +200,7 @@ pub enum AgentEntry {
         #[serde(default)]
         inference_activation: bool,
     },
-    /// Assistant output accepted from a provider.
+    /// Assistant output accepted from a provider or a foreground exec final.
     AssistantResponse {
         /// Exact accepted control bytes retained for model-visible history.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -209,7 +209,7 @@ pub enum AgentEntry {
         provider_response_id: Option<String>,
         /// Backend that produced the response, when known.
         backend: Option<ProviderBackend>,
-        /// Provider output items folded into the transcript.
+        /// Assistant items folded into the transcript.
         output_items: Vec<ContextItem>,
         /// Provider token usage for the response, when available.
         usage: Option<ProviderTokenUsage>,
@@ -402,6 +402,8 @@ struct AgentTreeIndexes {
     provider_models_by_node: HashMap<NodeId, tau_proto::ModelId>,
     /// Materialized provider-context input nodes keyed by journal occurrence.
     context_nodes_by_event_seq: HashMap<PersistedAgentEventSeq, NodeId>,
+    /// Assistant answers with no provider observation of their own.
+    exec_final_nodes: HashSet<NodeId>,
     /// Materialized assistant-response nodes keyed by journal occurrence.
     assistant_response_nodes_by_event_seq: HashMap<PersistedAgentEventSeq, NodeId>,
     /// Exact declaration occurrences for branch-qualified tool recovery,
@@ -676,6 +678,11 @@ pub struct AgentTree {
     outer_turns: HashMap<tau_proto::AgentOuterTurnId, OuterTurnFold>,
     /// Sole currently open durable outer turn.
     active_outer_turn: Option<tau_proto::AgentOuterTurnId>,
+    /// Latest successful foreground exec aggregate. ToolResultItem itself
+    /// intentionally erases the distinction between final and placeholder.
+    foreground_exec_result: Option<NodeId>,
+    /// The open turn has committed an exec answer and owes only its finish.
+    exec_final_finish_owed: Option<tau_proto::AgentOuterTurnId>,
     /// Inline provider image bytes retained across all durable transcript
     /// events, including branches and compaction replacement windows.
     retained_provider_image_bytes: u64,
@@ -723,6 +730,8 @@ pub struct AgentTree {
 /// Folded durable state for one outer turn.
 #[derive(Clone, Debug, PartialEq)]
 struct OuterTurnFold {
+    /// First journal occurrence after the initial activation cut, if any.
+    activation: Option<NodeId>,
     /// Session attributed by the immutable start.
     session_id: tau_proto::SessionId,
     /// Whether a matching terminal fact was observed.
@@ -2213,7 +2222,7 @@ impl AgentTree {
         checkpoint.operation == tau_proto::PromptOperation::Inference
             && checkpoint.output_length_continuation.is_none()
             && self
-                .output_length_lineage_owner_for_prompt(&checkpoint.agent_prompt_id)
+                .output_length_lineage_owner(&checkpoint.agent_prompt_id)
                 .is_none()
             && checkpoint.transaction_id.as_ref().is_none_or(|id| {
                 self.compaction_transactions
@@ -3347,7 +3356,7 @@ impl AgentTree {
     }
 
     /// Return the single assistant-response node materialized for a durable
-    /// provider-response occurrence.
+    /// provider-response or accepted exec-final occurrence.
     #[must_use]
     pub fn assistant_response_node_for_durable_event_seq(
         &self,
@@ -3460,6 +3469,8 @@ impl AgentTree {
             provider_retries: provider_retry::ProviderRetryFold::default(),
             outer_turns: HashMap::new(),
             active_outer_turn: None,
+            foreground_exec_result: None,
+            exec_final_finish_owed: None,
             retained_provider_image_bytes: 0,
             pending_tool_rounds: HashMap::new(),
             terminal_tool_result_nodes: HashMap::new(),
@@ -3653,6 +3664,7 @@ impl AgentTree {
                 | Event::AgentCompactionArchiveReady(_)
                 | Event::AgentOuterTurnStarted(_)
                 | Event::AgentOuterTurnFinished(_)
+                | Event::AgentExecFinal(_)
                 | Event::ProviderAttemptFailed(_)
         ) && record.source.is_some()
         {
@@ -3970,6 +3982,14 @@ impl AgentTree {
             .then(|| self.apply_transcript_event(resolved_parent, event, durable_event_seq))
             .flatten();
         if let Some(node_id) = node {
+            if let Event::ProviderToolResult(result) = event
+                && result.kind == ToolResultKind::Final
+                && result.tool_name.as_str() == "exec"
+                && result.originator == PromptOriginator::User
+                && result.provider_content.is_empty()
+            {
+                self.foreground_exec_result = Some(node_id);
+            }
             if let Event::ProviderResponseFinished(response) = event
                 && let Some(decision) = &response.automatic_compaction_decision
             {
@@ -4422,6 +4442,12 @@ impl AgentTree {
                 self.outer_turns.insert(
                     started.outer_turn_id.clone(),
                     OuterTurnFold {
+                        activation: match started.activation {
+                            tau_proto::AgentOuterTurnActivation::Journal { occurrence } => {
+                                occurrence.as_option()
+                            }
+                            tau_proto::AgentOuterTurnActivation::External { .. } => None,
+                        },
                         session_id: started.session_id.clone(),
                         finished: false,
                         runtime_id: started.runtime_id.clone(),
@@ -4442,6 +4468,7 @@ impl AgentTree {
                     debug_assert!(transitioned);
                 }
                 self.active_outer_turn = None;
+                self.exec_final_finish_owed = None;
             }
             Event::AgentDisplayNameSet(name) => self.update_display_name(&name.display_name),
             Event::AgentInitializationContextSet(context) => {
@@ -4663,6 +4690,9 @@ impl AgentTree {
                     self.indexes.peer_review_notices.insert(source.clone());
                 }
                 self.record_context_entry(parent, entry, durable_event_seq, false)
+            }
+            Event::AgentExecFinal(answer) => {
+                Some(self.apply_exec_final(parent, durable_event_seq, answer))
             }
             Event::ProviderResponseFinished(response) => {
                 Some(self.apply_provider_response_finished(parent, durable_event_seq, response))
@@ -5432,6 +5462,25 @@ impl AgentTree {
                 "retained provider image bytes exceed per-agent limit of \
                  {MAX_RETAINED_PROVIDER_IMAGE_BYTES_PER_AGENT}"
             )));
+        }
+        if self.exec_final_finish_owed.is_some()
+            && matches!(
+                event,
+                Event::AgentOuterTurnStarted(_) | Event::AgentInferenceDispatchStarted(_)
+            )
+        {
+            return Err(AgentEventValidationError::new(
+                "accepted exec final still owes its outer-turn finish",
+            ));
+        }
+        if let Event::AgentExecFinal(answer) = event {
+            return if head == self.head && self.can_accept_exec_final(answer) {
+                Ok(())
+            } else {
+                Err(AgentEventValidationError::new(
+                    "exec final requires a bounded answer for the selected successful foreground exec round",
+                ))
+            };
         }
         if let Some(result) = self.validate_agent_state_event(event) {
             return result;
@@ -9142,6 +9191,7 @@ pub struct SessionMeta {
     pub last_touched: u64,
 }
 
+mod exec_final;
 mod fold_allocation;
 mod message_acceptance;
 mod provider_retry;

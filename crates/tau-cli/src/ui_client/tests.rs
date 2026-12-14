@@ -123,6 +123,7 @@ fn chat_subscription_keeps_runtime_side_effects_live_only() {
 
     for event in [
         EventName::PROVIDER_RESPONSE_FINISHED,
+        EventName::AGENT_EXEC_FINAL,
         EventName::TOOL_RESULT_DISPLAY,
         EventName::TOOL_BACKGROUND_RESULT_DISPLAY,
         EventName::TOOL_ERROR,

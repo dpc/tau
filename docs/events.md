@@ -407,6 +407,12 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   historical context or the extension connection. Reattaching the UI does not
   start a new harness run. When an observer disconnects, clear its local
   permits; after reconnecting, skip output if the observer missed its live start.
+- **`agent.exec_final`** — Durable assistant answer from a successful foreground
+  Python snippet. The harness alone accepts it, after the matching tool result.
+  Render `text` as assistant Markdown, including any trailer-like lines.
+  Match `agent_id`, `agent_prompt_id`, `outer_turn_id`, `call_id`, and the
+  aggregate head `through`. The provider turn still ends with a tool request;
+  this answer adds no provider usage.
 - **`agent.outer_turn_started` / `agent.outer_turn_finished`** — Durable
   harness-authored boundaries for one non-overlapping accepted activation. They
   carry the stable turn id and session attribution; the start also identifies the

@@ -122,8 +122,20 @@ recovery requirement; directing the user to an unavailable retry path does not
 satisfy this requirement. This liveness requirement does not authorize replay of
 completed tool effects or ambiguous standalone provider work.
 
-A selected foreground tool round whose canonical results are complete still owes
-one fresh inference until a successor checkpoint claims it. During cold recovery,
+Once a selected foreground tool round has all its canonical results, it owes
+one fresh inference until a successor checkpoint claims it or a matching
+`agent.exec_final` commits. The harness can commit that event only for the exact
+result of a successful single foreground exec on a user turn. The event appends
+one assistant message, leaving only the matching outer-turn finish owed.
+A staged request or tool receipt alone never changes recovery.
+With eager terminal compaction policies, use the shortcut only if the exact
+exec-source inference reported a nonzero input token count for the selected
+model and that count is strictly below the smallest positive frozen turn-end
+threshold across all statuses. Otherwise keep ordinary inference. A skipped
+successor contributes no measurement, even if it would have reported a crossing.
+Live and replayed exec answers preserve the last provider observation for normal
+preflight checks on the next real request.
+During cold recovery,
 Tau retains the source checkpoint's model, activation cut, and open outer turn;
 it must not require another user message to discover this obligation. Canonical
 restart errors also close a round. Tau preserves the possible-side-effect warning
