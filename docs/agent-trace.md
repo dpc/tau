@@ -740,17 +740,30 @@ length can still exhaust memory.
 
 ## Find invalid tool calls in session logs
 
-For weekly tool-design reviews, use the live harness log to find high-confidence
-markers for tool calls rejected before dispatch. A Python snippet can catch a
-rejection and still succeed. The rejected call creates no nested tool request,
-so it won't appear in the journal.
+For weekly tool-design reviews, look in the live harness log for high-confidence
+markers of tool calls rejected before dispatch. A Python snippet can catch a
+rejection and still succeed. The rejected call never creates a nested tool
+request, so the journal has no entry for that request.
 
-Search the default CLI sessions directory (adjust for custom state paths):
+From the repository dev shell, run `invalid-tool-calls` against the sessions
+directory. This example covers one completed UTC week and uses the default CLI
+state path; adjust the path if you use a custom one:
 
 ```sh
 sessions="${XDG_STATE_HOME:-$HOME/.local/state}/tau/sessions"
-rg -n --no-heading --color never -g tau-harness.log '^\S+ +INFO tau_harness::invalid_tool_call: invalid_tool_call_v1:(nested|outer):(exec_only|traditional|hybrid):(schema|patch_shape|cancel_selector|bad_name|absent_from_snapshot|nested_only):[0-9a-f]{32}:[0-9]{1,10}$' "$sessions"
+invalid-tool-calls weekly "$sessions" 2026-12-07 2026-12-14
 ```
+
+For private follow-up, `rg -l -F -g tau-harness.log 'tau_harness::invalid_tool_call:' "$sessions"`
+lists candidate files. A substring match is only a lead; use the weekly report
+for counts.
+
+The start date is inclusive and the end date is exclusive. The reader scans the
+current `logs/tau-harness.log` under each immediate session directory. The JSON
+report ranks buckets by attempt count and counts distinct outer references within
+each session. Coverage lists missing or unreadable logs and malformed marker
+lines. The reader can't assign a marker with an invalid timestamp to a week, so
+it counts that line as malformed each time it scans the same retained log.
 
 After the UTC timestamp, level and target, read the marker as
 `invalid_tool_call_v1:layer:mode:reason:declaration:item_index`. `mode` records
@@ -767,22 +780,55 @@ the startup setting. Interpret `reason` by `layer`:
 - Either layer: `absent_from_snapshot` means the name was missing from the
   prompt's frozen tools. This can include disabled tools.
 
-Count each matching line, including identical lines under one `exec`.
-To correlate privately, match the last two fields (32 lowercase hex digits
-and a decimal `u32`) to `call.declaration` and `call.item_index` in
-`agent-performance-jsonl` tool-call rows from the same session. For nested
-attempts, these fields identify the enclosing `exec`. Keep raw logs and
-correlation keys private; other log lines may contain sensitive content.
+Identical lines under one `exec` each count as an attempt. For nested attempts,
+the reference identifies the enclosing `exec`, not a nested dispatch. Keep raw
+logs and correlation keys private; other log lines may contain sensitive
+content.
 
 Tau records markers only for durable agents in durable sessions with live
 prompt snapshots and exact call references. The count excludes imports,
 signature lookups, worker-local failures, wait/select errors, unknown cancel
 targets, backing changes and downstream tool errors.
 
-Treat the log as evidence, not authoritative history. Logging is best effort:
-`TAU_LOG` filters and session retention affect coverage, and foreground
-harnesses can write to stderr instead. Replay doesn't regenerate markers, and a
-marker doesn't prove publication.
+Logging is best effort. `TAU_LOG` filters and session retention affect coverage,
+and foreground harnesses can write to stderr instead. Replay doesn't regenerate
+markers, and a marker doesn't prove publication. If the reader finds no markers
+in a readable log, it can't tell whether the binary was too old, a filter
+suppressed the target, or the run had no rejections. Use the counts as
+observations rather than rejection rates: the log has no denominator for nested
+attempts.
+
+### Score a saved trial offline
+
+```sh
+invalid-tool-calls score-trial "$private_trial_dir"
+```
+
+The scorer reports the saved `runner-exit-status` separately from Tau's
+invocation result and the grade checks. Both commands skip symlinks and
+non-regular input files below the selected root.
+
+Point the command at an existing trial directory, such as one from
+`share/evals/parallel/trial`. It uses the validated session ID in `result.json`
+to find the harness log. It reads `accounting.jsonl` for dispatched calls and the
+optional `calls.jsonl` for compact call evidence, including whether a nested
+marker's parent was `exec`. It matches exact declaration and item indexes, never
+timestamps or provider display IDs. Accounting can omit calls rejected before
+dispatch, and failed or timed-out runs can lack compact call evidence.
+
+The report separates all session markers from those it can attribute to the
+selected trial agent and flags ambiguous references and unresolved terminals.
+A successful parent doesn't prove that a later call fixed an earlier rejection.
+
+The report lists trial metadata, the saved task outcome, and boolean grade checks
+separately from rejection observations. You can score partial artifacts without
+changing existing grades. `status` trials are ephemeral and have no applicable
+markers. Keep the report private: it omits call references and bodies but retains
+metadata such as model route.
+
+Use `--instrumentation-verified` only if a known-bad canary has shown that the
+binary emits markers with that log filter. Even then, zero means the reader saw
+none. The reader runs no canary, harness, or grader.
 
 # Cache-specific evidence
 

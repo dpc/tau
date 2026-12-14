@@ -80,6 +80,7 @@
         projectName = "tau";
         cargoCrap = flakebox.packages.${system}.cargo-crap;
         installLinkedSpecsSkills = pkgs.callPackage ./nix/pkgs/install-linked-specs-skills.nix { };
+        invalidToolCalls = pkgs.callPackage ./nix/pkgs/invalid-tool-calls.nix { };
         projectSkills = pkgs.callPackage ./nix/pkgs/linked-specs-skills.nix {
           installer = installLinkedSpecsSkills;
           source = linked-specs-skills;
@@ -690,6 +691,7 @@
         packages = {
           inherit vale;
           install-linked-specs-skills = installLinkedSpecsSkills;
+          invalid-tool-calls = invalidToolCalls;
           linked-specs-skills-check = projectSkills.check;
           release-check-tau-version = tauCheckPackage.passthru.tests.version;
           release-check-tau-provenance = tauProvenanceCheck;
@@ -759,6 +761,7 @@
           packages = [
             cargoCrap
             installLinkedSpecsSkills
+            invalidToolCalls
             pkgs.cargo-nextest
             pkgs.taplo
             pkgs.python3
