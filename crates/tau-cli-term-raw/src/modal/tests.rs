@@ -48,7 +48,13 @@ fn marked(handle: &TermHandle) -> String {
     if anchor < head {
         text.insert(anchor, '[');
     }
-    format!("{}{text}", editor.mode_marker())
+    let mode = match editor.modal.mode {
+        Mode::Disabled => "",
+        Mode::Insert => "I ",
+        Mode::Normal => "N ",
+        Mode::Select => "S ",
+    };
+    format!("{mode}{text}")
 }
 
 #[test]
@@ -204,9 +210,9 @@ fn modal_directional_ranges_follow_the_beam() {
 #[test]
 fn modal_wrapped_rows_and_half_open_highlights() {
     let (term, handle, tx) = terminal(8);
-    handle.set_buffer("abcdefghijkL".into(), 0);
+    handle.set_buffer("abcdefghijkLmn".into(), 0);
     type_keys(&term, "\x1bj");
-    assert_eq!(marked(&handle), "N abcdefgh|ijkL");
+    assert_eq!(marked(&handle), "N abcdefgh|ijkLmn");
     type_keys(&term, "vjl");
     let tail = layout_tail(&handle.lock(), 0);
     assert_eq!((tail.cursor_row, tail.cursor_col), (2, 0));
@@ -217,7 +223,7 @@ fn modal_wrapped_rows_and_half_open_highlights() {
         .filter(|cell| cell.style.underline)
         .map(|cell| cell.ch)
         .collect();
-    assert_eq!(highlight, "S ijkL");
+    assert_eq!(highlight, "> ijkLmn");
     tx.send(RawEvent::Resize(5, 24)).expect("resize");
     assert!(matches!(
         term.get_next_event().expect("resized"),
@@ -274,17 +280,21 @@ fn modal_paste_ownership_and_external_replacements_clear_stale_ranges() {
 
 #[test]
 fn modal_newline_selection_at_exact_prefix_wrap() {
-    let (term, handle, _tx) = terminal(4);
+    let (term, handle, _tx) = terminal(2);
     handle.set_buffer("\nabc".into(), 0);
     type_keys(&term, "\x1bl");
     let selected = layout_tail(&handle.lock(), 0);
-    assert!(selected.lines[0][2].style.underline);
+    assert!(selected.lines[0][0].style.strikethrough);
     type_keys(&term, ";l");
     let tail = layout_tail(&handle.lock(), 0);
     assert_eq!((tail.cursor_row, tail.cursor_col), (1, 1));
     assert_eq!(tail.lines[1][0].ch, 'a');
     type_keys(&term, ";");
-    assert!(!layout_tail(&handle.lock(), 0).lines[0][2].style.underline);
+    assert!(
+        !layout_tail(&handle.lock(), 0).lines[0][0]
+            .style
+            .strikethrough
+    );
 }
 
 #[test]
@@ -293,13 +303,90 @@ fn modal_marker_stays_visible_after_scrolling_and_wide_prefix_wrap() {
     handle.set_left_prompt("abc🐋 ");
     handle.set_buffer("\na".into(), 2);
     let tail = layout_tail(&handle.lock(), 0);
-    assert_eq!((tail.cursor_row, tail.cursor_col), (3, 1));
-    assert_eq!(tail.lines[3][0].ch, 'a');
+    assert_eq!((tail.cursor_row, tail.cursor_col), (2, 1));
+    assert_eq!(tail.lines[2][0].ch, 'a');
     handle.set_buffer("a\n".repeat(20) + "cd", 39);
     type_keys(&term, "\x1bl");
     let selected = layout_tail(&handle.lock(), 0);
-    assert_eq!(selected.lines[0][0].ch, 'N');
-    assert!(selected.lines[0][0].style.underline);
+    assert_eq!(selected.lines[0][0].ch, 'a');
+    assert_eq!(
+        selected.lines[0]
+            .iter()
+            .map(crate::Cell::col_width)
+            .sum::<usize>(),
+        4
+    );
+    assert_eq!(selected.lines[0][3].ch, '↕');
+    assert!(selected.lines[0][0].style.strikethrough);
     type_keys(&term, ";");
-    assert!(!layout_tail(&handle.lock(), 0).lines[0][0].style.underline);
+    assert!(
+        !layout_tail(&handle.lock(), 0).lines[0][0]
+            .style
+            .strikethrough
+    );
+}
+
+#[test]
+fn modal_marker_and_selection_follow_live_styles_without_moving_input() {
+    use crate::Color;
+    let (term, handle, _tx) = terminal(12);
+    let role = Style::default().fg(Color::Cyan);
+    handle.set_left_prompt(Span::new("◯ ", role));
+    let insert = layout_tail(&handle.lock(), 0);
+    assert!(insert.lines[0][0].style.bold);
+    let role = role.bold();
+    handle.set_left_prompt(Span::new("◯ ", role));
+    handle.set_buffer("abc".into(), 0);
+    let render = || layout_tail(&handle.lock(), 0);
+    let insert = render();
+    assert_eq!(insert.cursor_col, 2);
+    assert_eq!(insert.lines[0][0].style, role);
+    assert_eq!(insert.lines[0][2].ch, 'a');
+
+    type_keys(&term, "\x1b");
+    let normal = render();
+    assert_eq!(normal.cursor_col, 2);
+    assert_eq!(normal.lines[0][0].style, Style::default().fg(Color::Cyan));
+    type_keys(&term, "vl");
+    let select = render();
+    assert!(select.lines[0][0].style.underline);
+    assert!(select.lines[0][2].style.underline);
+
+    let selection = Style::default().fg(Color::Black).bg(Color::Yellow);
+    handle.set_input_styles(Some(Color::Black), Some(selection));
+    let colored = render();
+    assert_eq!(
+        colored.lines[0][0].style,
+        Style::default().fg(Color::Yellow).bg(Color::Black)
+    );
+    assert_eq!(colored.lines[0][2].style, selection);
+    assert_eq!(colored.lines[0][3].style.bg, Some(Color::Black));
+    type_keys(&term, "v");
+    let normal = render();
+    assert_eq!(normal.lines[0][0].style.fg, Some(Color::Cyan));
+    assert_eq!(normal.lines[0][2].style, selection);
+    handle.set_input_styles(None, None);
+    assert_eq!(
+        render().lines[0][2].style,
+        Style::default().bold().underline()
+    );
+    handle.set_helix_dpc(false);
+    assert_eq!(render().lines[0][0].style, role);
+}
+
+#[test]
+fn modal_newline_cue_is_independent_of_mode() {
+    for newline in ["\n", "\r", "\r\n"] {
+        let (term, handle, _tx) = terminal(8);
+        handle.set_buffer(format!("{newline}a"), 0);
+        let marker = || layout_tail(&handle.lock(), 0).lines[0][0].style;
+        type_keys(&term, "\x1bl");
+        assert_eq!(marker(), Style::default().strikethrough());
+        type_keys(&term, "v");
+        assert_eq!(marker(), Style::default().underline());
+        type_keys(&term, "h");
+        assert_eq!(marker(), Style::default().underline().strikethrough());
+        type_keys(&term, "v");
+        assert_eq!(marker(), Style::default().strikethrough());
+    }
 }

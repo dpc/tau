@@ -592,6 +592,15 @@ fn builtin_input_background_is_scoped_to_dpc_composer() {
             .resolve_style(&StyleName::new(crate::names::PROMPT_INPUT))
             .bg;
         assert_eq!(background, (*name == "tau-dpc").then_some(Color::Black));
+        let selection = StyleName::new(crate::names::PROMPT_SELECTION);
+        if *name == "tau-dpc" {
+            let style = theme.resolve_style(&selection);
+            assert_eq!(style.fg, Some(Color::Black));
+            assert!(style.bg.is_some());
+            assert!(!style.bold && !style.underline);
+        } else {
+            assert!(!theme.has_style(&selection));
+        }
         for style in ["user.prompt", "user.prompt.queued", "prompt.cwd"] {
             assert!(theme.resolve_style(&StyleName::new(style)).bg.is_none());
         }

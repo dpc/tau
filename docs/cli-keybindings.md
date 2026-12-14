@@ -43,11 +43,13 @@ restore your configured `bar_cursor` shape. Tau saves your choice in `cli.json`
 and uses it on the next launch in place of `editing_mode` in `cli.yaml`.
 Without a saved choice, Tau uses your layered CLI configuration, which
 defaults to ordinary editing.
-In modal editing,
-you get a steady bar cursor **between** characters. Look for the letter after
-the prompt: `I` for Insert (where you start), `N` for Normal, or `S` for Select.
-The marker is underlined for any selection, including newlines, and appears
-again above scrolled input when space allows.
+
+In Helix-style editing, you start in Insert with a steady bar cursor
+**between** characters. Check the prompt symbol (`◯`) to see your mode: bold
+in Insert, regular in Normal, and underlined in Select if the theme has no
+selection background color. If the theme defines one, Select uses that color
+for the symbol instead of underlining it (gold in `tau-dpc`). When space allows,
+you also see the symbol above scrolled input.
 
 Press `Esc` to leave Insert. In Normal, horizontal and other selecting
 motions start a new selection. From `|one two`, `wd` leaves `|two` and `ed`
@@ -55,8 +57,10 @@ leaves `| two`. `ll` selects only the second grapheme; `2l` selects both.
 In Normal, `j`/`k`, `ge`, and `gg` with a line number move the bar without
 selecting text. In Select, you extend the selection from a fixed anchor.
 
-Look for bold underline to see what’s selected. With nothing selected, `d`,
-`c`, `y` and `r` act on the grapheme to the right of the bar. At the end of the
+Selections can persist in Normal. Selected text is bold and underlined by
+default. In `tau-dpc` it appears in black on gold. In any mode, selecting only
+newlines draws a horizontal line through the prompt symbol. With nothing
+selected, `d`, `c`, `y` and `r` act on the grapheme to the right of the bar. At the end of the
 prompt, with nothing selected, these keys do nothing.
 
 | Keys in Normal or Select | Action |

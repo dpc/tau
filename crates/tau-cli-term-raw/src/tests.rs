@@ -827,7 +827,7 @@ fn input_background_redraw_clears_stale_cells_and_style() {
     let (term, handle, _input_tx) =
         Term::new_virtual(12, 12, "◯ ", Box::new(buf.clone()), CursorShape::Bar);
     let mut parser = vt100::Parser::new(12, 12, 0);
-    handle.set_input_background(Some(Color::Black));
+    handle.set_input_styles(Some(Color::Black), None);
     handle.set_input_placeholder(Span::new("hint", Style::default().italic()));
     handle.set_right_prompt("cwd");
     handle.print_output("neighbor", plain_block("above"));
@@ -866,7 +866,7 @@ fn input_background_redraw_clears_stale_cells_and_style() {
             }
         }
     }
-    handle.set_input_background(None);
+    handle.set_input_styles(None, None);
     flush_redraws(&handle, &buf, &mut parser);
     for y in 0..12 {
         for x in 0..12 {

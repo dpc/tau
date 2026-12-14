@@ -114,6 +114,8 @@
 
     // -- Prompt --
     "prompt.input":            { bg: "black" },
+    // Nearest 256-color match for my-solarized-dark primary selection (#a57706).
+    "prompt.selection":        { fg: "black", bg: "ansi256:136" },
     "prompt.marker":           { bold: true },
     "prompt.cwd":              { fg: "grey" }, // Standard ANSI white (palette index 7).
     "prompt.placeholder":      { fg: "dark_grey", italic: true },

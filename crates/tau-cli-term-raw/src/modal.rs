@@ -46,15 +46,6 @@ impl PromptEditorState {
         matches!(self.modal.mode, Mode::Disabled | Mode::Insert)
     }
 
-    fn mode_marker(&self) -> &'static str {
-        match self.modal.mode {
-            Mode::Disabled => "",
-            Mode::Insert => "I ",
-            Mode::Normal => "N ",
-            Mode::Select => "S ",
-        }
-    }
-
     pub(super) fn prompt_width(&self, width: usize) -> usize {
         if !self.modal.enabled() {
             return self.left_prompt.char_count();
@@ -68,19 +59,34 @@ impl PromptEditorState {
             .map(|s| s.text.as_str())
             .collect();
         let (row, col) = crate::buffer_end_position(&prefix, width, 0);
-        row * width + col + self.mode_marker().len()
+        row * width + col
     }
 
-    pub(super) fn push_mode_marker(&self, prefix: &mut StyledText) {
-        if self.modal.enabled() {
-            // Newlines have no cells to underline. Keep a selection cue on
-            // the marker, including when repeated above a clipped prompt.
-            let mut style = Style::default().bold();
-            if self.modal.anchor != self.cursor {
-                style = style.underline();
-            }
-            prefix.push(Span::new(self.mode_marker(), style));
+    /// Apply mode to the role-styled marker without changing prompt geometry.
+    pub(super) fn styled_prompt(&self) -> StyledText {
+        let mut prompt = self.left_prompt.clone();
+        if !self.modal.enabled() {
+            return prompt;
         }
+        let range = self.modal.range(self.cursor);
+        // A newline-only selection has no cells of its own to highlight.
+        let newlines = !range.is_empty()
+            && self.buffer[range]
+                .graphemes(true)
+                .all(crate::is_prompt_line_break);
+        for span in prompt.spans_mut() {
+            let style = &mut span.style;
+            style.bold = self.modal.mode == Mode::Insert;
+            if self.modal.mode == Mode::Select {
+                if let Some(color) = self.selection_style.and_then(|s| s.bg) {
+                    style.fg = Some(color);
+                } else {
+                    style.underline = true;
+                }
+            }
+            style.strikethrough |= newlines;
+        }
+        prompt
     }
 
     pub(super) fn observe_register_policy(&mut self) {
@@ -104,7 +110,8 @@ impl PromptEditorState {
         content.push(Span::plain(&self.buffer[..range.start]));
         content.push(Span::new(
             &self.buffer[range.clone()],
-            Style::default().bold().underline(),
+            self.selection_style
+                .unwrap_or_else(|| Style::default().bold().underline()),
         ));
         content.push(Span::plain(&self.buffer[range.end..]));
     }

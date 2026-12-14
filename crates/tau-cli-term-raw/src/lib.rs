@@ -2383,11 +2383,11 @@ impl TermHandle {
         self.lock().editor.input_placeholder = text.into();
     }
 
-    /// Sets the full-width live input background, or restores terminal
-    /// defaults. This includes markers, placeholder, right prompt, and
-    /// hidden-row indicator.
-    pub fn set_input_background(&self, background: Option<Color>) {
-        self.lock().editor.input_background = background;
+    /// Sets the fallback input background and selection highlight together.
+    pub fn set_input_styles(&self, background: Option<Color>, selection: Option<Style>) {
+        let mut st = self.lock();
+        st.editor.input_background = background;
+        st.editor.selection_style = selection;
     }
 
     /// Enables or disables the compact hidden-row indicator for capped prompt
@@ -5248,8 +5248,7 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
 
     let above_end = history_height + lines.len();
 
-    let mut input_content = st.editor.left_prompt.clone();
-    st.editor.push_mode_marker(&mut input_content);
+    let mut input_content = st.editor.styled_prompt();
     if st.editor.buffer.is_empty() {
         for span in st.editor.input_placeholder.spans() {
             input_content.push(span.clone());
@@ -5314,22 +5313,33 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
     let cursor_row = above_end + indicator_rows + buffer_cursor_row.saturating_sub(viewport_start);
 
     if indicator_rows == 1 {
-        let mut indicator = StyledText::new();
-        if viewport_start != 0 || !st.editor.show_prompt_scroll_indicator {
-            st.editor.push_mode_marker(&mut indicator);
+        let show_scroll = st.editor.show_prompt_scroll_indicator;
+        let mut row = Vec::new();
+        if st.editor.modal.enabled() && (viewport_start != 0 || !show_scroll) {
+            // Repeat only the first visual row of a custom marker, leaving
+            // space for the scroll arrow when both can fit.
+            let marker_width = width.saturating_sub(usize::from(show_scroll)).max(1);
+            row = layout_lines()
+                .content(&st.editor.styled_prompt())
+                .width(marker_width)
+                .call()
+                .into_iter()
+                .next()
+                .unwrap_or_default();
         }
-        let remaining = width.saturating_sub(indicator.char_count());
-        if st.editor.show_prompt_scroll_indicator && remaining != 0 {
-            indicator.push(Span::plain(prompt_scroll_indicator_text(
-                viewport_start,
-                visible_input_rows,
-                input_total_rows,
-                remaining,
-            )));
+        let remaining = width.saturating_sub(row.iter().map(Cell::col_width).sum());
+        if show_scroll && remaining != 0 {
+            row.extend(
+                StyledText::from(prompt_scroll_indicator_text(
+                    viewport_start,
+                    visible_input_rows,
+                    input_total_rows,
+                    remaining,
+                ))
+                .to_cells(),
+            );
         }
         sources.push(LineSource::InputScrollIndicator);
-        let mut row = indicator.to_cells();
-        row.truncate(width);
         fill_input_background(&mut row, width, st.editor.input_background);
         lines.push(row.into());
     }
@@ -5390,7 +5400,7 @@ fn fill_input_background(row: &mut Vec<Cell>, width: usize, background: Option<C
         return;
     };
     for cell in row.iter_mut() {
-        cell.style.bg = Some(background);
+        cell.style.bg.get_or_insert(background);
     }
     let columns: usize = row.iter().map(Cell::col_width).sum();
     row.extend(std::iter::repeat_n(

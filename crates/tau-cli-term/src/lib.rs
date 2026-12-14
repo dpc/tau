@@ -351,6 +351,14 @@ pub struct HighTerm {
 }
 
 impl HighTerm {
+    fn apply_input_styles(handle: &TermHandle, theme: &Theme) {
+        use tau_themes::names::{PROMPT_INPUT, PROMPT_SELECTION};
+        let selection = theme
+            .has_style(&tau_themes::StyleName::new(PROMPT_SELECTION))
+            .then(|| resolve::resolve(theme, PROMPT_SELECTION));
+        handle.set_input_styles(resolve::resolve(theme, PROMPT_INPUT).bg, selection);
+    }
+
     /// Proves a safe input boundary and leaves terminal features released until
     /// teardown. Failure cancels the exit and retains Tau's input ownership.
     pub fn prepare_interactive_exit(&self) -> io::Result<()> {
@@ -471,7 +479,7 @@ impl HighTerm {
     ) -> io::Result<(Self, TermHandle)> {
         let input_history: Vec<String> = input_history.into_iter().collect();
         let (mut term, handle) = tau_cli_term_raw::Term::new(left_prompt, terminal_options)?;
-        handle.set_input_background(resolve::resolve(&theme, tau_themes::names::PROMPT_INPUT).bg);
+        Self::apply_input_styles(&handle, &theme);
         term.defer_submitted_input_history_limit();
         term.seed_input_history(input_history.clone());
         term.set_bindings(bindings);
@@ -536,7 +544,7 @@ impl HighTerm {
         bindings: impl IntoIterator<Item = (String, String)>,
         completion_rules: CompletionRules,
     ) -> (Self, CompletionData) {
-        handle.set_input_background(resolve::resolve(&theme, tau_themes::names::PROMPT_INPUT).bg);
+        Self::apply_input_styles(&handle, &theme);
         term.defer_submitted_input_history_limit();
         let data = CompletionData::new();
         let data_clone = data.clone();
@@ -670,8 +678,7 @@ impl HighTerm {
 
     /// Replaces the prompt UI theme for future local rendering.
     pub fn set_theme(&mut self, theme: Theme) {
-        self.handle
-            .set_input_background(resolve::resolve(&theme, tau_themes::names::PROMPT_INPUT).bg);
+        Self::apply_input_styles(&self.handle, &theme);
         self.theme = theme;
         self.sync_menu_block();
         self.handle.redraw();

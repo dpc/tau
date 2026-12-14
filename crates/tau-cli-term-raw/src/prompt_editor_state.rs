@@ -21,8 +21,10 @@ pub(super) struct PromptEditorState {
     pub(super) right_prompt: StyledText,
     /// Placeholder rendered while the editable input is empty.
     pub(super) input_placeholder: StyledText,
-    /// Background painted across every column of the live input element.
+    /// Fallback background for unstyled columns of the live input element.
     pub(super) input_background: Option<crate::Color>,
+    /// Highlight for selected text; its background also identifies Select mode.
+    pub(super) selection_style: Option<crate::Style>,
     /// Transient selection, command parser and attachment-local register.
     pub(super) modal: Modal,
     /// Current editable input.
@@ -83,6 +85,7 @@ impl PromptEditorState {
             right_prompt: StyledText::new(),
             input_placeholder: StyledText::new(),
             input_background: None,
+            selection_style: None,
             modal: Modal::default(),
             buffer: String::new(),
             revision: 0,
