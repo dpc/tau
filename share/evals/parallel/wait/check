@@ -45,6 +45,10 @@ jq -c '.arguments = null' calls.jsonl >temp && mv temp calls.jsonl
 accept '.exec[0].wait_seconds_explicit == null and .exec[0].vm_id == null'
 jq -c '.arguments = {}' calls.jsonl >temp && mv temp calls.jsonl
 accept '.exec[0].wait_seconds_explicit == false and .exec[0].vm_id == "main"'
+printf '%s\n' '{"tool":"wait","call":{"declaration":{"item":2}},"journal_seq":2,"arguments":{}}' >>calls.jsonl
+accept '.unexpected_tools == []'
+printf '%s\n' '{"tool":"cancel","call":{"declaration":{"item":3}},"journal_seq":3,"arguments":{}}' >>calls.jsonl
+accept '.unexpected_tools == ["cancel"]'
 setup surprise
 printf 'START check 12 1797180024000000000\n' >>lookup.log
 reject '.queries.check.starts == 2 and .answer'

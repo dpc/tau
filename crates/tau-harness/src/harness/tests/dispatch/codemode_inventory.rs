@@ -187,12 +187,18 @@ fn exec_inventory_matches_granted_direct_backings() {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
             .expect("dispatch");
         let prompt = read_nth_prompt_created(&h, 0);
-        assert_eq!(prompt.tools.len(), 1);
-        assert_eq!(prompt.tools[0].name.as_str(), "exec");
+        assert_eq!(
+            prompt
+                .tools
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["exec", "wait"])
+        );
         assert!(
             prompt
                 .system_prompt
-                .contains("The only tool you can call directly is `exec`.")
+                .contains("Call the native `wait` tool directly")
         );
         let outer = tau_proto::ToolCallId::from("inventory");
         h.prompt_coordination
@@ -237,7 +243,7 @@ fn exec_inventory_matches_granted_direct_backings() {
             assert_eq!(
                 h.validate_required_tools_for_role_model(&role, Some(&model))
                     .is_ok(),
-                supported,
+                supported || backing.as_str() == "wait",
                 "{visible}"
             );
             let target = h.exec_target(&cid, &outer, &visible);

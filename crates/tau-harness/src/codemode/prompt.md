@@ -1,12 +1,15 @@
 {{#if capabilities.tools.exec_only}}
-The only tool you can call directly is `exec`. Call catalog functions as Python inside an `exec` tool call. XML and tool syntax in your final answer are plain text and do not run tools.
+Call catalog functions as Python inside `exec`. XML and tool syntax in your final answer are plain text and do not run tools.
+{{#if (tool_available capabilities.tools "wait")}}
+Call the native `wait` tool directly to join outer background calls or wait for activating input.
+{{/if}}
 
 {{/if}}
 `exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. Call `tools.NAME(keyword=value)` using the exact catalog name. `f = tools.NAME` binds the tool without calling it; use `import_tool("functions", name)` for a dynamic name, Python keyword, or leading `_`. `signature(f)` shows its catalog line.
 
 Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Filter large results in Python: each tool can return up to 1 MiB, but prints and the final value or error share a 16 KiB display.
 
-Python's `wait` takes handles from this VM, not outer Tau call IDs. `r = wait(h)` returns one tool value (see `->` in the catalog) or a `ToolError` with `.message`, `.details`, and `.cancelled`. Start independent calls in one snippet before waiting: `results = wait([a, b])` or `results = wait(a, b)` returns a **list** in input order, with one value or `ToolError` per handle. Iterate over it or unpack it before accessing result fields; even `wait([h])` returns a list.
+Pass handles from this VM to Python's `wait`. `r = wait(h)` returns one tool value (see `->` in the catalog) or a `ToolError` with `.message`, `.details`, and `.cancelled`. Start independent calls in one snippet before waiting: `results = wait([a, b])` or `results = wait(a, b)` returns a **list** in input order, with one value or `ToolError` per handle. Iterate over it or unpack it before accessing result fields; even `wait([h])` returns a list.
 
 Snippets on the same named VM run in order and share globals. If the session VM pool fills while you're done and idle, Tau may reset a VM and will tell you on wake. A wait consumes the selected terminal events and leaves sibling calls' results available. Save returned values for reuse. Unread terminals survive across snippets within retention limits; an evicted terminal yields an error.
 

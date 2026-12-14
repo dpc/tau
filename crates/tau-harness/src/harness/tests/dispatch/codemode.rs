@@ -97,6 +97,17 @@ fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
     prompt
 }
 
+fn assert_exclusive_tools(prompt: &AgentPromptCreated) {
+    assert_eq!(
+        prompt
+            .tools
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from(["exec", "wait"])
+    );
+}
+
 #[test]
 fn nested_papercut_listing_keeps_snapshot_headers_without_doubling_large_results() {
     let td = TempDir::new().expect("test directory");
@@ -187,8 +198,7 @@ fn nested_workdir_returns_the_shell_instances_path() {
     );
     lock_loss::pump_until(&mut h, |h| h.agent_context_ready_for(&cid));
     let prompt = start_exec_prompt(&mut h, true);
-    assert_eq!(prompt.tools.len(), 1);
-    assert_eq!(prompt.tools[0].name.as_str(), "exec");
+    assert_exclusive_tools(&prompt);
     assert!(!prompt.system_prompt.contains("Prefer `exec`"));
     assert!(prompt.system_prompt.contains("workdir("));
     assert_snippet(
@@ -208,8 +218,7 @@ fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
     let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
     enable_worker(&mut h, Codemode::ExecOnly);
     let holder = start_exec_prompt(&mut h, true);
-    assert_eq!(holder.tools.len(), 1);
-    assert_eq!(holder.tools[0].name.as_str(), "exec");
+    assert_exclusive_tools(&holder);
     let catalog_line = holder
         .system_prompt
         .lines()
@@ -544,14 +553,15 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             ("cancel", "Use the `cancel` tool"),
             ("skill", "Use the `skill` tool"),
         ] {
+            let available = tool == "wait" || direct;
             assert_eq!(
                 prompt.tools.iter().any(|spec| spec.name.as_str() == tool),
-                direct,
+                available,
                 "{mode:?}: {tool} grant"
             );
             assert_eq!(
                 instructions.contains(guidance),
-                direct,
+                available,
                 "{mode:?}: {guidance}"
             );
         }
@@ -561,7 +571,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             !direct
         );
         assert_eq!(
-            instructions.contains("The only tool you can call directly is `exec`."),
+            instructions.contains("Call the native `wait` tool directly"),
             !direct
         );
         assert_eq!(
@@ -1987,7 +1997,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     let td = TempDir::new().expect("test directory");
     let mut h = real_shell_harness(td.path(), Codemode::ExecOnly);
     let prompt = start_exec_prompt(&mut h, true);
-    assert_eq!(prompt.tools.len(), 1);
+    assert_exclusive_tools(&prompt);
     let mut slots: Vec<_> = (0..512)
         .map(|i| {
             h.runtime_io

@@ -98,12 +98,10 @@ fn automatic_exec_requires_current_registration_and_stable_backing() {
 
 #[test]
 fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
-    for grant_exec in [false, true] {
+    for (grant_exec, grant_wait) in [(false, false), (false, true), (true, false), (true, true)] {
         let state = TempDir::new().expect("test state");
         let mut h = quiet_provider_harness(state.path()).expect("harness");
-        h.config.accepted_harness_settings.startup.codemode =
-            path_tau_config_settings::Codemode::ExecOnly;
-        h.install_internal_tool_handlers(Vec::new());
+        enable_exclusive_codemode(&mut h);
         connect_ready_configured_extension(
             &mut h,
             "nested-owner",
@@ -124,6 +122,14 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
                 .push(ToolName::new("exec"));
         }
         let role = h.config.selected_role.clone();
+        if !grant_wait {
+            h.config
+                .available_roles
+                .get_mut(&role)
+                .expect("configured role")
+                .disable_tools
+                .push(ToolName::new("wait"));
+        }
         h.config
             .available_roles
             .get_mut(&role)
@@ -157,7 +163,14 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("test".into()))
             .expect("dispatch");
         let prompt = read_nth_prompt_created(&h, 0);
-        assert_eq!(prompt.tools.len(), usize::from(grant_exec));
+        assert_eq!(
+            prompt.tools.len(),
+            usize::from(grant_exec) + usize::from(grant_wait)
+        );
+        assert_eq!(
+            prompt.tools.iter().any(|spec| spec.name.as_str() == "wait"),
+            grant_wait
+        );
         assert_eq!(
             prompt
                 .system_prompt
@@ -167,8 +180,12 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
         assert_eq!(
             prompt
                 .system_prompt
-                .contains("The only tool you can call directly is `exec`."),
+                .contains("Call catalog functions as Python"),
             grant_exec
+        );
+        assert_eq!(
+            prompt.system_prompt.contains("selector-free `wait`"),
+            grant_wait
         );
         assert!(!prompt.system_prompt.contains("Prefer `exec`"));
         let rows = invalid_tool_call::markers(|| {
@@ -197,13 +214,50 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
     }
 }
 
+fn enable_exclusive_codemode(h: &mut Harness) {
+    h.config.accepted_harness_settings.startup.codemode =
+        path_tau_config_settings::Codemode::ExecOnly;
+    let handlers = std::mem::take(&mut h.tool_routing.internal_tool_handlers);
+    h.install_internal_tool_handlers(handlers);
+}
+
+#[test]
+fn exec_only_routes_native_wait_without_a_python_grant() {
+    let state = TempDir::new().expect("test state");
+    let mut h = quiet_provider_harness(state.path()).expect("harness");
+    enable_exclusive_codemode(&mut h);
+    let role = h.config.selected_role.clone();
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("configured role")
+        .required_tools
+        .push(ToolName::new("wait"));
+    h.validate_required_tools_for_role(&role)
+        .expect("wait satisfies its requirement without exec");
+
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("wait for input".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_input_wait_response(&prompt, "native-wait", 1))
+        .expect("route wait");
+    let deadline = h.next_input_wait_deadline().expect("native wait deadline");
+    h.process_runtime_deadlines_at(deadline);
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event,
+        Event::ProviderToolResult(result)
+            if result.call_id.as_str() == "native-wait"
+                && result.result == tau_proto::json_to_cbor(&serde_json::json!({"timed_out": true}))
+    )));
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn exec_only_selects_nested_search_instead_of_hosted_search() {
     let state = TempDir::new().expect("test state");
     let mut h = quiet_provider_harness(state.path()).expect("harness");
-    h.config.accepted_harness_settings.startup.codemode =
-        path_tau_config_settings::Codemode::ExecOnly;
-    h.install_internal_tool_handlers(Vec::new());
+    enable_exclusive_codemode(&mut h);
     enable_remote_compaction_for_test_model(&mut h);
     let model = tau_proto::ModelId::from("test/model");
     h.provider_runtime
@@ -247,6 +301,18 @@ fn exec_only_selects_nested_search_instead_of_hosted_search() {
     h.tool_routing
         .registry
         .register(&crate::test_connection_id("web"), spec);
+    let policy = h.config.available_roles.get_mut(&role).expect("role");
+    policy.enable_tools.retain(|name| name.as_str() != "exec");
+    assert!(matches!(
+        h.prepare_tool_surface_for_dispatch(&role, &cid, &model),
+        Err(PromptSurfaceError::WebUnavailable(_))
+    ));
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .enable_tools
+        .push(ToolName::new("exec"));
     h.config
         .available_roles
         .get_mut(&role)

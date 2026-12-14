@@ -11,10 +11,18 @@ use super::prompt_materialization_timing::note_count_work;
 use super::prompt_materialization_timing::{
     MaterializationCounts, MaterializationStage, PromptMaterializationTiming, stage_start,
 };
+use super::subagents_tool::WAIT_TOOL_NAME;
 use super::*;
 
 mod tool_backing;
 use tool_backing::{RankedBacking, select_backing, select_ordinary_backings};
+
+/// Determine whether the effective surface can reach the Python catalog.
+fn has_exec_tool(specs: &[tau_proto::ToolSpec]) -> bool {
+    specs
+        .iter()
+        .any(|spec| spec.name.as_str() == crate::codemode::NAME)
+}
 
 /// No provider received this prompt. Preserve the exact local failure without
 /// attributing response identity, usage, or any billable work to the provider.
@@ -2969,7 +2977,7 @@ impl Harness {
         specs: &mut Vec<tau_proto::ToolSpec>,
     ) {
         if self.exec_only() {
-            let granted = specs.iter().any(|spec| self.direct_tool(spec));
+            let granted = has_exec_tool(specs);
             let candidates = policy.declared_tool_names().collect::<HashSet<_>>();
             specs.retain(|spec| {
                 !candidates.contains(&spec.name)
@@ -2982,9 +2990,12 @@ impl Harness {
         self.config.accepted_harness_settings.startup.codemode == Codemode::ExecOnly
     }
 
-    /// Nested calls retain the role's frozen specs even in exec-only mode.
+    /// Exclusive codemode exposes Python and the harness's outer-call wait.
     pub(super) fn direct_tool(&self, spec: &tau_proto::ToolSpec) -> bool {
-        !self.exec_only() || spec.name.as_str() == crate::codemode::NAME
+        !self.exec_only()
+            || spec.name.as_str() == crate::codemode::NAME
+            || (spec.name.as_str() == WAIT_TOOL_NAME
+                && self.has_internal_capability(WAIT_TOOL_NAME))
     }
 
     /// Keep hidden trailer selectors alongside direct tools. The remaining
@@ -3085,12 +3096,11 @@ impl Harness {
     /// Check the backing that won selection, including after an identity veto
     /// makes a different backing win for the same public name.
     fn required_tool_available(&self, specs: &[tau_proto::ToolSpec], name: &ToolName) -> bool {
-        if self.exec_only() && !specs.iter().any(|spec| self.direct_tool(spec)) {
-            return false;
-        }
+        let nested_available = !self.exec_only() || has_exec_tool(specs);
         specs.iter().any(|spec| {
             self.tool_model_visible_name(spec) == name
-                && (self.direct_tool(spec) || self.exec_registration(spec).is_some())
+                && (self.direct_tool(spec)
+                    || (nested_available && self.exec_registration(spec).is_some()))
         })
     }
 
@@ -3106,11 +3116,11 @@ impl Harness {
         let Some(role) = self.config.available_roles.get(role_name) else {
             return Ok(());
         };
-        // Withholding the sole entry point also withholds every nested tool.
+        // Withholding exec also withholds every nested tool.
         // A different registration may share the public name `exec`.
         let exec_withheld = self.exec_only()
             && withheld_names.contains(crate::codemode::NAME)
-            && !specs.iter().any(|spec| self.direct_tool(spec));
+            && !has_exec_tool(specs);
         let missing = role
             .required_tools
             .iter()

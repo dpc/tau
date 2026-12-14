@@ -53,8 +53,7 @@ fn coordinator(td: &TempDir, ephemeral: bool) -> (Harness, AgentPromptCreated) {
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("delegate".into()))
         .expect("dispatch coordinator prompt");
     let prompt = read_nth_prompt_created(&h, 0);
-    assert_eq!(prompt.tools.len(), 1);
-    assert_eq!(prompt.tools[0].name.as_str(), "exec");
+    assert_exclusive_tools(&prompt);
     (h, prompt)
 }
 

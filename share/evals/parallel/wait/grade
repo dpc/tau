@@ -127,7 +127,7 @@ jq -n --arg case "$case_name" --arg alert "$alert" --arg trace "$trace" \
             vm_id: (if $args != null then ($args.vm_id // "main") else null end),
             dispatch_to_backgrounded_us, backgrounded_to_terminal_us, dispatch_to_terminal_us
         }],
-        unexpected_tools: ([$calls[] | select(.tool != "exec") | .tool] | unique),
+        unexpected_tools: ([$calls[] | select(.tool | IN("exec", "wait") | not) | .tool] | unique),
         prompts: $summary.provider_prompt_occurrences,
         invocation_us: $result.invocation_elapsed_us,
         sent: $summary.prompt_sent_tokens,

@@ -29,7 +29,9 @@ without introducing a duration cue. To compare automatic scheduling with a
 build that offers `wait_seconds`, hold route, effort, case, and fixture hash
 fixed and alternate which build goes first. Grade the behavior regardless of
 which option the agent chooses.
-Strict codemode advertises only `exec`, not a one-call-per-response limit.
+
+In strict codemode (`true`), the agent can make multiple calls per response.
+Only `exec` and native `wait` are available as direct calls.
 
 `grades.json` separates JSON correctness, lookup evidence, and timeliness.
 `call_widths` counts outer declarations per response, and `multi_call_escape`

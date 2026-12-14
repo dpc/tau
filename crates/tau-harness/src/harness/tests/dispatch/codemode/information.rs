@@ -11,8 +11,7 @@ fn setup_info(td: &TempDir) -> (Harness, AgentPromptCreated) {
         .enable_tools
         .push(ToolName::new("session_list"));
     let prompt = start_exec_prompt(&mut h, true);
-    assert_eq!(prompt.tools.len(), 1);
-    assert_eq!(prompt.tools[0].name.as_str(), "exec");
+    assert_exclusive_tools(&prompt);
     (h, prompt)
 }
 

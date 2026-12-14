@@ -2,8 +2,9 @@
 
 The [coding](coding/README.md), [parallel](parallel/README.md), and
 [status](status/README.md) trial runners accept `--codemode false|true|hybrid`.
-Use `false` for traditional tools only, `true` for codemode `exec` only, and
-`hybrid` for both. Pass the native Tau binary from the build or package, not
+Use `false` for traditional tools, `hybrid` for traditional tools plus `exec`,
+or `true` to call only `exec` and native `wait` directly.
+Pass the native Tau binary from the build or package, not
 a shell launcher. Symlinks to the binary work. For `true` or `hybrid`, the
 runner checks for an executable `tau-codemode-worker` beside that binary.
 Use Bash, jq, GNU coreutils, and GNU tar. If tools differ by route, check the tool

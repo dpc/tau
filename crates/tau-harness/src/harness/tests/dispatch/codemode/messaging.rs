@@ -119,7 +119,7 @@ fn native_attempt_stays_bound_to_its_actor_and_offer_across_snippets() {
         .expect("dispatch");
     let prompt = read_nth_prompt_created(&h, 0);
     assert_eq!(prompt.agent_id, main);
-    assert_eq!(prompt.tools.len(), 1);
+    assert_exclusive_tools(&prompt);
     batch(
         &mut h,
         &prompt,
