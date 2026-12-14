@@ -627,7 +627,11 @@ fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
         )]);
         let (plan, binding) = chatgpt::plan(
             "bench",
-            native_export(json!(["chatgpt/gpt-5.6-sol", "chatgpt/gpt-6.2-sol"])),
+            native_export(json!([
+                "chatgpt/gpt-5.6-sol",
+                "chatgpt/gpt-6.2-sol",
+                "chatgpt/gpt-5.3-codex"
+            ])),
             &profiles,
             Some(&observations),
             runtime.state().configuration.exports.runtime.clone(),
@@ -635,7 +639,7 @@ fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
         .expect("root");
         assert_eq!(
             serde_json::from_slice::<Value>(&plan.descriptor).expect("descriptor")["lite_models"],
-            json!(["gpt-5.6-sol"])
+            json!(["gpt-5.6-sol", "gpt-6.2-sol"])
         );
         let (stop, stopped) = watch::channel(false);
         runtime

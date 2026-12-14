@@ -765,10 +765,10 @@ fn build_request_lowers_new_model_ids_verbatim() {
     }
 }
 
-/// Released GPT-6.2 and GPT-6.3 keep ordinary client tools and legal reasoning
-/// controls, without inheriting unaudited Lite or inline compaction behavior.
+/// Both surfaces retain client tools and legal reasoning controls for released
+/// GPT-6.2 and GPT-6.3, without provider-inline compaction.
 #[test]
-fn released_gpt_6_2_and_6_3_use_standard_tools_and_reasoning() {
+fn released_gpt_6_2_and_6_3_preserve_tools_and_reasoning_in_both_modes() {
     let parameters = serde_json::json!({
         "type": "object",
         "properties": {"command": {"type": "string"}},
@@ -800,10 +800,18 @@ fn released_gpt_6_2_and_6_3_use_standard_tools_and_reasoning() {
             let body =
                 serde_json::to_value(build_request(&config, &request, None)).expect("request");
             assert_eq!(body["model"], model);
-            assert_eq!(config.mode, ResponsesMode::Standard);
-            assert_eq!(body["parallel_tool_calls"], true);
+            let lite = mode.is_lite_compatibility();
+            assert_eq!(body["parallel_tool_calls"], !lite);
+            let wire_tools = if lite {
+                assert!(body.get("tools").is_none());
+                assert_eq!(body["input"][0]["type"], "additional_tools");
+                assert_eq!(body["input"][0]["role"], "developer");
+                &body["input"][0]["tools"]
+            } else {
+                &body["tools"]
+            };
             assert_eq!(
-                body["tools"],
+                *wire_tools,
                 serde_json::json!([{
                     "type": "function",
                     "name": "shell_command",
@@ -820,9 +828,9 @@ fn released_gpt_6_2_and_6_3_use_standard_tools_and_reasoning() {
 }
 
 /// Astra's real resolved config must send the complete native compact window,
-/// suppress stale inline metadata, and never opt into Lite through its profile.
+/// without inline compaction or chaining in either mode.
 #[test]
-fn build_request_sends_astra_native_compaction_on_unchanged_standard_surface() {
+fn build_request_sends_astra_native_compaction_in_both_modes() {
     for requested_mode in [ResponsesMode::Standard, ResponsesMode::LiteCompatibility] {
         let config = crate::config_for_model_mode(
             &tau_proto::ModelName::new("gpt-6-astra"),
@@ -835,21 +843,25 @@ fn build_request_sends_astra_native_compaction_on_unchanged_standard_surface() {
             assistant_text("answer"),
             ContextItem::CompactionTrigger,
         ];
-        let mut request = request_for_items(&items);
-        request.compaction = Some(tau_proto::PromptCompactionContext {
-            compact_threshold: Some(tau_proto::TokenCount::new(100_000)),
-        });
+        let request = request_for_items(&items);
         let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
         assert_eq!(body["model"], "gpt-6-astra");
-        assert_eq!(config.mode, ResponsesMode::Standard);
-        assert_eq!(body["parallel_tool_calls"], true);
+        let lite = requested_mode.is_lite_compatibility();
+        assert_eq!(body["parallel_tool_calls"], !lite);
         assert!(body.get("context_management").is_none());
         assert!(body.get("previous_response_id").is_none());
         let input = body["input"].as_array().expect("input");
-        assert_eq!(input.len(), 4, "no historical prefix is pruned");
-        assert_eq!(input[1]["content"][0]["text"], "first");
-        assert_eq!(input[2]["content"][0]["text"], "answer");
-        assert_eq!(input[3]["type"], "compaction_trigger");
+        let expected_prefix = if lite {
+            assert_eq!(input[0]["type"], "additional_tools");
+            2
+        } else {
+            1
+        };
+        let history = &input[expected_prefix..];
+        assert_eq!(history.len(), 3, "no historical prefix is pruned");
+        assert_eq!(history[0]["content"][0]["text"], "first");
+        assert_eq!(history[1]["content"][0]["text"], "answer");
+        assert_eq!(history[2]["type"], "compaction_trigger");
     }
 }
 

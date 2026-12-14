@@ -2144,7 +2144,22 @@ fn effective_context_window_for_model(model: &str) -> tau_proto::TokenCount {
 /// Whether the native client and relay support Lite for this wire ID.
 #[must_use]
 pub fn supports_lite(model: &str) -> bool {
-    is_gpt_5_6(model)
+    // Match the exact published models opted into Lite in Codex ae15db888b.
+    // Do not grant Lite from a budget or compaction family alone.
+    matches!(
+        model,
+        "gpt-5.6-sol"
+            | "gpt-5.6-terra"
+            | "gpt-5.6-luna"
+            | "gpt-6-sol"
+            | "gpt-6-luna"
+            | "gpt-6-astra"
+            | "gpt-6.1-sol"
+            | "gpt-6.1-terra"
+            | "gpt-6.2-sol"
+            | "gpt-6.2-astra"
+            | GPT_6_3_ASTRA
+    )
 }
 
 fn effective_mode(model: &str, requested: responses::ResponsesMode) -> responses::ResponsesMode {
@@ -2198,7 +2213,7 @@ fn is_gpt_6(model: &str) -> bool {
 }
 
 /// Exact audited models using the native Responses `compaction_trigger`
-/// contract. Keep this separate from GPT-5.6 image and Lite compatibility
+/// contract. Keep this separate from image and Lite compatibility
 /// capabilities.
 fn supports_native_standalone_compaction(model: &str) -> bool {
     is_gpt_5_6(model) || model == "gpt-6-astra"

@@ -3879,14 +3879,14 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
 }
 
 /// Construct a harness startup snapshot without an account-specific mode.
-pub(super) fn provider_configure(codemode: bool) -> tau_proto::Configure {
+pub(super) fn provider_configure(exclusive_codemode: bool) -> tau_proto::Configure {
     tau_proto::Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
         blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         config: tau_proto::json_to_cbor(
-            &serde_json::json!({(tau_config::settings::PROVIDER_CODEMODE_KEY): codemode}),
+            &serde_json::json!({(tau_config::settings::PROVIDER_CODEMODE_KEY): exclusive_codemode}),
         ),
         instance_name: tau_proto::ExtensionName::parse("test-extension").expect("extension"),
         state_dir: None,
@@ -3899,7 +3899,7 @@ pub(super) fn provider_configure(codemode: bool) -> tau_proto::Configure {
 /// Account aliases share a startup selection, but unsupported models stay
 /// Standard.
 #[test]
-fn codemode_selects_lite_for_supported_private_models() {
+fn exclusive_codemode_selects_lite_for_supported_private_models() {
     for enabled in [false, true] {
         let mut configure = provider_configure(enabled);
         for alias in ["work", "personal"] {
@@ -3908,12 +3908,16 @@ fn codemode_selects_lite_for_supported_private_models() {
         let (profiles, _) = startup::configured_profiles(&configure).expect("profiles");
         let models = provider_catalog::models_for_inspection(&profiles);
         for alias in ["work", "personal"] {
-            for id in ["gpt-5.6-sol", "gpt-6.2-sol"] {
+            for (id, supports_lite) in [
+                ("gpt-5.6-sol", true),
+                ("gpt-6.2-sol", true),
+                ("gpt-5.3-codex", false),
+            ] {
                 let info = models
                     .iter()
                     .find(|m| m.id.provider.as_str() == alias && m.id.model.as_str() == id)
                     .expect("published model");
-                let lite = enabled && id == "gpt-5.6-sol";
+                let lite = enabled && supports_lite;
                 assert_eq!(info.supports_parallel_tool_calls, !lite);
                 assert_eq!(info.hosted_tool_capabilities.is_empty(), lite);
             }

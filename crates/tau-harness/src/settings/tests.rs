@@ -19,11 +19,13 @@ fn codemode_drives_provider_configuration_for_runtime_and_inspection() {
     for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
         let mut settings = HarnessSettings::built_in();
         settings.startup.codemode = mode;
-        let enabled = mode != Codemode::Disabled;
+        let exclusive = mode == Codemode::ExecOnly;
         settings.extensions.insert(
             "provider-builtin".into(),
             ExtensionEntry {
-                config: Some(serde_json::json!({(PROVIDER_CODEMODE_KEY): !enabled, "forward": {}})),
+                config: Some(
+                    serde_json::json!({(PROVIDER_CODEMODE_KEY): !exclusive, "forward": {}}),
+                ),
                 ..Default::default()
             },
         );
@@ -34,7 +36,7 @@ fn codemode_drives_provider_configuration_for_runtime_and_inspection() {
                 .iter()
                 .find(|ext| ext.component == Some(BuiltinComponentIdentity::Provider))
                 .expect("provider");
-            assert_eq!(provider.config[PROVIDER_CODEMODE_KEY], enabled);
+            assert_eq!(provider.config[PROVIDER_CODEMODE_KEY], exclusive);
             assert!(provider.config["forward"].is_object());
         }
     }

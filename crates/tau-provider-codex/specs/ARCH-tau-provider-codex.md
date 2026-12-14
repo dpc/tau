@@ -118,24 +118,21 @@ GPT-6.2 Astra and Sol use the same image contract. Their exact
 establish image input; the generic modality-gated `view_image` handler at
 [Codex revision c08843a5bd](https://github.com/openai/codex/blob/c08843a5bd16de5524129b2f4270490447991984/codex-rs/core/src/tools/handlers/view_image.rs)
 establishes native image function output. That checkout has no exact GPT-6.2 catalog rows, so this evidence does not
-establish private Lite or native compaction support. Tau retains Standard client tools and local-summary
-compaction for these models.
+establish private Lite or native compaction support. The later catalog evidence
+under [Responses modes](#responses-modes) governs Lite. These models use
+local-summary compaction.
 
 For GPT-6.3 Astra, its exact row in the [Codex 0.177.2 catalog](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/models-manager/models.json)
 establishes text and image input, and [its image tool handler](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/core/src/tools/handlers/view_image.rs)
-establishes native, typed image function output. Tau retains Standard client
-tools and local-summary compaction. It uses Codex’s default 272,000-token
-context window as its budget, rather than the public API limit.
-The upstream client selects Lite with code-mode tools for this model. Tau
-keeps Standard pending an audit of this exact model's Lite route. The source
-comparison leaves Standard tool rounds on individual subscription accounts
-unverified.
+establishes native, typed image function output. Tau uses local-summary
+compaction and Codex’s default 272,000-token context window as its budget,
+rather than the public API limit. The source comparison leaves Standard tool
+rounds on individual subscription accounts unverified.
 
 The Terra 6.1 audit uses the same modality and native function-output evidence from
 [Codex revision 19d730175](https://github.com/openai/codex/tree/19d730175f68d56aba23eae6c765b4e133299069)
-(October 27, 2026). Tau keeps its Standard client-tool workflow despite the
-catalog's Lite/code-mode preference. Tau does not advertise native compaction,
-phase, or `ultra` delegation for Terra.
+(October 27, 2026). Tau does not advertise native compaction, phase, or
+`ultra` delegation for Terra.
 
 Normal inference, WebSocket, replay, and standalone compaction share this item
 converter. Each request admits at most 24 MiB of canonical image bytes and 32
@@ -317,15 +314,27 @@ canonically without existing in its upstream history; such a mismatch drops the
 anchor and full-replays on the same socket. A successful replay publishes a new
 anchor, while an exact match retains suffix-only incremental reuse.
 
-## GPT-5.6 Responses modes
+## Responses modes
 
-At startup, Tau selects Lite for private GPT-5.6 Sol, Terra, and Luna when
-harness code mode is `hybrid` or `true`, and Standard otherwise. On forwarded
-routes, Lite also requires a grant for that exact model at every hop. The choice
-applies to every role regardless of tool grants. In both modes, Tau sends the
-durable system prompt as a developer input message before transcript history,
-rather than as per-request `instructions`. Chaining omits the prefix only while
-the represented prompt still matches.
+At startup, Tau selects Lite only in exclusive code mode (`codemode: true`)
+and only for these exact private ChatGPT model IDs:
+
+- GPT-5.6: `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`
+- GPT-6: `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`
+- GPT-6.1: `gpt-6.1-sol`, `gpt-6.1-terra`
+- GPT-6.2: `gpt-6.2-sol`, `gpt-6.2-astra`
+- GPT-6.3: `gpt-6.3-astra`
+
+Source evidence: [the Codex model catalog at `ae15db888b`](https://github.com/openai/codex/blob/ae15db888b/codex-rs/models-manager/models.json).
+The catalog does not establish live account entitlements. Hybrid and
+traditional use Standard.
+On forwarded routes, Lite also requires a grant for that exact model at
+every hop, independent of each publisher's own mode. The choice applies to
+every role regardless of tool grants.
+
+In both modes, Tau sends the durable system prompt as a developer input message
+before transcript history, rather than as per-request `instructions`. Chaining
+omits the prefix only while the represented prompt still matches.
 
 In Standard, Tau declares tools at the top level, requests parallel tool calls,
 and preserves image detail. It leaves out forced all-turn reasoning context and
@@ -335,10 +344,10 @@ omits image detail. It sends the Lite marker in an HTTP header or in
 per-request WebSocket metadata. Retries, reconnect, replay, and previous-response
 chaining retain the selected mode without fallback.
 
-Both modes suppress provider-inline `context_management` for GPT-5.6 and advertise
-standalone compaction. Astra uses the same native standalone contract, with a
-945,000-token default threshold (90 percent of the shared raw-window default);
-it uses Standard Responses with or without code mode.
+Both modes suppress provider-inline `context_management` for this set of models.
+GPT-5.6 and GPT-6 Astra use native standalone compaction in either mode, with a
+945,000-token default threshold (90 percent of the shared raw-window default).
+The other Lite-eligible models use local-summary standalone compaction.
 Compaction eligibility, image support, and Lite compatibility are separate capabilities.
 V2 success requires `response.completed` and exactly one
 opaque provider compaction item. Tau installs exactly that validated item as

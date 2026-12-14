@@ -39,11 +39,16 @@ fn forwarded_chatgpt_rejects_nonlocal_or_credentialed_settings() {
 #[test]
 fn forwarded_chatgpt_negotiates_catalog_and_backend_per_model() {
     let mut profile = settings(Path::new("/local/socket"));
-    profile["models"] = json!(["gpt-5.6-sol", "gpt-5.6-terra", "gpt-6.2-sol"]);
+    profile["models"] = json!([
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-6.2-sol",
+        "gpt-5.3-codex"
+    ]);
     let name = ProviderName::new("bench");
-    profile["lite_models"] = json!(["gpt-6.2-sol"]);
+    profile["lite_models"] = json!(["gpt-5.3-codex"]);
     assert!(parse_settings_profile(&name, profile.to_string().as_bytes()).is_err());
-    profile["lite_models"] = json!(["gpt-5.6-sol"]);
+    profile["lite_models"] = json!(["gpt-5.6-sol", "gpt-6.2-sol"]);
     let (profile, _) =
         parse_settings_profile(&name, profile.to_string().as_bytes()).expect("profile");
     let mut profiles = BuiltinProviderProfiles::default();
@@ -54,9 +59,10 @@ fn forwarded_chatgpt_negotiates_catalog_and_backend_per_model() {
             panic!("profile")
         };
         let models = models_for_profiles(&profiles);
-        assert_eq!(models.len(), 3);
+        assert_eq!(models.len(), 4);
         for model in models {
-            let lite = mode.is_lite_compatibility() && model.id.model.as_str() == "gpt-5.6-sol";
+            let lite = mode.is_lite_compatibility()
+                && matches!(model.id.model.as_str(), "gpt-5.6-sol" | "gpt-6.2-sol");
             assert_eq!(model.supports_parallel_tool_calls, !lite);
             assert!(model.hosted_tool_capabilities.is_empty());
             assert_eq!(

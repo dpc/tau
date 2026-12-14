@@ -85,14 +85,15 @@ not effective `print-tools`/`print-prompt` output.
 
 ## ChatGPT/Codex
 
-Private `chatgpt` never falls back to HTTP/SSE or a paid API key. With harness
-`codemode: hybrid` or `codemode: true`, Tau selects Lite at startup for private
-GPT-5.6 Sol, Terra, and Luna across all roles. For a forwarded ChatGPT v1
-route, the generated profile must also list the exact model in `lite_models`.
-Other models and older grants stay on Standard. Remove the obsolete
+Private `chatgpt` never falls back to HTTP/SSE or a paid API key. At startup,
+Tau selects Lite across all roles only in exclusive code mode (`codemode: true`)
+and only for the 11 eligible model IDs in the private ChatGPT catalog.
+For a forwarded ChatGPT v1 route, each hop must also grant the exact model
+in `lite_models`. Hybrid, traditional, and routes without an eligible model
+or required grant use Standard. Remove the obsolete
 `responses_lite_compatibility` field from profiles. Codex uses raw Python for
-granted `exec` calls in both modes. Tau keeps the selected mode on retry.
-Both modes omit provider-inline context management.
+granted `exec` calls in both code modes. Tau keeps the selected Responses mode
+on retry.
 
 Set top-level `application_idle_timeout_secs: 900` in the credential-free
 ChatGPT provider JSON for a fifteen-minute application-message silence limit.
@@ -124,9 +125,8 @@ Use exact published capabilities, not model-name guesses:
 - `:model chatgpt/gpt-6.2-astra` and `:model chatgpt/gpt-6.2-sol` select released
   entries without changing defaults. Both have a 1,050,000-token total context,
   922,000-token input cap, 128,000-token output cap, and low through max effort
-  (no none/minimal). They use Standard client tools,
-  hosted search, images and local-summary compaction; phase, native compaction
-  and Lite remain unaudited. Public coding routes require `responses`; tested
+  (no none/minimal). They support images and local-summary compaction; phase
+  and native compaction remain unaudited. Public coding routes require `responses`; tested
   entries live beside the GPT-6.1 fixtures. Prefix edits may discard retained
   reasoning; append instructions where possible.
 - Image tool results require exact-route support and role permission.
@@ -499,8 +499,9 @@ normal service tier. To re-export a model from `bench`, list
 `bench/gpt-5.6-sol` in the receiving Tau's `forward.inner`, enable
 `provider-builtin/inner` in its shell and select `inner/gpt-5.6-sol` in the
 next Tau. Only the root needs OAuth. Run tools in the receiving Tau.
-Each hop passes the Lite grant along for the models it re-exports, regardless
-of its own code mode. The receiving Tau selects the mode.
+Each hop must pass along the Lite grant for the exact model it re-exports,
+regardless of its own code mode. Only a receiving Tau in exclusive code mode
+can select Lite.
 Each hop checks every create against its own rolling request and concurrency
 limits. Processes that can reach a projected socket share the export's
 rolling limits, and retries can spend the allowance again.

@@ -383,7 +383,7 @@ fn prepare_extension_entries(
         entry.enable = true;
     }
     let mut entries = apply_extension_cli_overrides(entries, cli_overrides)?;
-    // Publish the same startup capabilities in inspection and live use, even
+    // Set the same exclusive-mode flag for inspection and runtime, even
     // under a provider alias. User config cannot override this private bit.
     for entry in entries.values_mut() {
         if entry.component == Some(BuiltinComponentIdentity::Provider) {
@@ -393,7 +393,7 @@ fn prepare_extension_entries(
             if let Some(config) = entry.config.as_object_mut() {
                 config.insert(
                     tau_config::settings::PROVIDER_CODEMODE_KEY.into(),
-                    (settings.startup.codemode != Codemode::Disabled).into(),
+                    (settings.startup.codemode == Codemode::ExecOnly).into(),
                 );
             }
         }

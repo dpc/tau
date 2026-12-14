@@ -284,7 +284,8 @@ To list providers for Chat Completions v1 or ChatGPT v1, run
 `tau --harness-config-dir "$TAU_FORWARDED_CONFIG_DIR" provider list`.
 For ChatGPT, check `lite_models` in
 `providers/provider-builtin/<export>.json` under that directory. The receiving
-Tau can use Lite in code mode for the models on that list.
+Tau can use Lite only in exclusive code mode and only if the exact model ID
+appears in `lite_models` at every hop. Otherwise it uses Standard.
 See `tau-self-knowledge-ext-provider-builtin` for HTTP and usage examples, and
 `docs/providers.md` for evaluation with independent configurations and scopes.
 

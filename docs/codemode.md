@@ -106,8 +106,9 @@ up to four images after the text, in print order. This also applies to backgroun
 completions. Print truncation leaves the images intact, and `_tau_last_print`
 stores only text. Tau omits the images if the snippet fails or is canceled.
 
-With `hybrid` or `true`, Tau exposes granted `exec` as raw Python on models
-that support Custom tools, including Codex. Send the snippet directly. To
+In both code modes (`codemode: hybrid` and `codemode: true`), Tau exposes
+granted `exec` as raw Python on models that support Custom tools, including
+Codex. Send the snippet directly, without JSON-escaping the Python code. To
 select a VM or set a foreground wait, put a JSON object in a comment on the
 first line. Both fields are optional:
 
@@ -117,9 +118,13 @@ print(42)
 ```
 
 On models without Custom tool support, Tau exposes `exec` as the JSON function
-`exec(code, vm_id="main", wait_seconds=15)`. With code mode enabled, Tau also
-selects [Responses Lite](providers.md) at startup for supported private ChatGPT
-models. Lite allows one direct tool call per turn and has no hosted search.
+`exec(code, vm_id="main", wait_seconds=15)`. Traditional mode does not expose
+the built-in Python `exec` tool. The input format is separate from the Responses
+mode: only exclusive code mode selects [Responses Lite](providers.md) for eligible private
+ChatGPT models. Hybrid and traditional use Standard Responses, which supports
+parallel direct calls and hosted search on eligible routes. Lite allows one
+direct call at a time and has no hosted search. A single Python snippet can
+still start multiple tools in parallel.
 
 `exec` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 

@@ -315,17 +315,6 @@
       "est_cached_input_cost_1m_usd": "0.2",
       "est_output_cost_1m_usd": "10",
       "est_uncached_input_cost_1m_usd": "2",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": [
-            "cached",
-            "live"
-          ],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6-sol",
       "input_modalities": [
         "text",
@@ -338,7 +327,7 @@
         "custom"
       ],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
         "backend:codex",
@@ -400,21 +389,13 @@
       "est_cached_input_cost_1m_usd": "0.1",
       "est_output_cost_1m_usd": "10",
       "est_uncached_input_cost_1m_usd": "2",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": ["cached", "live"],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6.1-sol",
       "input_modalities": ["text", "image"],
       "max_input_tokens": 997500,
       "max_output_tokens": 128000,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
@@ -461,21 +442,13 @@
       "est_cached_input_cost_1m_usd": "0.05",
       "est_output_cost_1m_usd": "5",
       "est_uncached_input_cost_1m_usd": "1",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": ["cached", "live"],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6.1-terra",
       "input_modalities": ["text", "image"],
       "max_input_tokens": 997500,
       "max_output_tokens": 128000,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
@@ -541,17 +514,6 @@
       "est_cached_input_cost_1m_usd": "0.01",
       "est_output_cost_1m_usd": "0.5",
       "est_uncached_input_cost_1m_usd": "0.1",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": [
-            "cached",
-            "live"
-          ],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6-luna",
       "input_modalities": [
         "text",
@@ -564,7 +526,7 @@
         "custom"
       ],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
         "backend:codex",
@@ -931,17 +893,6 @@
       "est_cached_input_cost_1m_usd": "1",
       "est_output_cost_1m_usd": "50",
       "est_uncached_input_cost_1m_usd": "10",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": [
-            "cached",
-            "live"
-          ],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6-astra",
       "input_modalities": [
         "text",
@@ -954,7 +905,7 @@
         "custom"
       ],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
         "backend:codex",
@@ -1015,14 +966,6 @@
       "est_cached_input_cost_1m_usd": "0.4",
       "est_output_cost_1m_usd": "40",
       "est_uncached_input_cost_1m_usd": "8",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": ["cached", "live"],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6.2-astra",
       "input_modalities": [
         "text",
@@ -1035,7 +978,7 @@
         "custom"
       ],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
         "backend:codex",
@@ -1089,21 +1032,13 @@
       "est_cached_input_cost_1m_usd": "0.1",
       "est_output_cost_1m_usd": "10",
       "est_uncached_input_cost_1m_usd": "2",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": ["cached", "live"],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6.2-sol",
       "input_modalities": ["text", "image"],
       "max_input_tokens": 922000,
       "max_output_tokens": 128000,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
@@ -1149,20 +1084,12 @@
       "est_cached_input_cost_1m_usd": "0.4",
       "est_output_cost_1m_usd": "40",
       "est_uncached_input_cost_1m_usd": "8",
-      "hosted_tool_capabilities": [
-        {
-          "access_modes": ["cached", "live"],
-          "kind": "web_search",
-          "supports_allowed_domains": true,
-          "supports_context_size": true
-        }
-      ],
       "id": "chatgpt/gpt-6.3-astra",
       "input_modalities": ["text", "image"],
       "max_input_tokens": 258400,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
-      "supports_parallel_tool_calls": true,
+      "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
@@ -1392,7 +1319,7 @@
       "backend": "responses",
       "base_url": "https://chatgpt.com/backend-api",
       "credential_present": true,
-      "mode": "standard",
+      "mode": "lite_compatibility",
       "model": "gpt-6.3-astra",
       "raw_context_window": 272000,
       "requested": "chatgpt/gpt-6.3-astra",

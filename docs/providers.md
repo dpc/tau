@@ -1743,13 +1743,12 @@ hosted/custom tools, image/file inputs, and public compaction. Existing
 
 ### GPT-6.1 Terra
 
-Select `chatgpt/gpt-6.1-terra` (or your ChatGPT namespace) for the existing
-Standard coding-agent workflow, with Function/Custom tools, parallel calls,
-native image tool results, and local-summary standalone compaction.
+Select `chatgpt/gpt-6.1-terra` (or your ChatGPT namespace) for Function/Custom
+tools, native image tool results, and local-summary standalone compaction.
+Standard allows parallel direct calls; exclusive code mode uses Lite.
 Tau keeps `gpt-6-sol` as the default and preserves existing role choices.
 Private effort choices are `low`, `medium`, `high`, `xhigh`, and `max`.
-Tau does not adopt upstream's Lite/code-mode workflow or `ultra` delegation.
-It does not advertise native compaction for this model.
+Tau does not advertise native compaction or `ultra` delegation for this model.
 
 Tau applies its shared local budget to Terra: 1,050,000 total tokens,
 997,500 effective input tokens, and 128,000 maximum output tokens.
@@ -1784,14 +1783,14 @@ input/cached-input/cache-write/output estimates per million tokens are
 `$8`/`$0.40`/`$10`/`$40` for Astra and `$2`/`$0.10`/`$2.50`/`$10` for Sol.
 These are API-equivalent estimates, not subscription billing.
 
-The private route retains Standard Responses WebSocket inference, Function/Custom
-tools, parallel calls, hosted web search, image input and image tool results, and
-local-summary standalone compaction. The November 17, 2026 audit of
+The private route supports WebSocket inference, Function/Custom tools, image
+input and image tool results, and local-summary standalone compaction. Standard
+supports parallel direct calls and hosted search; exclusive code mode uses Lite. The November 17, 2026 audit of
 [Codex main `c08843a5bd`](https://github.com/openai/codex/tree/c08843a5bd16de5524129b2f4270490447991984)
 found no exact GPT-6.2 entries. Image support combines the official exact-model
 image-input documentation with Codex's generic modality-gated `view_image`
 function-output contract. This is source evidence, not live entitlement testing.
-Tau does not infer native/inline compaction or Lite/code-mode support.
+Tau does not infer native or inline compaction support.
 
 For public API coding, configure a `responses` profile and use the tested
 [Astra entry](../crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.2-astra.json)
@@ -1816,7 +1815,7 @@ standalone local-summary compaction. Adding Sol 6.1 does **not** change the
 default `gpt-6-sol` selection. Its advertised window is 1,050,000 tokens
 (997,500 effective input ceiling), maximum output 128,000, and effort choices
 are `low`, `medium`, `high`, `xhigh`, `max`—not `none` or `minimal`.
-The private route uses Standard with or without code mode. Tau does not
+The private route uses Lite in exclusive code mode and Standard otherwise. Tau does not
 advertise native or inline compaction, phase, or verbosity controls for this
 exact model pending private-route evidence.
 The built-in provider can resolve typed prepared-image references through the
@@ -1912,7 +1911,7 @@ override.
 `tau-provider-codex` implements the private ChatGPT OAuth/Codex Responses
 contract. Ordinary inference is WebSocket-only: it has no HTTP/SSE selector or
 fallback. HTTPS remains in that backend for OAuth and `/wham/usage`. The adapter
-supports Standard Responses and selects Lite in code mode for supported models.
+supports Standard Responses and selects Lite in exclusive code mode for supported models.
 It supports Function and Custom tools, response-id chaining,
 prompt caching, pool/prewarm reuse, opaque replay items, and provider-owned
 reasoning state. It is not a public API-key OpenAI Responses client.
@@ -2015,18 +2014,24 @@ profiles:
 ```
 
 Set `codemode: hybrid` or `codemode: true` in the harness to enable
-[code mode](codemode.md). With code mode enabled, Tau selects Responses Lite at
-startup for the private ChatGPT routes `gpt-5.6-sol`, `gpt-5.6-terra`, and
-`gpt-5.6-luna`. On a [forwarded ChatGPT route](#forwarding-chatgpt-through-nested-shells),
-the generated profile must also list the exact model in `lite_models`. Other
-models stay on Standard. With `codemode: false` (the default), every model uses
-Standard. Remove `responses_lite_compatibility` from existing profiles;
-the provider rejects this obsolete field.
+[code mode](codemode.md). At startup, Tau selects Responses Lite only in
+exclusive code mode (`codemode: true`) and only for the
+[11 eligible private ChatGPT model IDs](../crates/tau-provider-codex/specs/ARCH-tau-provider-codex.md#responses-modes).
+On a [forwarded ChatGPT route](#forwarding-chatgpt-through-nested-shells),
+every hop must grant Lite for that exact model in `lite_models`. Hybrid,
+traditional (`codemode: false`, the default), and routes without an eligible
+model or required grant use Standard. Remove `responses_lite_compatibility`
+from existing profiles; the provider rejects this obsolete field.
 
 The startup choice applies to all roles and account aliases, regardless of
 tool grants. Lite has no hosted search or parallel direct calls. A role with
-`exec` can start multiple tools in a single Python snippet. All Codex models
-accept granted `exec` calls as raw Python on either Responses surface. Retries,
+`exec` can start multiple tools in a single Python snippet. Codex exposes
+granted `exec` as raw Python in both code modes. Traditional mode has no
+built-in Python `exec` tool. Native `apply_patch` stays raw where available, including in
+traditional mode. Raw input lets the model send multiline Python and patches
+without JSON escaping. Standard can still batch independent Function calls.
+Mixing raw calls with Function calls may take an extra round when the
+model could have batched the same calls as Function calls. Retries,
 reconnects, replay, chaining, credential refresh, and compaction preserve
 the startup selection.
 
@@ -2155,10 +2160,9 @@ They omit unaudited provider-inline context management and use local-summary
 standalone compaction.
 Standard mode publishes and requests parallel direct tool calls; Lite
 compatibility publishes its one-call limit. Neither mode emits provider-inline
-context management. GPT-5.6 and Astra use native standalone compaction, with a
-945,000-token default threshold derived from 90 percent of the shared raw
-window. Astra uses Standard Responses with or without code mode. Named
-policies such as `100k` at `outer_turn_finished` may compact earlier.
+context management. GPT-5.6 and GPT-6 Astra use native standalone compaction,
+with a 945,000-token default threshold derived from 90 percent of the shared raw
+window. Named policies such as `100k` at `outer_turn_finished` may compact earlier.
 Manual and threshold-driven compaction use a fresh ordinary
 Responses WebSocket request with the full window and a final
 `compaction_trigger`. A successful response installs only the one validated
@@ -2566,11 +2570,12 @@ WebSocket. To use a scope, make a private copy of the generated configuration
 directory for the benchmark client. In that copy, set the profile's `base_url`
 to `http://localhost/scopes/<id>/v1`.
 
-Every exported model supports Standard. The optional `lite_models` list names
-the models that also support Lite. A re-export can narrow that list but cannot
-add models to it. The receiving Tau selects Lite for an eligible model when
-you enable code mode there. If the list is absent, the client uses Standard;
-granted `exec` calls still use raw Python.
+Every exported model supports Standard. The optional `lite_models` list
+grants Lite by exact model ID. Each hop must include that ID for a receiving
+Tau in exclusive code mode to select Lite. A re-export can narrow the list
+but cannot add models to it. Without the exact grant, the receiving Tau uses
+Standard. Granted `exec` calls use raw Python in both code modes regardless
+of the Responses mode.
 
 For a raw + Lite benchmark, upgrade every publisher and shell and start a
 fresh session. Check that `providers/provider-builtin/bench.json` under

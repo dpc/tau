@@ -2167,38 +2167,47 @@ fn native_compact_rejects_malformed_triggers_before_dispatch() {
 /// compactor and accepts exactly one opaque replacement without copied history.
 #[test]
 fn astra_native_compaction_returns_one_opaque_item() {
-    let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
-    let mut config = resolved_config_for_model(
-        &ModelName::new("gpt-6-astra"),
-        ResolvedCredentials::new("token".to_owned(), None),
-        CodexMode::Standard,
-    );
-    config.inner.base_url = server.base_url();
-    let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
-    let session_id = tau_proto::SessionId::parse("session-astra-compact").expect("session");
-    let agent_id = tau_proto::AgentId::parse("agent-astra-compact").expect("agent");
-    let context = compact_mixed_prefix_context();
-    let request = test_prompt_payload(&session_id, &agent_id, &context);
-    let CompactOutcome::Finished {
-        output_items,
-        usage,
-        ..
-    } = runtime.compact("ap-astra-compact", &config, &request, &mut NeverAbort)
-    else {
-        panic!("Astra native compact response must finish");
-    };
-    assert!(matches!(
-        output_items.as_slice(),
-        [tau_proto::ContextItem::Compaction(_)]
-    ));
-    assert!(usage.is_some());
-    assert_eq!(
-        server
-            .counts()
-            .ws_upgrade_requests
-            .load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
+    for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
+        let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
+        let mut config = resolved_config_for_model(
+            &ModelName::new("gpt-6-astra"),
+            ResolvedCredentials::new("token".to_owned(), None),
+            mode,
+        );
+        config.inner.base_url = server.base_url();
+        let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
+        let session_id = tau_proto::SessionId::parse("session-astra-compact").expect("session");
+        let agent_id = tau_proto::AgentId::parse("agent-astra-compact").expect("agent");
+        let context = compact_mixed_prefix_context();
+        let request = test_prompt_payload(&session_id, &agent_id, &context);
+        let CompactOutcome::Finished {
+            output_items,
+            usage,
+            ..
+        } = runtime.compact("ap-astra-compact", &config, &request, &mut NeverAbort)
+        else {
+            panic!("Astra native compact response must finish");
+        };
+        assert!(matches!(
+            output_items.as_slice(),
+            [tau_proto::ContextItem::Compaction(_)]
+        ));
+        assert!(usage.is_some());
+        assert_eq!(
+            server
+                .counts()
+                .ws_upgrade_requests
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let requests = server.counts.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0]["client_metadata"]["ws_request_header_x_openai_internal_codex_responses_lite"]
+                .as_str(),
+            mode.is_lite_compatibility().then_some("true")
+        );
+    }
 }
 
 /// Terminalizing one post-progress failure does not poison explicit recovery:
@@ -3009,7 +3018,7 @@ fn cache_diagnostics_pre_dispatch_cancel_is_zero() {
 }
 
 /// Sol/Terra 6.1 must retain coding tools and local-summary compaction without
-/// claiming unverified private-route native compaction, phase, or Lite.
+/// claiming unverified private-route native compaction or phase.
 #[test]
 fn gpt_6_1_models_publish_conservative_private_capabilities() {
     for model_id in ["gpt-6.1-sol", "gpt-6.1-terra"] {
@@ -3063,7 +3072,7 @@ fn gpt_6_1_models_publish_conservative_private_capabilities() {
         );
         for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
             let config = config_for_model_mode(&model.id.model, "token".into(), None, mode);
-            assert_eq!(config.mode, CodexMode::Standard);
+            assert_eq!(config.mode, mode);
             assert!(!config.supports_verbosity);
             assert!(!config.supports_compaction);
         }
@@ -3144,7 +3153,10 @@ fn released_gpt_6_2_and_6_3_catalog_preserves_defaults_and_private_boundaries() 
                     model.supported_tool_types,
                     vec![tau_proto::ToolType::Function, tau_proto::ToolType::Custom]
                 );
-                assert!(model.supports_parallel_tool_calls);
+                assert_eq!(
+                    model.supports_parallel_tool_calls,
+                    !mode.is_lite_compatibility()
+                );
                 assert!(!model.supports_compaction);
                 assert!(model.supports_standalone_compaction);
                 assert!(model.standalone_compaction_threshold.is_none());
@@ -3158,7 +3170,7 @@ fn released_gpt_6_2_and_6_3_catalog_preserves_defaults_and_private_boundaries() 
                 assert_eq!(rates.output.as_micro_usd(), prices.3);
                 assert!(model.est_cache_storage_cost_1m_token_hour_usd.is_none());
                 let config = config_for_model_mode(&model.id.model, "token".into(), None, mode);
-                assert_eq!(config.mode, CodexMode::Standard);
+                assert_eq!(config.mode, mode);
                 assert!(config.supports_reasoning_effort);
                 assert!(config.supports_reasoning_summary);
                 assert!(!config.supports_verbosity);
@@ -3577,7 +3589,7 @@ fn config_scopes_inline_compaction_away_from_newer_models() {
 }
 
 /// Astra must reach scheduled and explicit native compaction through every
-/// namespace without inheriting GPT-5.6's unrelated Lite capabilities.
+/// namespace in both Responses modes.
 #[test]
 fn astra_aliases_publish_native_standalone_compaction_without_surface_changes() {
     for provider in ["chatgpt", "work-chatgpt"] {
@@ -3601,7 +3613,10 @@ fn astra_aliases_publish_native_standalone_compaction_without_surface_changes() 
                 astra.max_input_tokens,
                 Some(tau_proto::TokenCount::new(997_500))
             );
-            assert!(astra.supports_parallel_tool_calls);
+            assert_eq!(
+                astra.supports_parallel_tool_calls,
+                !requested_mode.is_lite_compatibility()
+            );
             assert_eq!(
                 astra.input_modalities,
                 vec![
@@ -3622,7 +3637,7 @@ fn astra_aliases_publish_native_standalone_compaction_without_surface_changes() 
                 ResolvedCredentials::new("token".to_owned(), None),
                 requested_mode,
             );
-            assert_eq!(config.inner.mode, CodexMode::Standard);
+            assert_eq!(config.inner.mode, requested_mode);
             assert!(!config.inner.supports_compaction);
             assert_eq!(config.inner.model_id, "gpt-6-astra");
         }
@@ -3632,32 +3647,57 @@ fn astra_aliases_publish_native_standalone_compaction_without_surface_changes() 
     }
 }
 
-/// The compatibility flag affects only the exact audited GPT-5.6 family and
-/// never disables parallel calls or inline compaction for older models.
+/// The advertised serial-call catalog and resolved wire mode agree on the
+/// exact models opted into Lite, without expanding to near-match IDs.
 #[test]
-fn lite_compatibility_is_scoped_to_audited_gpt_5_6_models() {
-    let provider = ProviderName::new("chatgpt");
-    let older = config_for_model_mode(
-        &ModelName::new("gpt-5.5"),
-        "token".to_owned(),
-        None,
-        responses::ResponsesMode::LiteCompatibility,
-    );
-    let lite_models =
-        models_for_provider_mode(&provider, responses::ResponsesMode::LiteCompatibility);
-    let lite_sol = lite_models
-        .iter()
-        .find(|model| model.id.model.as_str() == "gpt-5.6-sol")
-        .expect("Lite Sol");
-    let older_info = lite_models
-        .iter()
-        .find(|model| model.id.model.as_str() == "gpt-5.3-codex")
-        .expect("older model");
-
-    assert_eq!(older.mode, responses::ResponsesMode::Standard);
-    assert!(older.supports_compaction);
-    assert!(!lite_sol.supports_parallel_tool_calls);
-    assert!(older_info.supports_parallel_tool_calls);
+fn lite_compatibility_is_scoped_to_audited_models() {
+    let mode = CodexMode::LiteCompatibility;
+    let models = models_for_provider_mode(&ProviderName::new("chatgpt"), mode);
+    let expected = [
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-6-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ];
+    for model in &models {
+        let lite = expected.contains(&model.id.model.as_str());
+        assert_eq!(model.supports_parallel_tool_calls, !lite, "{}", model.id);
+        assert_eq!(
+            model.hosted_tool_capabilities.is_empty(),
+            lite,
+            "{}",
+            model.id
+        );
+        let config = config_for_model_mode(&model.id.model, "token".into(), None, mode);
+        assert_eq!(config.mode.is_lite_compatibility(), lite, "{}", model.id);
+    }
+    for name in expected {
+        assert!(
+            models.iter().any(|model| model.id.model.as_str() == name),
+            "{name}"
+        );
+    }
+    for older_or_unknown in [
+        "gpt-5.5",
+        "gpt-5.6-sol-preview",
+        "gpt-6.2-astra-preview",
+        "gpt-6",
+    ] {
+        let config = config_for_model_mode(
+            &ModelName::new(older_or_unknown),
+            "token".into(),
+            None,
+            mode,
+        );
+        assert_eq!(config.mode, CodexMode::Standard, "{older_or_unknown}");
+    }
 }
 
 /// A size close must stop at the backend terminal boundary for ordinary,
