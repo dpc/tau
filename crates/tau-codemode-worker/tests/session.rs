@@ -481,13 +481,60 @@ for step in range(100):
 }
 
 #[test]
+fn escaped_events_fit_at_the_reply_limit_but_not_twice_in_one_wait() {
+    let mut worker = Session::start();
+    let mut reply = json!({"ok":{"result":"\u{1}".repeat(1024 * 1024)}}).to_string();
+    // Pad inside the string to exercise the complete encoded frame ceiling.
+    let padding = 6656 * 1024 - reply.len();
+    reply.insert_str(reply.len() - 3, &"a".repeat(padding));
+    worker.send("len(wait(1))");
+    assert_eq!(worker.recv()["host"]["handle"], 1);
+    worker.send(&reply);
+    assert_eq!(
+        worker.recv()["result"],
+        json!({"Ok":(1024 * 1024 + padding).to_string()})
+    );
+
+    worker.send("try:\n    wait(2, 3, 4)\nexcept MemoryError:\n    print(wait(4))");
+    for handle in [2, 3] {
+        assert_eq!(worker.recv()["host"]["handle"], handle);
+        worker.send(&reply);
+    }
+    worker.exchange(json!({"op":"wait","handle":4}), json!({"ok":{"result":42}}));
+    assert_eq!(worker.recv()["printed"], "42\n");
+}
+
+#[test]
+fn select_charges_dense_values_and_drains_large_frames_under_pressure() {
+    let mut worker = Session::start();
+    let select = json!({"op":"select","handles":[1]});
+    let recover = "try:\n    select([1])\nexcept MemoryError:\n    print('caught')";
+    worker.send(recover);
+    worker.exchange(select.clone(), json!({"ok":[1,{"result":vec![0; 80_000]}]}));
+    assert_eq!(worker.recv()["printed"], "caught\n");
+
+    worker.send("a = 'z' * 31800000");
+    assert!(worker.recv()["result"]["Ok"].is_string());
+    worker.send(recover);
+    let large = json!({"ok":[1,{"result":"\u{1}".repeat(1024 * 1024)}]});
+    worker.exchange(select.clone(), large.clone());
+    assert_eq!(worker.recv()["printed"], "caught\n");
+    worker.send("try:\n    select([1])\nexcept KeyboardInterrupt:\n    print('interrupt')");
+    worker.exchange(select.clone(), json!({"interrupt":true}));
+    assert_eq!(worker.recv()["printed"], "interrupt\n");
+    worker.send("a = None\nlen(select([1])[1]['result'])");
+    worker.exchange(select, large);
+    assert_eq!(worker.recv()["result"], json!({"Ok":"1048576"}));
+}
+
+#[test]
 fn oversize_host_reply_retires_worker_without_waiting_for_body() {
     let mut worker = Session::start();
     worker.send("select([1])");
     assert_eq!(worker.recv(), json!({"host":{"op":"select","handles":[1]}}));
     worker
         .input
-        .write_all(&(200 * 1024 + 1_u32).to_be_bytes())
+        .write_all(&(6656 * 1024 + 1_u32).to_be_bytes())
         .expect("reply header");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

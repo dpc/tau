@@ -22,10 +22,16 @@ pub(super) struct ReplyBudget {
 }
 
 impl ReplyBudget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             remaining: crate::remaining_memory(),
         }
+    }
+
+    /// Four copies of the compact wire value alone must fit. The fixed
+    /// overhead in `charge` more than covers counting the `{"ok":…}` wrapper.
+    pub(super) fn admits_frame(&self, size: usize) -> bool {
+        size <= self.remaining.min(crate::remaining_memory()) / 4
     }
 
     /// Conservatively charge strings, containers and their entries before

@@ -72,7 +72,23 @@ impl Process {
             match serde_json::from_slice(&bytes)? {
                 Frame::Done(done) => return Ok(done),
                 Frame::Callback { host } => {
-                    let reply = serde_json::to_vec(&exchange(host, &mut self.child)?)?;
+                    let events = matches!(
+                        host,
+                        super::bridge::Request::Wait { .. } | super::bridge::Request::Select { .. }
+                    );
+                    let value = exchange(host, &mut self.child)?;
+                    // Match the worker's host_bridge limits. Only event
+                    // payloads need room for a MiB of text with sixfold JSON
+                    // escaping.
+                    let limit = if events && value.get("ok").is_some() {
+                        6656 * 1024
+                    } else {
+                        200 * 1024
+                    };
+                    let reply = serde_json::to_vec(&value)?;
+                    if reply.len() > limit {
+                        return Err(io::Error::other("oversized exec callback reply"));
+                    }
                     self.stream.write_all(&(reply.len() as u32).to_be_bytes())?;
                     self.stream.write_all(&reply)?;
                 }

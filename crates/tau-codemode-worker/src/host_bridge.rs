@@ -12,11 +12,14 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::watchdog::FeedBudget;
-use crate::{read_frame, write_frame};
+use crate::write_frame;
 
 mod wait;
 
-const MAX_HOST_FRAME: usize = 200 * 1024;
+// Keep in sync with tau-harness/src/codemode/process.rs.
+const MAX_REQUEST: usize = 200 * 1024;
+const MAX_CONTROL_REPLY: usize = 200 * 1024;
+const MAX_EVENT_REPLY: usize = 6656 * 1024;
 const MAX_ARG_DEPTH: usize = 64;
 const FUNCTIONS: &str = "functions";
 // Only callbacks on the instance (not its type or other objects) address tools.
@@ -49,6 +52,8 @@ enum Request<'a> {
     },
     Select {
         handles: Handles<'a>,
+        #[serde(skip)]
+        replies: wait::ReplyBudget,
     },
     Wait {
         handle: u64,
@@ -60,10 +65,10 @@ enum Request<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reply<'a> {
-    // Borrow the JSON until the wait reply's expanded size has been checked.
+    // Borrow until the event's expanded size or control frame size is checked.
     #[serde(borrow)]
     Ok(&'a RawValue),
-    Error(String),
+    Error(&'a RawValue),
     Interrupt(bool),
 }
 
@@ -154,6 +159,7 @@ pub(super) fn dispatch(
             };
             Ok(Request::Select {
                 handles: Handles(handles),
+                replies: wait::ReplyBudget::new(),
             })
         }
         (None, "wait") => return wait::dispatch(&call.args, input, output, budget),
@@ -207,27 +213,79 @@ fn exchange(
     }
     budget.pause()?;
     write_frame(output, &bytes.0)?;
-    let reply = read_frame(input, MAX_HOST_FRAME, "host reply exceeds 200 KiB")?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "expected a host reply"))?;
+    drop(bytes);
+    let replies = match &mut frame.host {
+        Request::Wait { replies, .. } => Some(&mut **replies),
+        Request::Select { replies, .. } => Some(replies),
+        _ => None,
+    };
+    let reply = read_reply(input, replies.as_deref())?;
     budget.resume()?;
+    let Some(reply) = reply else {
+        return Ok(Err(memory_error()));
+    };
     let result = match serde_json::from_slice(&reply)? {
-        Reply::Error(message) => Err(MontyException::new(ExcType::RuntimeError, Some(message))),
+        Reply::Error(message) => {
+            if reply.len() > MAX_CONTROL_REPLY {
+                return Err(io::Error::other("oversized host error"));
+            }
+            Err(MontyException::new(
+                ExcType::RuntimeError,
+                Some(serde_json::from_str(message.get())?),
+            ))
+        }
         Reply::Interrupt(true) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
         Reply::Interrupt(false) => return Err(io::Error::other("invalid host interrupt reply")),
         Reply::Ok(value) => {
             let json = value.get();
-            if let Request::Wait { replies, .. } = &mut frame.host
-                && !replies.charge(json.as_bytes())
-            {
-                return Ok(Err(MontyException::new(
-                    ExcType::MemoryError,
-                    Some("wait results exceed the worker memory budget".into()),
-                )));
+            // A drained selection returns null without consuming an event.
+            if json != "null" && replies.is_some_and(|budget| !budget.charge(json.as_bytes())) {
+                return Ok(Err(memory_error()));
             }
             Ok(frame.host.answer(serde_json::from_str(json)?)?)
         }
     };
     Ok(result)
+}
+
+fn memory_error() -> MontyException {
+    MontyException::new(
+        ExcType::MemoryError,
+        Some("tool results exceed the worker memory budget".into()),
+    )
+}
+
+/// A valid but unaffordable event has already been consumed at the host.
+/// Drain just that frame so the next exchange can use the same stream.
+fn read_reply(
+    input: &mut impl Read,
+    replies: Option<&wait::ReplyBudget>,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut header = [0; 4];
+    input.read_exact(&mut header)?;
+    let mut size = u32::from_be_bytes(header) as usize;
+    if size > MAX_EVENT_REPLY {
+        return Err(io::Error::other("oversized host reply"));
+    }
+    // Always read small frames so interrupts and callback errors take
+    // precedence over memory pressure, even late in a grouped wait.
+    if size > MAX_CONTROL_REPLY {
+        let Some(replies) = replies else {
+            return Err(io::Error::other("oversized host control reply"));
+        };
+        if !replies.admits_frame(size) {
+            let mut scratch = [0; 8192];
+            while size > 0 {
+                let chunk = size.min(scratch.len());
+                input.read_exact(&mut scratch[..chunk])?;
+                size -= chunk;
+            }
+            return Ok(None);
+        }
+    }
+    let mut body = vec![0; size];
+    input.read_exact(&mut body)?;
+    Ok(Some(body))
 }
 
 impl Request<'_> {
@@ -326,7 +384,7 @@ struct FrameBuffer(Vec<u8>);
 
 impl Write for FrameBuffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if MAX_HOST_FRAME - self.0.len() < bytes.len() {
+        if MAX_REQUEST - self.0.len() < bytes.len() {
             return Err(io::Error::other("host request exceeds 200 KiB"));
         }
         self.0.extend_from_slice(bytes);
