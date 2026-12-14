@@ -13,6 +13,7 @@ use tau_proto::{ToolCallId, ToolName};
 
 use super::{Admission, Key, Runtime};
 use crate::event::{HarnessCommand, HarnessEvent};
+use crate::harness::invalid_tool_call::Rejection;
 use crate::{AgentId, Harness};
 
 #[derive(Deserialize)]
@@ -145,17 +146,24 @@ impl Runtime {
         key: &Key,
         outer: &ToolCallId,
         args: &mut Value,
+        on_invalid_selector: impl FnOnce(),
     ) -> Result<Option<u64>, &'static str> {
+        let invalid = |message| {
+            on_invalid_selector();
+            message
+        };
         let Some(handle) = args.get("handle") else {
             if args.get("tool_call_id").and_then(Value::as_str) == Some(outer.as_str()) {
-                return Err("cannot cancel the calling snippet");
+                return Err(invalid("cannot cancel the calling snippet"));
             }
             return Ok(None);
         };
         if args.get("tool_call_id").is_some() {
-            return Err("choose handle or tool_call_id");
+            return Err(invalid("choose handle or tool_call_id"));
         }
-        let handle = handle.as_u64().ok_or("expected an integer handle")?;
+        let handle = handle
+            .as_u64()
+            .ok_or_else(|| invalid("expected an integer handle"))?;
         let target = self.vms[key]
             .calls
             .iter()
@@ -225,6 +233,7 @@ impl Harness {
             return;
         };
         let outer = active.call().id.clone();
+        let call_ref = active.call().call_ref;
         let reflect = matches!(request, Request::Signature { .. });
         let (namespace, name, arguments) = match request {
             Request::Wait { handle } => {
@@ -245,10 +254,22 @@ impl Harness {
             } => (namespace, name, Some(arguments)),
         };
         let result: Result<_, &'static str> = (|| {
+            let observe = |reason| self.observe_invalid_call(&key.0, &outer, call_ref, reason);
             let visible = ToolName::try_new(name)
                 .filter(|_| namespace == "functions")
-                .ok_or("unknown tool namespace or name")?;
-            let target = self.exec_target(&key.0, &outer, &visible)?;
+                .ok_or_else(|| {
+                    if arguments.is_some() {
+                        observe(Rejection::BadName);
+                    }
+                    "unknown tool namespace or name"
+                })?;
+            let target = self
+                .exec_target(&key.0, &outer, &visible)
+                .inspect_err(|_| {
+                    if arguments.is_some() {
+                        observe(Rejection::NestedLookup(&visible));
+                    }
+                })?;
             let Some(mut arguments) = arguments else {
                 if reflect {
                     return Ok(Some(json!({"ok":target.signature(self, &visible)})));
@@ -258,11 +279,18 @@ impl Harness {
             let cancel_handle = if target.is_cancel() {
                 self.runtime_io
                     .codemode
-                    .lower_cancel(&key, &outer, &mut arguments)?
+                    .lower_cancel(&key, &outer, &mut arguments, || {
+                        observe(Rejection::CancelSelector);
+                    })?
             } else {
                 None
             };
-            let request = self.prepare_exec_request(&key.0, &visible, arguments, &target)?;
+            let request = self
+                .prepare_exec_request(&key.0, &visible, arguments, &target)
+                .map_err(|(reason, message)| {
+                    observe(reason);
+                    message
+                })?;
             let intent = Arc::new(Intent {
                 cancel_handle,
                 key,

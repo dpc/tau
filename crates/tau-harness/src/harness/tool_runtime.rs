@@ -6,6 +6,7 @@
 
 use std::fmt::{self, Write as _};
 
+use super::invalid_tool_call::Rejection;
 use super::*;
 use crate::agent::{DeliverySchedule, OutputLengthContinuationState};
 
@@ -2264,6 +2265,14 @@ impl Harness {
             .as_ref()
             .is_some_and(|spec| !self.tool_identity_is_authorized(&spec.name, Some(cid)));
         let Some(tool_spec) = resolved_spec.filter(|_| !identity_denied) else {
+            if !identity_denied {
+                self.observe_invalid_call(
+                    cid,
+                    &call.id,
+                    call.call_ref,
+                    Rejection::OuterLookup(&tool_name),
+                );
+            }
             let message = if identity_denied {
                 format!("Tool `{tool_name}` is restricted to the available canonical session main.")
             } else if prompt_id.is_some() && self.has_registered_tool_name(&tool_name) {
@@ -2375,6 +2384,7 @@ impl Harness {
                 );
                 repaired_arguments = Some(repair.arguments);
             } else {
+                self.observe_invalid_call(cid, &call.id, call.call_ref, Rejection::OuterSchema);
                 let mut message = format!("invalid arguments for tool `{tool_name}`: {error}");
                 if let Some(hint) = tool_example_hint(tool_spec, &call.arguments) {
                     let key = (cid.clone(), visible_tool_name.clone(), hint.clone());

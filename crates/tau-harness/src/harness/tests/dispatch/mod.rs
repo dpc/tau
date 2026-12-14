@@ -3026,6 +3026,7 @@ mod delayed_user_prompt;
 mod extension_routing;
 mod internal_tool_dispatch;
 mod interrupted_inference;
+mod invalid_tool_call;
 mod lock_loss;
 mod loop_guard;
 mod prompt_lifecycle;

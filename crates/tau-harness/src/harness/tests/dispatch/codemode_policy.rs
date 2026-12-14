@@ -171,13 +171,20 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
             grant_exec
         );
         assert!(!prompt.system_prompt.contains("Prefer `exec`"));
-        h.handle_provider_response_finished(provider_tool_response(
-            &prompt,
-            "direct",
-            "structured",
-            tau_proto::json_to_cbor(&serde_json::json!({})),
-        ))
-        .expect("handle response");
+        let rows = invalid_tool_call::markers(|| {
+            h.handle_provider_response_finished(provider_tool_response(
+                &prompt,
+                "direct",
+                "structured",
+                tau_proto::json_to_cbor(&serde_json::json!({})),
+            ))
+            .expect("handle response")
+        });
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].starts_with("invalid_tool_call_v1:outer:exec_only:nested_only:"),
+            "{rows:?}"
+        );
         assert!(event_log_contains_any_source(
             &h,
             |event| matches!(event, Event::ProviderToolError(error) if error.call_id.as_str() == "direct")

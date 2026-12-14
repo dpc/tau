@@ -737,6 +737,53 @@ and accounting counters until that agent's rows are emitted. It drops prompt,
 tool, response, error, model-parameter, endpoint, rate, and cumulative-token
 payloads while streaming the journal. Pathological identifier cardinality or
 length can still exhaust memory.
+
+## Find invalid tool calls in session logs
+
+For weekly tool-design reviews, use the live harness log to find high-confidence
+markers for tool calls rejected before dispatch. A Python snippet can catch a
+rejection and still succeed. The rejected call creates no nested tool request,
+so it won't appear in the journal.
+
+Search the default CLI sessions directory (adjust for custom state paths):
+
+```sh
+sessions="${XDG_STATE_HOME:-$HOME/.local/state}/tau/sessions"
+rg -n --no-heading --color never -g tau-harness.log '^\S+ +INFO tau_harness::invalid_tool_call: invalid_tool_call_v1:(nested|outer):(exec_only|traditional|hybrid):(schema|patch_shape|cancel_selector|bad_name|absent_from_snapshot|nested_only):[0-9a-f]{32}:[0-9]{1,10}$' "$sessions"
+```
+
+After the UTC timestamp, level and target, read the marker as
+`invalid_tool_call_v1:layer:mode:reason:declaration:item_index`. `mode` records
+the startup setting. Interpret `reason` by `layer`:
+
+- `nested`: Python `Call` callback. `schema` means argument validation failed;
+  `patch_shape` means the call didn't supply exactly one string `patch` keyword;
+  `cancel_selector` covers conflicting selectors, invalid handle types and
+  self-cancellation; `bad_name` means an invalid namespace or tool name.
+- `outer`: provider declaration, including `exec`. `schema` means validation
+  failed and repair was disallowed or unsuccessful. `nested_only` means the
+  frozen name wasn't available for direct calls in exec-only mode. The marker
+  doesn't say whether Python could have called it.
+- Either layer: `absent_from_snapshot` means the name was missing from the
+  prompt's frozen tools. This can include disabled tools.
+
+Count each matching line, including identical lines under one `exec`.
+To correlate privately, match the last two fields (32 lowercase hex digits
+and a decimal `u32`) to `call.declaration` and `call.item_index` in
+`agent-performance-jsonl` tool-call rows from the same session. For nested
+attempts, these fields identify the enclosing `exec`. Keep raw logs and
+correlation keys private; other log lines may contain sensitive content.
+
+Tau records markers only for durable agents in durable sessions with live
+prompt snapshots and exact call references. The count excludes imports,
+signature lookups, worker-local failures, wait/select errors, unknown cancel
+targets, backing changes and downstream tool errors.
+
+Treat the log as evidence, not authoritative history. Logging is best effort:
+`TAU_LOG` filters and session retention affect coverage, and foreground
+harnesses can write to stderr instead. Replay doesn't regenerate markers, and a
+marker doesn't prove publication.
+
 # Cache-specific evidence
 
 For content-free canonical cache accounting and bounded private capture coverage,

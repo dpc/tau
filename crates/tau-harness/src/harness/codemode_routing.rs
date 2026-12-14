@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use super::invalid_tool_call::Rejection;
 use super::*;
 use crate::codemode::{Admission, Intent, OutputMode};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
@@ -525,19 +526,23 @@ impl Harness {
         visible: &ToolName,
         args: serde_json::Value,
         target: &Target,
-    ) -> Result<ToolRequest, &'static str> {
+    ) -> Result<ToolRequest, (Rejection<'static>, &'static str)> {
         let arguments = if is_exec_patch(&target.spec) {
             let patch = args
                 .as_object()
                 .filter(|args| args.len() == 1)
                 .and_then(|args| args.get("patch"))
                 .and_then(serde_json::Value::as_str)
-                .ok_or("apply_patch expects exactly one keyword argument: patch (str)")?;
+                .ok_or((
+                    Rejection::PatchShape,
+                    "apply_patch expects exactly one keyword argument: patch (str)",
+                ))?;
             CborValue::Text(patch.to_owned())
         } else {
             tau_proto::json_to_cbor(&args)
         };
-        validate_tool_arguments(&target.spec, &arguments).map_err(|_| "invalid tool arguments")?;
+        validate_tool_arguments(&target.spec, &arguments)
+            .map_err(|_| (Rejection::NestedSchema, "invalid tool arguments"))?;
         Ok(ToolRequest {
             call_id: format!("exec-{:032x}", rand::random::<u128>()).into(),
             tool_name: visible.clone(),

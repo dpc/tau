@@ -104,7 +104,12 @@ assert "Failed to find expected lines" in d["body"] and ":\nabsent" in d["body"]
         mismatch = python_string(&mismatch),
         before_mismatch = python_string(before_mismatch.to_str().expect("path")),
     );
-    assert_snippet(&mut h, &prompt, &code, "patched");
+    let rows = invalid_tool_call::markers(|| assert_snippet(&mut h, &prompt, &code, "patched"));
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .all(|row| row.starts_with("invalid_tool_call_v1:nested:exec_only:patch_shape:"))
+    );
     assert_eq!(std::fs::read_to_string(&first).expect("added"), "patched\n");
     assert_eq!(
         std::fs::read_to_string(&before_mismatch).expect("added"),

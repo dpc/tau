@@ -113,3 +113,46 @@ assert wait(tools.cancel(tool_call_id='queued')) == {}
     ));
     h.shutdown().expect("shutdown");
 }
+
+#[test]
+fn invalid_tool_call_markers_count_caught_attempts_under_the_outer_declaration() {
+    let td = TempDir::new().expect("test state");
+    let (mut h, prompt) = fixture(&td);
+    let cid = ensure_test_user_agent(&mut h);
+    let code = r#"
+try:
+    import_tool('functions', 'private_missing')
+    assert False
+except RuntimeError:
+    pass
+for i in range(2):
+    try:
+        tools.shell_command(command=['private_value'])
+        assert False
+    except RuntimeError:
+        pass
+try:
+    tools.cancel(handle=1, tool_call_id='private_target')
+    assert False
+except RuntimeError:
+    pass
+try:
+    tools.cancel(handle=1)
+    assert False
+except RuntimeError:
+    pass
+'caught'
+"#;
+    let rows = invalid_tool_call::markers(|| assert_snippet(&mut h, &prompt, code, "caught"));
+    let call = h
+        .persisted_tool_call_ref(&cid, &"outer".into())
+        .expect("outer declaration");
+    assert_eq!(
+        rows,
+        ["schema", "schema", "cancel_selector"].map(|reason| format!(
+            "invalid_tool_call_v1:nested:exec_only:{reason}:{}:0",
+            call.declaration
+        ))
+    );
+    h.shutdown().expect("shutdown");
+}
