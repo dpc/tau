@@ -31,7 +31,8 @@ fixed and alternate which build goes first. Grade the behavior regardless of
 which option the agent chooses.
 
 In strict codemode (`true`), the agent can make multiple calls per response.
-Only `exec` and native `wait` are available as direct calls.
+The agent can call only `exec`, native `wait`, and native `compact` directly,
+subject to role grants.
 
 `grades.json` separates JSON correctness, lookup evidence, and timeliness.
 `call_widths` counts outer declarations per response, and `multi_call_escape`

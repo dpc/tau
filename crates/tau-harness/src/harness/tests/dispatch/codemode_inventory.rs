@@ -193,7 +193,7 @@ fn exec_inventory_matches_granted_direct_backings() {
                 .iter()
                 .map(|spec| spec.name.as_str())
                 .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from(["exec", "wait"])
+            std::collections::BTreeSet::from(["compact", "exec", "wait"])
         );
         assert!(
             prompt
@@ -243,7 +243,7 @@ fn exec_inventory_matches_granted_direct_backings() {
             assert_eq!(
                 h.validate_required_tools_for_role_model(&role, Some(&model))
                     .is_ok(),
-                supported || backing.as_str() == "wait",
+                supported || matches!(backing.as_str(), "compact" | "wait"),
                 "{visible}"
             );
             let target = h.exec_target(&cid, &outer, &visible);

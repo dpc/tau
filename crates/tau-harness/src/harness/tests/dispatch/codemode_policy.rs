@@ -253,6 +253,58 @@ fn exec_only_routes_native_wait_without_a_python_grant() {
     h.shutdown().expect("shutdown");
 }
 
+/// The native call reaches the existing self-compaction scheduler without an
+/// exec grant, while denying compact removes it from the prompt's authority.
+#[test]
+fn exec_only_routes_native_compact_only_when_granted() {
+    for granted in [true, false] {
+        let state = TempDir::new().expect("test state");
+        let mut h = echo_harness(state.path()).expect("harness");
+        enable_exclusive_codemode(&mut h);
+        install_scheduler_compaction_tools(&mut h);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"echo/model".into())
+            .expect("echo model")
+            .supports_standalone_compaction = true;
+        let role = h.config.selected_role.clone();
+        let policy = h.config.available_roles.get_mut(&role).expect("role");
+        policy.disable_tools.push(ToolName::new("exec"));
+        if granted {
+            policy.required_tools.push(ToolName::new("compact"));
+            h.validate_required_tools_for_role(&role)
+                .expect("compact satisfies its requirement without exec");
+        } else {
+            policy.disable_tools.push(ToolName::new("compact"));
+        }
+
+        h.submit_user_prompt(test_session_id("s1"), "compact this context".to_owned())
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert!(!prompt.tools.iter().any(|spec| spec.name.as_str() == "exec"));
+        assert_eq!(
+            prompt
+                .tools
+                .iter()
+                .any(|spec| spec.name.as_str() == "compact"),
+            granted
+        );
+        let call_id = ToolCallId::from("native-compact");
+        h.handle_provider_response_finished(provider_compact_call(&prompt, &call_id))
+            .expect("handle provider response");
+        assert_eq!(
+            event_log_contains_any_source(&h, |event| matches!(
+                event,
+                Event::AgentManualCompactionRequested(request)
+                    if request.required_tool_source().initiating_tool_call_id == call_id
+                        && request.target_agent_id == prompt.agent_id
+            )),
+            granted
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 #[test]
 fn exec_only_selects_nested_search_instead_of_hosted_search() {
     let state = TempDir::new().expect("test state");

@@ -295,11 +295,12 @@ mismatches replace, while top-level `config: null` remains absent/no-op.
 Profiles do not expose per-instance outer extension fields or unrelated harness
 settings; keep those in base files or use a normal command-line override.
 
-Set `codemode` in a profile to choose how agents call tools. With `false` (the
-default), agents use standard tools. With `hybrid`, they can also use Python
-`exec`. With `true`, agents call only `exec` and native `wait` directly, subject
-to role grants, and use the Python catalog for other eligible tools. For `hybrid`
-and `true`, add `exec` to `enable_tools` for each role that needs it.
+Set `codemode` in a profile to choose how agents call tools. The default,
+`false`, gives agents standard tools. `hybrid` adds Python `exec` alongside
+standard tools. With `true`, agents can call only `exec`, native `wait`, and
+native `compact` directly, subject to role grants. They call other eligible
+tools through the Python catalog. For `hybrid` or `true`, add `exec` to
+`enable_tools` for each role that needs it.
 See [Restricted Python tool](codemode.md) for package and role setup.
 
 Profiles also support `tool_policy.canonical_main_only`, an add-only list of

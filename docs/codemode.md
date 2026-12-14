@@ -24,11 +24,12 @@ Set `codemode` at the top level or in a profile:
 - `hybrid`: Offer codemode `exec` alongside standard tools. Tau recommends
   using Python to combine calls and automate repeated sequences. If you used
   `true` to get both, switch to `hybrid` to keep that behavior.
-- `true`: Call only `exec` and native `wait` directly, subject to role grants.
-  Call other eligible tools through the Python catalog. Use native `wait` to join
-  outer background calls or wait for activating input. Use Python `wait(h)` to
-  collect results from calls started in the same VM.
-  The Python catalog excludes `read_image` and provider-hosted search.
+- `true`: Call `exec`, native `wait`, and native `compact` directly, subject to
+  role grants. Use native `compact` to start compaction of your own context and
+  native `wait` to join outer background calls or wait for activating input.
+  Call other eligible tools through the Python catalog and use Python `wait(h)`
+  to collect results from calls started in the same VM. The Python catalog
+  excludes `read_image` and provider-hosted search.
 
 `exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 

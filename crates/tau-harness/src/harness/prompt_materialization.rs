@@ -2990,12 +2990,12 @@ impl Harness {
         self.config.accepted_harness_settings.startup.codemode == Codemode::ExecOnly
     }
 
-    /// Exclusive codemode exposes Python and the harness's outer-call wait.
+    /// Exclusive codemode exposes Python, native wait, and self-compaction.
     pub(super) fn direct_tool(&self, spec: &tau_proto::ToolSpec) -> bool {
+        let name = spec.name.as_str();
         !self.exec_only()
-            || spec.name.as_str() == crate::codemode::NAME
-            || (spec.name.as_str() == WAIT_TOOL_NAME
-                && self.has_internal_capability(WAIT_TOOL_NAME))
+            || name == crate::codemode::NAME
+            || (matches!(name, WAIT_TOOL_NAME | "compact") && self.has_internal_capability(name))
     }
 
     /// Keep hidden trailer selectors alongside direct tools. The remaining

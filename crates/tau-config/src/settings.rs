@@ -1190,8 +1190,8 @@ pub enum Codemode {
     Disabled,
     /// Offer the Python sandbox alongside ordinary tools.
     Hybrid,
-    /// Offer Python and native wait directly; nest other eligible tools in
-    /// Python.
+    /// Offer Python, native wait, and self-compaction directly; nest other
+    /// eligible tools in Python.
     ExecOnly,
 }
 
