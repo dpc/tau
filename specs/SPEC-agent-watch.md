@@ -115,7 +115,9 @@ live effect.
 When status reporting is enabled, the harness can advise a non-working agent
 after the third qualifying tool round settles in the same outer turn. A model
 round counts once if it admitted at least one routed extension tool other than
-`timer` or `papercut`. The harness checks the registered tool name without the
+`timer` or `papercut`. Nested calls share that same count with direct calls
+and qualify only while their parent `exec` owns the foreground round.
+The harness checks the registered tool name without the
 configured extension prefix. Harness-owned tools and provider-hosted calls
 outside harness tool routing do not count. A Working report ends the non-working
 run. Each outer turn starts a fresh count and allows at most one advisory.
@@ -147,8 +149,9 @@ activating-input wait, or a current `Waiting` report, selects wait-any.
 `Done` and `Blocked` select idle. These rules govern trigger readiness and wait
 interruption; reporting status does not suspend the agent. Replay never
 recreates watch topology or fans out a watch notification again.
-When Tau permits status trailers, it asks agents to report meaningful changes,
-including a changed state or description before pausing or finishing. Internal
+When Tau permits status trailers, it asks agents to report Working once at
+the start of substantive work, Done on completion, and only meaningful changes
+in between. Very short tasks can skip the initial report. Internal
 events and projections call the canonical description `title`.
 
 An agent with the status capability for a prompt can report status with

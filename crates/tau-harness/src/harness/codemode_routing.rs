@@ -809,6 +809,17 @@ impl Harness {
             Some(Admission::Live(handle)) => Some(handle),
             None => None,
         };
+        // A background exec retains its frozen prompt but no longer owns
+        // the foreground round. Its callbacks must not count toward a later
+        // one.
+        if self
+            .tool_routing
+            .tool_runtime
+            .tool_turn
+            .owns_open_foreground_call(intent.owner(), intent.outer())
+        {
+            self.note_working_reminder_admission(intent.owner(), Some(&target.prompt), &route);
+        }
         route.invoke.parent_call_id = Some(intent.outer().clone());
         route.invoke.model_visible_name =
             (intent.visible != target.spec.name).then(|| intent.visible.clone());

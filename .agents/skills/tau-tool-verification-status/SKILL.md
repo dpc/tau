@@ -37,7 +37,8 @@ distinct nonce.
 * A visible user prompt, a direct agent message, and a watched child's final
   response can each activate the agent. Verify activation separately from
   status steering.
-* Advisory: “Reminder: your status is not working. Update it if you’ve resumed sustained work.”
+* The advisory asks a non-working agent to report Working if it is doing
+  sustained work.
 * Working final challenge: “Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.”
 * Unreported final challenge: “Reminder: report your working state before ending your turn.”
 * Status watch notices carry agent, status, and task attributes.

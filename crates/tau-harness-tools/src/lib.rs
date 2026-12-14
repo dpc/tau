@@ -266,9 +266,9 @@ impl InternalToolHandler for BuiltinTools {
             "agent.work-status",
             tau_proto::PromptPriority::new(0),
              "### Reporting work status\n\n\
-             Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
+             For substantive work, report `working` once at the start. If using `exec`, include `wait(tools.status(state='working', description='Reviewing the change'))` in your first snippet, adapting the description. Otherwise use a commentary trailer. Skip the start report for very short tasks.\n\n\
              `tau-status: <state> - <description>`\n\n\
-             Use `working`, `waiting` (you expect an event), `blocked` (you need external help), or `done`. Keep the description short and understandable on its own.",
+             End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Keep descriptions short and understandable on their own.",
         ))
     }
 

@@ -423,6 +423,18 @@ impl ToolTurnMachine {
             .is_some_and(|in_flight| in_flight.backgrounded)
     }
 
+    /// Whether this call still owns the agent's foreground round.
+    pub(crate) fn owns_open_foreground_call(&self, owner: &AgentId, call_id: &ToolCallId) -> bool {
+        self.in_flight_tool_invocations
+            .get(call_id)
+            .is_some_and(|call| {
+                &call.conversation_id == owner
+                    && call.foreground_pending
+                    && !call.backgrounding
+                    && !call.foreground_terminal
+            })
+    }
+
     /// Terminal routing follows the reserved lane before placeholder commit.
     pub(crate) fn background_selected(&self, call_id: &ToolCallId) -> bool {
         self.in_flight_tool_invocations

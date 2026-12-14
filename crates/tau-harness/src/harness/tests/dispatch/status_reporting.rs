@@ -1505,8 +1505,7 @@ fn watch_chain_provider_status_turn_does_not_fan_out_final_response() {
 /// Both reminder paths use the same phase-neutral wording.
 #[test]
 fn status_reminder_counts_substantive_rounds_per_wake() {
-    const ADVISORY: &str =
-        "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
+    const ADVISORY: &str = "Reminder: if you’re doing sustained work, report `working` now.";
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);

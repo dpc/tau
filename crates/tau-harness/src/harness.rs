@@ -135,7 +135,7 @@ use crate::{
 
 /// Model-visible reminder to report work status.
 pub(crate) const STATUS_REMINDER: &str =
-    "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
+    "Reminder: if you’re doing sustained work, report `working` now.";
 pub(crate) const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
 /// Previously emitted final reminder, recognized for existing recorded prompts.
 pub(crate) const UNREPORTED_FINAL_STATUS_REMINDER: &str =

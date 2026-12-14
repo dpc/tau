@@ -36,15 +36,14 @@ const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const WATCH_PROMPT_NOTICE: &str = "The user is communicating directly with this agent.";
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
-const STATUS_REMINDER: &str =
-    "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
+const STATUS_REMINDER: &str = "Reminder: if you’re doing sustained work, report `working` now.";
 const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
 const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
     When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
 const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
-    Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
+    For substantive work, report `working` once at the start. If using `exec`, include `wait(tools.status(state='working', description='Reviewing the change'))` in your first snippet, adapting the description. Otherwise use a commentary trailer. Skip the start report for very short tasks.\n\n\
     `tau-status: <state> - <description>`\n\n\
-    Use `working`, `waiting` (you expect an event), `blocked` (you need external help), or `done`. Keep the description short and understandable on its own.";
+    End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Keep descriptions short and understandable on their own.";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";

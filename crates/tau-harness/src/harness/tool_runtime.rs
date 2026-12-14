@@ -1582,13 +1582,6 @@ impl Harness {
         prompt_id: Option<&AgentPromptId>,
         route: &tau_core::ToolRouteReport,
     ) {
-        let counts_toward_reminder = prompt_id.is_some_and(|id| {
-            self.prompt_coordination
-                .prompt_runtime
-                .trailer_prompts
-                .status
-                .contains(id)
-        }) && self.tool_counts_toward_working_reminder(route);
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
             return;
         };
@@ -1601,7 +1594,28 @@ impl Harness {
         if !neutral_internal_tool {
             agent.turn.work_status.record_substantive_tool_progress();
         }
-        if counts_toward_reminder && agent.turn.outer_turn.active_id().is_some() {
+        self.note_working_reminder_admission(cid, prompt_id, route);
+    }
+
+    /// Direct and nested admissions share a single flag per foreground round.
+    pub(super) fn note_working_reminder_admission(
+        &mut self,
+        cid: &AgentId,
+        prompt_id: Option<&AgentPromptId>,
+        route: &tau_core::ToolRouteReport,
+    ) {
+        let counts_toward_reminder = prompt_id.is_some_and(|id| {
+            self.prompt_coordination
+                .prompt_runtime
+                .trailer_prompts
+                .status
+                .contains(id)
+        }) && self.tool_counts_toward_working_reminder(route);
+        if counts_toward_reminder
+            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && !agent.turn.lifecycle_notification_only_turn
+            && agent.turn.outer_turn.active_id().is_some()
+        {
             agent.turn.work_status.record_substantive_tool_admission();
         }
     }
