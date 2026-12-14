@@ -82,7 +82,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let mut capture = print_capture::PrintCapture::default();
         let mut writer = PrintWriter::Callback(&mut capture);
         let mut progress = repl.feed_start(code, vec![], writer.reborrow());
-        let result = loop {
+        let mut result = loop {
             progress = match progress {
                 Ok(ReplProgress::Complete {
                     repl: next_repl,
@@ -129,7 +129,10 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                 ),
             };
         };
-        let printed = capture.finish(&mut repl);
+        let outcome = match &mut result {
+            Ok(value) | Err(value) => value,
+        };
+        let printed = capture.finish(&mut repl, outcome);
         let frame = serde_json::to_vec(&Outcome { printed, result })?;
         budget.pause()?;
         write_frame(&mut output, &frame)?;

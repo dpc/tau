@@ -57,7 +57,7 @@ impl Process {
             let mut header = [0; 4];
             self.stream.read_exact(&mut header)?;
             let size = u32::from_be_bytes(header) as usize;
-            // JSON string escaping can expand the worker's two 16 KiB strings.
+            // JSON escaping can expand the worker's 16 KiB combined display.
             if size > 200 * 1024 {
                 return Err(io::Error::other("oversized exec response"));
             }

@@ -58,7 +58,7 @@ fn print_and_result_limits_preserve_framing() {
     let replies = run(&[
         "print('x' * 20000)\nstate = 17\nstate",
         "if :",
-        "print('y' * 16383)",
+        "print('y' * 16383)\n''",
         "_tau_last_print == 'x' * 20000 + '\\n'",
         "'y' * 20000",
         "state",
@@ -67,13 +67,79 @@ fn print_and_result_limits_preserve_framing() {
     assert!(
         printed.starts_with("Print truncated (20001 bytes): complete output in _tau_last_print")
     );
-    assert_eq!(printed.len(), 16384);
+    assert_eq!(printed.len() + 2, 16384);
     assert_eq!(replies[0]["result"], json!({"Ok":"17"}));
     assert!(replies[1]["result"]["Err"].is_string());
     assert_eq!(replies[2]["printed"], format!("{}\n", "y".repeat(16383)));
     assert_eq!(replies[3]["result"], json!({"Ok":"True"}));
-    assert!(replies[4]["result"]["Err"].is_string());
+    assert_eq!(
+        replies[4]["result"],
+        json!({"Err":"exec outcome exceeds 16 KiB"})
+    );
     assert_eq!(replies[5]["result"], json!({"Ok":"17"}));
+}
+
+#[test]
+fn joint_overflow_saves_prints_that_fit_on_their_own() {
+    let replies = run(&[
+        "'x' * 16384",
+        "print('\\x00\\t\\n' * 2048, end='')\n'🌱' * 2559 + 'abc'",
+        "print('\\x00\\t\\n' * 2048, end='')\n'🌱' * 2560",
+        "print('\\x00\\t\\n' * 2048, end='')\n'🌱' * 2560 + '!'",
+        "_tau_last_print == '\\x00\\t\\n' * 2048",
+    ]);
+    assert_eq!(
+        replies[0],
+        json!({"printed":"", "result":{"Ok":"x".repeat(16384)}})
+    );
+    for (reply, tail) in [(&replies[1], "abc"), (&replies[2], "")] {
+        assert_eq!(reply["printed"], "\0\t\n".repeat(2048));
+        assert_eq!(
+            reply["result"]["Ok"],
+            "🌱".repeat(if tail.is_empty() { 2560 } else { 2559 }) + tail
+        );
+    }
+    let printed = replies[3]["printed"].as_str().expect("preview");
+    assert!(
+        printed.starts_with("Print truncated (6144 bytes): complete output in _tau_last_print")
+    );
+    let (notice, preview) = printed.split_once('\n').expect("notice line");
+    let prefix = preview.strip_suffix('\n').expect("preview terminator");
+    assert!("\0\t\n".repeat(2048).starts_with(prefix));
+    let outcome = replies[3]["result"]["Ok"].as_str().expect("success");
+    assert_eq!(outcome, "🌱".repeat(2560) + "!");
+    assert_eq!(notice.len() + 1 + preview.len() + outcome.len(), 16384);
+    assert_eq!(replies[4]["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn joint_overflow_prioritizes_exception_over_print_preview() {
+    let replies = run(&[
+        "print('before error' * 1000)\nraise ValueError('🌱' * 4050)",
+        "_tau_last_print == 'before error' * 1000 + '\\n'",
+    ]);
+    let printed = replies[0]["printed"].as_str().expect("preview");
+    let outcome = replies[0]["result"]["Err"].as_str().expect("exception");
+    assert!(printed.contains("complete output in _tau_last_print"));
+    assert!(outcome.contains("ValueError: 🌱"));
+    assert!(outcome.ends_with("\n[exec outcome truncated]"));
+    assert!((16381..=16384).contains(&(printed.len() + outcome.len())));
+    assert_eq!(replies[1]["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn outcome_boundary_slack_does_not_make_print_notice_false() {
+    let replies = run(&["print('a', end='')\n'🌱' * 4096", "_tau_last_print == 'a'"]);
+    let printed = replies[0]["printed"].as_str().expect("notice");
+    assert!(printed.starts_with("Print truncated (1 bytes): complete output in _tau_last_print"));
+    assert_eq!(printed.lines().count(), 1, "notice without print preview");
+    let outcome = replies[0]["result"]["Ok"].as_str().expect("success");
+    let prefix = outcome
+        .strip_suffix("\n[exec outcome truncated]")
+        .expect("outcome omission");
+    assert!("🌱".repeat(4096).starts_with(prefix));
+    assert!((16381..=16384).contains(&(printed.len() + outcome.len())));
+    assert_eq!(replies[1]["result"], json!({"Ok":"True"}));
 }
 
 #[test]
@@ -82,6 +148,7 @@ fn low_memory_skips_print_recovery_without_replacing_the_previous_output() {
         "print('old' * 6000)",
         "a = 'z' * 31800000",
         "for i in range(1024): print('a' * 1024, end='')\n42",
+        "(len(a), len(_tau_last_print), _tau_last_print[:3])",
         "a = None\n_tau_last_print == 'old' * 6000 + '\\n'",
     ]);
     assert_eq!(replies[2]["result"], json!({"Ok":"42"}));
@@ -91,7 +158,11 @@ fn low_memory_skips_print_recovery_without_replacing_the_previous_output() {
             .expect("preview")
             .starts_with("Print truncated (1048576 bytes): not saved; low VM memory")
     );
-    assert_eq!(replies[3]["result"], json!({"Ok":"True"}));
+    assert_eq!(
+        replies[3]["result"],
+        json!({"Ok":"(31800000, 18001, 'old')"})
+    );
+    assert_eq!(replies[4]["result"], json!({"Ok":"True"}));
 }
 
 #[test]
@@ -429,7 +500,7 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
     worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
     let frame = worker.recv();
     assert_eq!(frame["result"], json!({"Ok":"None"}));
-    assert_eq!(frame["printed"].as_str().expect("printed").len(), 16384);
+    assert_eq!(frame["printed"].as_str().expect("printed").len() + 4, 16384);
     worker.send("_tau_last_print == 'x' * 10000 + '\\n' + 'y' * 10000 + '\\n'");
     assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
 

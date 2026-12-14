@@ -1529,10 +1529,14 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
             (
                 "active",
                 "main",
-                "tool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n select([a])\nfinally:\n marker=41",
+                "tool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n select([a])\nfinally:\n print('cleanup' * 2400)\n marker=41",
             ),
             ("queued", "main", "marker=0"),
-            ("successor", "main", "marker+1"),
+            (
+                "successor",
+                "main",
+                "assert _tau_last_print == 'cleanup' * 2400 + '\\n'\nmarker+1",
+            ),
         ],
     );
     for _ in 0..3 {
@@ -1551,6 +1555,11 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
             |e| matches!(e,Event::ToolCancelled(r) if r.call_id.as_str()==id)
         ));
     }
+    assert!(event_log_contains_any_source(&h, |e| matches!(e,
+        Event::ToolCancelled(r) if r.call_id.as_str()=="active" &&
+            r.output.as_ref().is_some_and(|output| output.len() == 16 * 1024 &&
+                output.starts_with("Print truncated (16801 bytes): complete output in _tau_last_print"))
+    )));
     assert!(event_log_contains_any_source(
         &h,
         |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="successor" && r.result==CborValue::Text("42".into()))
@@ -2037,7 +2046,7 @@ fn invalid_exec_wait_rejects_the_snippet_before_dispatch_to_python() {
 fn background_exec_retains_nested_authority_and_returns_cancelled_cleanup_output() {
     let td = TempDir::new().expect("directory");
     let (mut h, prompt) = setup(td.path(), true);
-    let code = "tool=import_tool('functions','structured')\nh=tool()\ntry:\n select([h])\nfinally:\n print('cleanup ran')";
+    let code = "tool=import_tool('functions','structured')\nh=tool()\ntry:\n select([h])\nfinally:\n print('cleanup ran' * 1000)";
     h.handle_provider_response_finished(provider_tool_response(
         &prompt,
         "background",
@@ -2060,8 +2069,22 @@ fn background_exec_retains_nested_authority_and_returns_cancelled_cleanup_output
     drive(&mut h, 1);
     assert!(event_log_contains_any_source(
         &h,
-        |e| matches!(e,Event::ToolBackgroundError(r) if r.call_id.as_str()=="background" && r.outcome == tau_proto::ToolBackgroundErrorOutcome::Cancelled && r.captured_output.as_ref().is_some_and(|o| o.text.contains("cleanup ran")))
+        |e| matches!(e,Event::ToolBackgroundError(r) if r.call_id.as_str()=="background" &&
+            r.outcome == tau_proto::ToolBackgroundErrorOutcome::Cancelled &&
+            r.captured_output.as_ref().is_some_and(|o| o.text.starts_with("cleanup ran") &&
+                o.text.len() <= 8 * 1024 && o.omitted_bytes > 0))
     ));
+    let continuation = read_nth_prompt_created(&h, 1);
+    batch(
+        &mut h,
+        &continuation,
+        &[(
+            "outer",
+            "main",
+            "try:\n _tau_last_print\nexcept NameError:\n pass\nelse:\n assert False\n'no overflow save'",
+        )],
+    );
+    assert_snippet_result(&mut h, "no overflow save");
     h.shutdown().expect("shutdown");
 }
 
