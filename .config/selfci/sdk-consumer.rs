@@ -80,7 +80,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 30));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 51));
     assert!(decoded.supports_sender_resources());
     assert!(!tau_proto::ProtocolVersion::new(29, 28).supports_sender_resources());
     assert!(decoded.supports_route_requests());
@@ -602,6 +602,7 @@ fn packaged_sdk_preserves_native_output_and_discovery_updates() {
         scope: vec![],
         items: vec![],
         updated: vec!["skill:example".into()],
+        instruction_diffs: None,
     };
     let bytes = encode_message_to_vec(&(presentation.clone(), delivery.clone())).expect("encode");
     let decoded: (ToolResultPresentation, DiscoveryContextDelivery) =
@@ -650,6 +651,7 @@ fn packaged_sdk_preserves_discovery_context() {
         scope: vec![item.reference()],
         items: vec![item],
         updated: vec![],
+        instruction_diffs: None,
     };
     let event = Event::AgentUserMessageInjected(AgentUserMessageInjected {
         agent_id: "worker".parse().expect("agent"),
@@ -870,6 +872,7 @@ fn packaged_sdk_preserves_peer_review_routing() {
         },
         kind: AgentMessageKind::default(),
         sender_notice: None,
+        peer_address: None,
         review_recipient: Some(worker.clone()),
         message: "review me".into(),
     });
@@ -907,6 +910,8 @@ fn packaged_sdk_preserves_peer_review_routing() {
             sender_notice: None,
             recipient_notice: None,
             peer_review: Some(review),
+            peer_address: None,
+            intended_recipient: None,
             route_request: None,
             message: "review me".into(),
         });
@@ -1096,6 +1101,8 @@ fn packaged_sdk_preserves_declaration_frozen_output_policy() {
     let declaration = ProviderResponseFinished {
         accepted_trailer_text: Vec::new(),
         streamed_tool_items: vec![0],
+        full_tool_call_displays: Vec::new(),
+        dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
         interrupted_retry: false,
         final_status_disposition: FinalStatusDisposition::Accepted,

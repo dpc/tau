@@ -1,8 +1,9 @@
 # Extension SDK releases
 
-Protocol 29.51 adds optional \`ToolUseState.parent_call_id\` for harness
-display correlation on codemode child terminals. Leave it \`None\` in tool
-reports and Rust literals. Older subscribers ignore the field.
+Protocol 29.51 (proto/client 0.67.0, skills 0.24.0) adds the optional
+`ToolUseState.parent_call_id` field. Harness displays can use it to associate
+codemode child terminals with their parent. Leave it `None` in tool reports
+and Rust literals. Older subscribers ignore the field.
 
 
 Protocol 29.50 adds the optional `ToolUseState.conversation_text` field for
@@ -95,6 +96,21 @@ Protocol 29.36 retires the 29.24 peer approval exchange. Use `None` for
 `intended_worker` in ordinary `DirectPeerPin` and `PeerMessagePin` literals.
 Handle `PeerLaneAuthority::Denied` in exhaustive Rust matches. Both hosts
 need 29.36 for [worker delivery to fall back to main](channel-routing.md#connecting-two-known-peers).
+
+Protocol 29.30 adds the optional `AgentMessageReceived.intended_recipient`
+field. Set it to `None` in ordinary Rust literals. When peer routing selects
+a different recipient, `intended_recipient` records the original addressee
+and `recipient_id` identifies who received the message. `peer_address`
+preserves how the message was addressed. Older event readers ignore
+the new field.
+
+Current hosts no longer create per-message review holds. They accept but
+ignore `inter_session.review_direct_messages`. A legacy ACK with
+`review_recipient` confirms only that the receiving main accepted the message
+for review. It does not confirm delivery to the intended worker. The
+`PeerMessageReview` types and events remain available for replaying old
+journals and resolving retained holds. See
+[historical review holds](agent-messaging.md#historical-review-holds).
 
 Protocol 29.29 (proto/client 0.66.0, skills 0.23.0) addresses native sends
 and controls by exact sender resource. Check the live Configure revision
