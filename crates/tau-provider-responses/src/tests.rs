@@ -2680,6 +2680,7 @@ fn terminal_projection_moves_owned_display_buffers() {
     let reasoning_pointer = reasoning.as_ptr();
     let mut slot = Slot::new(0);
     slot.item = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: message }],
         phase: None,
@@ -2715,6 +2716,7 @@ fn terminal_projection_moves_owned_display_buffers() {
 fn empty_message_terminal_preserves_content_free_timing() {
     let mut slot = Slot::new(0);
     slot.item = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: Vec::new(),
         phase: None,
@@ -2810,6 +2812,7 @@ fn message_route_context_omits_outbound_body_from_assistant_wire_content() {
         }),
         tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
             items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::User,
                 content: vec![ContentPart::Text {
                     text: format!(
@@ -2973,6 +2976,7 @@ fn explicit_prompt_cache_marks_only_earliest_constructed_input() {
         tau_proto::UserInputBlock {
             items: vec![
                 ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "replayed assistant".to_owned(),
@@ -2995,6 +2999,7 @@ fn explicit_prompt_cache_marks_only_earliest_constructed_input() {
                     provider_content: Vec::new(),
                 }),
                 ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text {
                         text: "second input".to_owned(),
@@ -4994,6 +4999,7 @@ fn cache_prefix_prompt() -> tau_proto::AgentPromptCreated {
         .push(tau_proto::ContextBlock::UserInput(
             tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text {
                         text: "first stable turn".to_owned(),
@@ -5117,6 +5123,7 @@ fn responses_request_keeps_stable_lowering_for_local_changes() {
         .push(tau_proto::ContextBlock::UserInput(
             tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text {
                         text: "newest volatile turn".to_owned(),
@@ -5301,6 +5308,7 @@ fn prompt_with_replayed_user_text() -> tau_proto::AgentPromptCreated {
         .push(tau_proto::ContextBlock::UserInput(
             tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text {
                         text: "replayed user text".to_owned(),
@@ -5319,6 +5327,7 @@ fn prompt_with_replayed_user_text() -> tau_proto::AgentPromptCreated {
                 backend: None,
                 output_items: vec![
                     ContextItem::Message(MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::Assistant,
                         content: vec![ContentPart::Text {
                             text: "assistant replay".to_owned(),
@@ -5382,6 +5391,7 @@ fn test_network() -> tau_provider::OutboundNetworkPolicy {
 #[test]
 fn synthetic_compaction_summary_lowers_as_exact_user_message() {
     let item = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::User,
         content: vec![ContentPart::SyntheticCompactionSummary {
             text: "exact <summary> bytes".to_owned(),
@@ -5420,6 +5430,7 @@ fn borrowed_context_traversal_retains_large_payload_allocations() {
         blocks: vec![
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text { text: message_text }],
                     phase: None,

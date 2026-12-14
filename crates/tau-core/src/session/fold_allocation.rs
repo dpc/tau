@@ -111,6 +111,7 @@ impl AgentTree {
             Event::ToolOutputUpdated(update) => Some(owned_value(update)),
             Event::ToolBackgroundResult(result) => Some(
                 tool_response_allocation_charge(&result.result)
+                    .saturating_add(owned_value(&result.provider_content))
                     .saturating_add(owned_value(&result.captured_output)),
             ),
             Event::ToolBackgroundError(error) => Some(owned_value(error)),

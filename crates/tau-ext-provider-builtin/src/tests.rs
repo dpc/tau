@@ -5309,6 +5309,7 @@ fn provider_materialization_moves_owned_prompt_without_payload_clones() {
     prompt.context.blocks = vec![tau_proto::ContextBlock::UserInput(
         tau_proto::UserInputBlock {
             items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::User,
                 content: vec![tau_proto::ContentPart::Text {
                     text: "owned-context".repeat(256),
@@ -5622,6 +5623,7 @@ fn standalone_finished_with_usage(
         stale_chain_fallback: false,
     };
     let output_items = vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "standalone output that cancellation must reject".to_owned(),
@@ -5801,6 +5803,7 @@ fn provider_prompt_trace_omits_model_visible_content() {
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                 items: vec![
                     tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: tau_proto::ContextRole::User,
                         content: vec![tau_proto::ContentPart::Text {
                             text: "trace-transcript-sentinel".to_owned(),

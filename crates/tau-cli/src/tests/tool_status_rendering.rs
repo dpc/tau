@@ -167,6 +167,7 @@ fn generic_tool_output_updates_live_payload_and_terminal_closes_it() {
         "single-line output restores the live numeric duration"
     );
     renderer.handle(&Event::ToolBackgroundResult(ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: "stream".into(),
         tool_name: tau_proto::ToolName::new("custom_stream"),
@@ -203,6 +204,7 @@ fn terminal_only_tool_has_no_stream_count() {
     );
     renderer.handle(&tool_started("plain", "custom_stream", CborValue::Null));
     renderer.handle(&Event::ToolBackgroundResult(ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: Some(tau_proto::ToolFinalOutput {
             outcome: None,
             text: "only final source".to_owned(),
@@ -3361,6 +3363,7 @@ fn self_compaction_reuses_its_tool_row_through_background_completion() {
     assert!(!compacted.contains("complete"), "{compacted}");
 
     renderer.handle(&Event::ToolBackgroundResult(ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: "call-self".into(),
         tool_name: tau_proto::ToolName::new("compact"),
@@ -5155,6 +5158,7 @@ fn backgrounded_tool_stays_visibly_running_until_background_result() {
     renderer.handle(&Event::ProviderResponseFinished(finished_response(
         "sp-final",
         vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "done for now".into(),
@@ -5168,6 +5172,7 @@ fn backgrounded_tool_stays_visibly_running_until_background_result() {
 
     renderer.handle_recorded_at(
         &Event::ToolBackgroundResult(ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new("shell"),

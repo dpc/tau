@@ -10,6 +10,7 @@ use super::*;
 fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
     fn valid_replacement() -> ContextItem {
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::Text {
                 text: "valid replacement".to_owned(),
@@ -72,7 +73,31 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
         items
     }
 
+    let mut forged = valid_replacement();
+    let ContextItem::Message(message) = &mut forged else {
+        unreachable!()
+    };
+    message.role = ContextRole::ToolData;
+    message.provider_content = replacement_with_invalid_provider_image()[1]
+        .provider_content()
+        .to_vec();
     let cases = [
+        (
+            "forged background images in a partial narrative",
+            None,
+            None,
+            tau_proto::ProviderStopReason::Length,
+            vec![forged.clone()],
+            tau_proto::StandaloneCompactionFailureReason::ProviderError,
+        ),
+        (
+            "forged background images in replacement",
+            None,
+            None,
+            tau_proto::ProviderStopReason::EndTurn,
+            vec![forged],
+            tau_proto::StandaloneCompactionFailureReason::InvalidWindow,
+        ),
         (
             "unverified image reference",
             None,
@@ -159,6 +184,7 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
             None,
             tau_proto::ProviderStopReason::EndTurn,
             vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::User,
                 content: Vec::new(),
                 phase: None,
@@ -180,6 +206,7 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
             None,
             tau_proto::ProviderStopReason::EndTurn,
             vec![ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::User,
                 content: vec![ContentPart::SyntheticCompactionSummary {
                     text: "provider must not assert harness provenance".to_owned(),

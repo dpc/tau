@@ -1651,6 +1651,7 @@ fn cold_canonical_replay_omits_historical_anchor_then_reuses_new_ws_anchor() {
     let mut pool = WsPool::new();
     let historical_user = user_msg("historical user");
     let historical_assistant = tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "historical assistant".to_owned(),
@@ -2891,6 +2892,7 @@ fn pool_key_for(
 
 fn user_msg(text: &str) -> tau_proto::ContextItem {
     tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::User,
         content: vec![tau_proto::ContentPart::Text {
             text: text.to_owned(),

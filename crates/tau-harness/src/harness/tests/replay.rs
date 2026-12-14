@@ -1920,6 +1920,31 @@ fn ui_replay_projects_provider_image_result_without_bytes() {
         originator: tau_proto::PromptOriginator::User,
     };
 
+    let background = tau_proto::ToolBackgroundResult {
+        captured_output: None,
+        call_id: result.call_id.clone(),
+        tool_name: ToolName::new("exec"),
+        tool_type: result.tool_type,
+        result: result.result.clone(),
+        provider_content: result.provider_content.clone(),
+        display: None,
+        originator: tau_proto::PromptOriginator::User,
+    };
+    let event = Event::ToolBackgroundResult(background.clone());
+    assert_eq!(
+        crate::harness::replay::project_agent_replay_event(event.clone(), true),
+        Event::ToolBackgroundResultDisplay(tau_proto::ToolBackgroundResultDisplay::from(
+            &background
+        ))
+    );
+    for projection in [
+        crate::harness::event_without_provider_image_bytes(&event),
+        crate::harness::replay::project_agent_replay_event(event, false),
+    ] {
+        assert!(
+            matches!(projection, Event::ToolBackgroundResult(result) if result.provider_content.is_empty())
+        );
+    }
     for kind in [
         tau_proto::ToolResultKind::Final,
         tau_proto::ToolResultKind::BackgroundPlaceholder,
@@ -1949,6 +1974,7 @@ fn ui_replay_projects_provider_image_result_without_bytes() {
 
 fn assistant_output(text: &str) -> Vec<tau_proto::ContextItem> {
     vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: text.to_owned(),
@@ -3873,6 +3899,7 @@ fn late_joining_ui_client_replays_terminal_tool_events() {
     h.publish_for_agent(
         &cid,
         Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: "background-result-call".into(),
             tool_name: ToolName::new("background_ok"),

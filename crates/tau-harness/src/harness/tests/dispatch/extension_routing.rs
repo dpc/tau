@@ -287,6 +287,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
         agent_prompt_id: side_spid.clone(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "initial answer".to_owned(),
@@ -362,6 +363,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
         agent_prompt_id: message_spid,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "final answer".to_owned(),
@@ -788,6 +790,7 @@ fn agent_prompt_created_uses_refs_for_linear_extension() {
         agent_prompt_id: spid1.clone(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {

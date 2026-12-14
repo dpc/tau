@@ -61,6 +61,7 @@ fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold(
         Event::AgentStandaloneCompactionStarted(b.clone()),
     );
     let replacement = vec![ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: "summary".to_owned(),

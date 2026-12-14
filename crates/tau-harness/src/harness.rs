@@ -2287,6 +2287,7 @@ where
                             agent_prompt_id: spid,
                             agent_id: prompt.agent_id.clone(),
                             output_items: vec![ContextItem::Message(MessageItem {
+                                provider_content: Vec::new(),
                                 role: ContextRole::Assistant,
                                 content: vec![ContentPart::Text { text }],
                                 phase: None,
@@ -3253,6 +3254,12 @@ fn prompt_context_without_image_bytes(
 fn event_without_provider_image_bytes(event: &Event) -> Event {
     let mut event = event.clone();
     match &mut event {
+        Event::ToolBackgroundResult(result) => result.provider_content.clear(),
+        Event::AgentStandaloneCompactionFailed(failed) => {
+            if let Some(partial) = &mut failed.incomplete_response {
+                tau_proto::clear_context_items_provider_image_bytes(&mut partial.output_items);
+            }
+        }
         Event::ToolResultReported(result)
         | Event::ToolResult(result)
         | Event::ProviderToolResult(result) => {

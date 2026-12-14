@@ -621,6 +621,7 @@ fn assistant_finished(
             .expect("known-safe AgentPromptId must be valid"),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: text.to_owned(),

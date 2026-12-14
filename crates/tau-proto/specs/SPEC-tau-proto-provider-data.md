@@ -17,7 +17,8 @@ declarations used by those projections.
 A successful function-tool result may additionally carry typed
 `ToolResultContentPart::Image` values. Image bytes never pass through
 `ToolResponse::render()`; the normalized text remains first and providers append
-typed images in declared order inside the same causal tool-result envelope.
+typed images in declared order on the same native result or harness-attributed
+background ToolData message.
 Closed media/detail enums and decoded dimensions accompany canonical binary
 bytes. Old events and transcript items omit the additive content field and
 remain text-only.

@@ -9,6 +9,7 @@ fn continuation_limit_renders_error_alongside_partial_output() {
     let renderer = renderer_for_agent_id_tests();
     let mut response = terminal_tool_calls_tests::finished(
         vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "Stable partial".to_owned(),

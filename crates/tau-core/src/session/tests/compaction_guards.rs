@@ -190,6 +190,7 @@ fn success(started: &tau_proto::AgentStandaloneCompactionStarted, suffix_end: Ag
         model: started.model.clone(),
         operation: started.operation,
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::Text {
                 text: "summary".to_owned(),

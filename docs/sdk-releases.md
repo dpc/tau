@@ -1,5 +1,9 @@
 # Extension SDK releases
 
+With protocol 29.46, initialize `MessageItem.provider_content` and
+`ToolBackgroundResult.provider_content` to an empty vector in Rust literals.
+Only the harness originates background images. Older peers see the text.
+
 With protocol 29.45, you can raise the machine capture budget to 1 MiB for
 an `exec` child when `ToolStarted.parent_call_id` is present. For shell process
 reports, use `.body(ordered_preview).stream_tail(unreported_text).shell_capture(streams)`.

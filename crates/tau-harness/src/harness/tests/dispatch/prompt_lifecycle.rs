@@ -1182,6 +1182,7 @@ fn response_id_anchors_next_prompt_with_previous_response() {
         agent_prompt_id: spid1,
         agent_id: prompt1.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -1265,6 +1266,7 @@ fn system_prompt_drift_invalidates_chain_anchor() {
         agent_prompt_id: spid1,
         agent_id: prompt1.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -1378,6 +1380,7 @@ fn queued_prompt_extends_completed_first_prompt() {
         agent_prompt_id: spid1,
         agent_id: prompt1.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -2732,6 +2735,7 @@ fn queued_other_completion_preempts_exact_wait_but_remains_waitable() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: call_b.clone(),
             tool_name: ToolName::new("slow"),
@@ -2807,6 +2811,7 @@ fn distinct_queued_completion_preempts_wait_with_consumable_candidate() {
             h.record_wait_background_result(
                 &cid,
                 tau_proto::ToolBackgroundResult {
+                    provider_content: Vec::new(),
                     captured_output: None,
                     call_id: call_id.clone(),
                     tool_name: ToolName::new("slow"),
@@ -3181,6 +3186,7 @@ fn restored_continuation_terminalizes_on_explicit_model_removal() {
                 model: model.clone(),
                 operation: tau_proto::PromptOperation::StandaloneCompaction,
                 replacement_window: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "summary".to_owned(),

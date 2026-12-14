@@ -130,6 +130,7 @@ fn local_compaction_narrative_is_not_provider_lowerable() {
 #[test]
 fn synthetic_compaction_summary_lowers_as_exact_unpaired_output() {
     let item = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::ToolData,
         content: vec![ContentPart::SyntheticCompactionSummary {
             text: "exact <summary> bytes".to_owned(),
@@ -4015,6 +4016,7 @@ fn compact_abort_rechecks_cancellation_after_waker_registration() {
 }
 fn user_text(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::User,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,
@@ -4024,6 +4026,7 @@ fn user_text(text: &str) -> ContextItem {
 
 fn tool_data(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::ToolData,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,
@@ -4033,6 +4036,7 @@ fn tool_data(text: &str) -> ContextItem {
 
 fn assistant_text(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,
@@ -4042,6 +4046,7 @@ fn assistant_text(text: &str) -> ContextItem {
 
 fn assistant_text_with_phase(text: &str, phase: tau_proto::MessagePhase) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: Some(phase),
@@ -4055,6 +4060,7 @@ fn assistant_text_with_phase_and_raw(
     raw_json: &str,
 ) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: Some(phase),

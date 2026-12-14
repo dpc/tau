@@ -9,6 +9,7 @@ fn user_entry(text: &str) -> AgentEntry {
     AgentEntry::UserInput {
         delayed: false,
         items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::Text {
                 text: text.to_owned(),

@@ -8,6 +8,7 @@ use super::*;
 fn one_pass_projection_matches_independent_reference_projections() {
     let output_items = vec![
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![
                 ContentPart::Text {
@@ -52,6 +53,7 @@ fn one_pass_projection_matches_independent_reference_projections() {
 fn one_pass_projection_preserves_compaction_and_role_boundaries() {
     let output_items = vec![
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::SyntheticCompactionSummary {
                 text: "private-user".to_owned(),
@@ -60,6 +62,7 @@ fn one_pass_projection_preserves_compaction_and_role_boundaries() {
             responses_raw_json: None,
         }),
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "visible".to_owned(),
@@ -88,6 +91,7 @@ fn one_pass_projection_preserves_compaction_and_role_boundaries() {
 fn cleared_repetition_projection_suppresses_all_output_facts() {
     let output_items = vec![
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "must disappear".to_owned(),

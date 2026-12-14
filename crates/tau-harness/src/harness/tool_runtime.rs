@@ -587,6 +587,7 @@ impl Harness {
             tool.restore_terminal_result_metadata(&mut result);
         }
         let background = ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: result.captured_output,
             call_id: result.call_id,
             tool_name: result.tool_name,

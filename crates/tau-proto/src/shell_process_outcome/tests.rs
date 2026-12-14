@@ -315,6 +315,7 @@ fn terminal_event_mapping_preserves_source_and_omits_placeholders() {
     ));
 
     let background = Event::ToolBackgroundResult(crate::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: "call".into(),
         tool_name: crate::ToolName::new("shell"),

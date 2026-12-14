@@ -48,6 +48,7 @@ fn restricted_request_uses_additional_tools_and_preserves_raw_history() {
         .blocks
         .push(ContextBlock::UserInput(UserInputBlock {
             items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::System,
                 content: vec![ContentPart::Text {
                     text: "trusted context".into(),

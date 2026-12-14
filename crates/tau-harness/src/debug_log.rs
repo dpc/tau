@@ -916,6 +916,13 @@ fn harness_input_message_has_binary_content(message: &tau_proto::HarnessInputMes
 /// clear.
 fn event_has_binary_content(event: &Event) -> bool {
     match event {
+        Event::AgentStandaloneCompactionFailed(failed) => failed
+            .incomplete_response
+            .as_ref()
+            .is_some_and(|partial| context_items_have_binary_content(&partial.output_items)),
+        Event::ToolBackgroundResult(result) => {
+            provider_content_has_binary_content(&result.provider_content)
+        }
         Event::ToolResultReported(result)
         | Event::ToolResult(result)
         | Event::ProviderToolResult(result) => tool_result_has_binary_content(result),
@@ -950,12 +957,9 @@ fn provider_content_has_binary_content(parts: &[tau_proto::ToolResultContentPart
 
 /// Reports whether one context-item slice contains provider image bytes.
 fn context_items_have_binary_content(items: &[tau_proto::ContextItem]) -> bool {
-    items.iter().any(|item| {
-        let tau_proto::ContextItem::ToolResult(result) = item else {
-            return false;
-        };
-        provider_content_has_binary_content(&result.provider_content)
-    })
+    items
+        .iter()
+        .any(|item| provider_content_has_binary_content(item.provider_content()))
 }
 
 fn redact_harness_input_message_binary_content(message: &mut tau_proto::HarnessInputMessage) {
@@ -1245,6 +1249,12 @@ fn redact_event_binary_content(event: &mut Event) {
         | Event::ProviderToolResult(result) => {
             for part in &mut result.provider_content {
                 part.clear_payload();
+            }
+        }
+        Event::ToolBackgroundResult(result) => result.provider_content.clear(),
+        Event::AgentStandaloneCompactionFailed(failed) => {
+            if let Some(partial) = &mut failed.incomplete_response {
+                tau_proto::clear_context_items_provider_image_bytes(&mut partial.output_items);
             }
         }
         Event::AgentPromptCreated(prompt) => prompt.clear_provider_image_payloads(),

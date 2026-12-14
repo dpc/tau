@@ -412,6 +412,7 @@ fn waiting_ui_compaction_replay_records_automatic_satisfaction() {
                     model: started.model,
                     operation: tau_proto::PromptOperation::StandaloneCompaction,
                     replacement_window: vec![ContextItem::Message(MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::Assistant,
                         content: vec![ContentPart::Text {
                             text: "already compacted".to_owned(),

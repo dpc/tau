@@ -1879,6 +1879,7 @@ fn v2_dummy_mismatch_leaves_cursor_and_binding_unconsumed() {
             blocks: vec![tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::User,
                         content: vec![ContentPart::Text {
                             text: "before".to_owned(),
@@ -2160,6 +2161,7 @@ fn prompt_for(
             blocks: vec![tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::User,
                         content: vec![ContentPart::Text {
                             text: user_text.to_owned(),
@@ -2196,6 +2198,7 @@ fn optional_barrier_classification_is_exact() {
             .push(tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::User,
                         content: vec![ContentPart::Text {
                             text: text.to_owned(),
@@ -2290,6 +2293,7 @@ fn optional_barrier_consumes_exact_late_and_coalesced_spans() {
                 .push(tau_proto::ContextBlock::UserInput(
                     tau_proto::UserInputBlock {
                         items: vec![ContextItem::Message(MessageItem {
+                            provider_content: Vec::new(),
                             role: ContextRole::User,
                             content: vec![ContentPart::Text {
                                 text: "release".to_owned(),

@@ -373,6 +373,7 @@ fn hosted_search_citations_and_opaque_call_survive_live_cold_restart() {
         "raw whitespace must be rejected"
     );
     let message = tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![
             tau_proto::ContentPart::Text {
@@ -1282,6 +1283,110 @@ fn provider_image_reference_shape_rejects_invalid_size_dimensions_and_tool_kind(
         )
         .is_err()
     );
+}
+
+/// The real terminal owns one ordered image list even after the placeholder
+/// closed the native round and a cold fold rebuilt the transcript.
+#[test]
+fn background_exec_images_replay_once_with_their_attributed_source() {
+    let id = agent_id();
+    let mut tree = AgentTree::from_events(id.clone(), &[]);
+    let call_id: ToolCallId = "example-call".into();
+    let mut response = tool_calling_response(&id, "ap-example", vec![call_id.clone()]);
+    let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+        unreachable!()
+    };
+    call.name = ToolName::new("exec");
+    let placeholder = Event::ProviderToolResult(tau_proto::ToolResult {
+        captured_output: None,
+        presentation: Default::default(),
+        call_id: call_id.clone(),
+        tool_name: call.name.clone(),
+        tool_type: ToolType::Function,
+        result: tau_proto::CborValue::Null,
+        provider_content: Vec::new(),
+        kind: ToolResultKind::BackgroundPlaceholder,
+        display: None,
+        originator: PromptOriginator::User,
+    });
+    let parts = vec![referenced_image(42), referenced_image(43)];
+    let terminal = Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+        provider_content: parts.clone(),
+        captured_output: None,
+        call_id,
+        tool_name: call.name.clone(),
+        tool_type: ToolType::Function,
+        result: tau_proto::CborValue::Text("printed".into()),
+        display: None,
+        originator: PromptOriginator::User,
+    });
+    let mut records = Vec::new();
+    for event in [
+        Event::ProviderResponseFinished(response),
+        placeholder,
+        terminal,
+    ] {
+        let record = PersistedAgentEvent {
+            trace_origin: None,
+            observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
+            seq: tree.next_event_seq(),
+            source: None,
+            event,
+            parent: AgentEventParent::InheritHead,
+            fold_semantics: AgentJournalFoldSemantics::CommitOrder,
+            recorded_at: UnixMicros::default(),
+        };
+        tree.apply_persisted_record(&record).expect("live append");
+        records.push(record);
+    }
+    let cold = AgentTree::try_from_events(id, &records).expect("cold replay");
+    for tree in [&tree, &cold] {
+        let window = tree.active_provider_window(tree.head());
+        let messages = window
+            .transcript
+            .iter()
+            .filter_map(|(_, entry)| match entry {
+                AgentEntry::UserInput { items, .. } => Some(items.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        let [ContextItem::Message(message)] = messages.as_slice() else {
+            panic!("expected one source")
+        };
+        assert_eq!(message.role, ContextRole::ToolData);
+        assert_eq!(message.provider_content, parts);
+        assert!(
+            matches!(&message.content[..], [ContentPart::Text {text}] if text.contains("example-call") && text.contains("printed"))
+        );
+        assert_eq!(tree.retained_provider_image_bytes, 0);
+    }
+}
+
+/// Only a replacement result paired with exec may contain multiple images.
+#[test]
+fn replacement_image_limit_follows_paired_tool_identity() {
+    let id = ToolCallId::from("call");
+    let mut items = tool_calling_response(&agent_id(), "ap-test", vec![id.clone()]).output_items;
+    items.push(ContextItem::ToolResult(tau_proto::ToolResultItem {
+        call_id: id,
+        tool_type: ToolType::Function,
+        status: tau_proto::ToolResultStatus::Success,
+        output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Null),
+        presentation: Default::default(),
+        provider_content: vec![referenced_image(1); tau_proto::MAX_EXEC_IMAGES],
+    }));
+    assert!(validate_context_items_provider_content(&items).is_err());
+    let ContextItem::ToolCall(call) = &mut items[0] else {
+        unreachable!()
+    };
+    call.name = ToolName::new("exec");
+    validate_context_items_provider_content(&items).expect("exec batch");
+    let ContextItem::ToolResult(result) = &mut items[1] else {
+        unreachable!()
+    };
+    result.provider_content.push(referenced_image(1));
+    assert!(validate_context_items_provider_content(&items).is_err());
 }
 
 /// History containing more than 128 MiB of logical references consumes no
@@ -2331,6 +2436,7 @@ fn benchmark_indexed_active_provider_window_scaling() {
             tree.head(),
             AgentEntry::Compaction {
                 replacement_window: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "summary".to_owned(),
@@ -2609,6 +2715,7 @@ fn closed_provider_prefix_retreats_only_from_tool_calling_assistant() {
             model: tau_proto::ModelId::from("provider/model"),
             operation: tau_proto::PromptOperation::StandaloneCompaction,
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "compacted".to_owned(),
@@ -2640,6 +2747,7 @@ fn closed_provider_prefix_retreats_only_from_tool_calling_assistant() {
                 .expect("known-safe AgentPromptId must be valid"),
             agent_id: agent_id(),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "closed".to_owned(),
@@ -2813,6 +2921,7 @@ fn superseding_compaction_allows_only_ancestor_cut_retreat() {
         model: successful.model.clone(),
         operation: tau_proto::PromptOperation::StandaloneCompaction,
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "summary".to_owned(),
@@ -2991,6 +3100,7 @@ fn automatic_context_retreat_claims_exact_strict_predecessor_plan() {
         compaction_output_tokens: None,
         agent_id: agent_id(),
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "retreated summary".to_owned(),
@@ -3058,6 +3168,7 @@ fn corrected_compaction_successor_owns_replay_checkpoint() {
         model: successor.model.clone(),
         operation: tau_proto::PromptOperation::StandaloneCompaction,
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "corrected summary".to_owned(),
@@ -3109,6 +3220,7 @@ fn corrected_compaction_successor_owns_replay_checkpoint() {
             agent_prompt_id: checkpoint.agent_prompt_id,
             agent_id: agent_id(),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "continued".to_owned(),
@@ -3515,6 +3627,7 @@ fn compaction_checkpoint_rejects_ownership_mismatches() {
         compaction_output_tokens: None,
         agent_id: agent_id(),
         replacement_window: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::User,
             content: vec![tau_proto::ContentPart::Text {
                 text: "summary".to_owned(),
@@ -3832,6 +3945,7 @@ fn compaction_boundary_validates_explicit_parent() {
         cut: AgentHead::Node(first),
         suffix_end: AgentHead::Node(first),
         replacement_window: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::User,
             content: vec![tau_proto::ContentPart::Text {
                 text: "summary".to_owned(),
@@ -4129,6 +4243,7 @@ fn no_resume_compaction_success_allows_later_independent_start() {
             compaction_output_tokens: None,
             agent_id: agent_id(),
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "idle summary".to_owned(),
@@ -4995,6 +5110,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
     let mut response = tool_calling_response(&agent_id, prompt_id.as_str(), Vec::new());
     response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
     response.output_items = vec![ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: "R".to_owned(),
@@ -5158,6 +5274,7 @@ fn deferred_background_preview_provenance_matches_live_and_cold_replay() {
     let mut response = tool_calling_response(&agent_id, prompt_id.as_str(), Vec::new());
     response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
     response.output_items = vec![ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: "R".to_owned(),
@@ -5431,6 +5548,7 @@ fn v1_compaction_retains_exact_suffix_without_splitting_tool_round() {
             let mut response = tool_calling_response(&agent_id, prompt_id.as_str(), Vec::new());
             response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
             response.output_items = vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "R".to_owned(),
@@ -5509,6 +5627,7 @@ fn v1_compaction_retains_exact_suffix_without_splitting_tool_round() {
                 model: started.model,
                 operation: tau_proto::PromptOperation::StandaloneCompaction,
                 replacement_window: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "summary".to_owned(),
@@ -6231,6 +6350,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
         vec![call_id.clone()],
     ));
     let first_result = Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: call_id.clone(),
         tool_name: ToolName::new("tool"),
@@ -7247,6 +7367,7 @@ fn output_length_recovery_fixture() -> OutputLengthRecoveryFixture {
         agent_prompt_id: owner.agent_prompt_id.clone(),
         agent_id: agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "finished".to_owned(),
@@ -7650,6 +7771,7 @@ fn output_length_reactive_descendant_resolves_exact_owner() {
         model: started.model.clone(),
         operation: tau_proto::PromptOperation::StandaloneCompaction,
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "summary".to_owned(),
@@ -8341,6 +8463,7 @@ fn output_length_terminal_incomplete_does_not_cross_newer_selected_dispatch() {
             agent_prompt_id: later_prompt_id,
             agent_id: fixture.agent_id().clone(),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "later success".to_owned(),
@@ -9395,6 +9518,7 @@ fn randomized_branched_provider_windows_match_reference_live_and_cold() {
             compaction_output_tokens: None,
             agent_id: agent_id(),
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: summary.to_owned(),
@@ -9516,6 +9640,7 @@ fn provider_window_index_transition_arms_match_allocating_reference() {
     fn user_entry(text: &str) -> AgentEntry {
         AgentEntry::UserInput {
             items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::User,
                 content: vec![ContentPart::Text {
                     text: text.to_owned(),
@@ -9532,6 +9657,7 @@ fn provider_window_index_transition_arms_match_allocating_reference() {
     fn boundary_entry(cut: AgentHead, suffix_end: AgentHead, summary: &str) -> AgentEntry {
         AgentEntry::Compaction {
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: summary.to_owned(),
@@ -9702,6 +9828,7 @@ fn reactive_progress_reaches_prior_suffix_preserving_boundary_live_and_cold() {
             compaction_output_tokens: None,
             agent_id: agent_id(),
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "prior summary".to_owned(),
@@ -9804,6 +9931,7 @@ fn reactive_progress_reaches_prior_suffix_preserving_boundary_live_and_cold() {
             compaction_output_tokens: None,
             agent_id: agent_id(),
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "reactive summary".to_owned(),

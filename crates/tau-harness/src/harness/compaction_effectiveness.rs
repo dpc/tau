@@ -179,6 +179,9 @@ fn items_tokens(estimator: Estimator, items: &[ContextItem]) -> Option<u64> {
 
 /// Estimate only supported model-visible fields, never outer serialized items.
 fn item_tokens(estimator: Estimator, item: &ContextItem) -> Option<u64> {
+    if !item.provider_content().is_empty() {
+        return None;
+    }
     let bytes = match item {
         ContextItem::Message(message) => {
             // Raw assistant sidecars may contain media or future content parts.
@@ -221,9 +224,6 @@ fn item_tokens(estimator: Estimator, item: &ContextItem) -> Option<u64> {
             arguments.checked_add(u64::try_from(call.name.chars().count()).ok()?)?
         }
         ContextItem::ToolResult(result) => {
-            if !result.provider_content.is_empty() {
-                return None;
-            }
             u64::try_from(result.render_provider_text().len()).ok()?
         }
         ContextItem::ReasoningText(reasoning) => {

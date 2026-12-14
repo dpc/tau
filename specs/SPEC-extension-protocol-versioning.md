@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.46 adds optional `provider_content` to `ToolBackgroundResult`
+and `MessageItem`. Absence means text only. Older peers can ignore the field;
+the sandbox image helper requires a provider that supports 29.46.
+
 With protocol 29.45, producers can use a larger machine capture for `exec`
 children. They use `ToolStarted.parent_call_id` without a revision check.
 Upgrade the harness and extensions together. A 29.44 harness can ignore the new

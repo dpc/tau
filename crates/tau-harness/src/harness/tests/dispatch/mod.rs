@@ -411,6 +411,7 @@ pub(super) fn provider_text_response(
         agent_prompt_id: spid.clone(),
         agent_id,
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: text.to_owned(),
@@ -826,6 +827,7 @@ fn seed_background_result(state_dir: &Path, call_id: &str, tool_name: &str, outp
             "main",
             None,
             Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: call_id.into(),
                 tool_name: ToolName::new(tool_name),
@@ -1559,6 +1561,7 @@ pub(super) fn standalone_compaction_success_response(
         agent_prompt_id: prompt.agent_prompt_id.clone(),
         agent_id: prompt.agent_id.clone(),
         output_items: vec![ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             content: vec![tau_proto::ContentPart::Text {
                 text: summary.to_owned(),

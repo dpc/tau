@@ -439,6 +439,7 @@ fn delegated_agent_user_interaction_prevents_auto_suspend() {
         agent_prompt_id: side_spid,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "delegated answer".to_owned(),

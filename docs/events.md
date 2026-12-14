@@ -786,6 +786,8 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   use `provider.tool_error`. The raw renderer fact remains outside semantic
   history.
 - **`tool.background_result`** / **`tool.background_error`** *(harness)* —
+  Successful sandbox results can retain typed images on the final source.
+  Subscriber and replay projections omit their payloads.
   Background errors carry a typed `outcome` that distinguishes error from
   cancellation. This outcome survives replay independently of optional
   request-cause evidence. An accepted unsolicited cancellation still yields a

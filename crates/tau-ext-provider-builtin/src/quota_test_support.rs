@@ -58,6 +58,7 @@ pub fn run_quota_recovery_fixture(reader: UnixStream, writer: UnixStream) -> Res
 
         let output_items = if is_continuation {
             vec![ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::Assistant,
                 content: vec![tau_proto::ContentPart::Text {
                     text: "quota fixture complete".to_owned(),

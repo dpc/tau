@@ -59,6 +59,7 @@ fn brief_request_replaces_only_the_final_trigger() {
 
     let prefix = ContextBlock::UserInput(UserInputBlock {
         items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![
                 ContentPart::SyntheticCompactionSummary {
@@ -95,6 +96,7 @@ fn brief_request_replaces_only_the_final_trigger() {
     assert_eq!(
         final_block.items,
         vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::System,
             content: vec![ContentPart::Text {
                 text: REQUEST.to_string(),

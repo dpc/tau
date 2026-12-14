@@ -11,7 +11,7 @@ and
 jointly implement this contract, so no one local artifact can coherently own
 its end-to-end typed-content, retention, and disclosure rules.
 
-Local image inspection is a native tool-result capability, not text containing
+Local image inspection is a typed tool-result capability, not text containing
 base64 and not a synthesized user message. A successful image-producing
 function call retains its call id and normalized text result while carrying
 ordered typed image content as inline encoded bytes or a reference to their
@@ -108,13 +108,15 @@ for coarse inspection. An optional half-open region selects pixels from the
 EXIF-oriented source before profile resizing. Both profiles remain provider
 high detail: overview is a local raster transform, not provider low detail.
 Original detail, equality suppression, GIF, decoded-raster caches, thumbnails, attachments,
-multiple images, and provider uploads are outside this version. Blob reads
+multi-image utility calls, and provider uploads are outside this version. Blob reads
 do not renew original retention age.
 
 The canonical text and typed-image ordering follow
 [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text).
-Image results retain native tool-result headers and typed image payloads rather
-than using an injected user-role envelope. See the native/source lane distinction
+Successful sandbox executions can carry up to four ordered images. Foreground
+images stay on the native result. After backgrounding, the harness attaches
+them to the final ToolData source, never the placeholder, notice or wait.
+See the native/source lane distinction
 in [SPEC-streamed-tool-output](SPEC-streamed-tool-output.md#source-and-completion).
 
 Model-facing success text reports the delivered raster dimensions as `size: WxH`.
@@ -171,8 +173,7 @@ new references count toward that quota. The separate 64 MiB encoded-record
 limit, per-image limits, and per-verification-batch and per-provider-request
 budgets still apply.
 
-The utility tool is foreground-only: it declares `BackgroundSupport::Never`
-because background completion events cannot carry typed provider content. Both
+The utility tool remains foreground-only (`BackgroundSupport::Never`). Both
 the extension and core independently check decoder-reported output bytes before
 allocation; WebP receives a stricter 4,194,304-pixel/32-MiB decoded-output bound
 because its decoder has additional workspace allocations, and only one image

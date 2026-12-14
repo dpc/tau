@@ -227,6 +227,7 @@ fn protocol_io_meter_attributes_tool_result_fields_without_contents() {
 fn protocol_io_meter_attributes_background_tool_results() {
     let mut meter = TestMeter::default();
     let result = tau_proto::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: "call-background".into(),
         tool_name: ToolName::new("shell"),
@@ -316,6 +317,7 @@ fn protocol_io_meter_attributes_final_response_semantics_and_metadata() {
     let unknown = tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"future"}"#)
         .expect("valid unknown item");
     let message = tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "semantic response".to_owned(),

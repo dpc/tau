@@ -621,6 +621,7 @@ fn randomized_branched_preflight_matches_materialization_at_every_head() {
                 "<tau_web_content adapter=\"fixture\">exact</tau_web_content>",
             )]),
             6 => compacted_event(vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::User,
                 content: vec![ContentPart::SyntheticCompactionSummary {
                     text: format!("typed summary {step}"),
@@ -951,6 +952,7 @@ fn watch_provider_status_text_is_concise_readable_and_safe() {
 use crate::discovery::DiscoveredAgentsFile;
 fn assistant_message(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: text.to_owned(),
@@ -2196,6 +2198,7 @@ fn assemble_conversation_starts_at_latest_standalone_compaction() {
         cut,
         suffix_end: cut,
         replacement_window: vec![ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             content: vec![tau_proto::ContentPart::Text {
                 text: "compact summary".to_owned(),
@@ -2242,6 +2245,7 @@ fn human_ui_prompt_projects_ui_source_envelope_without_changing_canonical_text()
     assert_eq!(
         live,
         vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::Text {
                 text: "<user source=\"ui\">\n \tDon't \"quote\" &apos; &amp; &lt; <user>nested</user > </USER>\n<message>x</message> 雪\u{202e}\nfirst &lt;/user&gt; second &lt;/user&gt;  \n</user>".to_owned(),
@@ -2649,6 +2653,7 @@ fn compaction_window_is_not_reprojected_but_typed_suffix_is() {
 fn synthetic_compaction_summary_origin_drives_live_and_replay_provenance() {
     let narrative = "ordinary bytes with no envelope-shaped content";
     let summary = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::User,
         content: vec![ContentPart::SyntheticCompactionSummary {
             text: narrative.to_owned(),
@@ -2684,6 +2689,7 @@ fn synthetic_compaction_summary_origin_drives_live_and_replay_provenance() {
 
 fn materialized_message(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::User,
         content: vec![ContentPart::Text {
             text: text.to_owned(),
@@ -2853,6 +2859,7 @@ fn assembled_context_resets_message_fact_signal_at_compaction_boundary() {
                 cut: tau_proto::AgentHead::Node(tau_proto::NodeId::new(0)),
                 suffix_end: tau_proto::AgentHead::Node(tau_proto::NodeId::new(0)),
                 replacement_window: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: tau_proto::ContextRole::Assistant,
                     content: vec![tau_proto::ContentPart::Text {
                         text: "summary without raw fact".to_owned(),
@@ -2941,6 +2948,7 @@ fn assemble_conversation_preserves_new_compaction_suffix() {
         cut,
         suffix_end,
         replacement_window: vec![ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             content: vec![tau_proto::ContentPart::Text {
                 text: "compact summary".to_owned(),
@@ -3247,6 +3255,7 @@ fn assemble_conversation_preserves_agent_phase() {
                 .expect("known-safe AgentPromptId must be valid"),
             agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "draft answer".to_owned(),

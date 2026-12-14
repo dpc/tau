@@ -4107,6 +4107,7 @@ fn shell_quote(value: &str) -> String {
 
 fn assistant_message(text: String) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text }],
         phase: None,

@@ -36,6 +36,7 @@ fn compatibility_request_snapshot(mode: ResponsesMode) -> serde_json::Value {
             user_text("legacy user input"),
             tool_data("standalone data"),
             ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "legacy assistant output".to_owned(),
@@ -108,6 +109,7 @@ fn compact_request_snapshot(mode: ResponsesMode, production: bool) -> serde_json
         context: context(&[
             user_text("legacy user input"),
             ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "legacy assistant output".to_owned(),

@@ -578,6 +578,7 @@ fn assert_context_boundary(resume: bool) {
         model: "second/model".into(),
         operation: tau_proto::PromptOperation::StandaloneCompaction,
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "portable summary".to_owned(),

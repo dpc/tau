@@ -114,11 +114,7 @@ impl Harness {
                 references: response
                     .output_items
                     .iter()
-                    .filter_map(|item| match item {
-                        ContextItem::ToolResult(result) => Some(&result.provider_content),
-                        _ => None,
-                    })
-                    .flatten()
+                    .flat_map(ContextItem::provider_content)
                     .filter_map(|part| match part {
                         tau_proto::ToolResultContentPart::ImageReference(reference) => {
                             Some(reference.clone())

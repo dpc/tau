@@ -955,6 +955,7 @@ pub fn project_message_fact_occurrence(
     }
     Some(Ok(MessageFactProjection {
         item: Some(MessageItem {
+            provider_content: Vec::new(),
             role: view.role(),
             content,
             phase: None,

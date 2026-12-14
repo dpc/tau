@@ -426,6 +426,7 @@ fn background_placeholder(call_id: &str) -> Event {
 
 fn background_result(call_id: &str) -> Event {
     Event::ToolBackgroundResult(ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: ToolCallId::from(call_id),
         tool_name: ToolName::new("example_tool"),

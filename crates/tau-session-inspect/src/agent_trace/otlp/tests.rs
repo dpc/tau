@@ -69,6 +69,7 @@ fn background_placeholder(id: &str) -> Event {
 
 fn background_result(id: &str) -> Event {
     Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: id.into(),
         tool_name: ToolName::new("trace_tool"),

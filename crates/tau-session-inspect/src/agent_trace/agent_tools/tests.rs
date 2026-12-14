@@ -79,6 +79,7 @@ fn semantic_items_share_global_journal_timing_and_order() {
     };
     response.output_items = vec![
         ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![
                 ContentPart::Text {
@@ -1914,6 +1915,7 @@ fn foreign_background_completion_uses_unresolved_fallbacks() {
                 2,
                 3,
                 Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+                    provider_content: Vec::new(),
                     captured_output: None,
                     call_id: "source".into(),
                     tool_name: tau_proto::ToolName::new("test"),

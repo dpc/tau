@@ -1844,6 +1844,7 @@ pub fn assistant_text_item_with_phase_and_raw(
     let mut content = vec![ContentPart::Text { text: text.into() }];
     content.extend(citations);
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content,
         phase,

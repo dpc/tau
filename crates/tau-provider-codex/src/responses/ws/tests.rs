@@ -687,6 +687,7 @@ fn websocket_preflight_limits_exact_selected_envelope_bytes() {
 fn websocket_preflight_admits_delta_but_rejects_oversized_full_fallback() {
     let message = |text: String| {
         tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::User,
             content: vec![tau_proto::ContentPart::Text { text }],
             phase: None,

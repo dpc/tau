@@ -266,6 +266,7 @@ fn public_compact_exports_project_persisted_explicit_observations() {
                     responses_envelope: None,
                 }),
                 ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: tau_proto::ContextRole::Assistant,
                     content: vec![tau_proto::ContentPart::Text {
                         text: semantic_text.clone(),

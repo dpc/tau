@@ -292,6 +292,17 @@ impl Harness {
             self.discard_finished_response_if_stale(&cid, &response, source);
             return Ok(());
         }
+        // Only successful standalone replacements can preserve input-side
+        // images. In particular a Length response can become a durable partial
+        // narrative without ever passing replacement-window validation.
+        if (!active_compaction_response || response.stop_reason != ProviderStopReason::EndTurn)
+            && response
+                .output_items
+                .iter()
+                .any(|item| !item.provider_content().is_empty())
+        {
+            compaction_image_admission::reject_compaction_images(&mut response);
+        }
         if !images_verified
             && tau_proto::context_items_have_image_references(&response.output_items)
         {

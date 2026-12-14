@@ -49,6 +49,7 @@ fn started(agent_id: &tau_proto::AgentId) -> Event {
 
 fn message(role: ContextRole, text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role,
         content: vec![ContentPart::Text {
             text: text.to_owned(),

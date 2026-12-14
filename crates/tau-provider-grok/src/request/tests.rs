@@ -56,6 +56,7 @@ fn compact_request_reuses_typed_replay_without_trigger() {
         .blocks
         .push(ContextBlock::UserInput(UserInputBlock {
             items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::User,
                 content: vec![ContentPart::Text {
                     text: "hello".into(),

@@ -320,6 +320,7 @@ fn linear_agent_prompts_strictly_extend_previous_messages() {
         agent_prompt_id: spid1,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -6524,6 +6525,7 @@ fn side_agent_output_length_never_completes_successfully() {
         (
             "partial prose",
             vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::Assistant,
                 content: vec![tau_proto::ContentPart::Text {
                     text: "partial delegated answer".to_owned(),

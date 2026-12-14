@@ -474,6 +474,7 @@ fn eventually_screen_lacks(vt: &VtWriter, w: u16, needle: &str) -> bool {
 
 fn assistant_message_item(text: impl Into<String>) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,

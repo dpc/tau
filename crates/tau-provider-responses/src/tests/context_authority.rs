@@ -21,6 +21,7 @@ fn standalone_tool_outputs_change_only_unpaired_data() {
                     .into_iter()
                     .map(|role| {
                         ContextItem::Message(MessageItem {
+                            provider_content: Vec::new(),
                             role,
                             content: vec![
                                 ContentPart::Text { text: text.clone() },

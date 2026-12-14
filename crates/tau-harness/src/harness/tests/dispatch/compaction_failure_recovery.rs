@@ -173,6 +173,7 @@ fn cross_model_replacement_recovers_legacy_failure_without_consuming_tool_suffix
             original_input_tokens: None,
             compaction_output_tokens: None,
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "other model summary".to_owned(),
@@ -990,6 +991,7 @@ fn reactive_replay_terminalizes_plan_suppressed_by_prior_failure_once() {
                 model: "test/model".into(),
                 operation: tau_proto::PromptOperation::StandaloneCompaction,
                 replacement_window: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "legacy chain recovered".to_owned(),

@@ -85,6 +85,7 @@ fn ui_result_subscriptions_exclude_raw_foreground_and_background_facts() {
 
     let result = final_tool_result("routing-result", "owned_tool", "raw-marker");
     let background = tau_proto::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: "routing-background".into(),
         tool_name: ToolName::new("owned_tool"),

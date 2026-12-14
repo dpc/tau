@@ -1747,6 +1747,7 @@ fn prompt() -> tau_proto::AgentPromptCreated {
             blocks: vec![tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::User,
                         content: vec![ContentPart::Text {
                             text: "hello".to_owned(),
@@ -1896,6 +1897,7 @@ fn chat_request_keeps_stable_lowering_for_local_changes() {
         .push(tau_proto::ContextBlock::UserInput(
             tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text {
                         text: "newest volatile turn".to_owned(),
@@ -2288,6 +2290,7 @@ fn local_summary_sends_the_full_historical_prefix() {
     created.context.blocks = vec![tau_proto::ContextBlock::UserInput(
         tau_proto::UserInputBlock {
             items: vec![ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::User,
                 content: vec![tau_proto::ContentPart::Text {
                     text: history.clone(),
@@ -4146,6 +4149,7 @@ fn message_route_context_omits_outbound_body_from_assistant_wire_content() {
             }),
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::User,
                     content: vec![ContentPart::Text {
                         text: format!(
@@ -4449,6 +4453,7 @@ fn qwen_single_system_compat_falls_back_without_hoisting_authority() {
         block
             .items
             .push(ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: role.clone(),
                 content: vec![ContentPart::Text {
                     text: tau_proto::SemanticEnvelope::SessionNotice.render("later authority"),
@@ -4498,6 +4503,7 @@ fn standalone_data_fallback_preserves_canonical_authority() {
         block
             .items
             .push(ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::ToolData,
                 content: vec![ContentPart::Text { text: text.clone() }],
                 phase: None,
@@ -4638,6 +4644,7 @@ fn full_reasoning_length_replays_exactly_before_continuation_instruction() {
                 }),
                 tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::User,
                         content: vec![ContentPart::Text {
                             text: tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION.to_owned(),
@@ -4730,6 +4737,7 @@ fn summary_only_length_reasoning_has_no_replay_authority() {
                 }),
                 tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: ContextRole::User,
                         content: vec![ContentPart::Text {
                             text: tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION.to_owned(),
@@ -5583,6 +5591,7 @@ fn partial_buffer_and_tool_identifiers_are_not_semantic_progress() {
 fn synthetic_compaction_summary_lowers_as_exact_user_message() {
     let block = tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
         items: vec![ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::SyntheticCompactionSummary {
                 text: "exact <summary> bytes".to_owned(),

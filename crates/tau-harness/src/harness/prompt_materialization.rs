@@ -1416,6 +1416,7 @@ impl Harness {
                 usize::from(!context.blocks.is_empty()),
                 tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: tau_proto::ContextRole::System,
                         content: vec![tau_proto::ContentPart::Text {
                             text: tau_proto::SemanticEnvelope::CompactionRecall
@@ -1679,10 +1680,7 @@ impl Harness {
             let context_items = context.flatten_iter().count();
             let images = context
                 .flatten_iter()
-                .filter_map(|item| match item {
-                    ContextItem::ToolResult(result) => Some(result.provider_content.len()),
-                    _ => None,
-                })
+                .map(|item| item.provider_content().len())
                 .fold(0_usize, usize::saturating_add);
             let schema_bytes = tools
                 .iter()

@@ -27,6 +27,7 @@ fn classified_context_lowers_without_dropping_instructions() {
         (ContextRole::ToolData, vec![&peer, &extension]),
     ] {
         let item = ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role,
             content: texts
                 .into_iter()

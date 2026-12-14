@@ -1317,6 +1317,7 @@ fn ui_prompt_draft_omits_absent_text_on_the_wire() {
 
 fn user_text_item(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::User,
         content: vec![ContentPart::Text {
             text: text.to_owned(),
@@ -1340,6 +1341,7 @@ fn message_item_responses_raw_json_is_optional_and_round_trips() {
 
     let raw = r#"{"type":"message","id":"msg_raw","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}"#;
     let message = MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: "hello".to_owned(),
@@ -1705,6 +1707,7 @@ fn representative_events() -> Vec<Event> {
             originator: PromptOriginator::User,
         }),
         Event::ToolBackgroundResult(ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: "call-bg".into(),
             tool_name: ToolName::new("slow_echo"),
@@ -2367,6 +2370,7 @@ fn representative_events() -> Vec<Event> {
             agent_prompt_id: test_agent_prompt_id("sp-1"),
             agent_id: agent_id("engineer_abcd1234"),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "Hi there".to_owned(),

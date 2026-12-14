@@ -121,6 +121,7 @@ fn summary_continuation_assembles_exact_fragments_only_on_success() {
                 text: reasoning.to_owned(),
             }),
             tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::Assistant,
                 content: vec![tau_proto::ContentPart::Text {
                     text: text.to_owned(),
@@ -289,6 +290,7 @@ fn narrative_output_is_bounded_and_lowered_to_private_envelope() {
     let config = narrative_config(4096);
     let expected_narrative = "The current task is ready for a later agent.\nA useful fact follows.";
     let item = tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: expected_narrative.to_owned(),
@@ -308,6 +310,7 @@ fn narrative_output_is_bounded_and_lowered_to_private_envelope() {
     assert!(validate_narrative_output(vec![item], tiny).is_err());
 
     let empty = tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: " \n\t".to_owned(),
@@ -317,6 +320,7 @@ fn narrative_output_is_bounded_and_lowered_to_private_envelope() {
     });
     assert!(validate_narrative_output(vec![empty], config).is_err());
     let wrong_role = tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::User,
         content: vec![tau_proto::ContentPart::Text {
             text: narrative_text().to_owned(),
@@ -435,6 +439,7 @@ fn narrative_text() -> &'static str {
 
 fn valid_narrative_item() -> tau_proto::ContextItem {
     tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: narrative_text().to_owned(),

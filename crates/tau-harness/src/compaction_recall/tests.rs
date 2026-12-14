@@ -99,6 +99,7 @@ impl Fixture {
 /// Supplies a portable generated replacement with byte-exact narrative.
 fn summary(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::User,
         content: vec![ContentPart::SyntheticCompactionSummary {
             text: text.to_owned(),

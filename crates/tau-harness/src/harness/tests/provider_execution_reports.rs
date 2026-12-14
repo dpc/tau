@@ -605,6 +605,7 @@ fn canceled_terminal_skips_terminal_output_projection() {
             agent_prompt_id: prompt_id,
             agent_id: tau_proto::AgentId::parse("discarded").expect("agent id"),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "large discarded output".repeat(64 * 1024),

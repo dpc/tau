@@ -619,6 +619,7 @@ fn persist_false_preserves_every_persistence_exception() {
             display: None,
         }),
         Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: "call-1".into(),
             tool_name: ToolName::new("tool"),

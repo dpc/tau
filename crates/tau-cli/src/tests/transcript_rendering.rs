@@ -267,6 +267,7 @@ fn final_assistant_projection_is_demand_driven_and_preserves_editor_bytes() {
     );
 
     let multipart = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![
             ContentPart::Text {
@@ -315,6 +316,7 @@ fn final_assistant_projection_is_demand_driven_and_preserves_editor_bytes() {
 #[test]
 fn multipart_final_terminal_projection_matches_prejoined_reference() {
     let multipart = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![
             ContentPart::Text {

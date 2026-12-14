@@ -328,6 +328,10 @@ impl<'de> Deserialize<'de> for OpaqueProviderItem {
 /// One message item in the prompt or assistant output timeline.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageItem {
+    /// Ordered images on a harness-attributed successful background tool
+    /// output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_content: Vec<ToolResultContentPart>,
     /// Role that authored the message.
     pub role: ContextRole,
     /// Ordered content parts for the message.
@@ -2091,6 +2095,7 @@ impl LocalCompactionNarrativeItem {
     #[must_use]
     pub fn replacement_item(&self) -> ContextItem {
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::ToolData,
             content: vec![ContentPart::SyntheticCompactionSummary {
                 text: self.narrative.clone(),
@@ -2359,21 +2364,22 @@ impl PromptContext {
     /// Detects bytes or fetchable keys that generic projections must remove.
     #[must_use]
     pub fn has_provider_image_payload(&self) -> bool {
-        let has_payload = |result: &ToolResultItem| {
-            result
-                .provider_content
+        let has_payload = |parts: &[ToolResultContentPart]| {
+            parts
                 .iter()
                 .any(|part| part.is_image_reference() || part.encoded_image_bytes() != 0)
         };
         self.blocks.iter().any(|block| {
             let items = match block {
-                ContextBlock::ToolResults(block) => return block.items.iter().any(has_payload),
+                ContextBlock::ToolResults(block) => {
+                    return block.items.iter().any(|r| has_payload(&r.provider_content));
+                }
                 ContextBlock::UserInput(block) => &block.items,
                 ContextBlock::AssistantResponse(block) => &block.output_items,
             };
             items
                 .iter()
-                .any(|item| matches!(item, ContextItem::ToolResult(result) if has_payload(result)))
+                .any(|item| has_payload(item.provider_content()))
         })
     }
 
@@ -2465,21 +2471,38 @@ impl PromptContext {
 /// JSON.
 #[must_use]
 pub fn context_items_have_image_references(items: &[ContextItem]) -> bool {
-    items.iter().any(|item| match item {
-        ContextItem::ToolResult(result) => result
-            .provider_content
-            .iter()
-            .any(ToolResultContentPart::is_image_reference),
-        _ => false,
-    })
+    items
+        .iter()
+        .flat_map(ContextItem::provider_content)
+        .any(ToolResultContentPart::is_image_reference)
+}
+
+impl ContextItem {
+    /// Returns typed provider parts on native results and background outputs.
+    pub fn provider_content(&self) -> &[ToolResultContentPart] {
+        match self {
+            Self::ToolResult(result) => &result.provider_content,
+            Self::Message(message) => &message.provider_content,
+            _ => &[],
+        }
+    }
+
+    /// Returns mutable provider parts for resolution or redaction.
+    pub fn provider_content_mut(&mut self) -> &mut [ToolResultContentPart] {
+        match self {
+            Self::ToolResult(result) => &mut result.provider_content,
+            Self::Message(message) => &mut message.provider_content,
+            _ => &mut [],
+        }
+    }
 }
 
 /// Clears bytes and fetchable references in a context-item slice while
 /// retaining safe image metadata.
 pub fn clear_context_items_provider_image_bytes(items: &mut [ContextItem]) {
     for item in items {
-        if let ContextItem::ToolResult(result) = item {
-            clear_tool_result_provider_image_bytes(result);
+        for part in item.provider_content_mut() {
+            part.clear_payload();
         }
     }
 }

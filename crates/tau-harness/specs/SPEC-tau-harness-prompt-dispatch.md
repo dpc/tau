@@ -352,11 +352,11 @@ Debug JSONL represents full prompt work as a bounded content-free count summary
 rather than serializing prompt structure or content.
 
 All subscriber broadcasts and historical replay project typed image buffers out
-of provider tool results, live full-prompt contexts, compaction windows, and
+of native and background results, live full-prompt contexts, compaction windows, and
 structurally possible provider-response items. Only durable agent storage and
 the selected provider's point-to-point prompt receive canonical bytes. Pending
 tool-call state retains whether the exact registered tool carried
-`provider-content:image`; a function tool without that tag cannot return media.
+`provider-content:image`; an extension tool without that tag cannot return media.
 Semantic validation and prospective encoded-record validation run before result
 deduplication or generic success publication.
 

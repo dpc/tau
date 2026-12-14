@@ -3490,6 +3490,7 @@ fn bounded_provider_error(text: &str) -> String {
 
 fn assistant_text_item(text: impl Into<String>) -> ContextItem {
     ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,

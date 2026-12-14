@@ -607,6 +607,7 @@ fn append_background_tool_calls(
                 agent_id.as_str(),
                 None,
                 Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+                    provider_content: Vec::new(),
                     captured_output: None,
                     call_id: (*call_id).into(),
                     tool_name,
@@ -633,6 +634,7 @@ fn append_background_tool_calls(
 
 fn assistant_message(text: impl Into<String>) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,

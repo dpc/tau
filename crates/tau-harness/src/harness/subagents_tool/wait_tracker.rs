@@ -925,6 +925,7 @@ impl WaitTracker {
                     self.calls.insert(
                         member.call_id.clone(),
                         WaitCallState::ReservedResult(ToolBackgroundResult {
+                            provider_content: Vec::new(),
                             captured_output: None,
                             call_id: member.call_id.clone(),
                             tool_name: member.tool_name.clone(),
@@ -2304,6 +2305,7 @@ impl WaitTracker {
         // Completion custody owns synchronization metadata only. Recovery reads
         // accepted source from the canonical tree, including after restart.
         result.result = CborValue::Null;
+        result.provider_content.clear();
         result.captured_output = None;
         result.display = None;
         let call_id = result.call_id.clone();

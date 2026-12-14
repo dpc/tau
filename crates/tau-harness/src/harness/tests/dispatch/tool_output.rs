@@ -655,6 +655,7 @@ fn output_recovery_preserves_live_inference_and_final_activation_boundary() {
         h.publish_for_agent(
             &cid,
             Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: "recovery-stream".into(),
                 tool_name: ToolName::new("streaming"),

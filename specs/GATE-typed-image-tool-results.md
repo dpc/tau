@@ -2,8 +2,9 @@
 
 ## Gate
 
-Local image inspection must produce native typed tool-result content rather than
-base64 text or synthesized user messages. Image bytes may reach only explicitly
+Local image inspection must produce typed images in native tool results or
+harness-attributed background completion messages, not base64 text or
+synthesized user input. Image bytes may reach only explicitly
 audited provider/model routes that advertise image-input and image-tool-result
 capabilities.
 

@@ -1616,6 +1616,7 @@ fn manual_self_compaction_waits_for_complete_sibling_round() {
             model: started.model.clone(),
             operation: tau_proto::PromptOperation::StandaloneCompaction,
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "summary".to_owned(),
@@ -3236,6 +3237,7 @@ fn manual_self_compaction_replay_repairs_completion_before_checkpoint() {
                 model: started.model,
                 operation: tau_proto::PromptOperation::StandaloneCompaction,
                 replacement_window: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "summary".to_owned(),
@@ -3652,6 +3654,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
         model: model.clone(),
         operation: tau_proto::PromptOperation::StandaloneCompaction,
         replacement_window: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "retained compact summary".to_owned(),
@@ -3670,6 +3673,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
         )
         .expect("append standalone success");
     let background_result = tau_proto::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: call_id.clone(),
         tool_name: tool_name.clone(),
@@ -4849,6 +4853,7 @@ fn manual_cross_compaction_successful_repeat_at_same_generation_is_not_needed() 
             model: started.model,
             operation: tau_proto::PromptOperation::StandaloneCompaction,
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "summary".to_owned(),
@@ -6917,6 +6922,7 @@ fn agent_compacted_resets_live_and_restored_context_usage() {
                 model: tau_proto::ModelId::from("test/model"),
                 operation: tau_proto::PromptOperation::StandaloneCompaction,
                 replacement_window: vec![ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "replacement".to_owned(),
@@ -7350,6 +7356,7 @@ fn reactive_context_overflow_eligibility_fails_closed() {
             response
                 .output_items
                 .push(ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "partial".to_owned(),
@@ -9205,6 +9212,7 @@ fn standalone_interrupted_inference_recovers_after_restart() {
             agent_prompt_id: compact.agent_prompt_id,
             agent_id: crate::parse_agent_id(&agent_id),
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "summary".to_owned(),
@@ -9778,6 +9786,7 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
             model: "provider-b/model".into(),
             operation: tau_proto::PromptOperation::StandaloneCompaction,
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "summary".to_owned(),

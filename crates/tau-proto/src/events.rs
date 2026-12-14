@@ -1685,6 +1685,9 @@ pub struct ToolError {
 /// with a synthetic background placeholder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolBackgroundResult {
+    /// Typed images owned by this successful background completion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_content: Vec<crate::ToolResultContentPart>,
     /// Harness-owned final source capture for opted-in ordered text output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_output: Option<crate::ToolFinalOutput>,

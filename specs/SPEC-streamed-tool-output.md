@@ -63,6 +63,9 @@ precedes background completion settlement. Historical stream receipts remain
 successful synchronization results whose `outcome` identifies the terminal status.
 Non-opted foreground tools retain native output, including images.
 
+Successful background `exec` images belong to the same attributed ToolData
+message as the final text, after its timed envelope.
+
 All background tools place their final bounded source at the canonical terminal,
 independently of a later wait or notification. Completion notices carry only
 control and correlation. Successful waits carry `cause` (the source call ID) and

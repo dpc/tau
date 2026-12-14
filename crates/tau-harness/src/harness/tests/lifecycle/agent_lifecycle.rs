@@ -4166,6 +4166,7 @@ fn output_length_eligibility_matrix_is_exact() {
             output_items: vec![
                 full_reasoning.clone(),
                 ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: tau_proto::ContextRole::Assistant,
                     content: vec![tau_proto::ContentPart::Text {
                         text: "partial prose".to_owned(),
@@ -4291,6 +4292,7 @@ fn output_length_eligibility_matrix_is_exact() {
                     .expect("valid opaque reasoning"),
                 ),
                 ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: tau_proto::ContextRole::Assistant,
                     content: vec![tau_proto::ContentPart::Text {
                         text: "partial prose".to_owned(),
@@ -4612,6 +4614,7 @@ fn output_length_successor_terminal_matrix_is_exact() {
         text: "successor reasoning".to_owned(),
     });
     let assistant_message = ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "finished".to_owned(),

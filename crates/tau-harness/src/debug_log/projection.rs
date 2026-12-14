@@ -424,8 +424,7 @@ impl Serialize for ContextItemsProjection<'_> {
     }
 }
 
-/// One borrowed context item, rewrapping only tool results that can hold
-/// images.
+/// One borrowed context item with payload-free provider parts.
 struct ContextItemProjection<'a>(&'a ContextItem);
 
 impl Serialize for ContextItemProjection<'_> {
@@ -433,6 +432,13 @@ impl Serialize for ContextItemProjection<'_> {
     where
         S: Serializer,
     {
+        if let ContextItem::Message(message) = self.0
+            && !message.provider_content.is_empty()
+        {
+            let mut item = self.0.clone();
+            tau_proto::clear_context_items_provider_image_bytes(std::slice::from_mut(&mut item));
+            return item.serialize(serializer);
+        }
         let ContextItem::ToolResult(result) = self.0 else {
             return self.0.serialize(serializer);
         };

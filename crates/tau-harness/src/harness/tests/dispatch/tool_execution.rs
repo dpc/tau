@@ -1568,6 +1568,7 @@ fn tool_calls_stop_reason_without_tool_items_does_not_wedge_turn() {
         agent_prompt_id: read_nth_prompt_created(&h, 0).agent_prompt_id,
         agent_id: read_nth_prompt_created(&h, 0).agent_id,
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "done".to_owned(),
@@ -1653,6 +1654,7 @@ fn tools_drift_invalidates_chain_anchor() {
         agent_prompt_id: spid1,
         agent_id: prompt1.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -3759,6 +3761,7 @@ fn sibling_side_conv_teardown_does_not_misplace_other_side_conv_tool_result() {
         agent_prompt_id: nested_side_spid,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -4232,6 +4235,7 @@ fn completed_side_conversation_tool_result_reprompts_parent() {
         agent_prompt_id: side_spid,
         agent_id: side_agent_id,
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -4675,6 +4679,7 @@ fn start_agent_request_dispatches_while_tool_is_running_and_restores_turn() {
         agent_prompt_id: side_spid,
         agent_id: crate::parse_agent_id(&side_agent_id),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -5261,6 +5266,7 @@ fn non_tool_start_agent_request_starts_fresh_agent_branch() {
         agent_prompt_id: main_spid,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -5446,6 +5452,7 @@ fn non_tool_start_agent_request_preserves_tool_choice_without_parent_chain_ancho
         agent_prompt_id: main_spid,
         agent_id: main_prompt.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {

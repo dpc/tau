@@ -17,6 +17,7 @@ fn chat_summary_checks_trigger_before_private_image_resolution() {
             0,
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: tau_proto::ContextRole::User,
                     content: vec![tau_proto::ContentPart::Text {
                         text: "earlier closed prefix".into(),

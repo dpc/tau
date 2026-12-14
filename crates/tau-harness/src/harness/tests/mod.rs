@@ -784,6 +784,7 @@ fn assert_literal_provider_projection(h: &Harness, agent_id: &AgentId, text: &st
             item
         }).collect::<Vec<_>>(),
         vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::Text {
                 text: format!("<user source=\"ui\">\n{text}\n</user>"),
@@ -2569,6 +2570,7 @@ fn rewrite_finished_response_tool_call_items_preserves_provider_replay_sidecars(
         agent_id: crate::parse_agent_id("main"),
         output_items: vec![
             ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "before".to_owned(),
@@ -2585,6 +2587,7 @@ fn rewrite_finished_response_tool_call_items_preserves_provider_replay_sidecars(
                 responses_envelope: Some(responses_envelope.clone()),
             }),
             ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "after".to_owned(),

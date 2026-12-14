@@ -1399,6 +1399,7 @@ fn context_with_historical_prefix_bytes(target: tau_proto::ByteCount) -> tau_pro
         blocks: vec![
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                 items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                    provider_content: Vec::new(),
                     role: tau_proto::ContextRole::User,
                     content: vec![tau_proto::ContentPart::Text {
                         text: String::new(),
@@ -1460,6 +1461,7 @@ fn compact_mixed_prefix_context() -> tau_proto::PromptContext {
             tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                 items: vec![
                     tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: tau_proto::ContextRole::User,
                         content: vec![tau_proto::ContentPart::Text {
                             text: "ordinary user input".to_owned(),
@@ -1468,6 +1470,7 @@ fn compact_mixed_prefix_context() -> tau_proto::PromptContext {
                         responses_raw_json: None,
                     }),
                     tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: tau_proto::ContextRole::User,
                         content: vec![tau_proto::ContentPart::HarnessInternalText {
                             authority: tau_proto::ContextAuthority::System,

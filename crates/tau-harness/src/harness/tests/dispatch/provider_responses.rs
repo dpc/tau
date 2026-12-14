@@ -3528,6 +3528,7 @@ fn chained_sub_chunk_cacheable_tokens_does_not_emit_diagnostic() {
         agent_prompt_id: spid1,
         agent_id: prompt1.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -3584,6 +3585,7 @@ fn chained_sub_chunk_cacheable_tokens_does_not_emit_diagnostic() {
         agent_prompt_id: spid2,
         agent_id: prompt2.agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
 
             content: vec![ContentPart::Text {
@@ -3744,6 +3746,7 @@ fn finish_materialized_turn(
 
 fn assistant_answer() -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: "first answer".to_owned(),
@@ -3769,6 +3772,7 @@ fn assert_complete_followup_history(
     assert_eq!(
         history[prefix.len() + 1],
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::User,
             content: vec![ContentPart::Text {
                 text: "second".to_owned(),

@@ -345,6 +345,7 @@ fn quota_widget_styles_both_cells_and_drops_atomically() {
 #[test]
 fn partial_answer_is_visible_but_not_a_final_summary() {
     let message = tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "Stable fragment".to_owned(),
@@ -369,6 +370,7 @@ fn partial_answer_is_visible_but_not_a_final_summary() {
 #[test]
 fn typed_url_citations_project_links_and_invalid_diagnostic() {
     let message = tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![
             tau_proto::ContentPart::Text {
@@ -437,6 +439,7 @@ fn settled_citations_keep_existing_markdown_links() {
         });
     }
     let message = tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content,
         phase: None,
@@ -487,6 +490,7 @@ fn citation_projection_preserves_canonical_url_authority() {
     .expect("URL parser canonicalizes the provider spelling");
     let canonical = citation.url().to_owned();
     let message = tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![
             tau_proto::ContentPart::Text {
@@ -976,6 +980,7 @@ fn final_text_projection_matches_eager_reference_and_observes_real_allocations()
 
     let message = |role, content| {
         ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role,
             content,
             phase: None,
@@ -2087,6 +2092,7 @@ fn hidden_background_diff_moves_through_borrowed_terminal_projection() {
     let large_line = "b".repeat(bytes);
     let source_pointer = large_line.as_ptr();
     let event = tau_proto::Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: "large-background-diff".into(),
         tool_name: tau_proto::ToolName::new("edit"),
@@ -4243,6 +4249,7 @@ fn deferred_large_tool_terminal_reuses_one_lightweight_projection() {
         agent_id: agent_id("large-agent"),
         output_items: vec![
             ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::HarnessInternalText {
                     authority: tau_proto::ContextAuthority::System,

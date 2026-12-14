@@ -153,6 +153,7 @@ fn foreground_error(call_id: &str, payload: &str) -> ToolError {
 
 fn background_result(call_id: &str, text: &str) -> ToolBackgroundResult {
     ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: call_id.into(),
         tool_name: slow_tool_name(),
@@ -961,6 +962,7 @@ fn wait_result_display_uses_wait_descriptor_with_source_tool_name() {
         tracker
             .record_background_result(
                 ToolBackgroundResult {
+                    provider_content: Vec::new(),
                     captured_output: None,
                     call_id: "bg-shell".into(),
                     tool_name: ToolName::new("shell"),

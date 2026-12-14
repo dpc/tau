@@ -958,6 +958,7 @@ fn provider_owner_validation_rejects_external_background_result() {
     h.handle_extension_event_inner(
         &crate::test_connection_id("conn-wrong"),
         Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: "owner-background-call".into(),
             tool_name: ToolName::new("owned_tool"),
@@ -2550,6 +2551,7 @@ fn cancel_while_thinking_terminates_prompt_and_drops_late_response() {
         agent_prompt_id: spid.clone(),
         agent_id: crate::parse_agent_id(&target_agent_id),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "(cancelled by harness)".to_owned(),
@@ -3088,6 +3090,7 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: call_id.clone(),
             tool_name: ToolName::new("slow_any_after"),
@@ -3161,6 +3164,7 @@ fn wait_after_notice_publication_transfer_remains_receipt_only() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: call_id.clone(),
             tool_name: ToolName::new("slow_after_transfer"),
@@ -3232,6 +3236,7 @@ fn passive_completion_notices_do_not_copy_payload_into_provider_context() {
         h.record_wait_background_result(
             &cid,
             tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: call_id.clone(),
                 tool_name: ToolName::new("large_passive"),
@@ -3380,6 +3385,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: source_a.clone(),
             tool_name: ToolName::new("slow"),
@@ -3605,6 +3611,7 @@ fn plural_wait_terminal_append_retries_before_atomic_consumption() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: source.clone(),
             tool_name: ToolName::new("slow"),
@@ -3746,6 +3753,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: completed.clone(),
             tool_name: ToolName::new("slow"),
@@ -3867,6 +3875,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -3915,6 +3924,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -4029,6 +4039,7 @@ fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -4124,6 +4135,7 @@ fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -4197,6 +4209,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -4255,6 +4268,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -4366,6 +4380,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
@@ -4464,6 +4479,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
             &cid,
             old_terminal,
             Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: reused.clone(),
                 tool_name: ToolName::new("slow"),
@@ -4508,6 +4524,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         h.record_wait_background_result(
             &cid,
             tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: reused.clone(),
                 tool_name: ToolName::new("slow"),
@@ -4576,6 +4593,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         h.record_wait_background_result(
             &cid,
             tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: reused.clone(),
                 tool_name: ToolName::new("slow"),
@@ -4674,6 +4692,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
             h.record_wait_background_result(
                 &cid,
                 tau_proto::ToolBackgroundResult {
+                    provider_content: Vec::new(),
                     captured_output: None,
                     call_id: other.clone(),
                     tool_name: ToolName::new("slow"),
@@ -5049,6 +5068,7 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
         agent_prompt_id: followup_spid.clone(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: "side answer".to_owned(),
@@ -7081,6 +7101,7 @@ fn background_wait_rejections_do_not_count_as_input_timeouts() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: background_id,
             tool_name: ToolName::new("slow"),
@@ -7290,6 +7311,7 @@ fn background_completion_wakes_input_wait_without_consuming_result() {
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
             captured_output: None,
             call_id: background_id.clone(),
             tool_name: ToolName::new("slow"),
@@ -8257,6 +8279,7 @@ fn bare_wait_limit_never_consumes_a_partial_set() {
         h.record_wait_background_result(
             &cid,
             tau_proto::ToolBackgroundResult {
+                provider_content: Vec::new(),
                 captured_output: None,
                 call_id: id,
                 tool_name: ToolName::new("slow"),

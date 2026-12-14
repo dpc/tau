@@ -442,6 +442,7 @@ pub(super) fn seed_restored_compaction_checkpoint(
             model: model.clone(),
             operation: tau_proto::PromptOperation::StandaloneCompaction,
             replacement_window: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: "durable restored summary".to_owned(),

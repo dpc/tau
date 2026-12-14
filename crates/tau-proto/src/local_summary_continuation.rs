@@ -54,6 +54,7 @@ fn summary_continuation_steer_at(
     let envelope = crate::SemanticEnvelope::SummaryContinuation.family();
     UserInputBlock {
         items: vec![crate::ContextItem::Message(crate::MessageItem {
+            provider_content: Vec::new(),
             role: crate::ContextRole::System,
             content: vec![crate::ContentPart::Text {
                 text: stamp(

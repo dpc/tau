@@ -1064,6 +1064,7 @@ fn long_history_accepts_large_terminal_without_copying_prior_payloads() {
     };
     response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
     response.output_items = vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "y".repeat(3 * 1024 * 1024),

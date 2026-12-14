@@ -1040,6 +1040,16 @@ pub(super) fn project_agent_replay_event(event: Event, is_ui: bool) -> Event {
         Event::ToolBackgroundResult(result) if is_ui => Event::ToolBackgroundResultDisplay(
             tau_proto::ToolBackgroundResultDisplay::from(&result),
         ),
+        Event::ToolBackgroundResult(mut result) => {
+            result.provider_content.clear();
+            Event::ToolBackgroundResult(result)
+        }
+        Event::AgentStandaloneCompactionFailed(mut failed) => {
+            if let Some(partial) = &mut failed.incomplete_response {
+                tau_proto::clear_context_items_provider_image_bytes(&mut partial.output_items);
+            }
+            Event::AgentStandaloneCompactionFailed(failed)
+        }
         Event::AgentCompacted(mut compacted) => {
             tau_proto::clear_context_items_provider_image_bytes(&mut compacted.replacement_window);
             Event::AgentCompacted(compacted)

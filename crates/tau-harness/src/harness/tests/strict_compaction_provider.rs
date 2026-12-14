@@ -29,6 +29,7 @@ impl StrictProviderReply {
     fn text(text: &str, control: ReplyControl) -> Self {
         Self {
             output_items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
                     text: text.to_owned(),

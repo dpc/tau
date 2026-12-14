@@ -1261,6 +1261,7 @@ fn summary_test_prompt(model: &ChatCompletionsModel) -> tau_proto::AgentPromptCr
             blocks: vec![
                 tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                     items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: tau_proto::ContextRole::User,
                         content: vec![tau_proto::ContentPart::Text {
                             text: "history".to_owned(),
@@ -2129,6 +2130,7 @@ fn assistant_message(
         output_index,
         display_generation: Default::default(),
         item: tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             content: vec![tau_proto::ContentPart::Text {
                 text: text.to_owned(),

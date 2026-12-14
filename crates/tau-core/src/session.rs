@@ -4586,6 +4586,7 @@ impl AgentTree {
                                          ..
                                      }| {
                                         ContextItem::Message(MessageItem {
+                                            provider_content: Vec::new(),
                                             role: authority.into(),
                                             content: vec![ContentPart::Text { text }],
                                             phase: None,
@@ -4715,6 +4716,7 @@ impl AgentTree {
                 durable_event_seq,
                 &result.call_id,
                 &result.tool_name,
+                &result.provider_content,
                 result.captured_output.clone().unwrap_or_else(|| {
                     tau_proto::ToolFinalOutput::capture(
                         &result.result,
@@ -4727,6 +4729,7 @@ impl AgentTree {
                 durable_event_seq,
                 &error.call_id,
                 &error.tool_name,
+                &[],
                 error.captured_output.clone().unwrap_or_else(|| {
                     tau_proto::ToolFinalOutput::capture(
                         error
@@ -4758,6 +4761,7 @@ impl AgentTree {
                         durable_event_seq,
                         &result.call_id,
                         &result.tool_name,
+                        &[],
                         result.captured_output.clone().unwrap_or_else(|| {
                             tau_proto::ToolFinalOutput::capture(
                                 &result.result,
@@ -4800,6 +4804,7 @@ impl AgentTree {
                         durable_event_seq,
                         &error.call_id,
                         &error.tool_name,
+                        &[],
                         error.captured_output.clone().unwrap_or_else(|| {
                             tau_proto::ToolFinalOutput::capture(
                                 error
@@ -4850,6 +4855,7 @@ impl AgentTree {
                         durable_event_seq,
                         &cancelled.call_id,
                         &cancelled.tool_name,
+                        &[],
                         cancelled.captured_output.clone().unwrap_or_else(|| {
                             match cancelled.output.as_ref() {
                                 Some(text) => tau_proto::ToolFinalOutput::capture(
@@ -4896,6 +4902,7 @@ impl AgentTree {
     ) -> AgentEntry {
         AgentEntry::UserInput {
             items: vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
                 role: match submission_source {
                     Some(
                         tau_proto::PromptSubmissionSource::HumanUi
@@ -4925,6 +4932,7 @@ impl AgentTree {
         durable_event_seq: PersistedAgentEventSeq,
         call_id: &ToolCallId,
         tool_name: &ToolName,
+        provider_content: &[tau_proto::ToolResultContentPart],
         output: tau_proto::ToolFinalOutput,
     ) -> Option<NodeId> {
         let call = self.indexes.tool_output_calls.get(call_id)?;
@@ -4932,29 +4940,35 @@ impl AgentTree {
         let sequence = state.sequence;
         state.terminal = true;
         state.occurrences.push(durable_event_seq);
+        let text = tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.with_time(
+            tau_proto::render_output(
+                call_id,
+                tool_name,
+                sequence,
+                true,
+                output.outcome,
+                output.omitted_bytes,
+                &output.text,
+            ),
+            self.recorded_at_for_event(durable_event_seq),
+        );
         self.record_context_entry(
             parent,
-            Self::user_text_input_entry(
-                tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.with_time(
-                    tau_proto::render_output(
-                        call_id,
-                        tool_name,
-                        sequence,
-                        true,
-                        output.outcome,
-                        output.omitted_bytes,
-                        &output.text,
-                    ),
-                    self.recorded_at_for_event(durable_event_seq),
-                ),
+            AgentEntry::UserInput {
+                items: vec![ContextItem::Message(MessageItem {
+                    provider_content: provider_content.to_vec(),
+                    role: ContextRole::ToolData,
+                    content: vec![ContentPart::Text { text }],
+                    phase: None,
+                    responses_raw_json: None,
+                })],
+                submission_source: None,
+                delayed: false,
                 // Native continuation or the existing background completion
                 // disposition owns terminal activation. Payload placement must
                 // not create a second wake, especially after cold replay.
-                &[],
-                None,
-                false,
-                false,
-            ),
+                inference_activation: false,
+            },
             durable_event_seq,
             false,
         )
@@ -7479,7 +7493,12 @@ impl AgentTree {
         failed: &tau_proto::AgentStandaloneCompactionFailed,
     ) -> Result<(), AgentEventValidationError> {
         if let Some(incomplete) = &failed.incomplete_response
-            && (failed.reason != tau_proto::StandaloneCompactionFailureReason::OutputLengthExceeded
+            && (incomplete
+                .output_items
+                .iter()
+                .any(|item| !item.provider_content().is_empty())
+                || failed.reason
+                    != tau_proto::StandaloneCompactionFailureReason::OutputLengthExceeded
                 || !matches!(
                     incomplete.backend.kind,
                     tau_proto::ProviderBackendKind::PublicResponses
@@ -7863,6 +7882,30 @@ impl AgentTree {
                 "successful compaction requires a provider-closed cut",
             ));
         }
+        let mut retained = compacted.replacement_window.iter().filter(|item|
+            matches!(item, ContextItem::Message(message) if !message.provider_content.is_empty())
+        ).peekable();
+        if retained.peek().is_some() {
+            // Preserve only exact source occurrences, in order and at most
+            // once.
+            let source = self.active_provider_window(compacted.cut.as_option());
+            let mut originals =
+                source
+                    .replacement
+                    .into_iter()
+                    .flatten()
+                    .chain(source.transcript.iter().flat_map(|(_, entry)| match entry {
+                        AgentEntry::UserInput { items, .. } => items.as_slice(),
+                        _ => &[],
+                    }));
+            for item in retained {
+                if !originals.any(|original| original == item) {
+                    return Err(AgentEventValidationError::new(
+                        "replacement manufactured a background image output",
+                    ));
+                }
+            }
+        }
         let transaction = self
             .compaction_transactions
             .get(&compacted.transaction_id)
@@ -7982,9 +8025,19 @@ impl AgentTree {
             Event::ToolCancelled(cancelled) => {
                 Some(self.validate_terminal_tool_result(&cancelled.call_id))
             }
-            Event::ToolBackgroundResult(result) => {
-                Some(self.validate_background_tool_completion(head, &result.call_id))
-            }
+            Event::ToolBackgroundResult(result) => Some(
+                self.validate_background_tool_completion(head, &result.call_id)
+                    .and_then(|()| {
+                        if !result.provider_content.is_empty()
+                            && !self.is_exec_output(&result.call_id, &result.tool_name)
+                        {
+                            return Err(AgentEventValidationError::new(
+                                "background images require an attributed exec output",
+                            ));
+                        }
+                        validate_image_batch(result.tool_type, &result.provider_content)
+                    }),
+            ),
             Event::ToolBackgroundError(error) => {
                 Some(self.validate_background_tool_completion(head, &error.call_id))
             }
@@ -8403,7 +8456,7 @@ impl AgentTree {
         let mut seen = HashSet::new();
         let mut requests_tool_calls = false;
         for item in &response.output_items {
-            if matches!(item, ContextItem::ToolResult(_)) {
+            if matches!(item, ContextItem::ToolResult(_)) || !item.provider_content().is_empty() {
                 return Err(AgentEventValidationError::new(
                     "provider response cannot contain input-side tool result items",
                 ));
@@ -8568,6 +8621,18 @@ impl AgentTree {
         Some(head)
     }
 
+    fn is_exec_output(&self, call_id: &ToolCallId, name: &ToolName) -> bool {
+        let Some(reference) = self.indexes.tool_output_calls.get(call_id) else {
+            return false;
+        };
+        name.as_str() == "exec" && self.indexes.assistant_response_nodes_by_observation
+            .get(&reference.declaration)
+            .and_then(|node| self.node(*node))
+            .is_some_and(|node| matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
+                if matches!(output_items.get(reference.item_index as usize), Some(ContextItem::ToolCall(call))
+                    if call.name == *name && call.call_id == *call_id && call.tool_type == tau_proto::ToolType::Function)))
+    }
+
     fn validate_background_tool_completion(
         &self,
         head: Option<NodeId>,
@@ -8614,6 +8679,7 @@ impl AgentTree {
 fn durable_event_provider_image_bytes(event: &Event) -> u64 {
     match event {
         Event::ProviderToolResult(result) => tool_result_provider_image_bytes(result),
+        Event::ToolBackgroundResult(result) => inline_image_bytes(&result.provider_content),
         Event::AgentCompacted(compacted) => compacted
             .replacement_window
             .iter()
@@ -8624,20 +8690,15 @@ fn durable_event_provider_image_bytes(event: &Event) -> u64 {
 }
 
 fn context_item_provider_image_bytes(item: &ContextItem) -> u64 {
-    match item {
-        ContextItem::ToolResult(result) => result
-            .provider_content
-            .iter()
-            .filter_map(tau_proto::ToolResultContentPart::inline_image)
-            .map(|image| image.data.len() as u64)
-            .sum(),
-        _ => 0,
-    }
+    inline_image_bytes(item.provider_content())
 }
 
 fn tool_result_provider_image_bytes(result: &tau_proto::ToolResult) -> u64 {
-    result
-        .provider_content
+    inline_image_bytes(&result.provider_content)
+}
+
+fn inline_image_bytes(parts: &[tau_proto::ToolResultContentPart]) -> u64 {
+    parts
         .iter()
         .filter_map(tau_proto::ToolResultContentPart::inline_image)
         .map(|image| image.data.len() as u64)
@@ -8647,13 +8708,42 @@ fn tool_result_provider_image_bytes(result: &tau_proto::ToolResult) -> u64 {
 fn validate_tool_result_provider_content(
     result: &tau_proto::ToolResult,
 ) -> Result<(), AgentEventValidationError> {
+    if !result.provider_content.is_empty() && result.kind != ToolResultKind::Final {
+        return Err(AgentEventValidationError::new(
+            "background placeholders cannot carry images",
+        ));
+    }
+    if result.tool_name.as_str() == "exec" {
+        return validate_image_batch(result.tool_type, &result.provider_content);
+    }
     validate_provider_content_parts(result.tool_type, &result.provider_content)
+}
+
+fn validate_image_batch(
+    tool_type: tau_proto::ToolType,
+    parts: &[tau_proto::ToolResultContentPart],
+) -> Result<(), AgentEventValidationError> {
+    if parts.len() > tau_proto::MAX_EXEC_IMAGES {
+        return Err(AgentEventValidationError::new("too many provider images"));
+    }
+    // Four individually bounded images cap aggregate content at 32 MiB.
+    for part in parts {
+        validate_provider_content_parts(tool_type, std::slice::from_ref(part))?;
+    }
+    Ok(())
 }
 
 fn validate_context_items_provider_content(
     items: &[ContextItem],
 ) -> Result<(), AgentEventValidationError> {
+    let mut exec_calls = HashSet::new();
     for item in items {
+        if let ContextItem::ToolCall(call) = item
+            && call.name.as_str() == "exec"
+            && call.tool_type == tau_proto::ToolType::Function
+        {
+            exec_calls.insert(&call.call_id);
+        }
         let ContextItem::ToolResult(result) = item else {
             continue;
         };
@@ -8664,7 +8754,11 @@ fn validate_context_items_provider_content(
                 "non-successful tool result contains provider image content",
             ));
         }
-        validate_provider_content_parts(result.tool_type, &result.provider_content)?;
+        if exec_calls.contains(&result.call_id) {
+            validate_image_batch(result.tool_type, &result.provider_content)?;
+        } else {
+            validate_provider_content_parts(result.tool_type, &result.provider_content)?;
+        }
     }
     Ok(())
 }

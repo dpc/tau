@@ -8,6 +8,7 @@ fn field(key: &str, value: CborValue) -> (CborValue, CborValue) {
 
 fn result(tool: &str, value: CborValue) -> ToolBackgroundResult {
     ToolBackgroundResult {
+        provider_content: Vec::new(),
         call_id: "call<&\"".into(),
         tool_name: tau_proto::ToolName::new(tool),
         tool_type: tau_proto::ToolType::Function,

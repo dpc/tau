@@ -157,6 +157,7 @@ fn recoverable_oversized_prompt(h: &mut Harness) -> (AgentId, AgentPromptCreated
     let mut first = park_prompt(h, &cid);
     let block = tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
         items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::User,
             phase: None,
             responses_raw_json: None,

@@ -1005,6 +1005,7 @@ fn standalone_summary_progress_is_stats_only() {
             output_index: 0,
             display_generation: Default::default(),
             item: tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::Assistant,
                 content: vec![tau_proto::ContentPart::Text {
                     text: "private narrative".to_owned(),
@@ -1545,6 +1546,7 @@ fn summary_validation_accepts_responses_dual_reasoning_representation() {
             .expect("valid reasoning item"),
         ),
         tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             content: vec![tau_proto::ContentPart::Text {
                 text: "useful checkpoint".to_owned(),
@@ -1964,6 +1966,7 @@ fn summary_prompt_appends_instruction_to_ordinary_prefix() {
         0,
         tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
             items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::Developer,
                 content: vec![tau_proto::ContentPart::Text {
                     text: "frozen initialization".repeat(4096),
@@ -2312,6 +2315,7 @@ fn partial_terminal_report_preserves_prose_and_usage_without_recovery() {
         ..Default::default()
     };
     let prose = tau_proto::ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "partial prose".into(),

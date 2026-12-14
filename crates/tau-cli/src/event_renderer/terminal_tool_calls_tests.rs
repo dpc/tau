@@ -82,6 +82,7 @@ pub(super) fn finished(
 #[test]
 fn projection_matches_legacy_selection_for_zero_one_and_many_calls() {
     let mut many = vec![ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: "before".to_owned(),
@@ -116,6 +117,7 @@ fn projection_matches_legacy_selection_for_zero_one_and_many_calls() {
         {
             let mut mixed = vec![
                 ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::Text {
                         text: "before".to_owned(),
@@ -132,6 +134,7 @@ fn projection_matches_legacy_selection_for_zero_one_and_many_calls() {
                     None,
                 ),
                 ContextItem::Message(MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: vec![ContentPart::HarnessInternalText {
                         authority: tau_proto::ContextAuthority::System,

@@ -14,6 +14,7 @@ fn partial_provider_error_preserves_prose_usage_without_tool_or_length_authority
         ..Default::default()
     };
     let prose = ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role: tau_proto::ContextRole::Assistant,
         content: vec![tau_proto::ContentPart::Text {
             text: "partial prose".into(),

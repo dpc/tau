@@ -1520,6 +1520,7 @@ impl Slot {
                     return Err(Error::UnsupportedOutput);
                 }
                 let mut message = MessageItem {
+                    provider_content: Vec::new(),
                     role: ContextRole::Assistant,
                     content: Vec::new(),
                     phase: None,
@@ -3016,6 +3017,7 @@ fn tool_call_extra_fields(item: &Value) -> Option<tau_proto::CborValue> {
 
 fn message_item(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
+        provider_content: Vec::new(),
         role: ContextRole::Assistant,
         content: vec![ContentPart::Text {
             text: text.to_owned(),

@@ -460,6 +460,7 @@ fn manual_standalone_compact_installs_one_boundary() {
         agent_prompt_id: prompt.agent_prompt_id,
         agent_id: crate::parse_agent_id(&agent_id),
         output_items: vec![ContextItem::Message(tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             content: vec![tau_proto::ContentPart::Text {
                 text: "summary".to_owned(),

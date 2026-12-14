@@ -224,7 +224,15 @@ fn debug_binary_events(data: Vec<u8>) -> Vec<Event> {
         context: tau_proto::PromptContext {
             blocks: vec![tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
-                    items: vec![debug_image_context_item(data.clone())],
+                    items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                        role: tau_proto::ContextRole::ToolData,
+                        provider_content: debug_image_tool_result(data.clone()).provider_content,
+                        content: vec![tau_proto::ContentPart::Text {
+                            text: "source".into(),
+                        }],
+                        phase: None,
+                        responses_raw_json: None,
+                    })],
                 },
             )],
         },
@@ -285,8 +293,8 @@ fn referenced_images_never_expose_keys_in_debug_projections() {
     });
     let replace_items = |items: &mut Vec<tau_proto::ContextItem>| {
         for item in items {
-            if let tau_proto::ContextItem::ToolResult(result) = item {
-                result.provider_content = vec![content.clone()];
+            for part in item.provider_content_mut() {
+                *part = content.clone();
             }
         }
     };
@@ -1159,6 +1167,7 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
                 tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                     items: vec![
                         tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                            provider_content: Vec::new(),
                             role: tau_proto::ContextRole::User,
                             content: vec![tau_proto::ContentPart::Text {
                                 text: "unique-context-secret".to_owned(),

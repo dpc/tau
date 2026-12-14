@@ -73,6 +73,7 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
         .expect("custom call");
     writer
         .message(&tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::Assistant,
             phase: Some(tau_proto::MessagePhase::Commentary),
             content: vec![ContentPart::Text {
@@ -83,6 +84,7 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
         .expect("phased message");
     writer
         .message(&tau_proto::MessageItem {
+            provider_content: Vec::new(),
             role: tau_proto::ContextRole::User,
             phase: None,
             content: vec![ContentPart::HarnessInternalText {
@@ -179,6 +181,7 @@ fn result_argument_and_text_boundaries_are_independent_utf8_byte_limits() {
             .expect("arguments");
         writer
             .message(&tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::User,
                 phase: None,
                 content: vec![ContentPart::Text {

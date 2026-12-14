@@ -11,8 +11,10 @@ safety, follows
 [SPEC-provider-execution-reports-and-canonical-facts](SPEC-provider-execution-reports-and-canonical-facts.md)
 and grants no new recovery authority.
 
-Typed image tool results are indivisible members of their existing closed
-call/result round. Durable canonical bytes replay through normal inference and
+Native image results stay in their closed call/result round. Background
+images stay with the attributed terminal source. A replacement can retain
+those messages only as exact source occurrences in order, at most once.
+Durable canonical bytes replay through normal inference and
 standalone compaction using the same provider converter. Provider adapters
 enforce their native exact byte resource bounds independently; Tau does not
 translate image bytes or patches into token usage. A compacted replacement may

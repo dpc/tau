@@ -361,6 +361,7 @@ pub(super) fn prompt() -> tau_proto::AgentPromptCreated {
             blocks: vec![tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
+                        provider_content: Vec::new(),
                         role: tau_proto::ContextRole::User,
                         content: vec![tau_proto::ContentPart::Text {
                             text: "hello".to_owned(),

@@ -1724,6 +1724,7 @@ fn render_peer_agent_message(
 /// Construct a classified projection without altering the durable source.
 fn context_text_item(role: tau_proto::ContextRole, text: String) -> ContextItem {
     ContextItem::Message(tau_proto::MessageItem {
+        provider_content: Vec::new(),
         role,
         content: vec![tau_proto::ContentPart::Text { text }],
         phase: None,
@@ -2095,6 +2096,7 @@ fn assemble_prompt_context_window(
                         blocks.push(tau_proto::ContextBlock::UserInput(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                                    provider_content: Vec::new(),
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: {
@@ -2125,6 +2127,7 @@ fn assemble_prompt_context_window(
                         blocks.push(tau_proto::ContextBlock::UserInput(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                                    provider_content: Vec::new(),
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: {
@@ -2157,6 +2160,7 @@ fn assemble_prompt_context_window(
                         blocks.push(tau_proto::ContextBlock::UserInput(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                                    provider_content: Vec::new(),
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: tau_proto::SemanticEnvelope::AgentUpdate
@@ -2181,6 +2185,7 @@ fn assemble_prompt_context_window(
                         blocks.push(tau_proto::ContextBlock::UserInput(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                                    provider_content: Vec::new(),
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: tau_proto::SemanticEnvelope::AgentUpdate
@@ -2201,6 +2206,7 @@ fn assemble_prompt_context_window(
                         blocks.push(tau_proto::ContextBlock::UserInput(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                                    provider_content: Vec::new(),
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: tau_proto::SemanticEnvelope::AgentUpdate.render_fields_at(time, &[
@@ -2231,6 +2237,7 @@ fn assemble_prompt_context_window(
                         blocks.push(tau_proto::ContextBlock::UserInput(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
+                                    provider_content: Vec::new(),
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: tau_proto::SemanticEnvelope::AgentUpdate
@@ -2465,6 +2472,7 @@ fn is_canonical_background_completion_prompt(
                 content,
                 phase: None,
                 responses_raw_json: None,
+                ..
             })] if matches!(
                 content.as_slice(),
                 [tau_proto::ContentPart::Text { text }]

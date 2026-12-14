@@ -110,6 +110,7 @@ fn standalone_summary_progress_is_stats_only() {
             output_index: 0,
             display_generation: Default::default(),
             item: tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::Assistant,
                 content: vec![tau_proto::ContentPart::Text {
                     text: "private narrative".to_owned(),

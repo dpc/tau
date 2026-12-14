@@ -502,6 +502,7 @@ fn tool_background_result(
     originator: tau_proto::PromptOriginator,
 ) -> ToolBackgroundResult {
     ToolBackgroundResult {
+        provider_content: Vec::new(),
         captured_output: None,
         call_id: call_id.into(),
         tool_name: tau_proto::ToolName::new("shell"),
@@ -651,6 +652,7 @@ fn assistant_finished_response_for_agent(
             .expect("known-safe AgentPromptId must be valid"),
         agent_id: tau_proto::AgentId::parse(agent_id).expect("agent id"),
         output_items: vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
             role: ContextRole::Assistant,
             content: vec![ContentPart::Text {
                 text: text.to_owned(),

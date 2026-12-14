@@ -2733,7 +2733,9 @@ impl Harness {
                 .provider_content
                 .iter()
                 .any(tau_proto::ToolResultContentPart::is_image_reference);
-            let validation = if has_provider_image && !allows_provider_image {
+            let validation = if result.provider_content.len() > 1 {
+                Err("an extension can return only one provider image".to_owned())
+            } else if has_provider_image && !allows_provider_image {
                 Err("the originating tool is not authorized for image output".to_owned())
             } else if has_reference && image_storage != tau_proto::PreparedImageStorage::Blob {
                 Err("prepared image references are not enabled for this invocation".to_owned())

@@ -208,6 +208,7 @@ pub fn replace_trailing_trigger_at(
     context.blocks.push(tau_proto::ContextBlock::UserInput(
         tau_proto::UserInputBlock {
             items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+                provider_content: Vec::new(),
                 role: tau_proto::ContextRole::System,
                 content: vec![tau_proto::ContentPart::Text {
                     text: tau_proto::SemanticEnvelope::SummaryRequest

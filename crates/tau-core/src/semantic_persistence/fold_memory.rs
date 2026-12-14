@@ -98,6 +98,12 @@ pub(crate) fn validation_scratch(event: &tau_proto::Event) -> usize {
             .incomplete_response
             .as_ref()
             .map_or(&[], |response| &response.output_items),
+        Event::ToolBackgroundResult(result) => {
+            return owned_value(event)
+                .saturating_mul(4)
+                .saturating_add(64 * 1024)
+                .saturating_add(inline_image_output(&result.provider_content));
+        }
         Event::ProviderToolResult(result) | Event::ToolResult(result) => {
             return owned_value(event)
                 .saturating_mul(4)
@@ -115,12 +121,7 @@ pub(crate) fn validation_scratch(event: &tau_proto::Event) -> usize {
     };
     let image_output = items
         .iter()
-        .map(|item| match item {
-            tau_proto::ContextItem::ToolResult(result) => {
-                inline_image_output(&result.provider_content)
-            }
-            _ => 0,
-        })
+        .map(|item| inline_image_output(item.provider_content()))
         .max()
         .unwrap_or(0);
     items.iter().fold(
