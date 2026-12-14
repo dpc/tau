@@ -47,7 +47,7 @@ fn nested_patch_alias_applies_exact_text_and_reports_partial_changes() {
             .is_empty()
     );
     let prompt = start_exec_prompt(&mut h, true);
-    assert_exclusive_tools(&prompt);
+    assert_exclusive_tools(&prompt, ["exec", "wait"]);
     assert!(
         prompt
             .system_prompt

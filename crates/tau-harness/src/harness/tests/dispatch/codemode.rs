@@ -98,14 +98,14 @@ fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
     prompt
 }
 
-fn assert_exclusive_tools(prompt: &AgentPromptCreated) {
+fn assert_exclusive_tools<const N: usize>(prompt: &AgentPromptCreated, expected: [&str; N]) {
     assert_eq!(
         prompt
             .tools
             .iter()
             .map(|spec| spec.name.as_str())
             .collect::<std::collections::BTreeSet<_>>(),
-        std::collections::BTreeSet::from(["exec", "wait"])
+        std::collections::BTreeSet::from(expected)
     );
 }
 
@@ -199,7 +199,7 @@ fn nested_workdir_returns_the_shell_instances_path() {
     );
     lock_loss::pump_until(&mut h, |h| h.agent_context_ready_for(&cid));
     let prompt = start_exec_prompt(&mut h, true);
-    assert_exclusive_tools(&prompt);
+    assert_exclusive_tools(&prompt, ["exec", "wait"]);
     assert!(!prompt.system_prompt.contains("Prefer `exec`"));
     assert!(prompt.system_prompt.contains("workdir("));
     assert_snippet(
@@ -219,7 +219,7 @@ fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
     let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
     enable_worker(&mut h, Codemode::ExecOnly);
     let holder = start_exec_prompt(&mut h, true);
-    assert_exclusive_tools(&holder);
+    assert_exclusive_tools(&holder, ["exec", "wait"]);
     let catalog_line = holder
         .system_prompt
         .lines()
@@ -1998,7 +1998,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     let td = TempDir::new().expect("test directory");
     let mut h = real_shell_harness(td.path(), Codemode::ExecOnly);
     let prompt = start_exec_prompt(&mut h, true);
-    assert_exclusive_tools(&prompt);
+    assert_exclusive_tools(&prompt, ["exec", "wait"]);
     let mut slots: Vec<_> = (0..512)
         .map(|i| {
             h.runtime_io
