@@ -2013,10 +2013,15 @@ profiles:
             native: { enable: false }
 ```
 
-Enable [code mode](codemode.md) with `codemode: hybrid`, `codemode: true`, or
-per-model rules in the harness config. To select a Responses mode, Tau uses the
-startup policy and takes the first rule that matches the resolved
-`provider/model` when the policy uses rules. Responses Lite requires exclusive
+For routine use, choose standard tools or exclusive [code mode](codemode.md).
+Enable exclusive code mode with `codemode: true` or a per-model `mode: exclusive`
+rule in the harness config. Use hybrid for testing and experiments: it adds
+both sets of tool instructions to the prompt, and agents tend to favor one
+interface.
+
+Tau selects the Responses mode using the startup policy. When the policy uses
+rules, Tau takes the first rule that matches the resolved `provider/model`.
+Responses Lite requires exclusive
 code mode (`codemode: true` or `mode: exclusive` on the first matching rule)
 and one of the
 [11 eligible private ChatGPT model IDs](../crates/tau-provider-codex/specs/ARCH-tau-provider-codex.md#responses-modes).

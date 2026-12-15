@@ -11,19 +11,22 @@ To try codemode in selected sessions, add this harness profile:
 ```yaml
 profiles:
   python:
-    codemode: hybrid
+    codemode: true
 ```
 
 Start Tau with `tau --profile python`. Add `exec` to `enable_tools` for each
 role that needs it.
 
-Set `codemode` at the top level or in a profile:
+Set `codemode` at the top level or in a profile. For routine use, choose
+standard tools (`false`) or exclusive code mode (`true`).
 
 - `false` (default): Use standard tools only. Extensions can register the name
   `exec`.
-- `hybrid`: Offer codemode `exec` alongside standard tools. Tau recommends
-  using Python to combine calls and automate repeated sequences. If you used
-  `true` to get both, switch to `hybrid` to keep that behavior.
+- `hybrid`: Use Python `exec` alongside standard tools for testing and
+  experiments. Hybrid is not recommended for routine use: you spend prompt
+  tokens on both sets of tool instructions, and agents tend to favor one
+  interface. If you used `true` to get both, use
+  `hybrid` to keep that behavior.
 - `true`: Call `exec` and native controls (`wait`, `compact`, `agent_compact`,
   and `shutdown`) directly if your role grants them. Call provider-hosted
   `web_search` directly if the role's web policy selects it for the current
@@ -36,7 +39,6 @@ To choose by model, use an ordered list instead of a scalar:
 ```yaml
 codemode:
   - {model: "chatgpt/*", mode: exclusive}
-  - {model: "*/qwen*", mode: hybrid}
   - {mode: disabled}
 ```
 

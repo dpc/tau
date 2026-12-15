@@ -298,6 +298,11 @@ base-configured extensions,
 profiles support `extensions.<name>.enable`, `extensions.<name>.prefix` (the
 argv wrapper), and arbitrary `extensions.<name>.config`.
 Any `codemode` value in a profile replaces the entire policy; omission inherits it.
+For routine use, choose standard tools or exclusive code mode. Use hybrid mode
+for testing and experiments: its prompt includes both standard tool and Python
+`exec` guidance, and agents tend to favor one interface. See the
+[code mode guide](../../../docs/codemode.md).
+
 Within profile `tool_policy`, the loader accepts only `canonical_main_only`.
 It resolves the ordinary global/CLI list, then adds exact internal tool names
 from every selected raw profile layer in selection/source order, keeping the
