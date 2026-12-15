@@ -1,0 +1,17 @@
+id,ticket,oracle,passed,failed
+Astra01,ack,1,1,
+Astra01,digest,1,1,
+Astra01,flight,1,1,
+Astra01,roundtrip,1,1,
+Astra02,ack,1,1,
+Astra02,digest,1,1,
+Astra02,flight,1,1,
+Astra02,roundtrip,1,1,
+Sol01,ack,1,1,
+Sol01,digest,1,1,
+Sol01,flight,1,1,
+Sol01,roundtrip,1,1,
+Terra01,ack,1,1,
+Terra01,digest,1,1,
+Terra01,flight,0,0,regression
+Terra01,roundtrip,1,1,

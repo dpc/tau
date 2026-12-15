@@ -1,0 +1,5 @@
+id,regression,original_test_result
+Astra01,1,assertion_failed
+Astra02,1,assertion_failed
+Sol01,1,assertion_failed
+Terra01,0,unfinished

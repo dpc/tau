@@ -1,0 +1,5 @@
+id,model,rep,task,mode,actions,shells,patches,reads,tests,ok,correct,tickets,total,collateral,wall_s,provider_s,turns,requests,missing,wire,calls,errors,invalid,fresh,cached,output,reasoning,usd,first_fresh,first_cached,first_output,first_usd
+Astra01,Astra,1,consumer,traditional,10,10,0,0,3,1,1,4,4,0,71.7353,60.3979,4,12,0,12,10,0,,8076,44609,1609,111,0.1468116,1642,0,36,0.014576
+Astra02,Astra,1,consumer,exclusive,16,11,5,0,7,1,1,4,4,0,80.356,68.8694,4,12,0,12,8,0,,8806,56046,1698,89,0.1607864,2975,0,59,0.02616
+Sol01,Sol,1,consumer,traditional,21,12,9,0,7,1,1,4,4,0,123.4064,98.8622,4,25,0,25,21,0,,11269,158911,3634,705,0.0747691,1642,0,36,0.003644
+Terra01,Terra,1,consumer,traditional,18,11,7,0,7,1,0,3,4,0,95.6965,74.0044,4,22,0,22,18,0,,9277,116557,2451,123,0.02735985,1642,0,50,0.001892

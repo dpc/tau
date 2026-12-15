@@ -1,0 +1,6 @@
+1 consumer traditional
+1 consumer exclusive
+2 consumer exclusive
+2 consumer traditional
+3 consumer traditional
+3 consumer exclusive

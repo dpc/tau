@@ -1,0 +1,17 @@
+id,ticket,delivery,turn,settled_s,first_close_write_s,last_close_write_s
+Astra01,digest,ui,1,16.2977,7.7561,11.9514
+Astra01,ack,cli_message,2,22.3747,56.413,68.0503
+Astra01,flight,cli_message,3,27.644,56.4139,68.0507
+Astra01,roundtrip,cli_message,4,71.6941,40.2897,40.2909
+Astra02,digest,ui,1,18.604,9.1422,14.0831
+Astra02,ack,cli_message,2,24.6792,63.8867,76.1443
+Astra02,flight,cli_message,3,31.0144,63.8923,76.1516
+Astra02,roundtrip,cli_message,4,80.3115,46.2014,46.2014
+Sol01,digest,ui,1,31.2247,14.8644,24.4605
+Sol01,ack,cli_message,2,52.6861,40.0121,47.9459
+Sol01,flight,cli_message,3,103.6472,69.1702,98.6067
+Sol01,roundtrip,cli_message,4,123.3445,115.6062,118.9056
+Terra01,digest,ui,1,21.9853,10.1173,16.0947
+Terra01,ack,cli_message,2,47.3966,32.8222,39.7458
+Terra01,flight,cli_message,3,82.8753,63.403,78.0398
+Terra01,roundtrip,cli_message,4,95.6412,91.1044,91.1044
