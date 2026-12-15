@@ -15,7 +15,7 @@ pub(super) struct PreparedImageUpload {
     upload: BlobUpload,
     /// Original causal result with its inline content removed during transfer.
     result: ToolResult,
-    /// Empty inline image metadata, or None for a canonical WAV.
+    /// Empty inline image metadata, or None for audio.
     raster: Option<ImageContent>,
 }
 
@@ -30,7 +30,10 @@ impl PreparedImageUpload {
                 let data = std::mem::take(&mut image.data);
                 (data, image.media_type.mime_type(), Some(image))
             }
-            Some(ToolResultContentPart::Audio(audio)) => (audio.data, "audio/wav", None),
+            Some(ToolResultContentPart::Audio(audio)) => {
+                let mime = tau_proto::audio_mime_type(&audio.data).ok_or(BlobError::Invalid)?;
+                (audio.data, mime, None)
+            }
             _ => return Err(BlobError::Invalid),
         };
         if bytes.is_empty() || MAX_ENCODED_BYTES < bytes.len() {

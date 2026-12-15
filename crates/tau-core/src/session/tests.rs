@@ -1252,6 +1252,27 @@ fn referenced_image(size: u64) -> tau_proto::ToolResultContentPart {
     })
 }
 
+/// Inline and prepared audio enforce the same inclusive encoded byte limit.
+#[test]
+fn provider_audio_size_limit_applies_before_and_after_resolution() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    for size in [LIMIT, LIMIT + 1] {
+        let mut bytes = vec![0; size];
+        bytes[..4].copy_from_slice(b"OggS");
+        let blob = tau_proto::BlobDescriptor::from_bytes(
+            &bytes,
+            tau_proto::BlobIdentity::metadata(None, Some("audio/ogg".into())).expect("identity"),
+        )
+        .expect("descriptor");
+        let reference =
+            tau_proto::ToolResultContentPart::AudioReference(tau_proto::AudioReference { blob });
+        let inline = reference.resolved(bytes.into()).expect("resolved audio");
+        for part in [reference, inline] {
+            assert_eq!(validate_provider_media(&part).is_ok(), size == LIMIT);
+        }
+    }
+}
+
 /// Cold reference validation enforces image shape; it never treats a valid hash
 /// as media proof.
 #[test]

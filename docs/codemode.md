@@ -133,8 +133,8 @@ up to four media items after the text, in call order. This also applies to backg
 completions. Print truncation leaves the images intact, and `_tau_last_print`
 stores only text. Tau omits the images if the snippet fails or is canceled.
 
-If the model supports native audio, pass a WAV blob key to `audio(key)`, just
-as you pass an image blob key to `image(key)`. Python receives no audio samples.
+If the model supports native audio, pass an audio blob key to `audio(key)`,
+just as you pass an image blob key to `image(key)`. Python receives no audio samples.
 Images and audio share the four-item limit per snippet. See
 [audio input](blobs.md#audio-input) for format and retention details.
 

@@ -329,17 +329,16 @@ fn audio_helper_gates_private_reads_and_preserves_background_ownership() {
         let call = nested_calls(&h, "outer", "read_audio")
             .pop()
             .expect("private audio");
-        let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
-        wav.resize(444, 0x35);
+        let clip = b"OggS\0OpusHead".to_vec();
         let part = if durable {
             h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
             let mut store = BlobStore::new(&h.session_runtime.state_dir);
-            let (_, blob) = put_fixture(&mut store, "fixture/session", "fixture", &wav, 1);
+            let (_, blob) = put_fixture(&mut store, "fixture/session", "fixture", &clip, 1);
             ToolResultContentPart::AudioReference(tau_proto::AudioReference { blob })
         } else {
-            ToolResultContentPart::Audio(tau_proto::AudioContent { data: wav.into() })
+            ToolResultContentPart::Audio(tau_proto::AudioContent { data: clip.into() })
         };
-        let mut result = final_tool_result(call.as_str(), "read_audio", "duration");
+        let mut result = final_tool_result(call.as_str(), "read_audio", "audio/ogg");
         result.provider_content = vec![part.clone()];
         h.handle_extension_event_inner(
             &crate::test_connection_id("reader"),

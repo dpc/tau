@@ -14,8 +14,9 @@ declarations used by those projections.
 
 ## Typed tool-result protocol data
 
-`Audio` and `AudioReference` carry canonical PCM WAV bytes or the exact
-prepared descriptor. They follow the same storage selection, validation,
+`Audio` and `AudioReference` carry original audio bytes or the exact
+prepared descriptor. Tau identifies the MIME type from the file signature.
+The provider decodes the audio. Audio follows the same storage selection,
 logical size, cancellation, transcript, expiry and background ordering rules
 as images. The shared wire policy field remains `prepared_image_storage`.
 Generic subscribers receive neither audio variant. Model capability and

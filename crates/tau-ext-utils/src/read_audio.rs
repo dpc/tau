@@ -1,9 +1,7 @@
 //! Native audio inspection uses only the same Blob RPC authority as image
 //! inspection.
 
-use tau_proto::{
-    AudioContent, BlobKey, PcmWav, ToolResultContentPart, ToolUseState, ToolUseStatus,
-};
+use tau_proto::{AudioContent, BlobKey, ToolResultContentPart, ToolUseState, ToolUseStatus};
 
 use crate::read_image::ReadImageOutput;
 
@@ -20,7 +18,7 @@ pub(super) fn registration() -> tau_proto::ToolRegistrationDeclared {
             provider_scope: None,
             name: tau_proto::ToolName::new(NAME),
             model_visible_name: None,
-            description: Some("Listen to a WAV blob (16-bit PCM, mono or stereo, 8–48 kHz, at least 25 ms, up to 8 MiB). Pass the blob key, not a path.".into()),
+            description: Some("Listen to an audio blob (WAV, MP3, M4A, WebM or Ogg including Opus, up to 8 MiB). The entire file including metadata goes to the provider. Pass the blob key, not a path.".into()),
             tool_type: tau_proto::ToolType::Function,
             parameters: Some(serde_json::json!({
                 "type":"object", "properties":{"key":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN}},
@@ -37,24 +35,22 @@ pub(super) fn registration() -> tau_proto::ToolRegistrationDeclared {
     }
 }
 
-/// Return only verified PCM, a duration and byte-free presentation metadata.
+/// Attach original audio and expose only its MIME type in the result text.
 pub(super) fn prepare(key: &BlobKey, bytes: &[u8]) -> Result<ReadImageOutput, String> {
-    let wav = PcmWav::parse(bytes).ok_or(
-        "expected a WAV file with 16-bit PCM, mono or stereo, 8–48 kHz and at least 25 ms",
-    )?;
-    let duration = wav.duration_ms();
+    let mime =
+        tau_proto::audio_mime_type(bytes).ok_or("expected WAV, MP3, M4A, WebM or Ogg audio")?;
     let result = tau_proto::ToolOutput::new()
-        .custom_header("duration_ms", duration.to_string())
+        .custom_header("mime_type", mime)
         .into_cbor()
-        .expect("valid duration");
+        .expect("valid MIME type");
     Ok(ReadImageOutput {
         result,
         provider_content: vec![ToolResultContentPart::Audio(AudioContent {
-            data: wav.encode().into(),
+            data: bytes.into(),
         })],
         display: ToolUseState {
             args: tau_proto::blob_uri(key),
-            info_chips: vec![format!("{duration} ms")],
+            info_chips: vec![mime.into()],
             status: ToolUseStatus::Success,
             status_text: "ok".into(),
             ..Default::default()

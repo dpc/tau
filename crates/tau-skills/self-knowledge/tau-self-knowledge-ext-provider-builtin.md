@@ -7,7 +7,7 @@ advertise: false
 # Tau provider-builtin extension self-knowledge
 
 Only ChatGPT `gpt-6.3-astra` advertises native audio tool results. See
-`tau-self-knowledge-blobs` for WAV limits and `read_audio` usage.
+`tau-self-knowledge-blobs` for supported audio formats, size limits and how to call `read_audio`.
 
 A provider `output_too_large` error concerns the completed response, not the
 input context. Tau discards the output, retains known billing and does not

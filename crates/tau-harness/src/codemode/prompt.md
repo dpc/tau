@@ -27,7 +27,7 @@ For directory locks, save the `update` handle in a VM global. Response barriers 
 Call `image(key, *, mode="high", region=None)` (also `print_image(key, ...)`) with a PNG, JPEG, or WebP blob key. Use `mode="overview"` for a coarse view or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels. The helper returns `None` and adds a numbered label to the printed text, or raises an exception. A successful snippet's completion includes up to four media items after the text, in call order, even in the background.
 {{/if}}
 {{#if capabilities.tools.audio}}
-Call `audio(key)` with a WAV blob key (16-bit PCM, mono or stereo, 8–48 kHz, 25 ms minimum, 8 MiB maximum). It returns `None` and adds a numbered label, or raises an exception. A successful snippet delivers up to four media items total, in call order, even in the background. Use a separate snippet for `finish` or `print_user`.
+Call `audio(key)` with an audio blob key (WAV, MP3, M4A, WebM or Ogg including Opus, 8 MiB maximum). The entire file including metadata goes to the provider. It returns `None` and adds a numbered label, or raises an exception. A successful snippet delivers up to four media items total, in call order, even in the background. Use a separate snippet for `finish` or `print_user`.
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 

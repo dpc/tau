@@ -528,19 +528,16 @@ is promised. Shared-root operators should select consistent policies.
 
 ## Audio input
 
-With ChatGPT `gpt-6.3-astra`, call `read_audio(key)` to send a WAV blob to
-the model. In code mode, call `audio(key)`. Pass the blob key returned by
-`export`, not a file path. Tau accepts mono or stereo 16-bit PCM WAV at
-8–48 kHz, with a duration of at least 25 ms and a size of at most 8 MiB.
-Tau checks the file contents; a filename or MIME hint alone isn't enough.
-Convert compressed audio to PCM WAV before exporting.
+On ChatGPT `gpt-6.3-astra`, call `read_audio(key)` or, in code mode, `audio(key)`.
+Use the blob key from `export`. Tau accepts audio blobs up to 8 MiB and uses
+the file header to recognize WAV, MP3, M4A, WebM and Ogg (including Opus).
+Tau sends the original bytes, including embedded metadata. The provider decodes
+the audio and can reject unsupported codecs or malformed recordings.
 
-Tau strips ancillary chunks and sends the complete sample frames to the
-model as typed tool output. Tau applies the same storage and backup rules
-to prepared audio as to prepared images (see below). The prepared recording
-can expire independently of the original. On routes without audio support,
-Tau omits audio from earlier turns. Changing models leaves the recording
-in storage.
+Prepared audio follows the same storage and backup rules as prepared images
+(see below). If the original and prepared blobs have the same identity,
+they share an expiry. Tau omits audio on routes without audio support.
+Changing models leaves the recording in storage.
 
 ## Prepared-image history and backups
 

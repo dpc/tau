@@ -911,52 +911,61 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
     worker.join().expect("utility thread");
 }
 
-/// Verify media stripping, descriptor identity, and rejection of invalid sample
-/// rates.
+/// Recognize container signatures without requiring decodable streams or
+/// stripping metadata. Verify the exact bytes and MIME in the durable identity.
 #[test]
-fn audio_prepared_upload_strips_metadata_and_preserves_pcm() {
-    let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
-    wav.resize(444, 0x35);
-    let mut original = wav.clone();
-    original.extend_from_slice(b"LIST\x03\0\0\0tag\0");
-    // WAVEFORMATEX with a zero extension size normalizes to the same PCM.
-    original.splice(36..36, [0, 0]);
-    original[16..20].copy_from_slice(&18_u32.to_le_bytes());
-    original[4..8].copy_from_slice(&450_u32.to_le_bytes());
-    let (mut invoke, _, _, _) = prepared_fixture(PreparedImageStorage::Blob);
-    invoke.tool_name = tau_proto::ToolName::new("read_audio");
-    let key = descriptor(&original).key;
-    let output = crate::read_audio::prepare(&key, &original).expect("valid source");
-    assert_eq!(
-        tau_proto::ToolResponse::from_cbor(&output.result).render(),
-        "duration_ms: 25"
-    );
-    assert!(!tau_proto::PcmWav::is_canonical(&original));
-    assert!(tau_proto::PcmWav::is_canonical(&wav));
-    original[24..28].fill(0);
-    assert!(crate::read_audio::prepare(&key, &original).is_err());
-    let expected = tau_proto::BlobDescriptor::from_bytes(
-        &wav,
-        tau_proto::BlobIdentity::metadata(None, Some("audio/wav".into())).expect("identity"),
-    )
-    .expect("descriptor");
-    let frames = with_manager(|manager| {
-        complete_decode(manager, invoke.clone(), output);
-        write_prepared(manager, &invoke.call_id, &wav);
-        respond(
-            manager,
-            &invoke.call_id,
-            Ok(BlobValue::Descriptor(expected.clone())),
+fn audio_prepared_upload_preserves_original_files() {
+    for (original, mime) in [
+        (b"RIFF\0\0\0\0WAVELISTmetadata".as_slice(), "audio/wav"),
+        (b"RF64\xff\xff\xff\xffWAVEds64", "audio/wav"),
+        (b"OggS\0OpusHead", "audio/ogg"),
+        (b"ID3metadata", "audio/mpeg"),
+        (b"\xff\xfb\x90\x64", "audio/mpeg"),
+        (b"\0\0\0\x20ftypM4A ", "audio/mp4"),
+        (b"\0\0\0\x20ftypisom", "audio/mp4"),
+        (b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm", "audio/webm"),
+    ] {
+        let (mut invoke, _, _, _) = prepared_fixture(PreparedImageStorage::Blob);
+        invoke.tool_name = tau_proto::ToolName::new("read_audio");
+        let key = descriptor(original).key;
+        let output = crate::read_audio::prepare(&key, original).expect("recognized source");
+        assert_eq!(
+            tau_proto::ToolResponse::from_cbor(&output.result).render(),
+            format!("mime_type: {mime}")
         );
-    });
-    let terminal = terminals(&frames);
-    let [Event::ToolResultReported(result)] = terminal.as_slice() else {
-        panic!("expected success: {terminal:?}")
-    };
-    assert_eq!(
-        result.provider_content,
-        [ToolResultContentPart::AudioReference(
-            tau_proto::AudioReference { blob: expected }
-        )]
-    );
+        let expected = tau_proto::BlobDescriptor::from_bytes(
+            original,
+            tau_proto::BlobIdentity::metadata(None, Some(mime.into())).expect("identity"),
+        )
+        .expect("descriptor");
+        let frames = with_manager(|manager| {
+            complete_decode(manager, invoke.clone(), output);
+            write_prepared(manager, &invoke.call_id, original);
+            respond(
+                manager,
+                &invoke.call_id,
+                Ok(BlobValue::Descriptor(expected.clone())),
+            );
+        });
+        let terminal = terminals(&frames);
+        let [Event::ToolResultReported(result)] = terminal.as_slice() else {
+            panic!("expected success: {terminal:?}")
+        };
+        assert_eq!(
+            result.provider_content,
+            [ToolResultContentPart::AudioReference(
+                tau_proto::AudioReference { blob: expected }
+            )]
+        );
+    }
+
+    for unknown in [
+        b"RIFF\0\0\0\0WEBP".as_slice(),
+        b"\0\0\0\x20ftypavif",
+        b"\x1a\x45\xdf\xa3\x42\x82\x88matroskawebm",
+        b"",
+        b"unknown",
+    ] {
+        assert!(crate::read_audio::prepare(&descriptor(b"source").key, unknown).is_err());
+    }
 }

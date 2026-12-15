@@ -106,8 +106,9 @@ outstanding calls finish, then retry only `Busy` failures serially with a fixed
 small budget (for example, twice). If it persists, report it. Do not rerun the
 batch, regenerate content, or raise capacity limits.
 
-On ChatGPT `gpt-6.3-astra`, use `read_audio(key)` or the `audio(key)` code-mode
-helper for 16-bit PCM WAV, mono or stereo, 8–48 kHz, 25 ms minimum, 8 MiB maximum.
+On ChatGPT `gpt-6.3-astra`, call `read_audio(key)` or, in code mode, `audio(key)`.
+You can pass WAV, MP3, M4A, WebM or Ogg (including Opus) blobs up to 8 MiB.
+Tau sends the original bytes, including metadata, and the provider decodes them.
 Prepared audio has the same storage lifetime as prepared images.
 
 If `exec` offers `image`, call `image(key, mode="high", region=None)` (alias `print_image`)

@@ -12,6 +12,10 @@ prepared keys out of logs. Providers that support native audio in paired
 and background outputs can advertise `tools:audio-results`. Older peers
 receive no audio.
 
+Replace `PcmWav` checks with `audio_mime_type` to recognize WAV, MP3, M4A,
+WebM and Ogg. Rebuild the audio readers, harness and providers together.
+Tau forwards the original bytes, including metadata.
+
 Protocol 29.51 (proto/client 0.67.0, skills 0.24.0) adds the optional
 `ToolUseState.parent_call_id` field. Harness displays can use it to associate
 codemode child terminals with their parent. Leave it `None` in tool reports

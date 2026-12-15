@@ -8855,7 +8855,7 @@ pub fn validate_provider_media(
 fn validate_single_image(
     provider_content: &[tau_proto::ToolResultContentPart],
 ) -> Result<(), AgentEventValidationError> {
-    const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_MEDIA_BYTES: usize = 8 * 1024 * 1024;
     const MAX_IMAGE_SIDE: u32 = 8192;
     const MAX_IMAGE_PIXELS: u64 = 16_777_216;
     const MAX_WEBP_IMAGE_PIXELS: u64 = 4_194_304;
@@ -8867,20 +8867,21 @@ fn validate_single_image(
         ));
     }
     for part in provider_content {
+        if part.encoded_media_bytes() == 0 || (MAX_MEDIA_BYTES as u64) < part.encoded_media_bytes()
+        {
+            return Err(AgentEventValidationError::new(
+                "media bytes exceed provider-content limits",
+            ));
+        }
         let metadata;
         let image = match part {
             tau_proto::ToolResultContentPart::Audio(audio) => {
-                if !tau_proto::PcmWav::is_canonical(&audio.data) {
-                    return Err(AgentEventValidationError::new("invalid canonical PCM WAV"));
+                if tau_proto::audio_mime_type(&audio.data).is_none() {
+                    return Err(AgentEventValidationError::new("unknown audio format"));
                 }
                 continue;
             }
-            tau_proto::ToolResultContentPart::AudioReference(reference) => {
-                if !(444..=MAX_IMAGE_BYTES as u64).contains(&reference.blob.size.get()) {
-                    return Err(AgentEventValidationError::new("invalid PCM WAV size"));
-                }
-                continue;
-            }
+            tau_proto::ToolResultContentPart::AudioReference(_) => continue,
             tau_proto::ToolResultContentPart::Image(image) => image,
             tau_proto::ToolResultContentPart::ImageReference(reference) => {
                 metadata = reference.metadata_only_image();
@@ -8903,12 +8904,6 @@ fn validate_single_image(
         if image.media_type == tau_proto::ImageMediaType::Webp && MAX_WEBP_IMAGE_PIXELS < pixels {
             return Err(AgentEventValidationError::new(
                 "WebP image dimensions exceed provider-content limits",
-            ));
-        }
-        if part.encoded_media_bytes() == 0 || (MAX_IMAGE_BYTES as u64) < part.encoded_media_bytes()
-        {
-            return Err(AgentEventValidationError::new(
-                "image bytes exceed provider-content limits",
             ));
         }
         // Runtime admission owns bounded off-loop descriptor/media verification

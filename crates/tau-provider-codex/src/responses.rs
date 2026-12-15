@@ -3944,7 +3944,16 @@ fn append_images(
                 ("image", image.media_type.mime_type(), &image.data)
             }
             ToolResultContentPart::Audio(audio) if image_budget.audio => {
-                ("audio", "audio/wav", &audio.data)
+                let Some(mime) = tau_proto::audio_mime_type(&audio.data) else {
+                    let reason = if audio.data.is_empty() {
+                        "prepared blob not found"
+                    } else {
+                        "unknown format"
+                    };
+                    content.push(serde_json::json!({"type":"input_text","text":format!("[audio {} unavailable: {reason}]", index + 1)}));
+                    continue;
+                };
+                ("audio", mime, &audio.data)
             }
             _ => {
                 content.push(serde_json::json!({"type":"input_text","text":"[audio omitted: unsupported provider route]"}));

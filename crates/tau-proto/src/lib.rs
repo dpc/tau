@@ -75,7 +75,7 @@ mod estimated_cost;
 mod event_name;
 mod events;
 mod image_reference;
-pub use audio::{AudioReference, PcmWav};
+pub use audio::{AudioReference, audio_mime_type};
 mod inter_session_notice;
 mod internal_prompt_content;
 mod rendered_discovery_envelope;

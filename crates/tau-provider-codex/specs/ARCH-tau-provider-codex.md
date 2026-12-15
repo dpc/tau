@@ -66,9 +66,9 @@ observation is rejected rather than falling back.
 
 Only `gpt-6.3-astra` advertises `tools:audio-results`. Tau follows the
 [Codex protocol](https://github.com/openai/codex/blob/cb44e038f36b16ccc2141c81b10e7dd42917e0da/codex-rs/protocol/src/models.rs):
-`input_audio` carries an `audio_url` WAV data URL after text in native
-function, custom and background tool outputs. Audio shares the image
-request budget and data URL redaction.
+In native function, custom and background tool outputs, `input_audio` follows
+the text and carries an `audio_url` data URL for WAV, MP3, M4A, WebM or Ogg.
+Audio shares the image request budget and data URL redaction.
 
 ## Typed image tool output
 

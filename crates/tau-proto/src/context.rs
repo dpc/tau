@@ -482,11 +482,11 @@ pub struct ImageContent {
     pub detail: ImageDetail,
 }
 
-/// A metadata-free encoded PCM WAV. Debug output never includes the waveform.
+/// Original encoded audio. Debug output never includes the payload.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioContent {
-    /// Canonical WAV shared across prompt and history snapshots.
+    /// Audio bytes shared across prompt and history snapshots.
     #[serde(with = "arc_bytes")]
     pub data: Arc<[u8]>,
 }
@@ -504,7 +504,7 @@ impl fmt::Debug for AudioContent {
 pub enum ToolMedia {
     /// A raster image.
     Image,
-    /// PCM WAV audio.
+    /// Encoded audio.
     Audio,
 }
 
@@ -531,9 +531,9 @@ pub enum ToolResultContentPart {
     /// Exact prepared bytes resolved through the existing directed Blob
     /// RPC.
     ImageReference(crate::ImageReference),
-    /// One inline canonical WAV.
+    /// One inline audio file.
     Audio(AudioContent),
-    /// Prepared WAV stored with the same lifetime as prepared images.
+    /// Prepared audio stored with the same lifetime as prepared images.
     AudioReference(crate::AudioReference),
 }
 

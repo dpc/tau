@@ -1,8 +1,8 @@
-//! Restricted PCM WAV for model input. Metadata never leaves the reader.
+//! Encoded audio for model input.
 
 use crate::BlobDescriptor;
 
-/// Descriptor of a prepared, metadata-free PCM WAV in shared storage.
+/// Descriptor of original encoded audio in shared storage.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioReference {
@@ -18,109 +18,45 @@ impl std::fmt::Debug for AudioReference {
     }
 }
 
-/// Borrowed, validated 16-bit PCM sample frames and their fixed WAV format.
-pub struct PcmWav<'a> {
-    /// The standard sixteen-byte PCM format block.
-    format: &'a [u8],
-    /// Complete interleaved sample frames.
-    samples: &'a [u8],
-    /// Validated playback byte rate.
-    rate: u32,
-}
-
-impl<'a> PcmWav<'a> {
-    /// Reject compressed, ambiguous, oversized, truncated and sub-25ms clips.
-    /// Bounds on source size and sample rate also bound playback below nine
-    /// minutes.
-    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
-        if bytes.len() > 8 * 1024 * 1024
-            || !bytes.starts_with(b"RIFF")
-            || le32(bytes.get(4..8)?) as usize != bytes.len() - 8
-            || bytes.get(8..12)? != b"WAVE"
+/// Infer a Codex audio MIME type from the container signature. This does
+/// not inspect tracks, codecs or duration; the provider decodes the file.
+/// Use the bytes rather than a filename or caller-controlled MIME hint so
+/// inline and resolved tool results need no separate format field.
+pub fn audio_mime_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        b if matches!(b.get(..4)?, b"RIFF" | b"RF64" | b"BW64" | b"RIFX")
+            && b.get(8..12) == Some(b"WAVE") =>
         {
-            return None;
+            Some("audio/wav")
         }
-        let mut chunks = &bytes[12..];
-        let (mut format, mut samples) = (None, None);
-        // Bound metadata traversal independently of the encoded-byte budget.
-        for _ in 0..1024 {
-            if chunks.is_empty() {
-                break;
-            }
-            let header = chunks.get(..8)?;
-            let size = le32(&header[4..]) as usize;
-            let payload = chunks[8..].get(..size)?;
-            chunks = &chunks[8..][size..];
-            chunks = chunks.get(size % 2..)?;
-            match &header[..4] {
-                b"fmt " if format.is_none() => {
-                    // WAVEFORMATEX can append an explicit zero cbSize to PCM.
-                    format = Some(match payload {
-                        [pcm @ .., 0, 0] if pcm.len() == 16 => pcm,
-                        pcm if pcm.len() == 16 => pcm,
-                        _ => return None,
-                    });
-                }
-                b"data" if samples.is_none() && format.is_some() => samples = Some(payload),
-                b"fmt " | b"data" => return None,
-                _ => {}
-            }
-        }
-        let (format, samples) = (format?, samples?);
-        let channels = u16::from_le_bytes([format[2], format[3]]);
-        let hz = le32(&format[4..8]);
-        if !chunks.is_empty()
-            || format[..2] != [1, 0]
-            || !(1..=2).contains(&channels)
-            || !(8_000..=48_000).contains(&hz)
-            || format[14..] != [16, 0]
+        b if b.starts_with(b"OggS") => Some("audio/ogg"),
+        b if b.starts_with(b"ID3") => Some("audio/mpeg"),
+        // Untagged MPEG Layer III: frame sync, version 1, 2 or 2.5, layer III.
+        [0xff, 0xfa | 0xfb | 0xf2 | 0xf3 | 0xe2 | 0xe3, ..] => Some("audio/mpeg"),
+        // ISO BMFF is shared with still images; look for an MPEG-4 brand.
+        [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..]
+            if matches!(
+                brand.get(..4)?,
+                b"M4A " | b"M4B " | b"mp41" | b"mp42" | b"dash"
+            ) || brand.starts_with(b"iso") =>
         {
-            return None;
+            Some("audio/mp4")
         }
-        let frame = channels * 2;
-        let rate = hz * u32::from(frame);
-        if le32(&format[8..12]) != rate
-            || format[12..14] != frame.to_le_bytes()
-            || !samples.len().is_multiple_of(usize::from(frame))
-            || samples.len() * 40 < rate as usize
-        {
-            return None;
+        // WebM's EBML header includes its document type.
+        b if b.starts_with(b"\x1a\x45\xdf\xa3") && has_webm_doctype(&b[..b.len().min(4096)]) => {
+            Some("audio/webm")
         }
-        Some(Self {
-            format,
-            samples,
-            rate,
-        })
-    }
-
-    /// Returns the clip duration in whole milliseconds.
-    pub fn duration_ms(&self) -> u64 {
-        self.samples.len() as u64 * 1000 / u64::from(self.rate)
-    }
-
-    /// Only the canonical 44-byte header and sample frames can be retained.
-    pub fn is_canonical(bytes: &'a [u8]) -> bool {
-        Self::parse(bytes).is_some_and(|wav| wav.samples.len() + 44 == bytes.len())
-    }
-
-    /// Encodes only the standard format and data chunks, dropping ancillary
-    /// data.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(44 + self.samples.len());
-        let len = self.samples.len() as u32;
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&(36 + len).to_le_bytes());
-        bytes.extend_from_slice(b"WAVEfmt ");
-        bytes.extend_from_slice(&16_u32.to_le_bytes());
-        bytes.extend_from_slice(self.format);
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&len.to_le_bytes());
-        bytes.extend_from_slice(self.samples);
-        bytes
+        _ => None,
     }
 }
 
-/// Called only for exact-width fields within checked slices.
-fn le32(bytes: &[u8]) -> u32 {
-    u32::from_le_bytes(bytes.try_into().expect("four-byte field"))
+/// Look for EBML DocType (0x4282), skipping its variable-width size field.
+fn has_webm_doctype(header: &[u8]) -> bool {
+    header.windows(3).enumerate().any(|(i, tag)| {
+        if !tag.starts_with(b"\x42\x82") || tag[2] == 0 {
+            return false;
+        }
+        let start = i + 3 + tag[2].leading_zeros() as usize;
+        header.get(start..start + 4) == Some(b"webm")
+    })
 }

@@ -6845,8 +6845,7 @@ fn response_failed_overload_code_requires_direct_canonical_identifier() {
 /// Native, custom and background audio use the audited Astra wire type only.
 #[test]
 fn audio_results_follow_the_exact_astra_route() {
-    let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
-    wav.resize(444, 0x35);
+    let clip = b"OggS\0OpusHead".to_vec();
     let mut items = vec![ContextItem::ToolResult(ToolResultItem {
         presentation: Default::default(),
         call_id: "call-audio".into(),
@@ -6854,7 +6853,7 @@ fn audio_results_follow_the_exact_astra_route() {
         status: ToolResultStatus::Success,
         output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text("clip".into())),
         provider_content: vec![ToolResultContentPart::Audio(tau_proto::AudioContent {
-            data: wav.clone().into(),
+            data: clip.clone().into(),
         })],
     })];
     let ContextItem::Message(mut message) = tool_data("timed envelope") else {
@@ -6898,8 +6897,8 @@ fn audio_results_follow_the_exact_astra_route() {
 
                 let mut body = body;
                 let url = format!(
-                    "data:audio/wav;base64,{}",
-                    path_base64_engine::general_purpose::STANDARD.encode(&wav)
+                    "data:audio/ogg;base64,{}",
+                    path_base64_engine::general_purpose::STANDARD.encode(&clip)
                 );
                 if model == "gpt-6.3-astra" {
                     let outputs: Vec<_> = body["input"]
