@@ -575,6 +575,59 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
     );
 }
 
+/// Switching away from Astra must drop prepared keys before any Blob RPC.
+#[test]
+fn audio_resolution_fetches_only_for_a_consuming_prompt() {
+    let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
+    wav.resize(444, 0x35);
+    let mut clip = result();
+    let blob = descriptor(&wav);
+    clip.provider_content = vec![ToolResultContentPart::AudioReference(
+        tau_proto::AudioReference { blob: blob.clone() },
+    )];
+    let context = PromptContext {
+        blocks: vec![ContextBlock::ToolResults(tau_proto::ToolResultsBlock {
+            items: vec![clip],
+        })],
+    };
+    let mut switched = context.clone();
+    switched.omit_audio();
+    assert!(!switched.has_image_references());
+    assert!(!format!("{switched:?}").contains(blob.key.as_str()));
+    let frames = with_transport(|handle, waker| {
+        let mut state = State::default();
+        let (tx, rx) = mpsc::channel();
+        let client = state.client(tx, waker);
+        let expected = wav.clone();
+        let worker = thread::spawn(move || {
+            let mut prompt = context;
+            client
+                .resolve(
+                    &mut prompt,
+                    &"s1".parse().expect("session"),
+                    &mut Abort::default(),
+                )
+                .expect("resolve");
+            let item = prompt.flatten_iter().next().expect("item");
+            assert!(
+                matches!(item.provider_content(),[ToolResultContentPart::Audio(audio)] if audio.data.as_ref()==expected)
+            );
+        });
+        serve(&mut state, &rx, worker, handle, |op| match op {
+            BlobOp::Open { .. } => Ok(BlobValue::Opened {
+                read: "resolver-read".parse().expect("read"),
+                descriptor: descriptor(&wav),
+            }),
+            _ => blob_reply(op, &wav),
+        });
+    });
+    let opens = frames.iter().filter(|frame| {
+        matches!(frame,
+            HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Open { .. }))
+    });
+    assert_eq!(opens.count(), 1);
+}
+
 /// Session/transport shutdown revokes both cold workers and previously verified
 /// cache hits instead of submitting a stale prompt to a model.
 #[test]

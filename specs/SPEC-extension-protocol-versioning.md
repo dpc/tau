@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.52 adds `Audio` and `AudioReference` tool output. The utility
+declares `read_audio` only to 29.52+ harnesses. The model tag
+`tools:audio-results` covers native and background audio without changing
+the closed input modality enum. The harness requires both the tag and
+provider protocol 29.52, omits audio on other routes and removes both
+variants before generic delivery. Older peers continue without audio.
+
 Protocol 29.51 adds optional harness-authored \`ToolUseState.parent_call_id\`
 on live codemode child terminals. Older subscribers ignore the
 display correlation. This does not change tool admission or persistence.

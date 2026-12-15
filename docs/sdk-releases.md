@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+Protocol 29.52 adds `ToolResultContentPart::Audio` and `AudioReference`.
+Update exhaustive matches and use `is_media_reference` and
+`encoded_media_bytes` for both images and audio. Keep audio bytes and
+prepared keys out of logs. Providers that support native audio in paired
+and background outputs can advertise `tools:audio-results`. Older peers
+receive no audio.
+
 Protocol 29.51 (proto/client 0.67.0, skills 0.24.0) adds the optional
 `ToolUseState.parent_call_id` field. Harness displays can use it to associate
 codemode child terminals with their parent. Leave it `None` in tool reports

@@ -273,6 +273,12 @@ impl ResolvedConfig {
         supports_image_tool_results(&self.inner.model_id)
     }
 
+    /// Only the audited Astra route can receive audio or resolve its
+    /// references.
+    pub fn supports_audio_tool_results(&self) -> bool {
+        self.inner.model_id == GPT_6_3_ASTRA
+    }
+
     /// Redirect a resolved configuration to a deterministic loopback provider.
     /// Available only to cross-crate tests, never production configuration.
     #[cfg(feature = "test-support")]
@@ -1967,6 +1973,9 @@ fn model_info(
     ];
     if supports_image_tool_results(model) {
         tags.push(ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG));
+    }
+    if model == GPT_6_3_ASTRA {
+        tags.push(ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
     }
     ProviderModelInfo {
         id: ModelId::new(provider.clone(), ModelName::new(model)),

@@ -19,6 +19,9 @@ use crate::{AgentId, Harness};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    PrintAudio {
+        arguments: Value,
+    },
     PrintImage {
         arguments: Value,
     },
@@ -93,7 +96,7 @@ impl Callback {
 /// Harness-authenticated runtime-only request intent retained through
 /// interception.
 pub(crate) struct Intent {
-    pub(crate) print_image: bool,
+    pub(crate) print_media: Option<tau_proto::ToolMedia>,
     /// Authenticated handle selector, never inferred from a caller-supplied ID.
     cancel_handle: Option<u64>,
     /// Exact VM and outer call authorizing this operation.
@@ -198,12 +201,12 @@ impl Runtime {
                         .is_some_and(|a| a.call().id == intent.outer)
             })
             .ok_or("exec VM retired")?;
-        if intent.print_image {
+        if intent.print_media.is_some() {
             if vm.cancelled || session_full || vm.printing.is_some() {
-                return Err("image preparation unavailable");
+                return Err("media preparation unavailable");
             }
             if vm.images.len() >= tau_proto::MAX_EXEC_IMAGES {
-                return Err("print_image limit reached");
+                return Err("media limit reached");
             }
             vm.printing = Some(super::Printing {
                 id: intent.request.call_id.clone(),
@@ -253,9 +256,15 @@ impl Harness {
         let outer = active.call().id.clone();
         let call_ref = active.call().call_ref;
         let reflect = matches!(request, Request::Signature { .. });
-        let print_image = matches!(request, Request::PrintImage { .. });
+        let print_media = match request {
+            Request::PrintImage { .. } => Some(tau_proto::ToolMedia::Image),
+            Request::PrintAudio { .. } => Some(tau_proto::ToolMedia::Audio),
+            _ => None,
+        };
         let (namespace, name, arguments) = match request {
-            Request::PrintImage { arguments } => (String::new(), String::new(), Some(arguments)),
+            Request::PrintImage { arguments } | Request::PrintAudio { arguments } => {
+                (String::new(), String::new(), Some(arguments))
+            }
             Request::Wait { handle } => {
                 vm.events.wait(handle, reply);
                 return;
@@ -275,8 +284,8 @@ impl Harness {
         };
         let result: Result<_, &'static str> = (|| {
             let observe = |reason| self.observe_invalid_call(&key.0, &outer, call_ref, reason);
-            let (visible, target) = if print_image {
-                self.print_target(&key.0, &outer)?
+            let (visible, target) = if let Some(media) = print_media {
+                self.print_target(&key.0, &outer, media)?
             } else {
                 let visible = ToolName::try_new(name)
                     .filter(|_| namespace == "functions")
@@ -322,7 +331,7 @@ impl Harness {
                     message
                 })?;
             let intent = Arc::new(Intent {
-                print_image,
+                print_media,
                 cancel_handle,
                 key,
                 incarnation,

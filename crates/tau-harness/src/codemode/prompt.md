@@ -9,7 +9,7 @@ Call the native `wait` tool directly to join outer background calls or wait for 
 
 Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Filter large results in Python: each tool can return up to 1 MiB, but prints and the final value or error share a 16 KiB display.
 
-Use `print_user(text)` to show computed intermediate Markdown in the user's chat. Pass one nonblank string up to 16 KiB. Call it once in a foreground snippet without `finish`{{#if capabilities.tools.print_image}} or `print_image`{{/if}}. It returns `None`; Tau publishes the text only if the snippet succeeds. You get neither the text nor a receipt. Use `print` for any output you need, then continue and give a final reply.
+Use `print_user(text)` to show computed intermediate Markdown in the user's chat. Pass one nonblank string up to 16 KiB. Call it once in a foreground snippet without `finish`{{#if capabilities.tools.print_image}} or `image`{{/if}}{{#if capabilities.tools.audio}} or `audio`{{/if}}. It returns `None`; Tau publishes the text only if the snippet succeeds. You get neither the text nor a receipt. Use `print` for any output you need, then continue and give a final reply.
 
 If Python can compute the full answer, check nested results (including shell exit status and truncation), then put `finish(text)` last to request a reply without another inference. Otherwise, use `print` and reply normally. Call `finish` once, alone in a foreground round, with no images. Pass one nonblank string up to 16 KiB. It returns `None`; only a successful snippet can finish. Tau takes the answer literally, so reply normally if you still owe a status or attention signal. Save the answer in a VM variable in case Tau needs a follow-up. If Tau restarts before delivery, only the receipt and ordinary output survive. Use ordinary output or durable storage for irreplaceable evidence. Never repeat side effects to recover an answer.
 
@@ -24,7 +24,10 @@ For directory locks, save the `update` handle in a VM global. Response barriers 
 `select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Reading an update leaves the terminal available; reading a terminal consumes it. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python.
 {{#if capabilities.tools.print_image}}
 
-Call `print_image(key, *, mode="high", region=None)` with a PNG, JPEG, or WebP blob key. Use `mode="overview"` for a coarse view or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels. The helper returns `None` and adds a numbered label to the printed text, or raises an exception. A successful snippet's completion includes up to four images after the text, in print order, even in the background.
+Call `image(key, *, mode="high", region=None)` (also `print_image(key, ...)`) with a PNG, JPEG, or WebP blob key. Use `mode="overview"` for a coarse view or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels. The helper returns `None` and adds a numbered label to the printed text, or raises an exception. A successful snippet's completion includes up to four media items after the text, in call order, even in the background.
+{{/if}}
+{{#if capabilities.tools.audio}}
+Call `audio(key)` with a WAV blob key (16-bit PCM, mono or stereo, 8–48 kHz, 25 ms minimum, 8 MiB maximum). It returns `None` and adds a numbered label, or raises an exception. A successful snippet delivers up to four media items total, in call order, even in the background. Use a separate snippet for `finish` or `print_user`.
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 

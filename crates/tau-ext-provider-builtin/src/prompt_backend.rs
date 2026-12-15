@@ -15,6 +15,16 @@ pub(super) fn handle_prompt_backend<R, S: ProviderReportSink>(
 where
     R: TurnAbort,
 {
+    // Do not resolve even a prepared key for a route without native audio.
+    let accepts_audio = matches!(backend,
+        PromptBackend::ForwardedChatgpt(config) | PromptBackend::Responses(config)
+            if config.supports_audio_tool_results());
+    let projected = (!accepts_audio && prompt.context.has_audio()).then(|| {
+        let mut owned = prompt.clone();
+        owned.context.omit_audio();
+        owned
+    });
+    let prompt = projected.as_ref().unwrap_or(prompt);
     // Reject a malformed compaction trigger before resolving its image
     // references.
     if let PromptBackend::ChatCompletions {

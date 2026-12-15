@@ -225,6 +225,7 @@ fn queued_cancellation_precedes_ready_decoder_completion() {
         &mut runtime,
         config.papercut.enable,
         config.papercut_history.enable,
+        configure.harness_protocol_version,
     )
     .expect("utility startup");
     runtime

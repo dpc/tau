@@ -51,7 +51,7 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
                 name: ToolName::new("skill"),
                 internal_name: ToolName::new("skill"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

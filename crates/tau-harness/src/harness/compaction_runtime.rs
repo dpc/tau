@@ -2035,7 +2035,7 @@ impl Harness {
                     request.required_tool_source().initiating_tool_name,
                 ),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

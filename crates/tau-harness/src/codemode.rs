@@ -370,10 +370,14 @@ impl Runtime {
         };
         let pending = vm.printing.take().expect("matched print");
         let reply = if let Some(image) = pending.verified.filter(|_| success) {
+            let label = match image.media() {
+                tau_proto::ToolMedia::Image => "image",
+                tau_proto::ToolMedia::Audio => "audio",
+            };
             vm.images.push(image);
-            serde_json::json!({"ok":format!("[image {}]\n", vm.images.len())})
+            serde_json::json!({"ok":format!("[{label} {}]\n", vm.images.len())})
         } else {
-            serde_json::json!({"error":"image preparation failed"})
+            serde_json::json!({"error":"media preparation failed"})
         };
         let _ = pending.reply.try_send(reply);
     }
@@ -792,7 +796,7 @@ impl crate::Harness {
         }
         let omitted = |mut text: String| {
             if !images.is_empty() {
-                text.push_str("\n[images omitted]");
+                text.push_str("\n[media omitted]");
             }
             text
         };
@@ -814,7 +818,7 @@ impl crate::Harness {
                     call.id.clone(),
                     owner.visible_tool_name().clone(),
                     call.tool_type,
-                    omitted("finish cannot be combined with print_image".into()),
+                    omitted("finish cannot be combined with media helpers".into()),
                     None,
                 );
                 return;

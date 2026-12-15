@@ -107,7 +107,11 @@ impl Process {
                     return Ok(done);
                 }
                 Frame::Callback { host } => {
-                    image_requested |= matches!(host, super::bridge::Request::PrintImage { .. });
+                    image_requested |= matches!(
+                        host,
+                        super::bridge::Request::PrintImage { .. }
+                            | super::bridge::Request::PrintAudio { .. }
+                    );
                     let events = matches!(
                         host,
                         super::bridge::Request::Wait { .. } | super::bridge::Request::Select { .. }

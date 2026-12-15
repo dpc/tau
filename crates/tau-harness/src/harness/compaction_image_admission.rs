@@ -115,12 +115,8 @@ impl Harness {
                     .output_items
                     .iter()
                     .flat_map(ContextItem::provider_content)
-                    .filter_map(|part| match part {
-                        tau_proto::ToolResultContentPart::ImageReference(reference) => {
-                            Some(reference.clone())
-                        }
-                        _ => None,
-                    })
+                    .filter(|part| part.is_media_reference())
+                    .cloned()
                     .collect(),
             },
             live: Arc::clone(&live),

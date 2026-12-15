@@ -68,7 +68,7 @@ pub use session::{
     ManualCompactionRecovery, NodeId, OutputLengthContinuationRecovery, OutputLengthDormantRepair,
     OutputLengthTerminalIncomplete, PersistedAgentEvent, PersistedAgentEventSeq,
     PersistedEventSource, ReactiveCompactionProgress, SessionMeta, StandaloneCompactionRecovery,
-    validate_inline_provider_image, validate_provider_image_reference,
+    validate_inline_provider_image, validate_provider_image_reference, validate_provider_media,
 };
 pub use session_store::{
     AppendOutcome, PersistedSessionEvent, PersistedSessionEventSeq, SessionMembership,

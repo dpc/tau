@@ -2718,7 +2718,7 @@ fn queued_other_completion_preempts_exact_wait_but_remains_waitable() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

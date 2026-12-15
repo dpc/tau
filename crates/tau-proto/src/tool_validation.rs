@@ -176,6 +176,19 @@ impl fmt::Display for ToolExampleValidationError {
 impl Error for ToolExampleValidationError {}
 
 impl ToolSpec {
+    /// Selects the typed result grant. A tool cannot claim both kinds.
+    pub fn provider_media(&self) -> Option<crate::ToolMedia> {
+        let tagged = |wanted: &str| self.tags.iter().any(|tag| tag.as_str() == wanted);
+        match (
+            tagged("provider-content:image"),
+            tagged("provider-content:audio"),
+        ) {
+            (true, false) => Some(crate::ToolMedia::Image),
+            (false, true) => Some(crate::ToolMedia::Audio),
+            _ => None,
+        }
+    }
+
     /// Check whether the top-level schema permits object-shaped arguments.
     /// Individual fields and values still require validation at call time.
     pub fn allows_object_arguments(&self) -> bool {

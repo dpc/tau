@@ -737,7 +737,7 @@ fn prepared_upload_chunks_without_a_semantic_inline_copy() {
     let [Event::ToolResultReported(result)] = terminal.as_slice() else {
         panic!("reference result");
     };
-    assert!(result.provider_content[0].is_image_reference());
+    assert!(result.provider_content[0].is_media_reference());
 }
 
 /// Even an invalid internal prepared result cannot exceed the image upload
@@ -909,4 +909,54 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
     }
     shutdown.shutdown(Shutdown::Write).expect("close input");
     worker.join().expect("utility thread");
+}
+
+/// Verify media stripping, descriptor identity, and rejection of invalid sample
+/// rates.
+#[test]
+fn audio_prepared_upload_strips_metadata_and_preserves_pcm() {
+    let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
+    wav.resize(444, 0x35);
+    let mut original = wav.clone();
+    original.extend_from_slice(b"LIST\x03\0\0\0tag\0");
+    // WAVEFORMATEX with a zero extension size normalizes to the same PCM.
+    original.splice(36..36, [0, 0]);
+    original[16..20].copy_from_slice(&18_u32.to_le_bytes());
+    original[4..8].copy_from_slice(&450_u32.to_le_bytes());
+    let (mut invoke, _, _, _) = prepared_fixture(PreparedImageStorage::Blob);
+    invoke.tool_name = tau_proto::ToolName::new("read_audio");
+    let key = descriptor(&original).key;
+    let output = crate::read_audio::prepare(&key, &original).expect("valid source");
+    assert_eq!(
+        tau_proto::ToolResponse::from_cbor(&output.result).render(),
+        "duration_ms: 25"
+    );
+    assert!(!tau_proto::PcmWav::is_canonical(&original));
+    assert!(tau_proto::PcmWav::is_canonical(&wav));
+    original[24..28].fill(0);
+    assert!(crate::read_audio::prepare(&key, &original).is_err());
+    let expected = tau_proto::BlobDescriptor::from_bytes(
+        &wav,
+        tau_proto::BlobIdentity::metadata(None, Some("audio/wav".into())).expect("identity"),
+    )
+    .expect("descriptor");
+    let frames = with_manager(|manager| {
+        complete_decode(manager, invoke.clone(), output);
+        write_prepared(manager, &invoke.call_id, &wav);
+        respond(
+            manager,
+            &invoke.call_id,
+            Ok(BlobValue::Descriptor(expected.clone())),
+        );
+    });
+    let terminal = terminals(&frames);
+    let [Event::ToolResultReported(result)] = terminal.as_slice() else {
+        panic!("expected success: {terminal:?}")
+    };
+    assert_eq!(
+        result.provider_content,
+        [ToolResultContentPart::AudioReference(
+            tau_proto::AudioReference { blob: expected }
+        )]
+    );
 }

@@ -403,7 +403,7 @@ fn disconnected_tool_completes_pending_call() {
             name: tool_name.clone(),
             internal_name: tool_name.clone(),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -2517,7 +2517,7 @@ fn extension_tool_request_cannot_reuse_in_flight_agent_call_id() {
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

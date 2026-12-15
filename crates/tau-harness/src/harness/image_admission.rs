@@ -110,7 +110,10 @@ impl Harness {
             display: None,
             originator: tau_proto::PromptOriginator::User,
         };
-        if self.print_target(cid, &call.id).is_err()
+        if result
+            .provider_content
+            .iter()
+            .any(|part| self.print_target(cid, &call.id, part.media()).is_err())
             || (!self
                 .tool_routing
                 .tool_runtime
@@ -123,7 +126,7 @@ impl Harness {
                 call.id.clone(),
                 result.tool_name,
                 call.tool_type,
-                "exec images omitted: authorization or transcript validation failed".into(),
+                "exec media omitted: authorization or transcript validation failed".into(),
                 None,
             );
             return;
@@ -135,9 +138,7 @@ impl Harness {
     pub(super) fn print_child_owner(&self, id: &ToolCallId) -> Option<&AgentId> {
         let runtime = &self.tool_routing.tool_runtime;
         runtime.exec_inner_calls.get(id)?;
-        if !runtime.pending_tools.get(id)?.allows_provider_image {
-            return None;
-        }
+        runtime.pending_tools.get(id)?.provider_media?;
         runtime.peer_internal_tool_agents.get(id)
     }
 
@@ -147,7 +148,7 @@ impl Harness {
         source: &tau_proto::ConnectionId,
         result: ToolResult,
     ) {
-        use tau_proto::{PreparedImageStorage, ToolResultContentPart};
+        use tau_proto::PreparedImageStorage;
         if self
             .tool_routing
             .tool_runtime
@@ -156,25 +157,20 @@ impl Harness {
         {
             return;
         }
-        let storage = self.tool_routing.tool_runtime.pending_tools[&result.call_id].image_storage;
+        let tool = &self.tool_routing.tool_runtime.pending_tools[&result.call_id];
         if result.kind == ToolResultKind::Final
             && self.runtime_io.codemode.owns_live_source(&result.call_id)
+            && let [part] = result.provider_content.as_slice()
+            && Some(part.media()) == tool.provider_media
+            && part.is_media_reference() == (tool.image_storage == PreparedImageStorage::Blob)
+            && tau_core::validate_provider_media(part).is_ok()
         {
-            match (storage, result.provider_content.as_slice()) {
-                (PreparedImageStorage::Inline, [ToolResultContentPart::Image(image)])
-                    if tau_core::validate_inline_provider_image(image).is_ok() =>
-                {
-                    self.finish_print_child(result, true);
-                    return;
-                }
-                (PreparedImageStorage::Blob, [ToolResultContentPart::ImageReference(image)])
-                    if tau_core::validate_provider_image_reference(image).is_ok() =>
-                {
-                    self.begin_tool_image_admission(cid, source, result);
-                    return;
-                }
-                _ => {}
+            if part.is_media_reference() {
+                self.begin_tool_image_admission(cid, source, result);
+            } else {
+                self.finish_print_child(result, true);
             }
+            return;
         }
         self.finish_print_child(result, false);
     }
@@ -195,7 +191,7 @@ impl Harness {
             self.publish_terminal_tool_error(
                 None,
                 Some(harness_connection_id()),
-                image_admission_error(&result, "image preparation failed"),
+                image_admission_error(&result, "media preparation failed"),
             );
         }
     }
@@ -289,7 +285,7 @@ impl Harness {
                 .pending_tools
                 .get(call_id)
                 .is_some_and(|tool| {
-                    tool.allows_provider_image
+                    tool.provider_media.is_some()
                         && tool.image_storage == tau_proto::PreparedImageStorage::Blob
                 })
         {
@@ -320,7 +316,7 @@ impl Harness {
         {
             return;
         }
-        let mut failure = image_admission_error(&result, "durable image admission is unavailable");
+        let mut failure = image_admission_error(&result, "durable media admission is unavailable");
         let transcript = self
             .print_child_owner(&result.call_id)
             .is_none()
@@ -445,7 +441,7 @@ impl Harness {
             (_, Err(_)) => {
                 let error = image_admission_error(
                     &terminal,
-                    "image result rejected by transcript safety validation",
+                    "media result rejected by transcript safety validation",
                 );
                 self.publish_terminal_tool_error(Some(&cid), Some(harness_connection_id()), error);
             }
@@ -593,15 +589,15 @@ fn image_admission_error(result: &ToolResult, message: &str) -> ToolError {
 /// Closed categories preserve useful diagnostics without fetchable authority.
 fn image_admission_failure_message(error: tau_proto::BlobError) -> &'static str {
     match error {
-        tau_proto::BlobError::NotFound => "prepared image blob was not found",
-        tau_proto::BlobError::Busy => "prepared image storage is busy",
-        tau_proto::BlobError::Integrity => "prepared image failed size or digest verification",
-        tau_proto::BlobError::Invalid => "prepared image media or retention metadata was rejected",
-        tau_proto::BlobError::Io => "prepared image storage I/O failed",
+        tau_proto::BlobError::NotFound => "prepared media blob was not found",
+        tau_proto::BlobError::Busy => "prepared media storage is busy",
+        tau_proto::BlobError::Integrity => "prepared media failed size or digest verification",
+        tau_proto::BlobError::Invalid => "prepared media or retention metadata was rejected",
+        tau_proto::BlobError::Io => "prepared media storage I/O failed",
         tau_proto::BlobError::Unavailable
         | tau_proto::BlobError::Permission
         | tau_proto::BlobError::SessionMismatch => {
-            "prepared image or durable transcript is unavailable"
+            "prepared media or durable transcript is unavailable"
         }
     }
 }

@@ -37,6 +37,13 @@ pub(crate) fn handle_resolved_prewarm(
     abort: &mut impl TurnAbort,
     images: Option<&crate::image_resolution::Client>,
 ) -> tau_proto::ProviderCacheRefreshStatus {
+    let projected =
+        (!config.supports_audio_tool_results() && prewarm.context.has_audio()).then(|| {
+            let mut owned = prewarm.clone();
+            owned.context.omit_audio();
+            owned
+        });
+    let prewarm = projected.as_ref().unwrap_or(prewarm);
     let mut resolved = None;
     if config.supports_image_tool_results()
         && prewarm.context.has_image_references()

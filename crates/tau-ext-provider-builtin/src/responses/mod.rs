@@ -236,6 +236,8 @@ pub fn models_for_provider(
                     tags.push(tag.clone());
                 }
             }
+            // Profile tags cannot authorize an unsupported native wire shape.
+            tags.retain(|tag| tag.as_str() != tau_proto::AUDIO_RESULTS_TAG);
             ProviderModelInfo {
                 id: tau_proto::ModelId::new(provider_name.clone(), model.id.clone()),
                 display_name: model.display_name.clone(),

@@ -1677,12 +1677,14 @@ impl Harness {
                         .then(|| (spec.name.clone(), provider.connection_id.clone()))
                 })
                 .collect();
-            if let Some(grant) = self.print_grant(&model, &tool_specs) {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .tool_routing
-                    .print_images
-                    .insert(agent_prompt_id.clone(), grant);
+            for media in [tau_proto::ToolMedia::Image, tau_proto::ToolMedia::Audio] {
+                if let Some(grant) = self.print_grant(&model, &tool_specs, media) {
+                    self.prompt_coordination
+                        .prompt_runtime
+                        .tool_routing
+                        .print_grants
+                        .insert((agent_prompt_id.clone(), media), grant);
+                }
             }
             self.prompt_coordination
                 .prompt_runtime
@@ -2697,7 +2699,10 @@ impl Harness {
             catalog.sort_unstable();
             capabilities.tools.exec_catalog = catalog.join("\n");
             capabilities.tools.print_image = model
-                .and_then(|model| self.print_grant(model, tool_specs))
+                .and_then(|model| self.print_grant(model, tool_specs, tau_proto::ToolMedia::Image))
+                .is_some();
+            capabilities.tools.audio = model
+                .and_then(|model| self.print_grant(model, tool_specs, tau_proto::ToolMedia::Audio))
                 .is_some();
             capabilities.tools.exec_shell = shell_alias.map(ToString::to_string);
         }
@@ -3300,6 +3305,28 @@ impl Harness {
         Ok(())
     }
 
+    /// Both model capability and a provider that understands the new variants
+    /// are required.
+    pub(super) fn supports_audio_results(&self, model: &ModelId) -> bool {
+        self.provider_runtime
+            .model_info
+            .get(model)
+            .is_some_and(|info| {
+                info.tags
+                    .iter()
+                    .any(|tag| tag.as_str() == tau_proto::AUDIO_RESULTS_TAG)
+            })
+            && self
+                .provider_runtime
+                .model_routes
+                .get(model)
+                .and_then(|connection| self.runtime_io.bus.protocol_version(connection))
+                .is_some_and(|version| {
+                    version.major == tau_proto::AUDIO_PROTOCOL.major
+                        && version >= tau_proto::AUDIO_PROTOCOL
+                })
+    }
+
     pub(super) fn gather_effective_tool_specs_for_role_model(
         &self,
         role_name: &str,
@@ -3353,6 +3380,13 @@ impl Harness {
                 scope_available
                     && (provider_supports_type || raw_exec(provider))
                     && provider_supports_image_content
+                    && (!provider
+                        .tool
+                        .tags
+                        .iter()
+                        .any(|tag| tag.as_str() == "provider-content:audio")
+                        || (provider.tool.provider_media() == Some(tau_proto::ToolMedia::Audio)
+                            && model.is_some_and(|model| self.supports_audio_results(model))))
                     && self.is_tool_enabled_for_role_model(
                         &provider.tool,
                         provider.tool_group.as_ref(),

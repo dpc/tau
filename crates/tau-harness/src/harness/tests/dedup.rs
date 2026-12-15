@@ -62,7 +62,7 @@ pub(super) fn track_image_call(
             name: ToolName::new("read_image"),
             internal_name: ToolName::new("read_image"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: allowed,
+            provider_media: allowed.then_some(tau_proto::ToolMedia::Image),
             image_storage: Default::default(),
         },
     );
@@ -100,6 +100,7 @@ fn typed_image_result_intake_fails_closed_before_success_and_retains_authorized_
 
     for (call_id, allowed, bytes) in [
         ("image-untagged", false, encoded_test_png()),
+        ("wrong-media", true, encoded_test_png()),
         (
             "image-invalid",
             true,
@@ -109,6 +110,14 @@ fn typed_image_result_intake_fails_closed_before_success_and_retains_authorized_
     ] {
         track_image_call(&mut h, &cid, call_id, allowed);
         let mut result = image_result(call_id, bytes);
+        if call_id == "wrong-media" {
+            h.tool_routing
+                .tool_runtime
+                .pending_tools
+                .get_mut(call_id)
+                .expect("pending")
+                .provider_media = Some(tau_proto::ToolMedia::Audio);
+        }
         if call_id == "image-reference" {
             let image = result.provider_content[0]
                 .inline_image()
@@ -318,7 +327,7 @@ fn run_tool_result(
             name: name.clone(),
             internal_name: name.clone(),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -402,7 +411,7 @@ fn run_tool_error(
             name: name.clone(),
             internal_name: name.clone(),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -796,7 +805,7 @@ fn same_round_identical_results_collapse_to_first_call() {
                 name: ToolName::new(tool_name),
                 internal_name: ToolName::new(tool_name),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

@@ -29,6 +29,9 @@ fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, Age
             model.supported_tool_types.push(tau_proto::ToolType::Custom);
             model
                 .tags
+                .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
+            model
+                .tags
                 .push(tau_proto::ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG));
         }
     }
@@ -44,7 +47,29 @@ fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, Age
     h.tool_routing
         .registry
         .register(&crate::test_connection_id("reader"), spec);
+    let mut audio = shared_test_tool_spec("read_audio");
+    audio.tags = ["blob:read:audio", "provider-content:audio"]
+        .map(tau_proto::ToolTag::new)
+        .to_vec();
+    audio.background_support = Some(tau_proto::BackgroundSupport::Never);
+    audio.parameters = Some(
+        serde_json::json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}),
+    );
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("reader"), audio);
+    let model = h.config.selected_model.as_ref().expect("model");
+    let available =
+        h.gather_effective_tool_specs_for_role_model(&h.config.selected_role, Some(model));
+    assert_eq!(
+        available
+            .iter()
+            .any(|tool| tool.name.as_str() == "read_audio"),
+        capable
+    );
     let prompt = start_exec_prompt(&mut h, true);
+    assert_eq!(prompt.system_prompt.contains("`audio(key)`"), capable);
+    assert!(!prompt.tools.iter().any(|s| s.name.as_str() == "read_audio"));
     if durable {
         // The private read_image dispatch freezes its storage mode. Wait
         // for the journal worker to prepare the agent's lease before it
@@ -108,7 +133,7 @@ fn print_image_orders_labels_and_isolates_queued_snippets() {
                 "outer",
                 "main",
                 r#"
-show = print_image
+show = image
 print('a')
 assert show('key', mode='overview', region=None) is None
 print('b')
@@ -180,7 +205,7 @@ print_image('revoked')
     assert!(loaded_agent_events(&h, "s1").iter().any(|e| matches!(e,
         Event::ProviderToolError(r) if r.call_id.as_str() == "outer"
         && r.message.contains("bad crop\n[image 1]")
-        && r.message.contains("images omitted")
+        && r.message.contains("media omitted")
     )));
     h.shutdown().expect("shutdown");
 }
@@ -275,4 +300,72 @@ fn print_image_requires_background_capability_even_before_backgrounding() {
     );
     assert!(nested_calls(&h, "outer", "read_image").is_empty());
     h.shutdown().expect("shutdown");
+}
+
+/// An audio callback owns one private read; only the outer terminal carries the
+/// prepared media.
+#[test]
+fn audio_helper_gates_private_reads_and_preserves_background_ownership() {
+    let temp = TempDir::new().expect("state");
+    let (mut h, prompt) = fixture(temp.path(), false, false);
+    assert_snippet(
+        &mut h,
+        &prompt,
+        "try:\n audio('key')\nexcept RuntimeError:\n caught=True\nassert caught\n'denied'",
+        "denied",
+    );
+    assert!(nested_calls(&h, "outer", "read_audio").is_empty());
+    h.shutdown().expect("shutdown");
+
+    for durable in [false, true] {
+        let temp = TempDir::new().expect("state");
+        let (mut h, prompt) = fixture(temp.path(), durable, true);
+        batch(
+            &mut h,
+            &prompt,
+            &[("outer", "main", "assert audio(key='key') is None")],
+        );
+        callback(&mut h);
+        let call = nested_calls(&h, "outer", "read_audio")
+            .pop()
+            .expect("private audio");
+        let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
+        wav.resize(444, 0x35);
+        let part = if durable {
+            h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+            let mut store = BlobStore::new(&h.session_runtime.state_dir);
+            let (_, blob) = put_fixture(&mut store, "fixture/session", "fixture", &wav, 1);
+            ToolResultContentPart::AudioReference(tau_proto::AudioReference { blob })
+        } else {
+            ToolResultContentPart::Audio(tau_proto::AudioContent { data: wav.into() })
+        };
+        let mut result = final_tool_result(call.as_str(), "read_audio", "duration");
+        result.provider_content = vec![part.clone()];
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("reader"),
+            Event::ToolResultReported(result),
+        )
+        .expect("report");
+        drive(&mut h, 1);
+        let events = loaded_agent_events(&h, "s1");
+        let outputs: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ProviderToolResult(r) if r.kind == tau_proto::ToolResultKind::Final => {
+                    Some((&r.call_id, &r.provider_content, &r.result, false))
+                }
+                Event::ToolBackgroundResult(r) => {
+                    Some((&r.call_id, &r.provider_content, &r.result, true))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs.len(), 1);
+        let (id, parts, text, background) = outputs[0];
+        assert_eq!(id.as_str(), "outer");
+        assert_eq!(background, durable);
+        assert_eq!(parts.as_slice(), [part]);
+        assert!(text.as_text().expect("text").contains("[audio 1]"));
+        h.shutdown().expect("shutdown");
+    }
 }

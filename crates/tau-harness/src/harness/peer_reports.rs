@@ -2725,7 +2725,7 @@ impl Harness {
             .get(&result.call_id)
             .cloned()
         {
-            let mut allows_provider_image = false;
+            let mut provider_media = None;
             let mut image_storage = tau_proto::PreparedImageStorage::Inline;
             if let Some(tool) = self
                 .tool_routing
@@ -2734,27 +2734,31 @@ impl Harness {
                 .get(&result.call_id)
             {
                 tool.restore_terminal_result_metadata(&mut result);
-                allows_provider_image = tool.allows_provider_image;
+                provider_media = tool.provider_media;
                 image_storage = tool.image_storage;
             }
-            let has_provider_image = !result.provider_content.is_empty();
+            let has_provider_media = !result.provider_content.is_empty();
             let has_reference = result
                 .provider_content
                 .iter()
-                .any(tau_proto::ToolResultContentPart::is_image_reference);
+                .any(tau_proto::ToolResultContentPart::is_media_reference);
             let validation = if result.provider_content.len() > 1 {
-                Err("an extension can return only one provider image".to_owned())
-            } else if has_provider_image && !allows_provider_image {
-                Err("the originating tool is not authorized for image output".to_owned())
+                Err("an extension can return only one media item".to_owned())
+            } else if result
+                .provider_content
+                .iter()
+                .any(|part| Some(part.media()) != provider_media)
+            {
+                Err("the originating tool is not authorized for this media output".to_owned())
             } else if has_reference && image_storage != tau_proto::PreparedImageStorage::Blob {
-                Err("prepared image references are not enabled for this invocation".to_owned())
-            } else if has_provider_image
+                Err("prepared media references are not enabled for this invocation".to_owned())
+            } else if has_provider_media
                 && !has_reference
                 && image_storage == tau_proto::PreparedImageStorage::Blob
             {
-                Err("this invocation requires prepared image references".to_owned())
+                Err("this invocation requires prepared media references".to_owned())
             } else if has_reference && result.kind != ToolResultKind::Final {
-                Err("prepared image references require a final foreground result".to_owned())
+                Err("prepared media references require a final foreground result".to_owned())
             } else {
                 self.validate_owned_tool_result(&cid, &result)
             };
@@ -2774,8 +2778,8 @@ impl Harness {
                         call_id: result.call_id,
                         tool_name: result.tool_name,
                         tool_type: result.tool_type,
-                        message: if has_provider_image {
-                            "image result rejected by media safety validation".to_owned()
+                        message: if has_provider_media {
+                            "media result rejected by safety validation".to_owned()
                         } else {
                             "tool result rejected by transcript safety validation".to_owned()
                         },
@@ -2829,7 +2833,7 @@ impl Harness {
                         call_id: result.call_id,
                         tool_name: result.tool_name,
                         tool_type: result.tool_type,
-                        message: "image result rejected for ownerless peer tool request".to_owned(),
+                        message: "media result rejected for ownerless peer tool request".to_owned(),
                         details: None,
                         display: None,
                         originator: result.originator,

@@ -59,9 +59,9 @@ fn debug_and_payload_clear_omit_fetchable_reference() {
     };
     let key = image.blob.key.clone();
     assert!(!format!("{part:?}").contains(key.as_str()));
-    assert_eq!(part.encoded_image_bytes(), 3);
+    assert_eq!(part.encoded_media_bytes(), 3);
     part.clear_payload();
-    assert!(!part.is_image_reference());
+    assert!(!part.is_media_reference());
     let image = part.inline_image().expect("safe projection");
     assert_eq!((image.width, image.height), (2, 3));
     assert!(image.data.is_empty());

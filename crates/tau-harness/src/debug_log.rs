@@ -952,7 +952,7 @@ fn tool_result_has_binary_content(result: &tau_proto::ToolResult) -> bool {
 fn provider_content_has_binary_content(parts: &[tau_proto::ToolResultContentPart]) -> bool {
     parts
         .iter()
-        .any(|part| part.is_image_reference() || part.encoded_image_bytes() != 0)
+        .any(|part| part.is_media_reference() || part.encoded_media_bytes() != 0)
 }
 
 /// Reports whether one context-item slice contains provider image bytes.
@@ -1158,7 +1158,7 @@ fn prompt_created_debug_summary(prompt: &tau_proto::AgentPromptCreated) -> serde
             counts.images = counts.images.saturating_add(1);
             counts.image_bytes = counts
                 .image_bytes
-                .saturating_add(part.encoded_image_bytes());
+                .saturating_add(part.encoded_media_bytes());
         }
     }
 

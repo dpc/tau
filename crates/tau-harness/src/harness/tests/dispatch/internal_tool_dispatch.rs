@@ -175,7 +175,7 @@ fn correlated_start(
             name: ToolName::new("visible_target"),
             internal_name: ToolName::new("target"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -290,7 +290,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
             name: ToolName::new("external"),
             internal_name: ToolName::new("external"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -325,7 +325,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
             name: ToolName::new("visible_target"),
             internal_name: ToolName::new("target"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

@@ -30,7 +30,7 @@ See `tau-self-knowledge-config` for lookup rules and repository links.
 - `tau-self-knowledge-roles` — role/group policy, permissions, runtime overrides, identity.
 - `tau-self-knowledge-skills` — discovery, invocation, inspection, collisions.
 - `tau-self-knowledge-context-management` — compaction policies, alerts, overflow recovery.
-- `tau-self-knowledge-blobs` — references, export/import, messaging search JSON, `view_image`, large pastes, retention.
+- `tau-self-knowledge-blobs` — references, export/import, messaging search JSON, `view_image`, `read_audio`, large pastes, retention.
 - `tau-self-knowledge-trust-and-data` — file authority, egress, retention, support evidence.
 - `tau-self-knowledge-extension-authoring` — SDK, declarations, interceptors, runtime inspection.
 - `tau-self-knowledge-email` — secure `std-pim` email setup and approvals.

@@ -87,7 +87,8 @@ and the original successful journal event remain intact. Corruption, ambiguous
 unavailability, permission failures, and transport failures stop the request
 before model submission. A verified cache hit can still supply the pixels.
 
-The sandbox helper `print_image(key, *, mode="high", region=None)` requires
+The sandbox helper `image(key, *, mode="high", region=None)` (also
+`print_image`) requires
 both image modalities, the `tools:background-images` model capability,
 provider protocol 29.46 or newer in this generation, and one authorized
 `read_image` utility (visible as `view_image`). The harness pins the provider and utility connections
@@ -125,7 +126,7 @@ do not renew original retention age.
 
 The canonical text and typed-image ordering follow
 [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text).
-Successful sandbox executions can carry up to four ordered images. Foreground
+Successful sandbox executions can carry up to four ordered media items, including audio. Foreground
 images stay on the native result. After backgrounding, the harness attaches
 them to the final ToolData source, never the placeholder, notice or wait.
 See the native/source lane distinction

@@ -3909,7 +3909,7 @@ impl Harness {
                 name: visible_tool_name.clone(),
                 internal_name: call.name.clone(),
                 tool_type: call.tool_type,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

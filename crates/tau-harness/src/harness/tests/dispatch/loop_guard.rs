@@ -1201,7 +1201,7 @@ fn loop_guard_resets_on_successful_background_tool_result() {
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -1267,7 +1267,7 @@ fn loop_guard_preserves_failure_history_and_pending_breaker_after_background_err
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -1332,7 +1332,7 @@ fn loop_guard_preserves_blocked_breaker_after_background_cancellation() {
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

@@ -492,6 +492,11 @@ impl Serialize for ProviderContentProjection<'_> {
         let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
         for part in self.0 {
             match part {
+                ToolResultContentPart::Audio(_) | ToolResultContentPart::AudioReference(_) => {
+                    let mut redacted = part.clone();
+                    redacted.clear_payload();
+                    sequence.serialize_element(&redacted)?;
+                }
                 ToolResultContentPart::Image(image) => {
                     sequence.serialize_element(&ImageProjection(image))?;
                 }

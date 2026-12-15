@@ -115,6 +115,7 @@ fn local_compaction_narrative_is_not_provider_lowerable() {
         narrative: "private narrative".to_owned(),
     });
     let mut budget = ImageRequestBudget {
+        audio: false,
         supported: false,
         responses_lite: false,
         image_bytes: 0,
@@ -139,6 +140,7 @@ fn synthetic_compaction_summary_lowers_as_exact_unpaired_output() {
         responses_raw_json: None,
     });
     let mut budget = ImageRequestBudget {
+        audio: false,
         supported: false,
         responses_lite: false,
         image_bytes: 0,
@@ -255,6 +257,7 @@ fn web_content_is_preserved_in_responses_tool_result() {
             provider_content: Vec::new(),
         };
         let mut budget = ImageRequestBudget {
+            audio: false,
             supported: false,
             responses_lite: false,
             image_bytes: 0,
@@ -483,12 +486,14 @@ fn typed_image_lowering_enforces_both_request_budgets() {
     };
     for mut budget in [
         ImageRequestBudget {
+            audio: false,
             supported: true,
             responses_lite: true,
             image_bytes: MAX_REQUEST_IMAGE_BYTES,
             data_url_bytes: 0,
         },
         ImageRequestBudget {
+            audio: false,
             supported: true,
             responses_lite: true,
             image_bytes: 0,
@@ -6834,5 +6839,91 @@ fn response_failed_overload_code_requires_direct_canonical_identifier() {
             error.retry_decision().map(|decision| decision.class),
             Some(tau_provider::retry_policy::RetryClass::Unknown)
         );
+    }
+}
+
+/// Native, custom and background audio use the audited Astra wire type only.
+#[test]
+fn audio_results_follow_the_exact_astra_route() {
+    let mut wav = b"RIFF\xb4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
+    wav.resize(444, 0x35);
+    let mut items = vec![ContextItem::ToolResult(ToolResultItem {
+        presentation: Default::default(),
+        call_id: "call-audio".into(),
+        tool_type: tau_proto::ToolType::Function,
+        status: ToolResultStatus::Success,
+        output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text("clip".into())),
+        provider_content: vec![ToolResultContentPart::Audio(tau_proto::AudioContent {
+            data: wav.clone().into(),
+        })],
+    })];
+    let ContextItem::Message(mut message) = tool_data("timed envelope") else {
+        unreachable!()
+    };
+    message.provider_content = items[0].provider_content().to_vec();
+    let ContextItem::ToolResult(mut raw) = items[0].clone() else {
+        unreachable!()
+    };
+    raw.tool_type = tau_proto::ToolType::Custom;
+    raw.call_id = "call-raw".into();
+    items.push(ContextItem::ToolResult(raw));
+    items.push(ContextItem::Message(message));
+    let request = PromptPayload {
+        system_prompt: "",
+        context: context(&items),
+        hosted_tools: &[],
+        tools: &[],
+        params: tau_proto::ModelParams::default(),
+        tool_choice: tau_proto::ToolChoice::default(),
+        compaction: None,
+        originator: &tau_proto::PromptOriginator::User,
+        session_id: &tau_proto::SessionId::parse("test-session")
+            .expect("known-safe SessionId must be valid"),
+        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
+        debug_provider_requests: false,
+    };
+
+    for provider in ["chatgpt", "chatgpt-fedi"] {
+        for &model in crate::CHATGPT_MODELS {
+            for mode in [ResponsesMode::Standard, ResponsesMode::LiteCompatibility] {
+                let config = crate::resolved_config_for_provider_model(
+                    &tau_proto::ProviderName::new(provider),
+                    &tau_proto::ModelName::new(model),
+                    crate::ResolvedCredentials::new("test-token".to_owned(), None),
+                    mode,
+                )
+                .inner;
+                let body = serde_json::to_value(build_request(&config, &request, None))
+                    .expect("serialize");
+
+                let mut body = body;
+                let url = format!(
+                    "data:audio/wav;base64,{}",
+                    path_base64_engine::general_purpose::STANDARD.encode(&wav)
+                );
+                if model == "gpt-6.3-astra" {
+                    let outputs: Vec<_> = body["input"]
+                        .as_array()
+                        .expect("input")
+                        .iter()
+                        .filter(|item| item.get("output").is_some())
+                        .collect();
+                    assert_eq!(outputs.len(), 3);
+                    for (item, id) in
+                        outputs
+                            .into_iter()
+                            .zip([Some("call-audio"), Some("call-raw"), None])
+                    {
+                        assert_eq!(item["call_id"].as_str(), id);
+                        assert_eq!(
+                            item["output"][1],
+                            serde_json::json!({"type":"input_audio","audio_url":url})
+                        );
+                    }
+                    redact_image_data_urls(&mut body);
+                }
+                assert!(!body.to_string().contains("data:audio/"));
+            }
+        }
     }
 }

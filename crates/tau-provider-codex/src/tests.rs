@@ -3427,6 +3427,12 @@ fn image_modalities_follow_exact_audited_routes() {
             for model in CHATGPT_MODELS {
                 let info = model_info(&provider, model, mode);
                 assert!(supports_image_tool_results(model), "{model}");
+                assert_eq!(
+                    info.tags
+                        .iter()
+                        .any(|tag| tag.as_str() == tau_proto::AUDIO_RESULTS_TAG),
+                    *model == "gpt-6.3-astra"
+                );
                 assert_eq!(info.id.provider, provider);
                 assert_eq!(
                     info.input_modalities,

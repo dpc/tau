@@ -1528,7 +1528,7 @@ fn manual_self_compaction_waits_for_complete_sibling_round() {
                 name: ToolName::new(name),
                 internal_name: ToolName::new(name),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -2356,7 +2356,7 @@ fn manual_self_compaction_pre_start_cancel_delivers_after_round_closes() {
                 name: ToolName::new(name),
                 internal_name: ToolName::new(name),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -2538,7 +2538,7 @@ fn manual_self_compaction_failure_delivers_error_once() {
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -2681,7 +2681,7 @@ fn manual_self_compaction_cold_failure_before_delivery() {
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -2804,7 +2804,7 @@ fn start_seeded_self_compaction(
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -3170,7 +3170,7 @@ fn manual_self_compaction_replay_repairs_completion_before_checkpoint() {
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -4748,7 +4748,7 @@ fn manual_self_compaction_retries_matching_failed_transaction() {
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

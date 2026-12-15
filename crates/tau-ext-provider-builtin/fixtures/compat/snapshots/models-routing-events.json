@@ -1091,7 +1091,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "tools:audio-results"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]

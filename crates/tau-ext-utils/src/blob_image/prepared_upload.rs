@@ -3,8 +3,7 @@
 
 use tau_client::BlobUpload;
 use tau_proto::{
-    BlobError, BlobOp, BlobValue, ImageDetail, ImageMediaType, ImageReference, ToolResult,
-    ToolResultContentPart,
+    BlobError, BlobOp, BlobValue, ImageContent, ImageReference, ToolResult, ToolResultContentPart,
 };
 
 use crate::read_image::MAX_ENCODED_BYTES;
@@ -16,14 +15,8 @@ pub(super) struct PreparedImageUpload {
     upload: BlobUpload,
     /// Original causal result with its inline content removed during transfer.
     result: ToolResult,
-    /// Actual prepared image media type, not an original blob hint.
-    media_type: ImageMediaType,
-    /// Prepared decoded width.
-    width: u32,
-    /// Prepared decoded height.
-    height: u32,
-    /// Provider detail selected during preparation.
-    detail: ImageDetail,
+    /// Empty inline image metadata, or None for a canonical WAV.
+    raster: Option<ImageContent>,
 }
 
 impl PreparedImageUpload {
@@ -32,23 +25,21 @@ impl PreparedImageUpload {
         if result.provider_content.len() != 1 {
             return Err(BlobError::Invalid);
         }
-        let Some(ToolResultContentPart::Image(image)) = result.provider_content.pop() else {
-            return Err(BlobError::Invalid);
+        let (bytes, mime, raster) = match result.provider_content.pop() {
+            Some(ToolResultContentPart::Image(mut image)) => {
+                let data = std::mem::take(&mut image.data);
+                (data, image.media_type.mime_type(), Some(image))
+            }
+            Some(ToolResultContentPart::Audio(audio)) => (audio.data, "audio/wav", None),
+            _ => return Err(BlobError::Invalid),
         };
-        if image.data.is_empty() || MAX_ENCODED_BYTES < image.data.len() {
+        if bytes.is_empty() || MAX_ENCODED_BYTES < bytes.len() {
             return Err(BlobError::Invalid);
         }
         Ok(Self {
-            upload: BlobUpload::with_metadata(
-                image.data.to_vec(),
-                None,
-                Some(image.media_type.mime_type().into()),
-            )?,
+            upload: BlobUpload::with_metadata(bytes.to_vec(), None, Some(mime.into()))?,
             result,
-            media_type: image.media_type,
-            width: image.width,
-            height: image.height,
-            detail: image.detail,
+            raster,
         })
     }
 
@@ -88,14 +79,16 @@ impl PreparedImageUpload {
             .descriptor()
             .cloned()
             .ok_or(BlobError::Invalid)?;
-        self.result.provider_content =
-            vec![ToolResultContentPart::ImageReference(ImageReference {
+        self.result.provider_content = vec![match self.raster {
+            Some(image) => ToolResultContentPart::ImageReference(ImageReference {
                 blob,
-                media_type: self.media_type,
-                width: self.width,
-                height: self.height,
-                detail: self.detail,
-            })];
+                media_type: image.media_type,
+                width: image.width,
+                height: image.height,
+                detail: image.detail,
+            }),
+            None => ToolResultContentPart::AudioReference(tau_proto::AudioReference { blob }),
+        }];
         Ok(self.result)
     }
 }

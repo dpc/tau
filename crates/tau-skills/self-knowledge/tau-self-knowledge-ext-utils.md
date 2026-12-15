@@ -7,7 +7,7 @@ advertise: false
 # Standard utility tools
 
 `std-utils` provides `timer` and the default-enabled best-effort `papercut`
-reporter. It also supplies blob-backed `view_image`; load
+reporter. It also supplies blob-backed `view_image` and `read_audio`; load
 `tau-self-knowledge-ext-shell` for shell blob transfer and
 `docs/blobs.md` for image/reference details.
 

@@ -62,6 +62,14 @@ JSON null is treated as absence. Every present non-null pool field must
 normalize successfully, including a lower-precedence legacy field, or the
 observation is rejected rather than falling back.
 
+## Typed audio tool output
+
+Only `gpt-6.3-astra` advertises `tools:audio-results`. Tau follows the
+[Codex protocol](https://github.com/openai/codex/blob/cb44e038f36b16ccc2141c81b10e7dd42917e0da/codex-rs/protocol/src/models.rs):
+`input_audio` carries an `audio_url` WAV data URL after text in native
+function, custom and background tool outputs. Audio shares the image
+request budget and data URL redaction.
+
 ## Typed image tool output
 
 Image generation is a separate finite backend operation, not Responses

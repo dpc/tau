@@ -21,7 +21,7 @@ use crate::read_image::{MAX_SOURCE_BYTES, ReadImageOutput, ReadImageRequest};
 /// Combined image calls and canceled allocation responses, including uploads.
 pub(crate) const MAX_ACTIVE_READS: usize = 8;
 const IMAGE_TOO_LARGE_MESSAGE: &str =
-    "typed image result exceeds the complete terminal frame byte limit";
+    "typed media result exceeds the complete terminal frame byte limit";
 
 /// Main-loop owner for verified transfers and one bounded decoder worker.
 pub(crate) struct BlobImageManager {
@@ -51,6 +51,28 @@ pub(crate) struct BlobImageManager {
     output_error: Option<tau_client::ClientError>,
 }
 
+/// Immutable reader selection shared by download and preparation.
+enum ReadRequest {
+    Image(ReadImageRequest),
+    Audio(tau_proto::BlobKey),
+}
+
+impl ReadRequest {
+    fn key(&self) -> &tau_proto::BlobKey {
+        match self {
+            Self::Image(request) => &request.key,
+            Self::Audio(key) => key,
+        }
+    }
+
+    fn prepare(self, bytes: &[u8]) -> Result<ReadImageOutput, String> {
+        match self {
+            Self::Image(request) => request.prepare(bytes),
+            Self::Audio(key) => crate::read_audio::prepare(&key, bytes),
+        }
+    }
+}
+
 /// One live tool call.
 enum ActiveCall {
     /// Blob bytes are still transferring and being verified.
@@ -58,7 +80,7 @@ enum ActiveCall {
         /// Original routed invocation identity.
         invoke: ToolStarted,
         /// Parsed preparation request.
-        request: ReadImageRequest,
+        request: ReadRequest,
         /// Verified-download state machine.
         download: Box<BlobDownload>,
     },
@@ -109,7 +131,7 @@ struct DecodeJob {
     /// Original routed invocation identity.
     invoke: ToolStarted,
     /// Parsed preparation request.
-    request: ReadImageRequest,
+    request: ReadRequest,
     /// Complete verified original bytes.
     bytes: Vec<u8>,
     /// Cancellation shared with the main loop.
@@ -159,16 +181,32 @@ impl BlobImageManager {
 
     /// Starts one bounded foreground blob image read.
     pub(crate) fn start(&mut self, invoke: ToolStarted) {
+        let request = ReadImageRequest::from_arguments(&invoke.arguments).map(ReadRequest::Image);
+        self.start_request(invoke, request);
+    }
+
+    /// Parse the key only, never a path or raster options.
+    pub(crate) fn start_audio(&mut self, invoke: ToolStarted) {
+        let request = tau_proto::cbor_field(&invoke.arguments, "key")
+            .and_then(|value| value.deserialized::<tau_proto::BlobReference>().ok())
+            .map(|reference| ReadRequest::Audio(reference.into_key()))
+            .ok_or_else(|| {
+                "argument `key` must be a canonical blob reference or bare key".to_owned()
+            });
+        self.start_request(invoke, request);
+    }
+
+    fn start_request(&mut self, invoke: ToolStarted, request: Result<ReadRequest, String>) {
         if self.calls.contains_key(&invoke.call_id) {
             // A duplicate start cannot replace captured policy or redirect an
             // outstanding transfer to another invocation.
             return;
         }
         if MAX_ACTIVE_READS <= self.calls.len() + self.cleanup_allocations.len() {
-            self.report_error(&invoke, "too many active image reads".to_owned());
+            self.report_error(&invoke, "too many active media reads".to_owned());
             return;
         }
-        let request = match ReadImageRequest::from_arguments(&invoke.arguments) {
+        let request = match request {
             Ok(request) => request,
             Err(message) => {
                 self.report_error(&invoke, message);
@@ -176,7 +214,7 @@ impl BlobImageManager {
             }
         };
         let call_id = invoke.call_id.clone();
-        let download = Box::new(BlobDownload::new(request.key.clone()));
+        let download = Box::new(BlobDownload::new(request.key().clone()));
         self.calls.insert(
             call_id.clone(),
             ActiveCall::Downloading {
@@ -249,7 +287,7 @@ impl BlobImageManager {
             self.finish_error(
                 call,
                 format!(
-                    "image source exceeds the {} byte inspection limit",
+                    "media source exceeds the {} byte inspection limit",
                     MAX_SOURCE_BYTES
                 ),
             );
@@ -484,7 +522,7 @@ impl BlobImageManager {
         }
     }
 
-    fn queue_decode(&mut self, invoke: ToolStarted, request: ReadImageRequest, bytes: Vec<u8>) {
+    fn queue_decode(&mut self, invoke: ToolStarted, request: ReadRequest, bytes: Vec<u8>) {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.calls.insert(
             invoke.call_id.clone(),
@@ -556,7 +594,12 @@ impl BlobImageManager {
             call_id: invoke.call_id.clone(),
             tool_name: invoke.tool_name.clone(),
             tool_type: ToolType::Function,
-            message: image_error_identifier(&message).to_owned(),
+            message: if invoke.tool_name.as_str().ends_with(crate::read_audio::NAME) {
+                "audio-read-failed"
+            } else {
+                image_error_identifier(&message)
+            }
+            .to_owned(),
             details: Some(
                 tau_proto::ToolOutput::new()
                     .body(message.clone())
@@ -607,6 +650,10 @@ fn budget_prepared_result(
     let Event::ToolResultReported(result) = *emit.event else {
         unreachable!("constructed tool result")
     };
+    let audio = result
+        .provider_content
+        .iter()
+        .any(|part| part.media() == tau_proto::ToolMedia::Audio);
     let mut display = result.display;
     if let Some(display) = &mut display {
         display.status = tau_proto::ToolUseStatus::Error;
@@ -618,7 +665,12 @@ fn budget_prepared_result(
         call_id: result.call_id,
         tool_name: result.tool_name,
         tool_type: result.tool_type,
-        message: "image-limit-exceeded".to_owned(),
+        message: if audio {
+            "audio-limit-exceeded"
+        } else {
+            "image-limit-exceeded"
+        }
+        .to_owned(),
         details: Some(
             tau_proto::ToolOutput::new()
                 .body(IMAGE_TOO_LARGE_MESSAGE)
@@ -684,7 +736,7 @@ fn image_error_identifier(message: &str) -> &'static str {
         "invalid-image-arguments"
     } else if message.starts_with("blob ") {
         "image-blob-transfer-failed"
-    } else if message.contains("limit") || message == "too many active image reads" {
+    } else if message.contains("limit") || message == "too many active media reads" {
         "image-limit-exceeded"
     } else {
         "image-decode-failed"

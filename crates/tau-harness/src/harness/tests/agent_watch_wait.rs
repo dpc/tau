@@ -53,7 +53,7 @@ fn install_exact_wait_at(
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

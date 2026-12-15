@@ -5,6 +5,7 @@ use super::*;
 #[test]
 fn classified_context_lowers_without_dropping_instructions() {
     let mut budget = ImageRequestBudget {
+        audio: false,
         supported: false,
         responses_lite: false,
         image_bytes: 0,

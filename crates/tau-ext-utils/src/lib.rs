@@ -11,6 +11,7 @@ mod daily_schedule;
 mod host_timezone;
 pub mod papercut_history;
 mod presets;
+mod read_audio;
 mod read_image;
 #[cfg(test)]
 mod tests;
@@ -116,7 +117,11 @@ where
             .deserialized::<UtilsConfig>()
             .map_err(|_| tau_client::ClientError::handler("invalid utility configuration"))?;
         Ok(tau_proto::InspectionComplete {
-            tools: tool_registrations(config.papercut.enable, config.papercut_history.enable),
+            tools: tool_registrations(
+                config.papercut.enable,
+                config.papercut_history.enable,
+                configure.harness_protocol_version,
+            ),
             ..Default::default()
         })
     })?
@@ -168,6 +173,7 @@ where
         &mut runtime,
         config.papercut.enable,
         config.papercut_history.enable,
+        configure.harness_protocol_version,
     )?;
     tracing::info!(
         target: "tau_ext_utils",
@@ -227,6 +233,8 @@ struct TimerRuntime {
     papercut_history_tool_names: Vec<(tau_proto::ToolName, PapercutHistoryAction)>,
     /// Configured wire name for blob image reads.
     read_image_tool_name: Option<tau_proto::ToolName>,
+    /// Present only with a harness that gates native audio.
+    read_audio_tool_name: Option<tau_proto::ToolName>,
     /// Harness-authoritative immutable session identifier for papercut
     /// attribution.
     bound_session_id: Option<tau_proto::SessionId>,
@@ -733,6 +741,7 @@ impl TimerRuntime {
             papercut_tool_name: None,
             papercut_history_tool_names: Vec::new(),
             read_image_tool_name: None,
+            read_audio_tool_name: None,
             bound_session_id: None,
             session_active: false,
             papercut_storage: None,
@@ -1584,6 +1593,7 @@ fn send_startup(
     runtime: &mut ManualExtensionRuntime<TimerRuntime>,
     papercut_enabled: bool,
     papercut_history_enabled: bool,
+    version: Option<tau_proto::ProtocolVersion>,
 ) -> ClientResult<()> {
     let handle = runtime.handle();
     let scope = handle.tool_name_scope()?;
@@ -1629,7 +1639,10 @@ fn send_startup(
             EventSelector::Exact(EventName::TOOL_CANCEL_REQUEST),
         ],
     )?;
-    for registration in tool_registrations(papercut_enabled, papercut_history_enabled) {
+    for registration in tool_registrations(papercut_enabled, papercut_history_enabled, version) {
+        if registration.tool.name.as_str() == read_audio::NAME {
+            runtime.state_mut().read_audio_tool_name = Some(scope.wire_tool(read_audio::NAME)?);
+        }
         runtime.startup_local_tool(registration)?;
     }
     runtime.startup_ready(Some("utils ready".to_owned()))
@@ -1638,6 +1651,7 @@ fn send_startup(
 fn tool_registrations(
     papercut_enabled: bool,
     papercut_history_enabled: bool,
+    version: Option<tau_proto::ProtocolVersion>,
 ) -> Vec<tau_proto::ToolRegistrationDeclared> {
     let mut registrations = vec![timer_registration(), read_image_registration()];
     if papercut_enabled {
@@ -1655,6 +1669,11 @@ fn tool_registrations(
                 "Archive the listed papercut snapshot after reading its reports.",
             ),
         ]);
+    }
+    if version.is_some_and(|version| {
+        version.major == tau_proto::AUDIO_PROTOCOL.major && version >= tau_proto::AUDIO_PROTOCOL
+    }) {
+        registrations.push(read_audio::registration());
     }
     registrations
 }
@@ -1890,6 +1909,13 @@ fn handle_delivery(
                 .papercut_history_action(&invoke.tool_name)
                 .expect("matched history tool");
             report_papercut_history_tool(runtime.state(), runtime.handle(), invoke, action)?;
+        }
+        Event::ToolStarted(invoke)
+            if runtime.state().read_audio_tool_name.as_ref() == Some(&invoke.tool_name) =>
+        {
+            if let Some(media) = runtime.state_mut().blob_images.as_mut() {
+                media.start_audio(invoke.clone());
+            }
         }
         Event::ToolStarted(invoke) if runtime.state().is_read_image_tool(&invoke.tool_name) => {
             if let Some(images) = runtime.state_mut().blob_images.as_mut() {

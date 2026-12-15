@@ -141,7 +141,9 @@ pub fn models_for_provider(
             // on third-party proxies.
             let tools_supported = !is_toolless_openai_route(provider, model);
             let background_images = tau_proto::ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG);
-            tags.retain(|tag| tag != &background_images);
+            tags.retain(|tag| {
+                tag != &background_images && tag.as_str() != tau_proto::AUDIO_RESULTS_TAG
+            });
             if model.supports_image_tool_results(provider) {
                 tags.push(background_images);
             }

@@ -68,7 +68,7 @@ print("k")
 ```
 
 Pass one nonblank Markdown string up to 16 KiB. The call stages the text and
-returns `None`. Call it once per snippet, without `finish` or `print_image`.
+returns `None`. Call it once per snippet, without `finish`, `image` or `audio`.
 
 Tau publishes the text only for a successful foreground result on a user
 turn. A background call or an older attached UI causes a delivery error, even
@@ -92,7 +92,7 @@ finish(answer)
 Check nested tool results first, including shell exit status and truncation.
 Use `print` instead if you still need to interpret the output. `finish` stages
 one nonblank UTF-8 string up to 16 KiB and returns `None`. Print output and the
-last expression stay separate from the answer. Use `print_image` only in
+last expression stay separate from the answer. Use media helpers only in
 snippets without `finish`. The answer cannot issue status or attention commands.
 
 Tau can skip the next model call when a single foreground snippet succeeds
@@ -115,23 +115,28 @@ was below every active threshold. Skipping the follow-up can postpone compaction
 if it would have crossed a threshold. Tau runs the usual preflight checks on
 the next real request.
 
-If your prompt offers `print_image`, call it like `print`: use the bare function
+If your prompt offers `image`, call it like `print`: use the bare function
 name and pass a PNG, JPEG, or WebP blob key. There's no tool handle to wait on.
 
 ```python
 print("Overview")
-print_image(key, mode="overview")
+image(key, mode="overview")
 print("Detail crop")
-print_image(key, region={"x": 10, "y": 20, "width": 512, "height": 256})
+image(key, region={"x": 10, "y": 20, "width": 512, "height": 256})
 ```
 
-`print_image` uses the same preparation and crop rules as `view_image`, with
-high detail by default. It waits for preparation and returns `None` to Python
-or raises an exception. Python receives no pixels. Each successful call adds a
+`image` and its alias `print_image` use the same preparation and crop rules
+as `view_image`, with high detail by default. The helper waits for preparation,
+then returns `None` to Python or raises an exception. Python receives no pixels. Each successful call adds a
 numbered label to the printed text. A successful snippet's completion includes
-up to four images after the text, in print order. This also applies to background
+up to four media items after the text, in call order. This also applies to background
 completions. Print truncation leaves the images intact, and `_tau_last_print`
 stores only text. Tau omits the images if the snippet fails or is canceled.
+
+If the model supports native audio, pass a WAV blob key to `audio(key)`, just
+as you pass an image blob key to `image(key)`. Python receives no audio samples.
+Images and audio share the four-item limit per snippet. See
+[audio input](blobs.md#audio-input) for format and retention details.
 
 In both code modes (`codemode: hybrid` and `codemode: true`), Tau exposes
 granted `exec` as raw Python on models that support Custom tools, including

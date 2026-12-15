@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) use completed::ImageVerificationCompleted;
 pub(crate) use owner::ImageVerificationOwner;
-use tau_proto::{BlobError, ImageReference, ToolResult, ToolResultContentPart};
+use tau_proto::{BlobError, ToolResult, ToolResultContentPart};
 
 use crate::blob_store::BlobStore;
 
@@ -34,24 +34,21 @@ pub(crate) enum ImageVerificationTerminal {
         /// Runtime terminal owner; no provider output crosses the worker queue.
         prompt_id: tau_proto::AgentPromptId,
         /// Every typed per-use reference from the validated window.
-        references: Vec<ImageReference>,
+        references: Vec<ToolResultContentPart>,
     },
 }
 
 impl ImageVerificationTerminal {
     /// Visits typed references without retaining decoded media or deduplicating
     /// per-use metadata checks.
-    fn references(&self) -> Vec<&ImageReference> {
+    fn references(&self) -> Vec<&ToolResultContentPart> {
         let parts: Vec<_> = match self {
             Self::Tool(result) => result.provider_content.iter().collect(),
             Self::Standalone { references, .. } => return references.iter().collect(),
         };
         parts
             .into_iter()
-            .filter_map(|part| match part {
-                ToolResultContentPart::ImageReference(reference) => Some(reference),
-                _ => None,
-            })
+            .filter(|part| part.is_media_reference())
             .collect()
     }
 }
@@ -75,7 +72,7 @@ impl ImageVerificationRequest {
                 || result.kind != tau_proto::ToolResultKind::Final
                 || !matches!(
                     result.provider_content.as_slice(),
-                    [ToolResultContentPart::ImageReference(_)]
+                    [part] if part.is_media_reference()
                 ))
         {
             return Err(BlobError::Invalid);
@@ -87,12 +84,11 @@ impl ImageVerificationRequest {
         // Bound one verification batch independently of lifetime history.
         let mut bytes = 0_u64;
         for reference in references {
-            bytes = bytes.saturating_add(reference.blob.size.get());
+            bytes = bytes.saturating_add(reference.encoded_media_bytes());
             if bytes > 128 * 1024 * 1024 {
                 return Err(BlobError::Invalid);
             }
-            tau_core::validate_provider_image_reference(reference)
-                .map_err(|_| BlobError::Invalid)?;
+            tau_core::validate_provider_media(reference).map_err(|_| BlobError::Invalid)?;
         }
         Ok(())
     }
@@ -121,14 +117,17 @@ impl ImageVerificationRequest {
                     if !alive() {
                         return Err(BlobError::Unavailable);
                     }
-                    let bytes = store.verified_image_bytes(&reference.blob, &alive)?;
+                    let bytes = store.verified_image_bytes(
+                        reference.descriptor().ok_or(BlobError::Invalid)?,
+                        &alive,
+                    )?;
                     if !alive() {
                         return Err(BlobError::Unavailable);
                     }
-                    let mut image = reference.metadata_only_image();
-                    image.data = Arc::from(bytes);
-                    tau_core::validate_inline_provider_image(&image)
-                        .map_err(|_| BlobError::Invalid)?;
+                    let media = reference
+                        .resolved(Arc::from(bytes))
+                        .ok_or(BlobError::Invalid)?;
+                    tau_core::validate_provider_media(&media).map_err(|_| BlobError::Invalid)?;
                     cut(ImageVerificationCut::Validated);
                     if !alive() {
                         return Err(BlobError::Unavailable);

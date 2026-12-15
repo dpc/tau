@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use tau_client::{BlobDownload, ManualRuntimeWaker};
 use tau_proto::{
-    BlobError, BlobOp, BlobValue, ContextBlock, ContextItem, ImageReference, PromptContext,
+    BlobDescriptor, BlobError, BlobOp, BlobValue, ContextBlock, ContextItem, PromptContext,
     SessionId, ToolResultContentPart,
 };
 use tau_provider_codex::TurnAbort;
@@ -70,14 +70,13 @@ impl Client {
         visit_images(context, |parts, _| {
             for part in parts {
                 total = total
-                    .checked_add(part.encoded_image_bytes())
+                    .checked_add(part.encoded_media_bytes())
                     .ok_or(BlobError::Invalid)?;
                 if MAX_CONTEXT_IMAGE_BYTES < total {
                     return Err(BlobError::Invalid);
                 }
-                if let ToolResultContentPart::ImageReference(reference) = part {
-                    tau_core::validate_provider_image_reference(reference)
-                        .map_err(|_| BlobError::Invalid)?;
+                if part.is_media_reference() {
+                    tau_core::validate_provider_media(part).map_err(|_| BlobError::Invalid)?;
                 }
             }
             Ok(())
@@ -85,7 +84,7 @@ impl Client {
         visit_images(context, |parts, standalone_image_output| {
             for part in parts.iter_mut() {
                 self.check(abort, deadline)?;
-                let ToolResultContentPart::ImageReference(reference) = part else {
+                let Some(reference) = part.descriptor() else {
                     continue;
                 };
                 let bytes = match self.bytes(reference, session, abort, deadline) {
@@ -100,26 +99,28 @@ impl Client {
                             continue;
                         };
                         *output = tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
-                            "Image unavailable: the prepared blob was not found.".into(),
+                            if part.media() == tau_proto::ToolMedia::Audio {
+                                "Audio unavailable: the prepared blob was not found."
+                            } else {
+                                "Image unavailable: the prepared blob was not found."
+                            }
+                            .into(),
                         ));
                         parts.clear();
                         break;
                     }
                     Err(error) => return Err(error),
                 };
-                let mut image = reference.metadata_only_image();
-                image.data = bytes;
+                let media = part.resolved(bytes).ok_or(BlobError::Invalid)?;
                 // Cache identity verifies bytes, not a later occurrence's
                 // independently supplied MIME, dimensions or detail.
-                if !std::panic::catch_unwind(|| {
-                    tau_core::validate_inline_provider_image(&image).is_ok()
-                })
-                .unwrap_or(false)
+                if !std::panic::catch_unwind(|| tau_core::validate_provider_media(&media).is_ok())
+                    .unwrap_or(false)
                 {
                     return Err(BlobError::Invalid);
                 }
                 self.check(abort, deadline)?;
-                *part = ToolResultContentPart::Image(image);
+                *part = media;
             }
             Ok(())
         })
@@ -129,12 +130,12 @@ impl Client {
     /// deadline.
     fn bytes(
         &self,
-        reference: &ImageReference,
+        reference: &BlobDescriptor,
         session: &SessionId,
         abort: &mut impl TurnAbort,
         deadline: Instant,
     ) -> Result<Arc<[u8]>, BlobError> {
-        let key = &reference.blob.key;
+        let key = &reference.key;
         let (waiter, wake, changed) = self.cache.subscribe()?;
         let abort_waker = abort.register_waker(Arc::new(move || {
             let _ = wake.try_send(());
@@ -150,7 +151,7 @@ impl Client {
                 drop(cache);
                 // The same public key is not permission to substitute identity
                 // metadata on a later occurrence, even when bytes are cached.
-                reference.blob.verify(&bytes)?;
+                reference.verify(&bytes)?;
                 return Ok(bytes);
             }
             if cache.fetching.len() < MAX_TRANSFERS && cache.fetching.insert(key.clone()) {
@@ -185,12 +186,12 @@ impl Client {
     /// Uses the established exact-size/digest/acknowledged-close downloader.
     fn download(
         &self,
-        reference: &ImageReference,
+        reference: &BlobDescriptor,
         session: &SessionId,
         abort: &mut impl TurnAbort,
         deadline: Instant,
     ) -> Result<Vec<u8>, BlobError> {
-        let mut download = BlobDownload::new(reference.blob.key.clone());
+        let mut download = BlobDownload::new(reference.key.clone());
         let result = (|| {
             while let Some(op) = download.next_op() {
                 let opening = matches!(op, BlobOp::Open { .. });
@@ -203,7 +204,7 @@ impl Client {
                 download.accept(value)?;
                 if download
                     .descriptor()
-                    .is_some_and(|actual| actual != &reference.blob)
+                    .is_some_and(|actual| actual != reference)
                 {
                     return Err(BlobError::Integrity);
                 }

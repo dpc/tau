@@ -5782,7 +5782,7 @@ fn deferred_tool_result_report_keeps_tracking_until_report_commit() {
             name: tool_name.clone(),
             internal_name: tool_name.clone(),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

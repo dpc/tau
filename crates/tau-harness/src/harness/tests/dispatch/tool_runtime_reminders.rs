@@ -225,7 +225,7 @@ fn tool_runtime_reminder_fast_completion_and_call_id_reuse() {
             name: ToolName::new("new_tool"),
             internal_name: ToolName::new("new_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

@@ -2250,3 +2250,21 @@ fn json_schema_rejects_colliding_model_or_provider_settings() {
         );
     }
 }
+
+/// A matching model name and free-form profile tags cannot opt into Codex
+/// audio.
+#[test]
+fn audio_tags_cannot_enable_chat_completions_audio() {
+    let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+        "tags":[tau_proto::AUDIO_RESULTS_TAG],
+        "models":[{"id":"gpt-6.3-astra","tags":[tau_proto::AUDIO_RESULTS_TAG]}]
+    }))
+    .expect("profile");
+    let models = models_for_provider(&tau_proto::ProviderName::new("local"), &provider);
+    assert!(
+        !models[0]
+            .tags
+            .iter()
+            .any(|tag| tag.as_str() == tau_proto::AUDIO_RESULTS_TAG)
+    );
+}

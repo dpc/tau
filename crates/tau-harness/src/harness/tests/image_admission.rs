@@ -1123,7 +1123,7 @@ fn tool_started_interception_cannot_change_captured_image_storage() {
         .pending_tools
         .get_mut(&call_id)
         .expect("tool")
-        .allows_provider_image = true;
+        .provider_media = Some(tau_proto::ToolMedia::Image);
     let interceptor = connect_test_tool(&mut h, "image-policy-interceptor");
     h.handle_extension_event(
         "image-policy-interceptor",

@@ -226,6 +226,10 @@ Generation and edits never retry or fall back to another account after failure.
 Editing follows the upstream source and has local tests, but no live-account
 verification.
 
+With ChatGPT `gpt-6.3-astra`, use `read_audio(key)` to send a
+[PCM WAV blob](docs/blobs.md#audio-input) to the model as native audio. In code
+mode, call `audio(key)`.
+
 `view_image` keeps inspected pixels in their native tool-result round. Durable
 results reference ordinary shared blobs; ephemeral and memory-only results keep
 the pixels inline. If the provider confirms that a prepared blob is gone, it

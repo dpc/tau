@@ -43,9 +43,10 @@ impl ImageBudget {
         }
         let mut content = vec![json!({"type": "input_text", "text": text})];
         for (index, part) in result.provider_content.iter().enumerate() {
-            let image = part
-                .inline_image()
-                .expect("request admission rejects unresolved image references");
+            let Some(image) = part.inline_image() else {
+                content.push(serde_json::json!({"type":"input_text","text":"[audio omitted: unsupported provider route]"}));
+                continue;
+            };
             if image.data.is_empty() {
                 content.push(json!({"type":"input_text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
                 continue;

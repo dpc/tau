@@ -304,6 +304,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_dir_lock: bool,
     /// A pinned image utility and a provider supporting both delivery paths.
     pub(crate) print_image: bool,
+    /// A pinned utility and model with native and background audio support.
+    pub(crate) audio: bool,
     /// Model-visible alias of a nested shell command tool, if available.
     pub(crate) exec_shell: Option<String>,
 }
@@ -318,6 +320,7 @@ impl Default for PromptToolCapabilities {
             exec_status: false,
             exec_dir_lock: false,
             print_image: false,
+            audio: false,
             exec_shell: None,
         }
     }

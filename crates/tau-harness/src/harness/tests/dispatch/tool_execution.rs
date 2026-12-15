@@ -668,7 +668,7 @@ fn completed_tool_call_lookup_is_owner_scoped() {
             name: ToolName::new("slow_tool"),
             internal_name: ToolName::new("slow_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -2688,7 +2688,7 @@ fn wait_resolves_on_synthetic_tool_error() {
             name: ToolName::new("missing"),
             internal_name: ToolName::new("missing"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

@@ -6,6 +6,9 @@ advertise: false
 
 # Tau provider-builtin extension self-knowledge
 
+Only ChatGPT `gpt-6.3-astra` advertises native audio tool results. See
+`tau-self-knowledge-blobs` for WAV limits and `read_audio` usage.
+
 A provider `output_too_large` error concerns the completed response, not the
 input context. Tau discards the output, retains known billing and does not
 automatically retry. A skipped oversized streaming update alone does not fail

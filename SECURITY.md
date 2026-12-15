@@ -1173,8 +1173,8 @@ instead close still-dispatched owners as Final Unknown before discarding their
 routes. Already-reported terminals awaiting image verification retain their known
 billing before that lifecycle closure. See
 [SPEC-provider-execution-reports-and-canonical-facts](specs/SPEC-provider-execution-reports-and-canonical-facts.md).
-Committed terminal result reports may carry typed provider images for downstream
-validation, but every debug JSONL projection clears image bytes and fetchable keys under
+Committed terminal result reports may carry typed provider images and PCM WAV audio for downstream
+validation, but every debug JSONL projection clears media bytes and fetchable keys under
 [`SPEC-typed-image-tool-results`](specs/SPEC-typed-image-tool-results.md); only
 validated provider transcript storage and directed provider prompts retain
 inline bytes or protected typed references. Referenced bytes use the shared

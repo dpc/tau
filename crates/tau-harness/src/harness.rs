@@ -1000,7 +1000,8 @@ pub(crate) struct PendingTool {
     pub(crate) name: ToolName,
     pub(crate) internal_name: ToolName,
     pub(crate) tool_type: ToolType,
-    pub(crate) allows_provider_image: bool,
+    /// The only kind of media this invocation is authorized to return.
+    pub(crate) provider_media: Option<tau_proto::ToolMedia>,
     /// Harness-authored prepared-image storage policy frozen before dispatch.
     pub(crate) image_storage: tau_proto::PreparedImageStorage,
 }
@@ -3275,6 +3276,9 @@ fn event_without_provider_image_bytes(event: &Event) -> Event {
         Event::ToolResultReported(result)
         | Event::ToolResult(result)
         | Event::ProviderToolResult(result) => {
+            result
+                .provider_content
+                .retain(|part| part.media() != tau_proto::ToolMedia::Audio);
             for part in &mut result.provider_content {
                 part.clear_payload();
             }

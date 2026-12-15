@@ -482,6 +482,32 @@ pub struct ImageContent {
     pub detail: ImageDetail,
 }
 
+/// A metadata-free encoded PCM WAV. Debug output never includes the waveform.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioContent {
+    /// Canonical WAV shared across prompt and history snapshots.
+    #[serde(with = "arc_bytes")]
+    pub data: Arc<[u8]>,
+}
+
+impl fmt::Debug for AudioContent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioContent")
+            .field("bytes", &self.data.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The payload kind authorized by a typed tool registration.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub enum ToolMedia {
+    /// A raster image.
+    Image,
+    /// PCM WAV audio.
+    Audio,
+}
+
 impl fmt::Debug for ImageContent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -505,14 +531,50 @@ pub enum ToolResultContentPart {
     /// Exact prepared bytes resolved through the existing directed Blob
     /// RPC.
     ImageReference(crate::ImageReference),
+    /// One inline canonical WAV.
+    Audio(AudioContent),
+    /// Prepared WAV stored with the same lifetime as prepared images.
+    AudioReference(crate::AudioReference),
 }
 
 impl ToolResultContentPart {
+    /// Returns the media kind independently of the storage mode.
+    pub fn media(&self) -> ToolMedia {
+        match self {
+            Self::Audio(_) | Self::AudioReference(_) => ToolMedia::Audio,
+            Self::Image(_) | Self::ImageReference(_) => ToolMedia::Image,
+        }
+    }
+
+    /// Returns the exact descriptor when storage is reference-backed.
+    pub fn descriptor(&self) -> Option<&crate::BlobDescriptor> {
+        match self {
+            Self::ImageReference(image) => Some(&image.blob),
+            Self::AudioReference(audio) => Some(&audio.blob),
+            _ => None,
+        }
+    }
+
+    /// Pairs verified storage bytes with their per-occurrence metadata for
+    /// validation.
+    pub fn resolved(&self, data: Arc<[u8]>) -> Option<Self> {
+        match self {
+            Self::ImageReference(image) => Some(Self::Image(ImageContent {
+                data,
+                ..image.metadata_only_image()
+            })),
+            Self::AudioReference(_) => Some(Self::Audio(AudioContent { data })),
+            _ => None,
+        }
+    }
+
     /// Returns logical encoded bytes for this occurrence, not unique CAS
     /// storage.
     #[must_use]
-    pub fn encoded_image_bytes(&self) -> u64 {
+    pub fn encoded_media_bytes(&self) -> u64 {
         match self {
+            Self::Audio(audio) => audio.data.len() as u64,
+            Self::AudioReference(audio) => audio.blob.size.get(),
             Self::Image(image) => image.data.len() as u64,
             Self::ImageReference(image) => image.blob.size.get(),
         }
@@ -524,14 +586,14 @@ impl ToolResultContentPart {
     pub fn inline_image(&self) -> Option<&ImageContent> {
         match self {
             Self::Image(image) => Some(image),
-            Self::ImageReference(_) => None,
+            _ => None,
         }
     }
 
     /// Reports a fetchable reference even when its claimed size is invalid.
     #[must_use]
-    pub fn is_image_reference(&self) -> bool {
-        matches!(self, Self::ImageReference(_))
+    pub fn is_media_reference(&self) -> bool {
+        self.descriptor().is_some()
     }
 
     /// Clears bytes and known-key fetch authority while retaining safe
@@ -541,6 +603,11 @@ impl ToolResultContentPart {
     /// a redacted digest is not a valid content address or canonical reference.
     pub fn clear_payload(&mut self) {
         match self {
+            Self::Audio(_) | Self::AudioReference(_) => {
+                *self = Self::Audio(AudioContent {
+                    data: Arc::from([]),
+                })
+            }
             Self::Image(image) => image.data = Arc::from([]),
             Self::ImageReference(image) => *self = Self::Image(image.metadata_only_image()),
         }
@@ -2367,7 +2434,7 @@ impl PromptContext {
         let has_payload = |parts: &[ToolResultContentPart]| {
             parts
                 .iter()
-                .any(|part| part.is_image_reference() || part.encoded_image_bytes() != 0)
+                .any(|part| part.is_media_reference() || part.encoded_media_bytes() != 0)
         };
         self.blocks.iter().any(|block| {
             let items = match block {
@@ -2396,7 +2463,7 @@ impl PromptContext {
                 result
                     .provider_content
                     .iter()
-                    .any(ToolResultContentPart::is_image_reference)
+                    .any(ToolResultContentPart::is_media_reference)
             }),
         })
     }
@@ -2442,6 +2509,67 @@ impl PromptContext {
         self.flatten_iter().collect()
     }
 
+    /// Detects inline and reference-backed audio without flattening the prompt.
+    pub fn has_audio(&self) -> bool {
+        let audio = |parts: &[ToolResultContentPart]| {
+            parts.iter().any(|part| part.media() == ToolMedia::Audio)
+        };
+        self.blocks.iter().any(|block| {
+            let items = match block {
+                ContextBlock::UserInput(block) => &block.items,
+                ContextBlock::AssistantResponse(block) => &block.output_items,
+                ContextBlock::ToolResults(block) => {
+                    return block
+                        .items
+                        .iter()
+                        .any(|result| audio(&result.provider_content));
+                }
+            };
+            items.iter().any(|item| audio(item.provider_content()))
+        })
+    }
+
+    /// Removes audio before dispatch to an unaudited model or older provider.
+    /// This acts on the private prompt copy only, preserving canonical history.
+    pub fn omit_audio(&mut self) {
+        fn omit_result(result: &mut ToolResultItem) {
+            if remove_audio(&mut result.provider_content) {
+                result
+                    .output
+                    .body
+                    .push_str("\n[audio omitted: unsupported provider route]");
+            }
+        }
+        for block in &mut self.blocks {
+            let items = match block {
+                ContextBlock::UserInput(block) => &mut block.items,
+                ContextBlock::AssistantResponse(block) => &mut block.output_items,
+                ContextBlock::ToolResults(block) => {
+                    for result in &mut block.items {
+                        omit_result(result);
+                    }
+                    continue;
+                }
+            };
+            for item in items {
+                match item {
+                    ContextItem::ToolResult(result) => omit_result(result),
+                    ContextItem::Message(message) if message.role == ContextRole::ToolData => {
+                        if remove_audio(&mut message.provider_content) {
+                            message.content.push(ContentPart::Text {
+                                text: "[audio omitted: unsupported provider route]".into(),
+                            });
+                        }
+                    }
+                    ContextItem::Message(message) => {
+                        remove_audio(&mut message.provider_content);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Replaces image bytes and fetchable references with empty inline images
     /// while retaining safe metadata and transcript structure.
     ///
@@ -2474,7 +2602,7 @@ pub fn context_items_have_image_references(items: &[ContextItem]) -> bool {
     items
         .iter()
         .flat_map(ContextItem::provider_content)
-        .any(ToolResultContentPart::is_image_reference)
+        .any(ToolResultContentPart::is_media_reference)
 }
 
 impl ContextItem {
@@ -2497,10 +2625,26 @@ impl ContextItem {
     }
 }
 
+/// Older subscribers cannot represent the audio variants, even without bytes.
+fn remove_audio(parts: &mut Vec<ToolResultContentPart>) -> bool {
+    let previous = parts.len();
+    parts.retain(|part| part.media() != ToolMedia::Audio);
+    parts.len() != previous
+}
+
 /// Clears bytes and fetchable references in a context-item slice while
 /// retaining safe image metadata.
 pub fn clear_context_items_provider_image_bytes(items: &mut [ContextItem]) {
     for item in items {
+        match item {
+            ContextItem::Message(message) => {
+                remove_audio(&mut message.provider_content);
+            }
+            ContextItem::ToolResult(result) => {
+                remove_audio(&mut result.provider_content);
+            }
+            _ => {}
+        }
         for part in item.provider_content_mut() {
             part.clear_payload();
         }
@@ -2510,6 +2654,7 @@ pub fn clear_context_items_provider_image_bytes(items: &mut [ContextItem]) {
 /// Clears bytes and fetchable references in one result while retaining safe
 /// image metadata.
 pub fn clear_tool_result_provider_image_bytes(result: &mut ToolResultItem) {
+    remove_audio(&mut result.provider_content);
     for part in &mut result.provider_content {
         part.clear_payload();
     }

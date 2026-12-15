@@ -36,7 +36,10 @@ fn documented_gpt_6_responses_models_are_usable() {
             (1_000_000, 50_000, 1_250_000, 5_000_000),
         ),
     ] {
-        let model: ResponsesModel = serde_json::from_str(fixture).expect("documented model");
+        let mut model: ResponsesModel = serde_json::from_str(fixture).expect("documented model");
+        model
+            .tags
+            .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
         let provider = ResponsesProvider {
             base_url: "https://api.openai.com/v1".into(),
             models: vec![model],
@@ -50,6 +53,12 @@ fn documented_gpt_6_responses_models_are_usable() {
             .expect("legal summary limits");
         let models = models_for_provider(&ProviderName::new("openai"), &provider);
         let model = &models[0];
+        assert!(
+            !model
+                .tags
+                .iter()
+                .any(|tag| tag.as_str() == tau_proto::AUDIO_RESULTS_TAG)
+        );
         assert_eq!(model.id.model.as_str(), model_id);
         assert_eq!(model.context_window.get(), 1_050_000);
         if model_id.starts_with("gpt-6.2-") {

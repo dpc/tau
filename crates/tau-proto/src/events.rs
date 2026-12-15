@@ -1461,14 +1461,14 @@ pub struct ToolInvocationPolicy {
     /// list denies every domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_web_domains: Option<Vec<String>>,
-    /// Harness-selected prepared image transport for this exact invocation.
-    /// Producers must not infer durable storage from session or blob
-    /// access.
+    /// Harness-selected prepared image and audio transport for this exact
+    /// invocation. Producers must not infer durable storage from session or
+    /// blob access.
     #[serde(default, skip_serializing_if = "PreparedImageStorage::is_inline")]
     pub prepared_image_storage: PreparedImageStorage,
 }
 
-/// Captured harness authority for prepared image output, not a model argument.
+/// Captured harness authority for prepared media output, not a model argument.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreparedImageStorage {

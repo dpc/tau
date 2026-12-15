@@ -1234,7 +1234,7 @@ impl Harness {
                 name: request.tool_name.clone(),
                 internal_name: request.tool_name.clone(),
                 tool_type: request.tool_type,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

@@ -18,7 +18,7 @@ pub(in crate::harness) struct PromptToolRouting {
     pub(in crate::harness) automatic_exec_connections:
         HashMap<AgentPromptId, HashMap<ToolName, ConnectionId>>,
     /// Private sandbox image authority lives as long as the frozen tools.
-    pub(in crate::harness) print_images: HashMap<AgentPromptId, PrintGrant>,
+    pub(in crate::harness) print_grants: HashMap<(AgentPromptId, tau_proto::ToolMedia), PrintGrant>,
     /// Hidden ordinary-tool invocation policies frozen with each prompt.
     pub(in crate::harness) tool_invocation_policies:
         HashMap<AgentPromptId, HashMap<ToolName, ToolInvocationPolicy>>,
@@ -30,7 +30,9 @@ impl PromptToolRouting {
         self.codemode.remove(prompt_id);
         self.backing_tool_connections.remove(prompt_id);
         self.automatic_exec_connections.remove(prompt_id);
-        self.print_images.remove(prompt_id);
+        for media in [tau_proto::ToolMedia::Image, tau_proto::ToolMedia::Audio] {
+            self.print_grants.remove(&(prompt_id.clone(), media));
+        }
         self.tool_invocation_policies.remove(prompt_id);
     }
 }

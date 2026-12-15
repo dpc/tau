@@ -1534,7 +1534,7 @@ fn live_cancel_backgrounded_tool_queues_completion_notice_without_advancing() {
             name: ToolName::new("live_cancel_bg_tool"),
             internal_name: ToolName::new("live_cancel_bg_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -3385,7 +3385,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -3495,7 +3495,7 @@ fn plural_wait_final_background_member_does_not_recreate_completion_notice() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -3607,7 +3607,7 @@ fn plural_wait_terminal_append_retries_before_atomic_consumption() {
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -3746,7 +3746,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -3868,7 +3868,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -4032,7 +4032,7 @@ fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -4201,7 +4201,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -4514,7 +4514,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
                     name: ToolName::new("slow"),
                     internal_name: ToolName::new("slow"),
                     tool_type: tau_proto::ToolType::Function,
-                    allows_provider_image: false,
+                    provider_media: None,
                     image_storage: Default::default(),
                 },
             );
@@ -5914,7 +5914,7 @@ fn cancel_request_api_rejects_non_owner_conversation() {
             name: ToolName::new("slow_tool"),
             internal_name: ToolName::new("slow_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -6120,7 +6120,7 @@ fn live_cancel_passive_notice_still_advances_other_runnable_agent() {
             name: ToolName::new("live_cancel_bg_tool"),
             internal_name: ToolName::new("live_cancel_bg_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -6542,7 +6542,7 @@ fn cancel_clears_active_wait_state() {
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -7103,7 +7103,7 @@ fn background_wait_rejections_do_not_count_as_input_timeouts() {
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -7211,7 +7211,7 @@ fn runtime_deadline_scheduler_orders_input_and_background_deadlines() {
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );
@@ -7420,7 +7420,7 @@ fn background_completion_from_removed_side_conversation_is_retired() {
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -7564,7 +7564,7 @@ fn background_completion_from_removed_side_conversation_is_retired() {
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -8379,7 +8379,7 @@ fn bare_wait_joins_prior_background_and_same_turn_foreground_calls() {
             name: ToolName::new("message"),
             internal_name: ToolName::new("message"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

@@ -1829,6 +1829,10 @@ not-yet-ready invocations stay inline. Text-only routes omit
 historical images without fetching them. See [blob backup and compatibility
 requirements](blobs.md#prepared-image-history-and-backups).
 
+Only ChatGPT `gpt-6.3-astra` advertises [audio input](blobs.md#audio-input).
+Tau sends results from `read_audio` and the code-mode helper `audio(key)`
+as `input_audio` parts in tool outputs, including background completions.
+
 Audited ChatGPT/Codex models support Tau’s blob-backed `view_image` through native
 image tool-result blocks, including Sol 6.1 and account aliases such as
 `chatgpt-fedi/gpt-6-luna`. Tau's source audit checks upstream model modalities

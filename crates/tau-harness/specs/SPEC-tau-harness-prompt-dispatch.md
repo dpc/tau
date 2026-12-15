@@ -356,7 +356,11 @@ of native and background results, live full-prompt contexts, compaction windows,
 structurally possible provider-response items. Only durable agent storage and
 the selected provider's point-to-point prompt receive canonical bytes. Pending
 tool-call state retains whether the exact registered tool carried
-`provider-content:image`; an extension tool without that tag cannot return media.
+`provider-content:image` or `provider-content:audio`. A grant for one kind
+never allows the other. Audio additionally requires the model and wire
+capabilities in [SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
+The sandbox `audio(key)` helper freezes and rechecks an independent utility
+grant under the same rules as `image(key)`.
 Semantic validation and prospective encoded-record validation run before result
 deduplication or generic success publication.
 

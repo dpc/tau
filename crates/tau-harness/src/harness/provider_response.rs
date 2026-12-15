@@ -600,7 +600,7 @@ impl Harness {
                                 self.direct_tool(mode, spec) && self.tool_model_visible_name(spec) == &call.name
                             // This is a text-only lane. Native image-bearing
                             // results retain their existing provider closure.
-                            && !spec.tags.iter().any(|tag| tag.as_str() == "provider-content:image")
+                            && spec.provider_media().is_none()
                             && spec.tags.iter().any(|tag| {
                                 tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG
                             })
@@ -4370,7 +4370,7 @@ impl Harness {
                     name: entry.call.name.clone(),
                     internal_name: entry.call.name.clone(),
                     tool_type: entry.call.tool_type,
-                    allows_provider_image: false,
+                    provider_media: None,
                     image_storage: Default::default(),
                 },
             );

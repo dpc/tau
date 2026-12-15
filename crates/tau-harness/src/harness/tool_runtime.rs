@@ -608,7 +608,10 @@ impl Harness {
         };
         if !background.provider_content.is_empty()
             && (peer_internal
-                || self.print_target(&cid, &call_id).is_err()
+                || background
+                    .provider_content
+                    .iter()
+                    .any(|part| self.print_target(&cid, &call_id, part.media()).is_err())
                 || self
                     .validate_owned_terminal(&cid, &Event::ToolBackgroundResult(background.clone()))
                     .is_err())
@@ -618,7 +621,7 @@ impl Harness {
                 call_id,
                 background.tool_name,
                 background.tool_type,
-                "exec images omitted: authorization or transcript validation failed".into(),
+                "exec media omitted: authorization or transcript validation failed".into(),
                 None,
             );
             return;
@@ -2348,7 +2351,7 @@ impl Harness {
                     name: tool_name.clone(),
                     internal_name: tool_name.clone(),
                     tool_type: call.tool_type,
-                    allows_provider_image: false,
+                    provider_media: None,
                     image_storage: Default::default(),
                 },
             );
@@ -2385,10 +2388,7 @@ impl Harness {
         let tool_spec = &tool_spec;
         let internal_tool_name = tool_spec.name.clone();
         let visible_tool_name = self.tool_model_visible_name(tool_spec).clone();
-        let allows_provider_image = tool_spec
-            .tags
-            .iter()
-            .any(|tag| tag.as_str() == "provider-content:image");
+        let provider_media = tool_spec.provider_media();
         let streams_output = self.tool_call_streams_output(cid, &call.id);
         let mut repaired_arguments = None;
         let provider = self
@@ -2465,7 +2465,7 @@ impl Harness {
         let owner_originator = self.tool_owner_originator(cid);
 
         if streams_output
-            && !allows_provider_image
+            && provider_media.is_none()
             && !self.admit_tool_output_stream(cid, &call_id, tool_spec)
         {
             self.reject_agent_tool_call_before_dispatch_from(
@@ -2493,7 +2493,7 @@ impl Harness {
                 name: visible_tool_name.clone(),
                 internal_name: internal_tool_name.clone(),
                 tool_type: call.tool_type,
-                allows_provider_image,
+                provider_media,
                 image_storage: Default::default(),
             },
         );
@@ -2576,8 +2576,8 @@ impl Harness {
                     route.invoke.invocation_policy.live_handoff = handoff;
                 }
                 route.invoke.invocation_policy.response_phase = response_phase.map(Box::new);
-                route.invoke.invocation_policy.prepared_image_storage =
-                    self.prepared_image_storage_for_tool(cid, &route.target, allows_provider_image);
+                route.invoke.invocation_policy.prepared_image_storage = self
+                    .prepared_image_storage_for_tool(cid, &route.target, provider_media.is_some());
                 if let Some(pending) = self
                     .tool_routing
                     .tool_runtime

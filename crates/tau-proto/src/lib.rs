@@ -63,6 +63,7 @@ pub use provider_profile_epoch_report::ProviderProfileEpochReport;
 pub use provider_retry_plan::ProviderRetryPlan;
 mod compaction_recall_blob;
 pub use compaction_effectiveness::CompactionEffectiveness;
+mod audio;
 mod captured_turn;
 mod context;
 mod context_visibility;
@@ -74,6 +75,7 @@ mod estimated_cost;
 mod event_name;
 mod events;
 mod image_reference;
+pub use audio::{AudioReference, PcmWav};
 mod inter_session_notice;
 mod internal_prompt_content;
 mod rendered_discovery_envelope;
@@ -197,14 +199,21 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 51);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 52);
 
-/// Maximum number of prepared images on one sandbox execution.
+/// Maximum combined number of images and audio clips on one sandbox execution.
 pub const MAX_EXEC_IMAGES: usize = 4;
 
 /// Model routes audited for images on attributed, unpaired tool completions.
 /// Consumers must also check both image modalities.
 pub const BACKGROUND_IMAGES_TAG: &str = "tools:background-images";
+
+/// Models with native audio input in function, custom and background tool
+/// outputs.
+pub const AUDIO_RESULTS_TAG: &str = "tools:audio-results";
+
+/// Minimum wire revision for typed audio in tool output and directed prompts.
+pub const AUDIO_PROTOCOL: ProtocolVersion = ProtocolVersion::new(29, 52);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

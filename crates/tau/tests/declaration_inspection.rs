@@ -50,7 +50,8 @@ fn declaration_cli_inspects_utils_without_state_or_agent_context() {
     let tools = value["extensions"][0]["inventory"]["tools"]
         .as_array()
         .expect("tools");
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
+    assert_eq!(tools[3]["tool"]["name"], "work_read_audio");
     assert_eq!(tools[0]["tool"]["name"], "work_timer");
     assert_eq!(tools[1]["tool"]["name"], "work_read_image");
     assert_eq!(tools[1]["tool"]["model_visible_name"], "work_view_image");

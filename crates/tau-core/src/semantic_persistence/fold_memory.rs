@@ -155,7 +155,9 @@ fn inline_image_output(parts: &[tau_proto::ToolResultContentPart]) -> usize {
                     64 * 1024 * 1024
                 }
             }
-            tau_proto::ToolResultContentPart::ImageReference(_) => 0,
+            tau_proto::ToolResultContentPart::ImageReference(_)
+            | tau_proto::ToolResultContentPart::Audio(_)
+            | tau_proto::ToolResultContentPart::AudioReference(_) => 0,
         })
         .max()
         .unwrap_or(0)

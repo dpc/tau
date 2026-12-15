@@ -37,6 +37,11 @@ struct HostFrame<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    PrintAudio {
+        arguments: AudioArguments<'a>,
+        #[serde(skip)]
+        capture: &'a mut crate::print_capture::PrintCapture,
+    },
     PrintImage {
         arguments: ImageArguments<'a>,
         #[serde(skip)]
@@ -94,8 +99,8 @@ pub(super) fn lookup(
         .into(),
         (
             None,
-            "import_tool" | "signature" | "select" | "wait" | "print_image" | "finish"
-            | "print_user",
+            "import_tool" | "signature" | "select" | "wait" | "print_image" | "image" | "audio"
+            | "finish" | "print_user",
         ) => MontyObject::function(name, None).into(),
         (None, "ToolError") => wait::tool_error_type().into(),
         (Some(TOOLS_INSTANCE), name) => match exchange(
@@ -131,7 +136,7 @@ impl Delivery {
             Self::Open => {}
             Self::Images => {
                 return Err(value_error(
-                    "cannot combine finish or print_user with print_image",
+                    "cannot combine finish or print_user with media helpers",
                 ));
             }
             Self::Final(_) | Self::Conversation(_) | Self::Invalid => {
@@ -189,18 +194,30 @@ pub(super) fn dispatch(
                 Err(error) => error.into(),
             });
         }
-        (None, "print_image") => {
+        (None, name @ ("print_image" | "image" | "audio")) => {
             if matches!(delivery, Delivery::Final(_) | Delivery::Conversation(_)) {
                 *delivery = Delivery::Invalid;
                 return Ok(
-                    value_error("cannot combine finish or print_user with print_image").into(),
+                    value_error("cannot combine finish or print_user with media helpers").into(),
                 );
             }
             *delivery = Delivery::Images;
-            Ok(Request::PrintImage {
-                arguments: ImageArguments(&call.args),
-                capture,
-            })
+            if name == "audio" {
+                let Some([key]) =
+                    parameters(&call.args, ["key"]).and_then(|[key]| Some([key.as_str()?]))
+                else {
+                    return Ok(type_error("expected audio(key) with one blob key string").into());
+                };
+                Ok(Request::PrintAudio {
+                    arguments: AudioArguments { key },
+                    capture,
+                })
+            } else {
+                Ok(Request::PrintImage {
+                    arguments: ImageArguments(&call.args),
+                    capture,
+                })
+            }
         }
         (None, "import_tool") => {
             let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
@@ -366,7 +383,7 @@ fn read_reply(
 impl Request<'_> {
     fn answer(self, value: Value) -> io::Result<MontyObject> {
         match self {
-            Self::PrintImage { capture, .. } => {
+            Self::PrintImage { capture, .. } | Self::PrintAudio { capture, .. } => {
                 capture.append(
                     value
                         .as_str()
@@ -477,6 +494,13 @@ impl Write for FrameBuffer {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Audio accepts one blob key without raster options.
+#[derive(Serialize)]
+struct AudioArguments<'a> {
+    /// Caller-provided reference, validated by the utility.
+    key: &'a str,
 }
 
 /// Bind the single positional argument without materializing a Python object.

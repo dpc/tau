@@ -377,6 +377,7 @@ fn runtime_with_timezone_provider(
         papercut_tool_name: None,
         papercut_history_tool_names: Vec::new(),
         read_image_tool_name: None,
+        read_audio_tool_name: None,
         bound_session_id: None,
         session_active: false,
         papercut_storage: None,
@@ -1803,9 +1804,9 @@ fn papercut_config_defaults_on_and_gates_visibility_and_prompt() {
     assert!(!default.papercut_history.enable);
     assert!(!disabled.papercut.enable);
     assert!(enabled.papercut.enable);
-    assert_eq!(tool_registrations(false, false).len(), 2);
-    assert_eq!(tool_registrations(true, false).len(), 3);
-    let history = tool_registrations(false, true);
+    assert_eq!(tool_registrations(false, false, None).len(), 2);
+    assert_eq!(tool_registrations(true, false, None).len(), 3);
+    let history = tool_registrations(false, true, None);
     assert_eq!(history.len(), 5);
     for name in [
         PAPERCUT_LIST_TOOL_NAME,
@@ -1836,7 +1837,7 @@ fn papercut_config_defaults_on_and_gates_visibility_and_prompt() {
             false
         );
     }
-    let registrations = tool_registrations(true, false);
+    let registrations = tool_registrations(true, false, None);
     let papercut = registrations
         .iter()
         .find(|registration| registration.tool.name.as_str() == PAPERCUT_TOOL_NAME)
@@ -1859,15 +1860,25 @@ fn papercut_runtime_startup_defaults_on_and_honors_false_override() {
 
     assert_eq!(
         declared_tool_names(&default),
-        ["work_timer", "work_read_image", "work_papercut"]
+        [
+            "work_timer",
+            "work_read_image",
+            "work_papercut",
+            "work_read_audio"
+        ]
     );
     assert_eq!(
         declared_tool_names(&disabled),
-        ["work_timer", "work_read_image"]
+        ["work_timer", "work_read_image", "work_read_audio"]
     );
     assert_eq!(
         declared_tool_names(&enabled),
-        ["work_timer", "work_read_image", "work_papercut"]
+        [
+            "work_timer",
+            "work_read_image",
+            "work_papercut",
+            "work_read_audio"
+        ]
     );
     for frames in [&disabled, &enabled] {
         let ready = frames
@@ -2120,7 +2131,7 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
                             "body"
                         )
                         .as_deref(),
-                        Some("too many active image reads")
+                        Some("too many active media reads")
                     );
                     saw_busy = true;
                 }
@@ -2164,7 +2175,7 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
             assert_eq!(
                 tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "body")
                     .as_deref(),
-                Some("too many active image reads")
+                Some("too many active media reads")
             );
             break;
         }

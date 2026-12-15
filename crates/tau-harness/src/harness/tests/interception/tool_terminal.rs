@@ -402,7 +402,7 @@ fn parked_uncorrelated_peer_result_clears_tracking_after_commit() {
             name: ToolName::new("peer_tool"),
             internal_name: ToolName::new("peer_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -472,7 +472,7 @@ fn parked_uncorrelated_peer_error_clears_tracking_after_commit() {
             name: ToolName::new("peer_tool"),
             internal_name: ToolName::new("peer_tool"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );
@@ -563,7 +563,7 @@ fn parked_ownerless_disconnect_error_defers_teardown_until_canonical_commit() {
                 name: ToolName::new("peer_tool"),
                 internal_name: ToolName::new("peer_tool"),
                 tool_type: tau_proto::ToolType::Function,
-                allows_provider_image: false,
+                provider_media: None,
                 image_storage: Default::default(),
             },
         );

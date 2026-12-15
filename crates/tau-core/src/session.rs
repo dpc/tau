@@ -8746,8 +8746,8 @@ fn tool_result_provider_image_bytes(result: &tau_proto::ToolResult) -> u64 {
 fn inline_image_bytes(parts: &[tau_proto::ToolResultContentPart]) -> u64 {
     parts
         .iter()
-        .filter_map(tau_proto::ToolResultContentPart::inline_image)
-        .map(|image| image.data.len() as u64)
+        .filter(|part| !part.is_media_reference())
+        .map(tau_proto::ToolResultContentPart::encoded_media_bytes)
         .sum()
 }
 
@@ -8845,6 +8845,13 @@ fn validate_provider_content_parts(
     validate_single_image(provider_content)
 }
 
+/// Validates one inline payload or descriptor without accessing shared storage.
+pub fn validate_provider_media(
+    part: &tau_proto::ToolResultContentPart,
+) -> Result<(), AgentEventValidationError> {
+    validate_single_image(std::slice::from_ref(part))
+}
+
 fn validate_single_image(
     provider_content: &[tau_proto::ToolResultContentPart],
 ) -> Result<(), AgentEventValidationError> {
@@ -8862,6 +8869,18 @@ fn validate_single_image(
     for part in provider_content {
         let metadata;
         let image = match part {
+            tau_proto::ToolResultContentPart::Audio(audio) => {
+                if !tau_proto::PcmWav::is_canonical(&audio.data) {
+                    return Err(AgentEventValidationError::new("invalid canonical PCM WAV"));
+                }
+                continue;
+            }
+            tau_proto::ToolResultContentPart::AudioReference(reference) => {
+                if !(444..=MAX_IMAGE_BYTES as u64).contains(&reference.blob.size.get()) {
+                    return Err(AgentEventValidationError::new("invalid PCM WAV size"));
+                }
+                continue;
+            }
             tau_proto::ToolResultContentPart::Image(image) => image,
             tau_proto::ToolResultContentPart::ImageReference(reference) => {
                 metadata = reference.metadata_only_image();
@@ -8886,7 +8905,7 @@ fn validate_single_image(
                 "WebP image dimensions exceed provider-content limits",
             ));
         }
-        if part.encoded_image_bytes() == 0 || (MAX_IMAGE_BYTES as u64) < part.encoded_image_bytes()
+        if part.encoded_media_bytes() == 0 || (MAX_IMAGE_BYTES as u64) < part.encoded_media_bytes()
         {
             return Err(AgentEventValidationError::new(
                 "image bytes exceed provider-content limits",
@@ -8895,7 +8914,7 @@ fn validate_single_image(
         // Runtime admission owns bounded off-loop descriptor/media verification
         // before canonical publication. Cold history validates reference shape
         // and per-image size without filesystem access.
-        if part.is_image_reference() {
+        if part.is_media_reference() {
             continue;
         }
         let magic_matches = match image.media_type {

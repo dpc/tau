@@ -3074,9 +3074,10 @@ fn tool_output_content(
 
     let mut content = vec![serde_json::json!({"type": "text", "text": text})];
     for (index, part) in parts.iter().enumerate() {
-        let image = part
-            .inline_image()
-            .expect("request admission rejects unresolved image references");
+        let Some(image) = part.inline_image() else {
+            content.push(serde_json::json!({"type":"text","text":"[audio omitted: unsupported provider route]"}));
+            continue;
+        };
         if image.data.is_empty() {
             content.push(serde_json::json!({"type":"text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
             continue;

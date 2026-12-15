@@ -29,6 +29,9 @@ impl Harness {
         model: &ModelId,
         context: &mut tau_proto::PromptContext,
     ) {
+        if !self.supports_audio_results(model) {
+            context.omit_audio();
+        }
         // The historical Custom/Text shape survives disabling code mode.
         // Projecting its source grants no current execution authority.
         if self
@@ -48,24 +51,34 @@ impl Harness {
         &self,
         model: &ModelId,
         specs: &[tau_proto::ToolSpec],
+        media: tau_proto::ToolMedia,
     ) -> Option<PrintGrant> {
         let info = self.provider_runtime.model_info.get(model)?;
         let provider = self.provider_runtime.model_routes.get(model)?;
         let version = self.runtime_io.bus.protocol_version(provider)?;
-        if version.major != 29
-            || version.minor < 46
-            || !info
-                .tags
-                .iter()
-                .any(|tag| tag.as_str() == tau_proto::BACKGROUND_IMAGES_TAG)
-            || !info
-                .input_modalities
-                .contains(&tau_proto::InputModality::Image)
-            || !info
-                .tool_result_modalities
-                .contains(&tau_proto::InputModality::Image)
-            || !info.supported_tool_types.contains(&ToolType::Function)
-        {
+        let local_reader = match media {
+            tau_proto::ToolMedia::Image => {
+                if version.major != 29
+                    || version.minor < 46
+                    || !info
+                        .tags
+                        .iter()
+                        .any(|tag| tag.as_str() == tau_proto::BACKGROUND_IMAGES_TAG)
+                    || !info
+                        .input_modalities
+                        .contains(&tau_proto::InputModality::Image)
+                    || !info
+                        .tool_result_modalities
+                        .contains(&tau_proto::InputModality::Image)
+                {
+                    return None;
+                }
+                "read_image"
+            }
+            tau_proto::ToolMedia::Audio if self.supports_audio_results(model) => "read_audio",
+            _ => return None,
+        };
+        if !info.supported_tool_types.contains(&ToolType::Function) {
             return None;
         }
         let mut readers = specs.iter().filter_map(|spec| {
@@ -88,13 +101,16 @@ impl Harness {
                 None => spec.name.as_str(),
             };
             let tagged = |name: &str| spec.tags.iter().any(|tag| tag.as_str() == name);
-            (local == "read_image"
+            (local == local_reader
                 && tool.kind == tau_core::ToolProviderKind::Extension
                 && tool.tool == *spec
                 && spec.tool_type == ToolType::Function
                 && spec.background_support == Some(tau_proto::BackgroundSupport::Never)
-                && tagged("blob:read:image")
-                && tagged("provider-content:image")
+                && tagged(match media {
+                    tau_proto::ToolMedia::Image => "blob:read:image",
+                    tau_proto::ToolMedia::Audio => "blob:read:audio",
+                })
+                && spec.provider_media() == Some(media)
                 && !tagged(tau_proto::TOOL_DIRECT_ONLY_TAG))
             .then(|| PrintGrant {
                 model: model.clone(),
@@ -111,14 +127,15 @@ impl Harness {
         &self,
         cid: &AgentId,
         outer: &ToolCallId,
+        media: tau_proto::ToolMedia,
     ) -> Result<(ToolName, Target), &'static str> {
         let runtime = &self.prompt_coordination.prompt_runtime;
-        let unavailable = "print_image unavailable for this snippet";
+        let unavailable = "media helper unavailable for this snippet";
         let prompt = runtime.tool_call_prompt(outer).ok_or(unavailable)?;
         let grant = runtime
             .tool_routing
-            .print_images
-            .get(prompt)
+            .print_grants
+            .get(&(prompt.clone(), media))
             .ok_or(unavailable)?;
         let specs = runtime.tool_specs.get(prompt).ok_or(unavailable)?;
         let agent = self
@@ -128,7 +145,7 @@ impl Harness {
             .get(cid)
             .ok_or(unavailable)?;
         if self.model_for_agent_role(agent).as_ref() != Some(&grant.model)
-            || self.print_grant(&grant.model, specs).as_ref() != Some(grant)
+            || self.print_grant(&grant.model, specs, media).as_ref() != Some(grant)
         {
             return Err(unavailable);
         }
@@ -178,7 +195,10 @@ fn exec_output(
 ) -> Option<OutputMode> {
     let spec = &provider.tool;
     let has_tag = |name: &str| spec.tags.iter().any(|tag| tag.as_str() == name);
-    if has_tag(tau_proto::TOOL_DIRECT_ONLY_TAG) || has_tag("provider-content:image") {
+    if has_tag(tau_proto::TOOL_DIRECT_ONLY_TAG)
+        || has_tag("provider-content:image")
+        || has_tag("provider-content:audio")
+    {
         return None;
     }
     Some(
@@ -442,10 +462,14 @@ impl Harness {
         if matches!(event, Event::ToolStarted(actual) if actual == expected.as_ref())
             && self.runtime_io.codemode.owns_live_source(&expected.call_id)
             && self.print_child_owner(&expected.call_id).is_none_or(|cid| {
-                expected
-                    .parent_call_id
-                    .as_ref()
-                    .is_some_and(|outer| self.print_target(cid, outer).is_ok())
+                expected.parent_call_id.as_ref().is_some_and(|outer| {
+                    self.tool_routing
+                        .tool_runtime
+                        .pending_tools
+                        .get(&expected.call_id)
+                        .and_then(|tool| tool.provider_media)
+                        .is_some_and(|kind| self.print_target(cid, outer, kind).is_ok())
+                })
             })
             && self
                 .tool_routing
@@ -583,7 +607,7 @@ impl Harness {
             if grant.utility != provider.connection_id
                 || !self.tool_identity_is_authorized(&spec.name, Some(cid))
             {
-                return Err("image utility changed");
+                return Err("media utility changed");
             }
             ExecProjection {
                 output: OutputMode::Ordinary,
@@ -769,10 +793,10 @@ impl Harness {
         if request != &intent.request || self.extension_tool_request_rejection(request).is_some() {
             return Err("exec request no longer admissible");
         }
-        let target = if intent.print_image {
-            let (visible, target) = self.print_target(intent.owner(), intent.outer())?;
+        let target = if let Some(media) = intent.print_media {
+            let (visible, target) = self.print_target(intent.owner(), intent.outer(), media)?;
             if visible != intent.visible {
-                return Err("image utility changed");
+                return Err("media utility changed");
             }
             target
         } else {
@@ -824,8 +848,11 @@ impl Harness {
         route.invoke.model_visible_name =
             (intent.visible != target.spec.name).then(|| intent.visible.clone());
         route.invoke.invocation_policy = target.policy;
-        let image_storage =
-            self.prepared_image_storage_for_tool(intent.owner(), &route.target, intent.print_image);
+        let image_storage = self.prepared_image_storage_for_tool(
+            intent.owner(),
+            &route.target,
+            intent.print_media.is_some(),
+        );
         route.invoke.invocation_policy.prepared_image_storage = image_storage;
         let runtime = &mut self.tool_routing.tool_runtime;
         runtime.pending_tools.insert(
@@ -835,7 +862,7 @@ impl Harness {
                 name: intent.visible.clone(),
                 internal_name: target.spec.name,
                 tool_type: target.spec.tool_type,
-                allows_provider_image: intent.print_image,
+                provider_media: intent.print_media,
                 image_storage,
             },
         );

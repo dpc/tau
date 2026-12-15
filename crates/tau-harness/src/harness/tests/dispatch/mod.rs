@@ -2083,7 +2083,7 @@ fn register_manual_cross_compaction_call(
             name: ToolName::new("agent_compact"),
             internal_name: ToolName::new("agent_compact"),
             tool_type: tau_proto::ToolType::Function,
-            allows_provider_image: false,
+            provider_media: None,
             image_storage: Default::default(),
         },
     );

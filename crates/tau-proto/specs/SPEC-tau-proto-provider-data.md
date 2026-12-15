@@ -14,6 +14,14 @@ declarations used by those projections.
 
 ## Typed tool-result protocol data
 
+`Audio` and `AudioReference` carry canonical PCM WAV bytes or the exact
+prepared descriptor. They follow the same storage selection, validation,
+logical size, cancellation, transcript, expiry and background ordering rules
+as images. The shared wire policy field remains `prepared_image_storage`.
+Generic subscribers receive neither audio variant. Model capability and
+protocol admission follow
+[SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
+
 A successful function-tool result may additionally carry typed
 `ToolResultContentPart::Image` values. Image bytes never pass through
 `ToolResponse::render()`; the normalized text remains first and providers append

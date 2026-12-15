@@ -1,6 +1,6 @@
 ---
 name: tau-self-knowledge-blobs
-description: Use for blob references, file export/import, view_image, large terminal paste retry, retention, and trust boundaries.
+description: Use for blob references, file export/import, view_image, read_audio, large terminal paste retry, retention, and trust boundaries.
 advertise: false
 ---
 
@@ -106,10 +106,14 @@ outstanding calls finish, then retry only `Busy` failures serially with a fixed
 small budget (for example, twice). If it persists, report it. Do not rerun the
 batch, regenerate content, or raise capacity limits.
 
-If `exec` offers `print_image`, call `print_image(key, mode="high", region=None)`
+On ChatGPT `gpt-6.3-astra`, use `read_audio(key)` or the `audio(key)` code-mode
+helper for 16-bit PCM WAV, mono or stereo, 8–48 kHz, 25 ms minimum, 8 MiB maximum.
+Prepared audio has the same storage lifetime as prepared images.
+
+If `exec` offers `image`, call `image(key, mode="high", region=None)` (alias `print_image`)
 directly. The call waits for one image to be prepared, then returns `None`
 or raises an exception. On success, it adds a numbered label to the printed
-text. A successful snippet's completion includes up to four images after the
+text. A successful snippet's completion includes up to four images and audio clips combined after the
 text, in print order, even if the completion arrives in the background.
 
 `view_image` defaults to high detail. Experimental overview mode supports only

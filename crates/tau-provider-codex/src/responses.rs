@@ -3288,6 +3288,7 @@ fn build_input_items<'a>(
     let mut input = Vec::new();
     let mut image_budget = ImageRequestBudget {
         supported: crate::supports_image_tool_results(&config.model_id),
+        audio: config.model_id == crate::GPT_6_3_ASTRA,
         responses_lite,
         image_bytes: 0,
         data_url_bytes: 0,
@@ -3878,6 +3879,8 @@ fn prefixed_provider_item_id(id: &str, prefix: &str) -> String {
 }
 
 struct ImageRequestBudget {
+    /// Whether this route can receive audio in native and background outputs.
+    audio: bool,
     /// Whether this exact model and Responses surface is audited for image
     /// output.
     supported: bool,
@@ -3935,35 +3938,48 @@ fn append_images(
     image_budget: &mut ImageRequestBudget,
 ) {
     for (index, part) in parts.iter().enumerate() {
-        let image = part
-            .inline_image()
-            .expect("request admission rejects unresolved image references");
-        if image.data.is_empty() {
-            content.push(serde_json::json!({"type":"input_text","text":format!("[image {} unavailable: prepared blob not found]", index + 1)}));
+        use tau_proto::ToolResultContentPart;
+        let (label, mime, data) = match part {
+            ToolResultContentPart::Image(image) => {
+                ("image", image.media_type.mime_type(), &image.data)
+            }
+            ToolResultContentPart::Audio(audio) if image_budget.audio => {
+                ("audio", "audio/wav", &audio.data)
+            }
+            _ => {
+                content.push(serde_json::json!({"type":"input_text","text":"[audio omitted: unsupported provider route]"}));
+                continue;
+            }
+        };
+        if data.is_empty() {
+            content.push(serde_json::json!({"type":"input_text","text":format!("[{label} {} unavailable: prepared blob not found]", index + 1)}));
             continue;
         }
-        let encoded_len = image.data.len().div_ceil(3).saturating_mul(4);
-        let prefix_len = "data:;base64,".len() + image.media_type.mime_type().len();
+        let encoded_len = data.len().div_ceil(3).saturating_mul(4);
+        let prefix_len = "data:;base64,".len() + mime.len();
         let data_url_len = prefix_len.saturating_add(encoded_len);
-        let next_image_bytes = image_budget.image_bytes.saturating_add(image.data.len());
+        let next_image_bytes = image_budget.image_bytes.saturating_add(data.len());
         let next_data_url_bytes = image_budget.data_url_bytes.saturating_add(data_url_len);
         if MAX_REQUEST_IMAGE_BYTES < next_image_bytes
             || MAX_REQUEST_IMAGE_DATA_URL_BYTES < next_data_url_bytes
         {
             content.push(serde_json::json!({
                 "type": "input_text",
-                "text": "[image omitted: aggregate provider image request limit exceeded]",
+                "text": format!("[{label} omitted: aggregate provider {label} request limit exceeded]"),
             }));
             continue;
         }
         image_budget.image_bytes = next_image_bytes;
         image_budget.data_url_bytes = next_data_url_bytes;
-        let encoded = path_base64_engine::general_purpose::STANDARD.encode(&image.data);
+        let encoded = path_base64_engine::general_purpose::STANDARD.encode(data);
+        if part.media() == tau_proto::ToolMedia::Audio {
+            content.push(serde_json::json!({"type":"input_audio","audio_url":format!("data:{mime};base64,{encoded}")}));
+            continue;
+        }
         let mut input_image = serde_json::json!({
             "type": "input_image",
             "image_url": format!(
-                "data:{};base64,{encoded}",
-                image.media_type.mime_type()
+                "data:{mime};base64,{encoded}"
             ),
         });
         if !image_budget.responses_lite {
@@ -3975,7 +3991,9 @@ fn append_images(
 
 pub(super) fn redact_image_data_urls(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::String(text) if text.starts_with("data:image/") => {
+        serde_json::Value::String(text)
+            if text.starts_with("data:image/") || text.starts_with("data:audio/") =>
+        {
             use sha2::Digest as _;
 
             let media_type = text
