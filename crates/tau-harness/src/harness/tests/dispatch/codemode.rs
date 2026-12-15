@@ -537,31 +537,24 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
             .skip(1)
             .map(|section| section.split_once("\n```").expect("closed example").0)
             .collect();
-        let [single, group] = examples.as_slice() else {
-            panic!("expected one single-command and one batch example");
+        let [group] = examples.as_slice() else {
+            panic!("expected one shell batch example");
         };
-        assert!(
-            single.contains(&format!("await {shell_alias}(command=")),
-            "{single}"
-        );
         assert!(
             group.contains("await asyncio.gather(")
                 && group.contains(&format!("{shell_alias}(command=")),
             "{group}"
         );
-        batch(
-            &mut h,
-            &prompt,
-            &[("single", "one", single), ("outer", "main", group)],
-        );
-        let single_output = snippet_result_for(&mut h, "single");
-        let text = single_output.as_text().expect("printed outcome");
-        assert!(text.contains("0 ready"), "{text}");
+        batch(&mut h, &prompt, &[("outer", "main", group)]);
         let batch_output = snippet_result(&mut h);
         let text = batch_output.as_text().expect("printed outcome");
-        assert!(text.lines().any(|line| line == "out ok"), "{text}");
         assert!(
-            text.contains("'exit_code': 7") && text.contains("err failed"),
+            text.lines()
+                .any(|line| line.starts_with("echo ok (0,") && line.contains("out ok")),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(|line| line.starts_with("exit 7 (7,")),
             "{text}"
         );
         h.shutdown().expect("shutdown");
@@ -673,8 +666,8 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             mode != Codemode::Disabled
         );
         assert_eq!(instructions.contains("Prefer `exec`"), hybrid);
-        assert!(!instructions.contains("For shell commands,"));
-        assert!(!instructions.contains("echo failed"));
+        assert!(!instructions.contains("Shell: check"));
+        assert!(!instructions.contains("```python"));
         h.shutdown().expect("shutdown");
     }
 }

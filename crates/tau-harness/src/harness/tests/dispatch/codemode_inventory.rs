@@ -465,11 +465,11 @@ fn function_prompt_matches_mode_and_grants() {
                 python && (!denied.contains(&"shell") || !denied.contains(&"shell_command")),
             ),
             (
-                r#"await shell(command="echo ready""#,
+                "shell(command=cmd, stream=False)",
                 python && !denied.contains(&"shell"),
             ),
             (
-                r#"await shell_command(command="echo ready""#,
+                "shell_command(command=cmd, stream=False)",
                 python && denied.contains(&"shell") && !denied.contains(&"shell_command"),
             ),
             ("print_image", false),
