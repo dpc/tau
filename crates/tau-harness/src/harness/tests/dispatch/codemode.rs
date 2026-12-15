@@ -2412,29 +2412,52 @@ fn exec_quiet_wait_keeps_native_result_unless_input_or_fallback_seals_the_round(
         Interrupt,
         Expire,
     }
-    for (seconds, scenario) in [
-        (None, Cut::Expire),
-        (Some(120), Cut::Quiet),
-        (Some(120), Cut::Interrupt),
-        (Some(120), Cut::Expire),
-        (Some(2), Cut::Expire),
-        (Some(1440), Cut::Expire),
+    for (seconds, raw, scenario) in [
+        (None, false, Cut::Expire),
+        (Some(120), false, Cut::Quiet),
+        (Some(120), false, Cut::Interrupt),
+        (Some(120), false, Cut::Expire),
+        (Some(1), false, Cut::Expire),
+        (Some(2), false, Cut::Expire),
+        (Some(1), true, Cut::Expire),
+        (Some(2), true, Cut::Expire),
+        (Some(1440), false, Cut::Expire),
     ] {
         let td = TempDir::new().expect("directory");
-        let (mut h, prompt) = setup(td.path(), true);
+        let (mut h, prompt) = if raw {
+            let mut h = quiet_provider_harness(td.path()).expect("harness");
+            enable_worker(&mut h, Codemode::ExecOnly);
+            for model in h.provider_runtime.model_info.values_mut() {
+                model.supported_tool_types.push(tau_proto::ToolType::Custom);
+            }
+            let prompt = start_exec_prompt(&mut h, true);
+            (h, prompt)
+        } else {
+            setup(td.path(), true)
+        };
         let cid = ensure_test_user_agent(&mut h);
-        let mut args = serde_json::json!({"code":"42"});
-        if let Some(seconds) = seconds {
-            args["wait_seconds"] = seconds.into();
+        let arguments = if raw {
+            let seconds = seconds.expect("raw monitored wait");
+            CborValue::Text(format!(
+                "# tau: {{\"monitor\":true,\"wait_seconds\":{seconds}}}\n42"
+            ))
+        } else {
+            let mut args = serde_json::json!({"code":"42"});
+            if let Some(seconds) = seconds {
+                args["wait_seconds"] = seconds.into();
+            }
+            tau_proto::json_to_cbor(&args)
+        };
+        let mut response = provider_tool_response(&prompt, "outer", "exec", arguments);
+        if raw {
+            let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+                unreachable!()
+            };
+            call.tool_type = tau_proto::ToolType::Custom;
         }
         let before = Instant::now();
-        h.handle_provider_response_finished(provider_tool_response(
-            &prompt,
-            "outer",
-            "exec",
-            tau_proto::json_to_cbor(&args),
-        ))
-        .expect("dispatch");
+        h.handle_provider_response_finished(response)
+            .expect("dispatch");
         // Hold worker ingress until after the simulated clock cut.
         let round = h.provisional_tool_round(&cid).expect("provisional");
         let after = Instant::now();
@@ -2445,7 +2468,7 @@ fn exec_quiet_wait_keeps_native_result_unless_input_or_fallback_seals_the_round(
         assert!(before <= start && start <= after);
         assert_eq!(
             round.fallback_at,
-            start + Duration::from_secs(seconds.unwrap_or(15))
+            start + Duration::from_secs(seconds.unwrap_or(15).max(2))
         );
         let cut = if matches!(scenario, Cut::Expire) {
             round.fallback_at - Duration::from_nanos(1)
@@ -2490,9 +2513,22 @@ fn exec_quiet_wait_keeps_native_result_unless_input_or_fallback_seals_the_round(
             1
         );
         assert_eq!(
-            event_log_count(&h, |e| matches!(e, Event::ToolBackgroundResult(r)
-            if r.call_id.as_str()=="outer")),
-            1
+            event_log_count(&h, |e| {
+                let Event::ToolBackgroundResult(result) = e else {
+                    return false;
+                };
+                result.call_id.as_str() == "outer"
+                    && if raw {
+                        result
+                            .captured_output
+                            .as_ref()
+                            .is_some_and(|output| output.text.contains("42"))
+                    } else {
+                        result.result.as_text() == Some("42")
+                    }
+            }),
+            1,
+            "missing successful completion for wait_seconds={seconds:?}, raw={raw}"
         );
         h.shutdown().expect("shutdown");
     }
@@ -2583,7 +2619,8 @@ fn default_sibling_can_background_an_extended_exec_wait() {
 #[test]
 fn invalid_exec_wait_rejects_the_snippet_before_dispatch_to_python() {
     for value in [
-        serde_json::json!(1),
+        serde_json::json!(0),
+        serde_json::json!(-1),
         serde_json::json!(1441),
         serde_json::json!(2.5),
         serde_json::json!(false),

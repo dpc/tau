@@ -147,9 +147,9 @@ Their fallback deadline is dispatch plus the greater of fifteen seconds and the
 declared minimum. The current default minimum is two seconds; the fifteen-second
 fallback does not add a three-second placeholder grace.
 
-For `exec`, an explicit `wait_seconds` (integer, 2–1440) sets the quiet fallback
-for that invocation in place of the fifteen-second default. Tau fixes the
-fallback at dispatch and defers the call's own runtime reminders until the
+For `exec`, set `wait_seconds` to an integer from 1 to 1440 to override the
+15-second quiet fallback for that invocation. `1` is an alias for `2`. Tau sets
+the fallback at dispatch and defers the call's own runtime reminders until the
 call moves into the background. Input eligibility and the round's
 earliest-fallback rule still apply. At expiry, Tau applies the existing
 backgrounding rules without canceling the snippet or joining its children.

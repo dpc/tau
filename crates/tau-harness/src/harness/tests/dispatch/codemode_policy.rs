@@ -257,7 +257,7 @@ fn exclusive_exec_terminal_carries_invocation_display() {
             tau_proto::json_to_cbor(&serde_json::json!({
                 "code": "print('submitted')",
                 "vm_id": "research",
-                "wait_seconds": 1,
+                "wait_seconds": 0,
             })),
         );
         if raw {
@@ -266,7 +266,7 @@ fn exclusive_exec_terminal_carries_invocation_display() {
             };
             call.tool_type = tau_proto::ToolType::Custom;
             call.arguments = CborValue::Text(
-                "# tau: {\"vm_id\":\"research\",\"wait_seconds\":1}\nprint('submitted')".into(),
+                "# tau: {\"vm_id\":\"research\",\"wait_seconds\":0}\nprint('submitted')".into(),
             );
         }
         response

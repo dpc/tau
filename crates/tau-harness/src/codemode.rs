@@ -34,6 +34,7 @@ const MAX_SESSION_VMS: usize = 512;
 const SESSION_FULL: &str = "exec VM limit reached (512 per session); reuse an existing VM or ask the operator to unload an idle VM owner";
 const MAX_AGENT_VMS: usize = 128;
 const MAX_QUEUED: usize = 8;
+const MIN_WAIT_ARGUMENT_SECONDS: u64 = 1;
 const MIN_WAIT_SECONDS: u64 = 2;
 const MAX_WAIT_SECONDS: u64 = 1440;
 
@@ -267,7 +268,7 @@ pub(crate) fn exec_spec(
     });
     spec.description = Some(format!(
         r#"Send restricted {interpreter:?} source directly, without JSON or fences. Use the {interpreter:?} tool catalog in the system prompt. Optional first line: {prefix} {{"vm_id":"main","wait_seconds":120}}
-{options} Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#
+{options} Quiet foreground wait: integer 1–1440 seconds from dispatch (default 15). A value of 1 uses the 2s minimum. Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#
     ));
     spec
 }
@@ -278,9 +279,13 @@ pub(crate) fn quiet_wait(arguments: &CborValue, interpreter: Interpreter) -> Opt
         CborValue::Text(source) => raw_options(source, interpreter).ok()?.wait_seconds?,
         _ => u64::try_from(tau_proto::cbor_int_field(arguments, "wait_seconds")?).ok()?,
     };
-    (MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS)
+    normalize_wait_seconds(seconds)
+}
+
+fn normalize_wait_seconds(seconds: u64) -> Option<Duration> {
+    (MIN_WAIT_ARGUMENT_SECONDS..=MAX_WAIT_SECONDS)
         .contains(&seconds)
-        .then(|| Duration::from_secs(seconds))
+        .then(|| Duration::from_secs(seconds.max(MIN_WAIT_SECONDS)))
 }
 
 /// Isolated VM identity within this live harness session.
@@ -609,9 +614,9 @@ impl crate::Harness {
         }
         if args
             .wait_seconds
-            .is_some_and(|s| !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&s))
+            .is_some_and(|s| normalize_wait_seconds(s).is_none())
         {
-            return Err("wait_seconds must be an integer from 2 to 1440");
+            return Err("wait_seconds must be an integer from 1 to 1440 (1 uses the 2s minimum)");
         }
         if args.code.len() > 32 * 1024 {
             return Err("exec code exceeds 32 KiB");
@@ -1128,8 +1133,8 @@ impl InternalToolHandler for Handler {
                 "type":"object", "properties":{
                     "code":{"type":"string"},"vm_id":{"type":"string"},
                     "wait_seconds":{
-                        "type":"integer","minimum":MIN_WAIT_SECONDS,"maximum":MAX_WAIT_SECONDS,
-                        "description":"Quiet foreground wait from dispatch (default 15s). Use 120 when you need a slow result. Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."
+                        "type":"integer","minimum":MIN_WAIT_ARGUMENT_SECONDS,"maximum":MAX_WAIT_SECONDS,
+                        "description":"Quiet foreground wait from dispatch (default 15s). A value of 1 uses the 2s minimum. Use 120 when you need a slow result. Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."
                     }
                 },
                 "required":["code"],"additionalProperties":false
