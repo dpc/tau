@@ -20,9 +20,6 @@ pub(super) struct BlockLayoutState {
     /// Bumped whenever persistent history content, order, or layout changes.
     pub(super) history_generation: TerminalHistoryGeneration,
     /// Earliest history entry changed since the redraw cache last refreshed.
-    ///
-    /// Ordinary output appends and removals mark their changed suffix. Content
-    /// changes conservatively invalidate from entry zero.
     pub(super) history_dirty_from: Option<usize>,
     /// Number of history entries inspected by removal in test builds.
     #[cfg(test)]

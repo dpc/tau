@@ -1995,16 +1995,31 @@ impl TermHandle {
         let block = block.into();
         let content_empty = block.is_empty();
         let mut st = self.lock();
-        let affects_history = st.block_in_history(id);
-        let changed = observe_delta && st.layout.blocks.get(&id) != Some(&block);
-        let presentation_changed = changed && st.block_is_visible(id);
+        let history_refs = st.layout.history_refs.get(&id).copied();
+        if (observe_delta || history_refs.is_some()) && st.layout.blocks.get(&id) == Some(&block) {
+            drop(st);
+            self.retire_styled_blocks(RetiredStyledBlocks::One(block));
+            return false;
+        }
+        let presentation_changed = observe_delta && st.block_is_visible(id);
         let retired_block = st.layout.blocks.insert(id, block);
         st.layout
             .block_debug_ids
             .entry(id)
             .or_insert_with(|| format!("set-block-{}", id.0));
-        if affects_history {
-            st.mark_history_dirty_from(0);
+        // Walk back from the tail, where tool placeholders usually live. The
+        // reference count tells us when we've reached the earliest occurrence.
+        if let Some(first_entry) = history_refs.and_then(|count| {
+            st.layout
+                .history
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|&(_, entry)| *entry == id)
+                .nth(count - 1)
+                .map(|(index, _)| index)
+        }) {
+            st.mark_history_dirty_from(first_entry);
         }
         tracing::trace!(target: "tau_cli_term_raw::blocks", ?id, content_empty, "set block");
         drop(st);

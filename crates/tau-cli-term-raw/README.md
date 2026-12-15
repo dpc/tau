@@ -11,15 +11,17 @@ different situations, chosen by the redraw loop in `redraw_loop()`.
 
 ### Path 1 — Differential update (common case)
 
-The layout engine caches wrapped persistent-history rows. Ordinary history
-appends and removals lay out only the changed suffix; updates, snapshot
-replacement, and width changes conservatively relayout the complete history
-cache. For a non-scrolling redraw we combine the cached history with freshly laid-out live,
-prompt, and status rows, then pass only the visible viewport to
-`Screen::update()`. It diffs against what was previously on the terminal and
-emits only the escape sequences needed to update changed cells. This keeps both
-CPU work and terminal I/O independent of old transcript length on the common
-append path.
+The layout engine caches wrapped rows for persistent history. On an append,
+removal, or block replacement, it refreshes only the affected suffix. A block
+can appear more than once, so a replacement starts layout at its earliest
+reference. If the replacement leaves the content unchanged, the cache stays
+valid. Replacing the snapshot or changing the width rebuilds the entire cache.
+For a non-scrolling redraw, the renderer combines cached history with newly
+laid-out live, prompt, and status rows, then passes only the visible viewport
+to `Screen::update()`. That method compares the viewport with the previous
+terminal state and emits only the escape sequences needed to update changed
+cells. On the common append path, CPU work and terminal I/O stay independent
+of the length of the old transcript.
 
 Cursor movement is always relative (`MoveUp`, `\r`, `\n`, `MoveToColumn`) —
 never absolute positioning. Downward movement uses `\n` rather than `MoveDown`

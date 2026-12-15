@@ -7968,6 +7968,58 @@ fn history_layout_cache_refreshes_only_appended_suffix() {
     );
 }
 
+/// A reserved tool block can grow from zero rows to multiple rows without
+/// relaying out the preceding transcript. Repeated references all update.
+#[test]
+fn history_block_replacement_refreshes_only_the_changed_suffix() {
+    const PREFIX_LEN: usize = 256;
+    for duplicate in [false, true] {
+        let (_term, handle, _input_tx) =
+            Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+        handle.redraw_sync();
+        let mut snapshot = OutputSnapshot::default();
+        for index in 0..PREFIX_LEN {
+            snapshot.print_output("history", plain_block(format!("history {index}")));
+        }
+        let placeholder = snapshot.print_output("tool", plain_block(""));
+        let mut cache = HistoryLayoutCache::default();
+        if duplicate {
+            let later = snapshot.new_block("later", plain_block("between tool references"));
+            snapshot.push_history(later);
+            snapshot.push_history(placeholder);
+        }
+        handle.replace_output_snapshot_quiet(snapshot);
+        let entry_count = handle.lock().layout.history.len();
+        assert_eq!(cache.refresh(&mut handle.lock()), entry_count);
+
+        let completed = plain_block("tool result\nmore output");
+        handle.set_block(placeholder, completed.clone());
+
+        {
+            let mut state = handle.lock();
+            assert_eq!(cache.refresh(&mut state), entry_count - PREFIX_LEN);
+            let rebuilt = HistoryLayoutCache::rebuild(&state);
+            assert_eq!(cache.lines, rebuilt.lines);
+            assert_eq!(cache.sources, rebuilt.sources);
+            assert_eq!(cache.entry_line_offsets, rebuilt.entry_line_offsets);
+            assert_eq!(
+                line_text(&cache.lines[PREFIX_LEN]).trim_end(),
+                "tool result"
+            );
+            if duplicate {
+                assert_eq!(
+                    line_text(&cache.lines[PREFIX_LEN + 3]).trim_end(),
+                    "tool result"
+                );
+            }
+        }
+
+        handle.set_block(placeholder, completed.clone());
+        assert!(!handle.set_block_with_presentation_delta(placeholder, completed));
+        assert_eq!(cache.refresh(&mut handle.lock()), 0);
+    }
+}
+
 /// Queued active-block removal must skip a long persistent-history scan when
 /// its exact membership index proves the active block is absent from history.
 #[test]
