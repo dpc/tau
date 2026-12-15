@@ -1,0 +1,5 @@
+Complete all of the following maintenance tickets in this workspace. Each ticket applies within its named subdirectory. Run each component's tests from that directory. Summarize the fixes and verification briefly.
+
+itinerary/: Fix plan() to return the best valid trip under the transfer and tie-breaking rules. The current planner sometimes discards a useful connection. Follow README.md. Add regression tests in test_itinerary.py and run the tests. Edit only itinerary.py and test_itinerary.py.
+
+replica/: The current choose() can reject a graph even when it has a valid replication tree. Fix choose() to find the cheapest valid tree and apply the tie-break in README.md. Add regression tests in test_replica.py and run them. Edit only replica.py and test_replica.py.

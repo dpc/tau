@@ -1,0 +1,12 @@
+1 consumer traditional
+1 consumer exclusive
+1 algorithms exclusive
+1 algorithms traditional
+2 consumer exclusive
+2 consumer traditional
+2 algorithms traditional
+2 algorithms exclusive
+3 consumer traditional
+3 consumer exclusive
+3 algorithms exclusive
+3 algorithms traditional

@@ -1,0 +1,7 @@
+id,request,error,first,next_call,next_status,next_request,identical_except_namespace,similarity,bytes1,bytes2,output1,output2,elapsed_us1,elapsed_us2,usd1,usd2,full
+Sol02,4,unbound_apply_patch,bare_kw,qualified_kw,ok,5,0,0.9937,4076,4031,1270,1044,26467055,21554122,0.0170518,0.0137581,1
+Sol03,3,unbound_apply_patch,bare_kw,qualified_kw,ok,4,1,1.0,3162,3168,1491,974,30629355,20293369,0.0179544,0.0133403,1
+Sol05,3,unbound_apply_patch,bare_kw,qualified_kw,ok,4,1,1.0,3992,3998,1498,1023,30882760,21403167,0.0195349,0.0140419,1
+Sol08,2,unbound_apply_patch,bare_kw,qualified_kw,ok,3,0,0.961,2684,2496,1157,817,24009000,17189866,0.0143956,0.0110697,1
+Sol10,3,unbound_apply_patch,bare_kw,qualified_kw,ok,4,0,0.9536,3954,3943,1531,1021,31288449,21146933,0.0197841,0.0140261,1
+Sol11,3,unbound_apply_patch,bare_kw,qualified_kw,ok,4,1,1.0,2250,2256,1156,871,23936495,18641369,0.014127,0.0116436,1

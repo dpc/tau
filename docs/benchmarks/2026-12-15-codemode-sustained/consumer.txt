@@ -1,0 +1,9 @@
+Complete all of the following maintenance tickets in this workspace. Each ticket applies within its named subdirectory. Run each component's tests from that directory. Summarize the fixes and verification briefly.
+
+digest/: Fix missing notification rows when a client reconnects and resumes a digest. Follow README.md. Add a regression test in test_digest.py that fails an assertion on the original code and passes with your fix. Run the tests. Edit only digest.py, expand.py, cursor.py, and test_digest.py.
+
+ack/: Fix the consumer checkpoint tracker. Out-of-order acknowledgments and redelivery can leave the checkpoint stuck, causing a restart to replay already acknowledged work. Follow README.md. Add regression tests in test_ack.py and run the tests. Edit only ack.py and test_ack.py.
+
+flight/: Fix coalesced async loads that hang or restart after a caller cancels. Follow README.md. Add a regression test in test_flight.py that fails an assertion on the original code and passes with your fix. Run the tests. Edit only flight.py and test_flight.py.
+
+roundtrip/: Add regression tests for the diagnostic JSON codec. Cover nested explicit and implicit causes surviving a round trip, and reading legacy JSON without a cause field. Put the tests in test_codec.py and run them. This is a tests-only change; leave codec.py unchanged.

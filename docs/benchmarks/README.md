@@ -6,7 +6,8 @@ apply to the workloads in each report.
 
 | Date (UTC) | Run | Tau revision |
 | --- | --- | --- |
-| 2026-12-15 | [Traditional vs. exclusive code mode](2026-12-15-codemode-matched/README.md) | \`969059a6\` |
+| 2026-12-15 | [Traditional vs. exclusive code mode](2026-12-15-codemode-matched/README.md) | `969059a6` |
+| 2026-12-15 | [Sustained code-mode comparison and interrupted pilot](2026-12-15-codemode-sustained/README.md) | `969059a6` |
 
 For future runs, add a dated directory and an entry in this index. Record the
 exact Tau revision, model routes and effort, tool policies, tasks and scoring,

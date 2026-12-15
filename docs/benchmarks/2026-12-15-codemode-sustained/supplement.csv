@@ -1,0 +1,5 @@
+id,request,reason,known_prompt,known_cached,known_output,known_reasoning
+Qwen02,7,incomplete_thinking,10080,8128,14240,14240
+Qwen02,22,client_disconnected_batched,,,9400,
+Qwen03,3,incomplete_thinking,4497,3520,14475,14475
+Qwen03,16,client_disconnected_batched,,,479,

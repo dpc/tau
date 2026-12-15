@@ -1,0 +1,14 @@
+id,model,rep,task,mode,variant,phase,action_s,finish,updates,correct,strict,collateral,wall_s,usd,fresh,cached,output,requests,missing,wire,calls,errors,queries,duplicates,invalid,overlap,cross,span,first_fresh,first_cached,first_sent,first_request_B,errorkinds,gather,used_finish,used_update
+Astra01,Astra,1,helper,exclusive,S,A,,True,1,1,1,0,8.2838,0.0314596,3152,5909,97,3,0,3,3,0,,,,,,,2950,0,2950,13453,,0,1,0
+Astra02,Astra,1,helper,exclusive,A,A,,True,1,1,1,0,8.0616,0.0305444,3034,5681,100,3,0,3,3,0,,,,,,,2834,0,2834,12961,,0,1,0
+Astra03,Astra,1,digest,exclusive,A,A,,,,1,1,0,30.4998,0.0817688,5061,18602,846,6,0,6,5,1,,,,,,,2833,0,2833,12968,bare_apply_patch,0,0,0
+Astra04,Astra,1,digest,exclusive,S,A,,,,1,1,0,23.4947,0.0683148,4823,14727,596,5,0,5,4,0,,,,,,,2949,0,2949,13460,,0,0,0
+Sol01,Sol,1,helper,exclusive,S,A,,True,1,1,1,0,7.5499,0.0087777,3413,6117,134,3,0,3,3,0,,,,,,,2950,0,2950,13449,,0,1,0
+Sol02,Sol,1,helper,exclusive,A,A,,True,1,1,1,0,6.9571,0.0080976,3151,5756,122,3,0,3,3,0,,,,,,,2834,0,2834,12957,,0,1,0
+Sol03,Sol,1,digest,exclusive,A,A,,,,1,1,0,40.3033,0.0275092,6457,34252,1117,8,0,8,7,1,,,,,,,2833,0,2833,12964,bare_apply_patch,0,0,0
+Sol04,Sol,1,digest,exclusive,S,A,,,,1,1,0,37.3448,0.0267002,6003,31642,1153,8,0,8,7,1,,,,,,,2949,0,2949,13456,bare_apply_patch,0,0,0
+Terra01,Terra,1,helper,exclusive,S,A,,True,1,1,1,0,9.9157,0.00476115,3571,9603,142,4,0,4,4,0,,,,,,,2950,0,2950,13453,,0,1,0
+Terra02,Terra,1,helper,exclusive,A,A,,True,1,1,1,0,7.8626,0.0044231,3405,9162,112,4,0,4,4,0,,,,,,,2834,0,2834,12961,,0,1,0
+Terra03,Terra,1,digest,exclusive,A,A,,,,1,1,0,29.446,0.0098246,4870,26292,728,8,0,8,7,0,,,,,,,2833,0,2833,12968,,0,0,0
+Terra04,Terra,1,digest,exclusive,S,A,,,,1,1,0,19.1017,0.0086679,4901,14538,608,5,0,5,4,0,,,,,,,2949,0,2949,13460,,0,0,0
+Terra05,Terra,2,helper,exclusive,A,A,,True,1,1,1,0,9.7023,0.00467735,3541,9427,133,4,0,4,4,0,,,,,,,2834,0,2834,12961,,0,1,0
