@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -21,7 +22,7 @@ pub(crate) enum Node {
     String(String),
     Symbol(String),
     Primitive(&'static str),
-    Handle(u64),
+    Handle(u64, OnceCell<Value>),
     Tool(String, String),
     List(usize, Vec<Value>),
     Object(usize, BTreeMap<String, Value>, bool),
@@ -103,11 +104,23 @@ impl Value {
     }
     /// Wrap a tool launch result separately from plain integers.
     pub fn launched(id: u64) -> Self {
-        Self::new(Node::Handle(id))
+        Self::new(Node::Handle(id, OnceCell::new()))
+    }
+    /// Resolve a tagged handle once across all aliases. Only the host's
+    /// terminal JSON data (never another handle) belongs in this cache.
+    pub fn read_terminal(&self, wait: impl FnOnce(u64) -> Eval<Value>) -> Eval<Value> {
+        let Node::Handle(id, cached) = self.0.as_ref() else {
+            return Ok(self.clone());
+        };
+        if let Some(value) = cached.get() {
+            return Ok(value.clone());
+        }
+        let value = wait(*id)?;
+        Ok(cached.get_or_init(|| value).clone())
     }
     /// Extract a positive host handle without rounding.
     pub fn handle(&self) -> Eval<u64> {
-        if let Node::Handle(id) = self.0.as_ref()
+        if let Node::Handle(id, _) = self.0.as_ref()
             && *id > 0
         {
             return Ok(*id);
@@ -230,7 +243,7 @@ impl Serialize for Encoded<'_> {
         match self.value.0.as_ref() {
             Node::Null => s.serialize_none(),
             Node::Bool(x) => s.serialize_bool(*x),
-            Node::Handle(id) => s.serialize_u64(*id),
+            Node::Handle(id, _) => s.serialize_u64(*id),
             Node::Number(n) => n.serialize(s),
             Node::String(x) => s.serialize_str(x),
             Node::List(_, v) => {

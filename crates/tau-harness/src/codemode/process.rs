@@ -34,6 +34,9 @@ impl FinishText {
 /// Bounded output frame from one completed feed.
 #[derive(Deserialize)]
 pub(super) struct Outcome {
+    /// At least one Scheme read tried to consume a handle.
+    #[serde(default)]
+    pub(super) implicit_wait: bool,
     /// Stdout emitted before returning or raising.
     pub(super) printed: String,
     /// Rendered expression or exception.

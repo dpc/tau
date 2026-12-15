@@ -7795,7 +7795,7 @@ profiles:
   scoped:
     codemode:
       - {model: "current/*", mode: disabled}
-      - {model: "work/*", mode: exclusive, interpreter: scheme}
+      - {model: "work/*", mode: exclusive, interpreter: scheme, implicit_wait: true}
       - {model: "*/qwen*", mode: hybrid}
 "#,
     )
@@ -7819,7 +7819,8 @@ profiles:
         policy.resolve(Some((id.provider.as_str(), id.model.as_str()))),
         CodemodeSelection {
             mode: Codemode::ExecOnly,
-            interpreter: Interpreter::Scheme
+            interpreter: Interpreter::Scheme,
+            implicit_wait: true,
         }
     );
     assert_eq!(policy.resolve(None), CodemodeSelection::default());
@@ -7844,6 +7845,7 @@ profiles:
         "[{mode: disabled}, {mode: hybrid}]",
         "[{mode: mixed}]",
         "[{mode: exclusive, interpreter: ruby}]",
+        "[{mode: hybrid, implicit_wait: true}]",
         "[{models: '*', mode: exclusive}]",
     ] {
         std::fs::write(&path, format!("codemode: {rules}\n")).expect("write invalid policy");

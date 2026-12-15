@@ -135,6 +135,7 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
             _ => (None, None),
         };
         let frame = serde_json::to_vec(&Outcome {
+            implicit_wait: false,
             printed,
             finish,
             print_user,

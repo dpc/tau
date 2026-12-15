@@ -37,7 +37,11 @@ fn main() -> io::Result<()> {
     let watchdog = Watchdog::new(Duration::from_secs(3));
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    while let Some(code) = read_frame(&mut input, MAX_CODE, "exec code exceeds 32 KiB")? {
+    while let Some(code) = read_frame(&mut input, MAX_CODE + 1, "exec code exceeds 32 KiB")? {
+        // A mandatory policy byte precedes the untrusted source in every feed.
+        let [mode @ (0 | 1), source @ ..] = code.as_slice() else {
+            protocol_error()
+        };
         let mut budget = watchdog.feed();
         budget.resume()?;
         let mut host = Bridge {
@@ -46,9 +50,11 @@ fn main() -> io::Result<()> {
             budget: &mut budget,
             capture: PrintCapture::default(),
             delivery: Delivery::Open,
+            auto_wait: *mode == 1,
+            implicit_wait: false,
         };
         let mut result = vm
-            .feed(str::from_utf8(&code).map_err(io::Error::other)?, &mut host)
+            .feed(str::from_utf8(source).map_err(io::Error::other)?, &mut host)
             .and_then(|v| {
                 v.display(MAX_OUTPUT)
                     .map_err(|_| "exec outcome exceeds 16 KiB".into())
@@ -69,6 +75,7 @@ fn main() -> io::Result<()> {
             _ => (None, None),
         };
         let frame = serde_json::to_vec(&Outcome {
+            implicit_wait: host.implicit_wait,
             printed,
             result,
             finish,
@@ -94,6 +101,10 @@ struct Bridge<'a, 'b> {
     budget: &'a mut FeedBudget<'b>,
     capture: PrintCapture,
     delivery: Delivery,
+    /// Policy selected by the prompt for this feed.
+    auto_wait: bool,
+    /// Whether a read actually requested a terminal.
+    implicit_wait: bool,
 }
 
 #[derive(Serialize)]
@@ -263,6 +274,15 @@ impl Host for Bridge<'_, '_> {
         }
         Ok(())
     }
+    fn read_result(&mut self, value: &Value) -> Eval<Value> {
+        if !self.auto_wait {
+            return Ok(value.clone());
+        }
+        value.read_terminal(|id| {
+            self.implicit_wait = true;
+            self.terminal(id, &mut ReplyBudget::new())
+        })
+    }
     fn invoke(&mut self, namespace: &str, name: &str, args: &[Value]) -> Eval<Value> {
         let arguments = Value::fields(args)?;
         let id = self.exchange(
@@ -310,7 +330,9 @@ impl Host for Bridge<'_, '_> {
                     if i > 0 {
                         self.capture.append(" ")
                     }
-                    v.write_display(&mut *self).map_err(|e| e.to_string())?;
+                    self.read_result(v)?
+                        .write_display(&mut *self)
+                        .map_err(|e| e.to_string())?;
                 }
                 if name != "display" {
                     self.capture.append("\n")

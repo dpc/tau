@@ -1,9 +1,9 @@
 use super::*;
 
-fn add_scheme(h: &mut Harness, raw: bool) {
+fn add_scheme(h: &mut Harness, raw: bool, implicit_wait: bool) {
     h.config.accepted_harness_settings.startup.codemode =
         serde_json::from_value(serde_json::json!([
-            {"model":"test/scheme","mode":"exclusive","interpreter":"scheme"},
+            {"model":"test/scheme","mode":"exclusive","interpreter":"scheme","implicit_wait":implicit_wait},
             {"mode":"hybrid"}
         ]))
         .expect("policy");
@@ -43,7 +43,7 @@ fn language_switch_preserves_both_main_vms_and_routes_pending_children() {
     for raw in [false, true] {
         let td = TempDir::new().expect("directory");
         let (mut h, python) = setup(td.path(), true);
-        add_scheme(&mut h, raw);
+        add_scheme(&mut h, raw, false);
         let cid = ensure_test_user_agent(&mut h);
         select(&mut h, &cid, "test/scheme");
         batch(
@@ -136,7 +136,7 @@ fn language_switch_preserves_both_main_vms_and_routes_pending_children() {
 fn pressure_reselects_the_worker_for_each_successor() {
     let td = TempDir::new().expect("directory");
     let (mut h, python) = setup(td.path(), true);
-    add_scheme(&mut h, false);
+    add_scheme(&mut h, false, false);
     let cid = ensure_test_user_agent(&mut h);
     h.runtime_io.codemode.session_limit = Some(1);
     batch(&mut h, &python, &[("first", "main", "x = 1")]);
@@ -191,7 +191,7 @@ fn missing_scheme_worker_is_not_a_python_fallback() {
         .codemode
         .workers
         .insert(Interpreter::Python, python);
-    add_scheme(&mut h, false);
+    add_scheme(&mut h, false, false);
     let cid = ensure_test_user_agent(&mut h);
     h.runtime_io.codemode.session_limit = Some(1);
     batch(&mut h, &prompt, &[("first", "main", "x = 42")]);
@@ -217,5 +217,102 @@ fn missing_scheme_worker_is_not_a_python_fallback() {
         .expect("dispatch");
     let next = read_nth_prompt_created(&h, 4);
     assert_snippet(&mut h, &next, "x", "42");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn implicit_wait_warns_once_across_vms_even_on_snippet_error() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, python) = setup(td.path(), true);
+    add_scheme(&mut h, false, true);
+    let cid = ensure_test_user_agent(&mut h);
+    pressure::finish(&mut h, python);
+    select(&mut h, &cid, "test/scheme");
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("run".into()))
+        .expect("dispatch");
+    select(&mut h, &cid, "test/model");
+    for (index, vm, read) in [
+        (1, "main", "(print h) missing"),
+        (
+            2,
+            "other",
+            "(display h) (list (select (list h)) (get (wait h) 'message))",
+        ),
+    ] {
+        let prompt = read_nth_prompt_created(&h, index);
+        let code = format!(r#"(define h ((import-tool "functions" "structured"))) {read}"#);
+        batch(&mut h, &prompt, &[(vm, vm, &code)]);
+        for _ in 0..3 {
+            callback(&mut h);
+        }
+        let [id]: [_; 1] = nested_calls(&h, vm, "structured")
+            .try_into()
+            .expect("one child");
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("nested-owner"),
+            Event::ToolResultReported(final_tool_result(id.as_str(), "structured", "value")),
+        )
+        .expect("complete");
+        if index == 1 {
+            drive(&mut h, 1);
+            assert!(event_log_events(&h).iter().any(|event| matches!(event,
+                Event::ProviderToolError(e) if e.call_id.as_str() == vm
+                    && e.message.contains("Scheme waited implicitly")
+                    && e.message.contains("value") && e.message.contains("missing")
+            )));
+        } else {
+            assert_eq!(
+                snippet_result_for(&mut h, vm).as_text(),
+                Some("value[null,\"tool result already consumed\"]")
+            );
+        }
+    }
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn implicit_wait_advisory_survives_media_rejection() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, python) = images::fixture(td.path(), false, true);
+    add_scheme(&mut h, false, true);
+    let cid = ensure_test_user_agent(&mut h);
+    pressure::finish(&mut h, python);
+    let reader = crate::test_connection_id("reader");
+    let mut spec = shared_test_tool_spec("structured");
+    spec.exec_signature = Some("() -> dict".into());
+    h.tool_routing.registry.register(&reader, spec);
+    select(&mut h, &cid, "test/scheme");
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("run".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 1);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            r#"(print-image "valid") ((import-tool "functions" "structured"))"#,
+        )],
+    );
+    callback(&mut h);
+    images::report(&mut h, false);
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let id = nested_calls(&h, "outer", "structured")
+        .pop()
+        .expect("child");
+    select(&mut h, &cid, "test/model");
+    h.handle_extension_event_inner(
+        &reader,
+        Event::ToolResultReported(final_tool_result(id.as_str(), "structured", "ok")),
+    )
+    .expect("complete");
+    drive(&mut h, 1);
+    assert!(event_log_events(&h).iter().any(|event| matches!(event,
+        Event::ProviderToolError(e) if e.call_id.as_str() == "outer"
+            && e.message.contains("Scheme waited implicitly")
+            && e.message.contains("exec media omitted")
+    )));
     h.shutdown().expect("shutdown");
 }

@@ -93,7 +93,8 @@ impl Harness {
     pub(crate) fn finish_exec_images(
         &mut self,
         owner: &crate::internal_tools::AgentOwnedInternalToolCall,
-        text: String,
+        advisory: &str,
+        text: &str,
         provider_content: Vec<tau_proto::ToolResultContentPart>,
     ) {
         let cid = owner.conversation_id();
@@ -104,7 +105,7 @@ impl Harness {
             call_id: call.id.clone(),
             tool_name: owner.visible_tool_name().clone(),
             tool_type: call.tool_type,
-            result: CborValue::Text(text),
+            result: CborValue::Text(format!("{advisory}{text}")),
             provider_content,
             kind: ToolResultKind::Final,
             display: None,
@@ -126,7 +127,9 @@ impl Harness {
                 call.id.clone(),
                 result.tool_name,
                 call.tool_type,
-                "exec media omitted: authorization or transcript validation failed".into(),
+                format!(
+                    "{advisory}exec media omitted: authorization or transcript validation failed"
+                ),
                 None,
             );
             return;

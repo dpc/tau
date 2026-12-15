@@ -21,6 +21,9 @@ pub(crate) fn remaining_memory() -> usize {
 
 #[derive(Serialize)]
 pub(crate) struct Outcome {
+    /// A Scheme handle read issued an implicit wait during this feed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) implicit_wait: bool,
     /// Combined captured stdout and stderr in emission order.
     pub(crate) printed: String,
     /// Final expression or exception text.

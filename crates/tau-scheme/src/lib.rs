@@ -19,6 +19,10 @@ type Locals = BTreeMap<Rc<str>, Value>;
 pub trait Host {
     /// Check active time and allocation headroom.
     fn checkpoint(&self) -> Eval<()>;
+    /// Read a direct operand at a result-consuming site.
+    fn read_result(&mut self, value: &Value) -> Eval<Value> {
+        Ok(value.clone())
+    }
     /// Invoke one explicitly registered host primitive.
     fn call(&mut self, name: &str, args: &[Value]) -> Eval<Value>;
     /// Reauthorize and invoke a previously imported binding.
@@ -75,7 +79,7 @@ impl Vm {
             }
         }
         host.checkpoint()?;
-        Ok(result)
+        host.read_result(&result)
     }
 }
 
@@ -234,7 +238,7 @@ impl Turn<'_> {
                 Value::list(output)
             }
             Node::Primitive(name) if primitives::NAMES.contains(name) => {
-                primitives::run(name, args)
+                primitives::run(name, args, turn.host)
             }
             Node::Primitive(name) => turn.host.call(name, args),
             Node::Tool(ns, name) => turn.host.invoke(ns, name, args),

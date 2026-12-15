@@ -3089,10 +3089,10 @@ impl Harness {
     }
 
     /// Look up the admitted outer call, never the agent's current model.
-    pub(crate) fn exec_interpreter(&self, id: &tau_proto::ToolCallId) -> Option<Interpreter> {
+    pub(crate) fn exec_selection(&self, id: &tau_proto::ToolCallId) -> Option<CodemodeSelection> {
         let runtime = &self.prompt_coordination.prompt_runtime;
         let prompt = runtime.tool_call_prompt(id)?;
-        Some(runtime.tool_routing.codemode.get(prompt)?.interpreter)
+        runtime.tool_routing.codemode.get(prompt).copied()
     }
 
     /// Pending calls retain the interface selected before the provider

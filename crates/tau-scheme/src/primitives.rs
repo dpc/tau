@@ -63,8 +63,8 @@ fn equal(a: &Value, b: &Value) -> Eval<bool> {
     Ok(match (a.0.as_ref(), b.0.as_ref()) {
         (Node::String(a), Node::String(b)) | (Node::Symbol(a), Node::Symbol(b)) => a == b,
         (Node::Number(a), Node::Number(b)) => a == b,
-        (Node::Handle(a), Node::Handle(b)) => a == b,
-        (Node::Handle(id), Node::Number(n)) | (Node::Number(n), Node::Handle(id)) => {
+        (Node::Handle(a, _), Node::Handle(b, _)) => a == b,
+        (Node::Handle(id, _), Node::Number(n)) | (Node::Number(n), Node::Handle(id, _)) => {
             Some(*id) == n.as_u64()
         }
         (Node::Bool(a), Node::Bool(b)) => a == b,
@@ -76,7 +76,7 @@ fn equal(a: &Value, b: &Value) -> Eval<bool> {
     })
 }
 
-pub(super) fn run(name: &str, args: &[Value]) -> Eval<Value> {
+pub(super) fn run(name: &str, args: &[Value], host: &mut dyn crate::Host) -> Eval<Value> {
     let boolean = |b| Ok(Value::new(Node::Bool(b)));
     match (name, args) {
         ("list", _) => Value::list(args.into()),
@@ -88,6 +88,7 @@ pub(super) fn run(name: &str, args: &[Value]) -> Eval<Value> {
             false,
         ),
         ("get", [v, key] | [v, key, _]) => {
+            let v = host.read_result(v)?;
             let result = match v.0.as_ref() {
                 Node::List(_, items) => items.get(key.index()?),
                 Node::Object(_, fields, _) => fields.get(key.key()?),
@@ -134,7 +135,10 @@ pub(super) fn run(name: &str, args: &[Value]) -> Eval<Value> {
             }
             Ok(Value::string(output))
         }
-        ("tool-error?", [v]) => boolean(matches!(v.0.as_ref(), Node::Object(_, _, true))),
+        ("tool-error?", [v]) => boolean(matches!(
+            host.read_result(v)?.0.as_ref(),
+            Node::Object(_, _, true)
+        )),
         ("not", [v]) => boolean(!v.truth()),
         ("=", [a, b]) => boolean(equal(a, b)?),
         ("<", [a, b]) => boolean(a.integer()? < b.integer()?),

@@ -6,8 +6,17 @@ mod common;
 use common::Session;
 const WORKER: &str = env!("CARGO_BIN_EXE_tau-codemode-worker-scheme");
 
+impl Session {
+    fn explicit(&mut self, source: &str) {
+        self.send(&format!("\0{source}"));
+    }
+    fn implicit(&mut self, source: &str) {
+        self.send(&format!("\x01{source}"));
+    }
+}
+
 fn feed(worker: &mut Session, source: &str) -> Value {
-    worker.send(source);
+    worker.explicit(source);
     let result = worker.recv();
     assert!(result.get("result").is_some(), "{result}");
     result
@@ -51,7 +60,7 @@ fn persistent_definitions_and_closed_reader() {
 #[test]
 fn bound_calls_and_grouped_wait_preserve_types() {
     let mut w = Session::start();
-    w.send(r#"(define run (import-tool "functions" "shell_command")) (signature run)"#);
+    w.explicit(r#"(define run (import-tool "functions" "shell_command")) (signature run)"#);
     w.exchange(
         json!({"op":"import","namespace":"functions","name":"shell_command"}),
         json!({"ok":null}),
@@ -69,7 +78,7 @@ fn bound_calls_and_grouped_wait_preserve_types() {
     ] {
         assert!(feed(&mut w, source)["result"]["Err"].is_string());
     }
-    w.send(r#"(define a (run 'command "echo \"🌱\"\n" 'more (object 'v (list null #f 18446744073709551615)))) (print a) (select (list a))"#);
+    w.explicit(r#"(define a (run 'command "echo \"🌱\"\n" 'more (object 'v (list null #f 18446744073709551615)))) (print a) (select (list a))"#);
     w.exchange(json!({"op":"call","namespace":"functions","name":"shell_command","arguments":{"command":"echo \"🌱\"\n","more":{"v":[null,false,u64::MAX]}}}),json!({"ok":17}));
     w.exchange(
         json!({"op":"select","handles":[17]}),
@@ -79,7 +88,7 @@ fn bound_calls_and_grouped_wait_preserve_types() {
         w.recv(),
         json!({"printed":"17\n","result":{"Ok":r#"[17,{"update":"status"}]"#}})
     );
-    w.send(r#"(map (lambda (r) (if (tool-error? r) (get r "message") (get r 'error))) (wait a 18 19))"#);
+    w.explicit(r#"(map (lambda (r) (if (tool-error? r) (get r "message") (get r 'error))) (wait a 18 19))"#);
     for (handle, event) in [
         (17, json!({"result":{"error":"ordinary"}})),
         (18, json!({"error":"oops","details":[true]})),
@@ -92,7 +101,7 @@ fn bound_calls_and_grouped_wait_preserve_types() {
         r#"["ordinary","oops","tool call cancelled"]"#
     );
     assert_eq!(feed(&mut w, "(wait '())")["result"]["Ok"], "[]");
-    w.send("(wait '(20))");
+    w.explicit("(wait '(20))");
     w.exchange(
         json!({"op":"wait","handle":20}),
         json!({"ok":{"result":null}}),
@@ -103,13 +112,13 @@ fn bound_calls_and_grouped_wait_preserve_types() {
 #[test]
 fn wait_pauses_watchdog_interrupts_and_recovers_from_dense_events() {
     let mut w = Session::start();
-    w.send("(try (wait 1 2 3) (lambda (e) e))");
+    w.explicit("(try (wait 1 2 3) (lambda (e) e))");
     assert_eq!(w.recv()["host"]["handle"], 1);
     thread::sleep(Duration::from_millis(3150));
     w.send(r#"{"ok":{"result":42}}"#);
     w.exchange(json!({"op":"wait","handle":2}), json!({"interrupt":true}));
     assert_eq!(w.recv()["result"]["Ok"], "KeyboardInterrupt");
-    w.send("(try (wait 3 4) (lambda (e) e))");
+    w.explicit("(try (wait 3 4) (lambda (e) e))");
     w.exchange(
         json!({"op":"wait","handle":3}),
         json!({"ok":{"result":vec![0;80000]}}),
@@ -120,7 +129,7 @@ fn wait_pauses_watchdog_interrupts_and_recovers_from_dense_events() {
             .expect("caught")
             .contains("memory")
     );
-    w.send("(define reply (wait 4)) (length (get reply 'stdout))");
+    w.explicit("(define reply (wait 4)) (length (get reply 'stdout))");
     w.exchange(
         json!({"op":"wait","handle":4}),
         json!({"ok":{"result":{"stdout":"x".repeat(1024*1024)}}}),
@@ -153,7 +162,7 @@ fn delivery_is_staged_and_prints_are_recoverable() {
         assert!(result.get("finish").is_none() && result.get("print_user").is_none());
     }
     assert_eq!(feed(&mut w, r#"(print-user "note")"#)["print_user"], "note");
-    w.send(r#"(print-image "abc" 'mode "high") (audio "def")"#);
+    w.explicit(r#"(print-image "abc" 'mode "high") (audio "def")"#);
     w.exchange(
         json!({"op":"print_image","arguments":{"key":"abc","mode":"high"}}),
         json!({"ok":"[image]"}),
@@ -198,7 +207,7 @@ fn compute_and_allocation_exhaustion_leave_the_vm_usable() {
 #[test]
 fn compound_print_recovers_prefix_after_overflow() {
     let mut w = Session::start();
-    w.send("(define x (wait 1)) (print (list x))");
+    w.explicit("(define x (wait 1)) (print (list x))");
     w.exchange(
         json!({"op":"wait","handle":1}),
         json!({"ok":{"result":"x".repeat(1024*1024)}}),
@@ -216,4 +225,62 @@ fn compound_print_recovers_prefix_after_overflow() {
         feed(&mut w, "(slice _tau_last_print 0 4)")["result"]["Ok"],
         r#"["xx"#
     );
+}
+
+#[test]
+fn implicit_reads_consume_once_across_aliases_and_keep_wait_explicit() {
+    let mut w = Session::start();
+    w.implicit(
+        r#"(define f (import-tool "functions" "test"))
+        (define a (f)) (define alias a) (define b (f 'handle a))
+        (print (list a b)) (list b a)"#,
+    );
+    w.exchange(
+        json!({"op":"import","namespace":"functions","name":"test"}),
+        json!({"ok":null}),
+    );
+    for (arguments, id) in [(json!({}), 1), (json!({"handle":1}), 2)] {
+        w.exchange(
+            json!({"op":"call","namespace":"functions","name":"test","arguments":arguments}),
+            json!({"ok":id}),
+        );
+    }
+    assert_eq!(
+        w.recv(),
+        json!({"printed":"[1,2]\n","result":{"Ok":"[2,1]"}})
+    );
+    w.implicit("(print (get a 'x)) (display alias) (tool-error? b)");
+    w.exchange(
+        json!({"op":"wait","handle":1}),
+        json!({"ok":{"result":{"x":7}}}),
+    );
+    w.exchange(
+        json!({"op":"wait","handle":2}),
+        json!({"ok":{"error":"oops"}}),
+    );
+    assert_eq!(
+        w.recv(),
+        json!({"printed":"7\n{\"x\":7}","result":{"Ok":"#t"},"implicit_wait":true})
+    );
+    assert_eq!(feed(&mut w, "alias")["result"]["Ok"], "1");
+    w.implicit("(print (get b 'message)) (wait a) (select (list a b)) alias");
+    w.exchange(
+        json!({"op":"wait","handle":1}),
+        json!({"ok":{"error":"tool result already consumed"}}),
+    );
+    w.exchange(json!({"op":"select","handles":[1,2]}), json!({"ok":null}));
+    assert_eq!(
+        w.recv(),
+        json!({"printed":"oops\n","result":{"Ok":"{\"x\":7}"}})
+    );
+    w.implicit("(define c (f)) (try (display c) (lambda (e) e))");
+    w.exchange(
+        json!({"op":"call","namespace":"functions","name":"test","arguments":{}}),
+        json!({"ok":3}),
+    );
+    w.exchange(json!({"op":"wait","handle":3}), json!({"interrupt":true}));
+    assert_eq!(w.recv()["result"]["Ok"], "KeyboardInterrupt");
+    w.implicit("c");
+    w.exchange(json!({"op":"wait","handle":3}), json!({"ok":{"result":42}}));
+    assert_eq!(w.recv()["result"]["Ok"], "42");
 }

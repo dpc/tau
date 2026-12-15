@@ -82,6 +82,15 @@ when the role grants `shell_command`:
 (if (tool-error? r) (get r "message") (get r "stdout"))
 ```
 
+Add `implicit_wait: true` to a Scheme rule to enable implicit waits. The option
+is off by default. When enabled, Tau waits if the first argument to `get` or
+`tool-error?`, any argument to `print` or `display`, or the final expression
+evaluates to a handle. Binding or passing a handle, or putting one in a list or
+object, does not by itself trigger a wait. An implicit read consumes the
+terminal event just like `wait` and caches the result or tool error on the
+handle. Explicit `wait` and `select` never use that cache. Tau warns the model
+once per loaded agent, across VMs.
+
 On Function models, send the same `code`, `vm_id` and `wait_seconds` fields.
 On Custom models, send raw Scheme with an optional first line such as
 `; tau: {"vm_id":"build","wait_seconds":120}`. This is a source envelope,

@@ -3405,7 +3405,13 @@ impl Harness {
         }
         if let Event::ToolCancelRequest(cancel) = event {
             if let Some(owner) = self.runtime_io.codemode.cancel(&cancel.target_call_id) {
-                self.settle_exec(owner, Ok(String::new()), true, Vec::new(), None, None);
+                self.settle_exec(
+                    owner,
+                    Ok(String::new()),
+                    true,
+                    Vec::new(),
+                    Default::default(),
+                );
             }
             if !tool_cancellation_expiry {
                 self.cancel_tool_image_admission(&cancel.target_call_id);

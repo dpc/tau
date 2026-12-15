@@ -35,6 +35,8 @@ pub struct CodemodeSelection {
     pub mode: Codemode,
     /// Language of both the prompt and the executing worker.
     pub interpreter: Interpreter,
+    /// Allow Scheme result reads to consume tool handles automatically.
+    pub implicit_wait: bool,
 }
 
 /// Private Configure policy for the built-in provider.
@@ -51,6 +53,14 @@ impl TryFrom<serde_json::Value> for CodemodePolicy {
                 && i + 1 != rules.len()
             {
                 return Err(format!("codemode[{i}] without model must be last"));
+            }
+            if let Some(i) = rules
+                .iter()
+                .position(|rule| rule.implicit_wait && rule.interpreter != Interpreter::Scheme)
+            {
+                return Err(format!(
+                    "codemode[{i}].implicit_wait requires interpreter: scheme"
+                ));
             }
             return Ok(Self(rules.into()));
         }
@@ -80,6 +90,9 @@ struct Rule {
     /// Omitted rules keep the original Python behavior.
     #[serde(default)]
     interpreter: Interpreter,
+    /// Scheme-only experiment; explicit waits remain the default.
+    #[serde(default)]
+    implicit_wait: bool,
 }
 
 /// Keep the authored pattern and its compiled matcher together.
@@ -113,6 +126,7 @@ impl From<Codemode> for CodemodePolicy {
                 model: None,
                 mode,
                 interpreter: Interpreter::Python,
+                implicit_wait: false,
             }]
             .into(),
         )
@@ -144,6 +158,7 @@ impl CodemodePolicy {
             .map(|rule| CodemodeSelection {
                 mode: rule.mode,
                 interpreter: rule.interpreter,
+                implicit_wait: rule.implicit_wait,
             })
             .unwrap_or_default()
     }

@@ -322,6 +322,8 @@ pub(crate) struct Completed {
 /// Central-loop-owned admission and FIFO state. Never persisted or replayed.
 #[derive(Default)]
 pub(crate) struct Runtime {
+    /// Advisory already attached to a live result for this loaded agent.
+    implicit_wait_warned: HashSet<AgentId>,
     /// Coalesce losses until the owner's next passive notice commits.
     resets: HashMap<AgentId, BTreeSet<(Interpreter, String)>>,
     /// Exercise real transfers without spawning hundreds of processes.
@@ -451,11 +453,13 @@ impl Runtime {
 
     pub(crate) fn clear(&mut self) {
         self.resets.clear();
+        self.implicit_wait_warned.clear();
         self.vms.clear();
     }
 
     pub(crate) fn retire_agent(&mut self, agent: &AgentId) {
         self.resets.remove(agent);
+        self.implicit_wait_warned.remove(agent);
         self.vms.retain(|(owner, ..), _| owner != agent);
     }
 
@@ -541,9 +545,10 @@ impl crate::Harness {
         owner: AgentOwnedInternalToolCall,
         arguments: &CborValue,
     ) -> Result<(), &'static str> {
-        let interpreter = self
-            .exec_interpreter(&owner.call().id)
+        let selection = self
+            .exec_selection(&owner.call().id)
             .ok_or("exec prompt retired")?;
+        let interpreter = selection.interpreter;
         let args = Arguments::parse(arguments, interpreter)?;
         if args
             .wait_seconds
@@ -571,10 +576,13 @@ impl crate::Harness {
         if vm.queue.len() >= MAX_QUEUED {
             return Err("exec queue full");
         }
-        vm.queue.push_back(Job {
-            owner,
-            code: args.code,
-        });
+        // Snapshot policy per feed, including when different prompts reuse
+        // the same Scheme VM. The policy byte is outside the source limit.
+        let mut code = args.code;
+        if interpreter == Interpreter::Scheme {
+            code.insert(0, char::from(u8::from(selection.implicit_wait)));
+        }
+        vm.queue.push_back(Job { owner, code });
         vm.advance();
         Ok(())
     }
@@ -804,6 +812,14 @@ impl Vm {
     }
 }
 
+/// Optional side channels from a completed worker feed.
+#[derive(Default)]
+pub(crate) struct Delivery {
+    finish: Option<(FinishText, Arc<AtomicBool>)>,
+    print_user: Option<FinishText>,
+    implicit_wait: bool,
+}
+
 impl crate::Harness {
     pub(crate) fn complete_exec(&mut self, done: Completed) {
         let runtime = &mut self.runtime_io.codemode;
@@ -827,6 +843,8 @@ impl crate::Harness {
             lost = std::mem::take(&mut vm.queue);
             runtime.vms.remove(&done.key);
         }
+        let implicit_wait = done.key.1 == Interpreter::Scheme
+            && done.outcome.as_ref().is_some_and(|v| v.implicit_wait);
         let print_user = done.outcome.as_ref().and_then(|v| v.print_user.clone());
         let finish = done
             .outcome
@@ -846,7 +864,17 @@ impl crate::Harness {
             },
         );
         if let Some(owner) = owner {
-            self.settle_exec(owner, result, cancelled, images, finish, print_user);
+            self.settle_exec(
+                owner,
+                result,
+                cancelled,
+                images,
+                Delivery {
+                    finish,
+                    print_user,
+                    implicit_wait,
+                },
+            );
         }
         for job in lost {
             self.settle_exec(
@@ -854,8 +882,7 @@ impl crate::Harness {
                 Err("exec VM retired before this snippet ran".into()),
                 false,
                 Vec::new(),
-                None,
-                None,
+                Delivery::default(),
             );
         }
     }
@@ -863,11 +890,14 @@ impl crate::Harness {
     pub(crate) fn settle_exec(
         &mut self,
         owner: AgentOwnedInternalToolCall,
-        result: Result<String, String>,
+        mut result: Result<String, String>,
         cancelled: bool,
         images: Vec<tau_proto::ToolResultContentPart>,
-        finish: Option<(FinishText, Arc<AtomicBool>)>,
-        print_user: Option<FinishText>,
+        Delivery {
+            finish,
+            print_user,
+            implicit_wait,
+        }: Delivery,
     ) {
         let cid = owner.conversation_id();
         let call = owner.call();
@@ -892,6 +922,26 @@ impl crate::Harness {
             );
             return;
         }
+        let advisory = if implicit_wait
+            && self
+                .runtime_io
+                .codemode
+                .implicit_wait_warned
+                .insert(cid.clone())
+        {
+            "Scheme waited implicitly. Retrieved results are cached on the handle; another explicit wait cannot consume them again. Use (define r (wait h)) for new calls.\n"
+        } else {
+            ""
+        };
+        if let Ok(text) = &result
+            && !images.is_empty()
+            && finish.is_none()
+        {
+            self.finish_exec_images(&owner, advisory, text, images);
+            return;
+        }
+        let (Ok(text) | Err(text)) = &mut result;
+        text.insert_str(0, advisory);
         if let Some((answer, vm)) = finish
             && let Ok(diagnostics) = &result
         {
@@ -901,7 +951,9 @@ impl crate::Harness {
                     call.id.clone(),
                     owner.visible_tool_name().clone(),
                     call.tool_type,
-                    omitted("finish cannot be combined with media helpers".into()),
+                    omitted(format!(
+                        "{advisory}finish cannot be combined with media helpers"
+                    )),
                     None,
                 );
                 return;
@@ -930,12 +982,6 @@ impl crate::Harness {
             );
             return;
         }
-        if let Ok(text) = &result
-            && !images.is_empty()
-        {
-            self.finish_exec_images(&owner, text.clone(), images);
-            return;
-        }
         let (result, display) = match (result, print_user) {
             (Ok(text), Some(message)) if self.can_print_user(cid, &call.id) => (
                 Ok(text),
@@ -947,7 +993,7 @@ impl crate::Harness {
                 }),
             ),
             (Ok(mut text), Some(_)) => {
-                let helper = match self.exec_interpreter(&call.id) {
+                let helper = match self.exec_selection(&call.id).map(|s| s.interpreter) {
                     Some(Interpreter::Scheme) => "print-user",
                     _ => "print_user",
                 };

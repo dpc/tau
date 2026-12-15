@@ -2509,8 +2509,8 @@ impl Harness {
             // interceptor may hold or replace ToolStarted after dispatch.
             if internal
                 && internal_tool_name.as_str() == crate::codemode::NAME
-                && let Some(interpreter) = self.exec_interpreter(&call_id)
-                && let Some(wait) = crate::codemode::quiet_wait(&arguments, interpreter)
+                && let Some(selection) = self.exec_selection(&call_id)
+                && let Some(wait) = crate::codemode::quiet_wait(&arguments, selection.interpreter)
             {
                 let runtime = &mut self.tool_routing.tool_runtime;
                 runtime.tool_turn.set_quiet_fallback(&call_id, wait);

@@ -5,7 +5,11 @@ use super::*;
 use crate::blob_store::{BlobStore, put_fixture};
 use crate::harness::tests::dedup;
 
-fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, AgentPromptCreated) {
+pub(super) fn fixture(
+    dir: &std::path::Path,
+    durable: bool,
+    capable: bool,
+) -> (Harness, AgentPromptCreated) {
     if durable {
         // Keep startup retention out of the blob verification cuts.
         crate::retention_cleanup::finish_next_cleanup_during_startup();
@@ -85,7 +89,7 @@ fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, Age
     (h, prompt)
 }
 
-fn report(h: &mut Harness, durable: bool) {
+pub(super) fn report(h: &mut Harness, durable: bool) {
     let call = nested_calls(h, "outer", "read_image")
         .pop()
         .expect("private call");
