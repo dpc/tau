@@ -301,6 +301,7 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
     assert!(text.contains(r#"(import-tool "functions" "status")"#));
     assert!(text.contains("dir_lock: ("));
     assert!(!text.contains("Python") && !text.contains("tools.status("));
+    assert!(!text.contains("Inside `exec`, start independent calls together before waiting."));
     h.shutdown().expect("shutdown");
 }
 
@@ -440,6 +441,19 @@ fn function_prompt_matches_mode_and_grants() {
             (
                 "save the `update` handle",
                 python && !denied.contains(&"dir_lock"),
+            ),
+            (
+                "Inside `exec`, start independent calls together before waiting.",
+                python,
+            ),
+            ("`results = wait([a, b])` or `results = wait(a, b)`", python),
+            (
+                "Use separate `shell` calls, not `;` or `&&`.",
+                python && !denied.contains(&"shell"),
+            ),
+            (
+                "Use separate `shell_command` calls, not `;` or `&&`.",
+                python && denied.contains(&"shell") && !denied.contains(&"shell_command"),
             ),
             (
                 "```python",

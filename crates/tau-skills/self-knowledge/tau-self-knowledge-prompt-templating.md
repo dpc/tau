@@ -140,6 +140,10 @@ Tau registers these helpers:
 
 ## Examples
 
+Prefer shared prompts. Use a conditional when evaluations show a clear benefit
+for the target models and sharing the text would add meaningful token cost or
+worsen results on other models.
+
 To target a model family in your own prompt fragment, match a route tag and a
 model name pattern. Replace the example values with ones for your setup; the
 match does not depend on the provider account name.
