@@ -56,10 +56,11 @@ disabled publication preserves terminal diagnostics from both pipes.
 surfaces on exit, timeout, cancellation, and saved-output truncation, including
 record/replay. `malformed_stream_control_prevents_shell_execution` rejects
 non-boolean controls before spawning.
-The real extension's nonzero-exit result retains `Error / 7` display metadata;
-signal and timeout producers likewise retain their distinct error labels while
-returning captured output as results. CLI terminal projection tests cover these
-labels in foreground results and error severity in background and wait rows.
+`shell_tool_reports_nonzero_exit_as_command_status` checks that the real
+extension reports a nonzero exit as a neutral `exit: 7` chip beside `ok`, while
+preserving the process facts in the result. Signal and timeout results retain
+their distinct error labels. CLI terminal projection tests cover these labels
+in foreground results and error severity in background and wait rows.
 Real filesystem `find` tests require UI match counts to equal the raw result's
 returned-record count for ordinary, limited, and empty searches; limit notices
 and sentinel matches do not increase that count.

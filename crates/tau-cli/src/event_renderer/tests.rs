@@ -2491,17 +2491,39 @@ fn delegate_error_fallback_retains_stats_and_canonical_wording() {
     );
 }
 
-/// Failed shell operations and waits return output rather than ToolError.
-/// Their final event rows must retain error severity, not repaint it as `ok`.
+/// Result rows keep command exit status separate from tool invocation status.
 #[test]
-fn foreground_result_events_preserve_operation_failures_and_wait_severity() {
-    for (tool_name, args, label) in [
-        ("shell_command", "exit 7", "7"),
-        ("shell_command", "kill -TERM $$", "signal 15"),
-        ("shell_command", "sleep 2", "timeout"),
+fn foreground_result_events_preserve_display_status() {
+    use tau_proto::ToolUseStatus::{Error, Success};
+
+    for (tool_name, args, status, label, exit_chip, suffix_text) in [
+        (
+            "shell_command",
+            "exit 7",
+            Success,
+            "ok",
+            Some("exit: 7"),
+            "exit: 7 0s ok",
+        ),
+        (
+            "shell_command",
+            "kill -TERM $$",
+            Error,
+            "signal 15",
+            None,
+            "0s err: signal 15",
+        ),
+        (
+            "shell_command",
+            "sleep 2",
+            Error,
+            "timeout",
+            None,
+            "0s err: timeout",
+        ),
         // WaitTracker keeps source severity, but replaces the source arguments
         // with its tool name and removes source stats/payload.
-        ("wait", "shell", "1"),
+        ("wait", "shell", Error, "timeout", None, "0s err: timeout"),
     ] {
         let mut renderer = renderer_for_agent_id_tests();
         let agent = agent_id("foreground-agent");
@@ -2524,7 +2546,8 @@ fn foreground_result_events_preserve_operation_failures_and_wait_severity() {
                 kind: tau_proto::ToolResultKind::Final,
                 display: Some(tau_proto::ToolUseState {
                     args: args.to_owned(),
-                    status: tau_proto::ToolUseStatus::Error,
+                    status,
+                    info_chips: exit_chip.into_iter().map(str::to_owned).collect(),
                     status_text: label.to_owned(),
                     ..Default::default()
                 }),
@@ -2537,12 +2560,24 @@ fn foreground_result_events_preserve_operation_failures_and_wait_severity() {
         let display = &renderer.transcript.history.tool_history[0].display;
         assert_eq!(
             rendered_tool_header(display),
-            format!("{tool_name} {args} 0s err: {label}")
+            format!("{tool_name} {args} {suffix_text}")
         );
-        assert!(display.suffixes.iter().any(|suffix| {
-            suffix.status == crate::tool_render::ToolStatus::Error
-                && suffix.text == format!("err: {label}")
-        }));
+        let expected_status = if status == Error {
+            crate::tool_render::ToolStatus::Error
+        } else {
+            crate::tool_render::ToolStatus::Success
+        };
+        assert!(
+            display
+                .suffixes
+                .iter()
+                .any(|suffix| suffix.status == expected_status)
+        );
+        if let Some(chip) = exit_chip {
+            assert!(display.suffixes.iter().any(|suffix| {
+                suffix.text == chip && suffix.status == crate::tool_render::ToolStatus::Info
+            }));
+        }
     }
 }
 

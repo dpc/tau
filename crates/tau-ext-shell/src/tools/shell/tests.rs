@@ -265,7 +265,8 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
         assert_eq!(outcome.cancelled, cancel);
         assert!(!outcome.timed_out);
         if !cancel {
-            assert!(outcome.success);
+            assert_eq!(outcome.termination_reason, ShellTerminationReason::Exit);
+            assert_eq!(outcome.status_code, Some(0));
         }
         worker.join().expect("worker");
     }

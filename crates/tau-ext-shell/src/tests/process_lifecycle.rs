@@ -1948,10 +1948,10 @@ fn shell_tool_reports_signal_termination_details() {
     assert!(cbor_map_field(&output.result, "exit_code").is_none());
 }
 
-/// Nonzero shell exits still return captured output as a result, with an error
-/// descriptor that consumers must not interpret as successful execution.
+/// Nonzero shell exits retain the process status in the result and display
+/// it separately from the successful tool invocation.
 #[test]
-fn shell_tool_reports_failures_with_details() {
+fn shell_tool_reports_nonzero_exit_as_command_status() {
     let (mut reader, mut writer) = spawn_extension();
     drain_startup(&mut reader);
 
@@ -1979,9 +1979,10 @@ fn shell_tool_reports_failures_with_details() {
         panic!("expected tool result");
     };
     assert_eq!(result.tool_name, SHELL_TOOL_NAME);
-    let display = result.display.as_ref().expect("failed shell display");
-    assert_eq!(display.status, ToolUseStatus::Error);
-    assert_eq!(display.status_text, "7");
+    let display = result.display.as_ref().expect("shell exit display");
+    assert_eq!(display.status, ToolUseStatus::Success);
+    assert_eq!(display.status_text, "ok");
+    assert_eq!(display.info_chips, ["exit: 7"]);
     assert_eq!(cbor_int_field(&result.result, "exit_code"), Some(7));
     assert_eq!(
         cbor_map_text(&result.result, "termination_reason"),

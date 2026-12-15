@@ -173,7 +173,7 @@ fn native_output_limit_ui_keeps_recovery_without_output_duplication() {
     }
     for (name, tail) in [
         ("shell-truncated", ""),
-        ("shell-error-truncated", "; exit 7"),
+        ("shell-nonzero-exit-truncated", "; exit 7"),
     ] {
         let command = format!("printf '%030000d\\n' 1\nprintf 'done\\n'{tail}");
         let args = CborValue::Map(vec![(
@@ -192,7 +192,12 @@ fn native_output_limit_ui_keeps_recovery_without_output_duplication() {
         .expect("shell") else {
             panic!("finished shell")
         };
-        assert_eq!(output.display.info_chips, ["truncated"]);
+        let expected_chips: &[&str] = if tail.is_empty() {
+            &["truncated"]
+        } else {
+            &["exit: 7", "truncated"]
+        };
+        assert_eq!(output.display.info_chips, expected_chips);
         assert_saved_output_detail(&output.display, &output.result);
         let Some(ToolUsePayload::Text { text }) = &output.display.payload else {
             panic!("command and recovery")
@@ -201,14 +206,7 @@ fn native_output_limit_ui_keeps_recovery_without_output_duplication() {
             text.starts_with(&command),
             "full command must survive recovery details"
         );
-        assert_eq!(
-            output.display.status,
-            if tail.is_empty() {
-                ToolUseStatus::Success
-            } else {
-                ToolUseStatus::Error
-            }
-        );
+        assert_eq!(output.display.status, ToolUseStatus::Success);
         fixtures
             .push(serde_json::json!({"case":name, "tool_name":"shell", "display":output.display}));
     }

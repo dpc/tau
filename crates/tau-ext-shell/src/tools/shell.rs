@@ -455,7 +455,6 @@ fn run_command_live_for_surface_with_authorized_cwd(
 
     let status_code = wait.status_code;
     let signal = wait.signal;
-    let success = wait.success;
     let streamed = wait
         .output
         .stream
@@ -542,8 +541,12 @@ fn run_command_live_for_surface_with_authorized_cwd(
             .expect("valid spool facts");
     }
 
-    let mut display = if success {
-        ok_display(display_args)
+    let mut display = if wait.termination_reason == ShellTerminationReason::Exit {
+        let mut display = ok_display(display_args);
+        if let Some(code) = status_code.filter(|code| *code != 0) {
+            display.info_chips.push(format!("exit: {code}"));
+        }
+        display
     } else {
         let exit_label = status_code
             .map(|v| v.to_string())
@@ -2449,14 +2452,12 @@ fn wait_result_from_parts(
     let facts = process_facts(status.as_ref(), timed_out, cancelled);
     let status_code = facts.exit_code();
     let signal = facts.signal();
-    let success = facts.success();
     let termination_reason = facts.reason();
 
     let had_invalid_utf8 = output.stdout.had_invalid_utf8 || output.stderr.had_invalid_utf8;
     WaitResult {
         status_code,
         signal,
-        success,
         output,
         had_invalid_utf8,
         timed_out,
@@ -2468,7 +2469,6 @@ fn wait_result_from_parts(
 struct WaitResult {
     status_code: Option<i32>,
     signal: Option<i32>,
-    success: bool,
     output: CapturedOutput,
     had_invalid_utf8: bool,
     timed_out: bool,
