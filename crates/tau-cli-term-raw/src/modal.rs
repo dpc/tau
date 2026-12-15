@@ -8,7 +8,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Event, KeyCode, PromptEditorState, SharedState, Span, Style, StyledText, Term,
+    Color, Event, KeyCode, PromptEditorState, SharedState, Span, Style, StyledText, Term,
     clamp_cursor_to_grapheme_boundary, move_cursor_vertical, next_grapheme_boundary,
 };
 
@@ -77,7 +77,9 @@ impl PromptEditorState {
         for span in prompt.spans_mut() {
             let style = &mut span.style;
             style.bold = self.modal.mode == Mode::Insert;
-            if self.modal.mode == Mode::Select {
+            if self.modal.mode == Mode::Normal {
+                style.fg = Some(Color::Cyan);
+            } else if self.modal.mode == Mode::Select {
                 if let Some(color) = self.selection_style.and_then(|s| s.bg) {
                     style.fg = Some(color);
                 } else {

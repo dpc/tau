@@ -330,10 +330,10 @@ fn modal_marker_stays_visible_after_scrolling_and_wide_prefix_wrap() {
 fn modal_marker_and_selection_follow_live_styles_without_moving_input() {
     use crate::Color;
     let (term, handle, _tx) = terminal(12);
-    let role = Style::default().fg(Color::Cyan);
+    let role = Style::default().fg(Color::Magenta);
     handle.set_left_prompt(Span::new("◯ ", role));
     let insert = layout_tail(&handle.lock(), 0);
-    assert!(insert.lines[0][0].style.bold);
+    assert_eq!(insert.lines[0][0].style, role.bold());
     let role = role.bold();
     handle.set_left_prompt(Span::new("◯ ", role));
     handle.set_buffer("abc".into(), 0);
@@ -381,12 +381,13 @@ fn modal_newline_cue_is_independent_of_mode() {
         handle.set_buffer(format!("{newline}a"), 0);
         let marker = || layout_tail(&handle.lock(), 0).lines[0][0].style;
         type_keys(&term, "\x1bl");
-        assert_eq!(marker(), Style::default().strikethrough());
+        let normal = Style::default().fg(crate::Color::Cyan).strikethrough();
+        assert_eq!(marker(), normal);
         type_keys(&term, "v");
         assert_eq!(marker(), Style::default().underline());
         type_keys(&term, "h");
         assert_eq!(marker(), Style::default().underline().strikethrough());
         type_keys(&term, "v");
-        assert_eq!(marker(), Style::default().strikethrough());
+        assert_eq!(marker(), normal);
     }
 }

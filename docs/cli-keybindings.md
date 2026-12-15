@@ -45,9 +45,9 @@ Without a saved choice, Tau uses your layered CLI configuration, which
 defaults to ordinary editing.
 
 In Helix-style editing, you start in Insert with a steady bar cursor
-**between** characters. Check the prompt symbol (`◯`) to see your mode: bold
-in Insert, regular in Normal, and underlined in Select if the theme has no
-selection background color. If the theme defines one, Select uses that color
+**between** characters. In Insert, the prompt symbol (`◯`) keeps its usual
+bold style. In Normal, it appears cyan. In Select, Tau underlines the symbol
+if the theme has no selection background color. If the theme defines one, Select uses that color
 for the symbol instead of underlining it (gold in `tau-dpc`). When space allows,
 you also see the symbol above scrolled input.
 
