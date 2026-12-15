@@ -46,6 +46,9 @@ struct Arguments {
     vm_id: Option<String>,
     /// Optional quiet fallback for the outer invocation only.
     wait_seconds: Option<u64>,
+    /// Explicit Python-only opt-in, independent of the VM name.
+    #[serde(default, deserialize_with = "monitor_option")]
+    monitor: Option<bool>,
 }
 
 /// A comment keeps the snippet valid source on the raw interface.
@@ -56,6 +59,14 @@ struct RawOptions {
     vm_id: Option<String>,
     /// Same dispatch preference as the function interface.
     wait_seconds: Option<u64>,
+    /// Explicit Python-only opt-in, independent of the VM name.
+    #[serde(default, deserialize_with = "monitor_option")]
+    monitor: Option<bool>,
+}
+
+// Absence is distinct from false (Scheme supports neither true nor false).
+fn monitor_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 fn pragma(interpreter: Interpreter) -> &'static str {
@@ -79,8 +90,14 @@ fn raw_options(source: &str, interpreter: Interpreter) -> Result<RawOptions, &'s
     if !json.trim_start().starts_with('{') {
         return Err("expected tau: followed by a JSON object");
     }
-    serde_json::from_str(json)
-        .map_err(|_| "invalid tau: options; expected vm_id and/or wait_seconds")
+    let options: RawOptions = serde_json::from_str(json).map_err(|_| match interpreter {
+        Interpreter::Python => "invalid tau: options; expected vm_id, wait_seconds and/or monitor",
+        Interpreter::Scheme => "invalid tau: options; expected vm_id and/or wait_seconds",
+    })?;
+    if interpreter == Interpreter::Scheme && options.monitor.is_some() {
+        return Err("monitor requires Python");
+    }
+    Ok(options)
 }
 
 impl Arguments {
@@ -91,11 +108,25 @@ impl Arguments {
                 code: code.clone(),
                 vm_id: options.vm_id,
                 wait_seconds: options.wait_seconds,
+                monitor: options.monitor,
             });
         }
         arguments
             .deserialized()
             .map_err(|_| "invalid exec arguments")
+    }
+}
+
+/// Freeze opt-in before dispatch. A later schema repair of an unrelated
+/// field must not change how this call publishes output.
+pub(crate) fn monitor_requested(arguments: &CborValue, selection: CodemodeSelection) -> bool {
+    if selection.mode == Codemode::Disabled || selection.interpreter != Interpreter::Python {
+        return false;
+    }
+    match arguments {
+        CborValue::Text(source) => raw_options(source, selection.interpreter)
+            .is_ok_and(|options| options.monitor == Some(true)),
+        _ => tau_proto::cbor_bool_field(arguments, "monitor") == Some(true),
     }
 }
 
@@ -180,6 +211,9 @@ pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {
                             CborValue::Integer(seconds.into()),
                         ));
                     }
+                    if let Some(monitor) = options.monitor {
+                        args.push((CborValue::Text("monitor".into()), CborValue::Bool(monitor)));
+                    }
                     call.arguments = CborValue::Map(args);
                     call.raw_arguments_json = None;
                     call.responses_envelope = None;
@@ -208,10 +242,21 @@ pub(crate) fn exec_spec(
                 parameters["properties"]["code"][tau_proto::SCHEME_EXEC_MARKER] = true.into();
             }
             spec.description = Some("Run restricted Scheme in a named VM (default main). Use the Scheme tool catalog in the system prompt.".into());
+        } else if let Some(parameters) = &mut spec.parameters {
+            parameters["properties"]["monitor"] = serde_json::json!({
+                "type":"boolean",
+                "description":"Enable notify(text) in this Python snippet. Text only, 8 KiB final output. Default false."
+            });
         }
         return spec;
     }
     let prefix = pragma(interpreter);
+    let options = match interpreter {
+        Interpreter::Python => {
+            "All fields are optional. Add \"monitor\":true to enable notify(text) for this snippet (text only, 8 KiB final output)."
+        }
+        Interpreter::Scheme => "Both fields are optional.",
+    };
     spec.tool_type = ToolType::Custom;
     spec.parameters = None;
     // Adapt openai/codex's codex-rs/core/src/tools/code_mode/execute_spec.rs
@@ -222,7 +267,7 @@ pub(crate) fn exec_spec(
     });
     spec.description = Some(format!(
         r#"Send restricted {interpreter:?} source directly, without JSON or fences. Use the {interpreter:?} tool catalog in the system prompt. Optional first line: {prefix} {{"vm_id":"main","wait_seconds":120}}
-Both fields are optional. Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#
+{options} Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#
     ));
     spec
 }
@@ -552,6 +597,16 @@ impl crate::Harness {
             .ok_or("exec prompt retired")?;
         let interpreter = selection.interpreter;
         let args = Arguments::parse(arguments, interpreter)?;
+        if interpreter == Interpreter::Scheme && args.monitor.is_some() {
+            return Err("monitor requires Python");
+        }
+        // Authorization follows the committed declaration, not a repaired
+        // or intercepted request or another feed sharing this VM.
+        if args.monitor.unwrap_or(false)
+            != self.tool_call_streams_output(owner.conversation_id(), &owner.call().id)
+        {
+            return Err("monitor must be an explicit boolean in the original exec arguments");
+        }
         if args
             .wait_seconds
             .is_some_and(|s| !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&s))
@@ -923,6 +978,16 @@ impl crate::Harness {
                 (!output.is_empty()).then_some(output),
             );
             return;
+        }
+        if (finish.is_some() || print_user.is_some() || !images.is_empty())
+            && self.tool_call_streams_output(cid, &call.id)
+        {
+            let (Ok(mut text) | Err(mut text)) = result;
+            text.insert_str(
+                0,
+                "monitor is text-only; use print or notify instead of media, finish or print_user\n",
+            );
+            result = Err(text);
         }
         let advisory = if implicit_wait
             && self

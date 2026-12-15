@@ -337,3 +337,55 @@ fn integer_handle_worker_in_python_slot_cannot_launch_tools() {
     ));
     h.shutdown().expect("shutdown");
 }
+
+#[test]
+fn scheme_neither_offers_nor_accepts_python_monitors() {
+    for raw in [false, true] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, python) = setup(td.path(), true);
+        add_scheme(&mut h, raw, false);
+        let cid = ensure_test_user_agent(&mut h);
+        select(&mut h, &cid, "test/scheme");
+        pressure::finish(&mut h, python);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("continue".into()))
+            .expect("dispatch");
+        let scheme = read_nth_prompt_created(&h, 1);
+        let spec = scheme
+            .tools
+            .iter()
+            .find(|spec| spec.name.as_str() == "exec")
+            .expect("exec");
+        assert!(
+            !spec
+                .description
+                .as_deref()
+                .expect("description")
+                .contains("monitor")
+        );
+        assert!(
+            spec.parameters
+                .as_ref()
+                .is_none_or(|p| p["properties"].get("monitor").is_none())
+        );
+        let mut response = provider_tool_response(
+            &scheme,
+            "denied",
+            "exec",
+            tau_proto::json_to_cbor(&serde_json::json!({"code":"42","monitor":true})),
+        );
+        if raw {
+            let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+                unreachable!()
+            };
+            call.tool_type = tau_proto::ToolType::Custom;
+            call.arguments = CborValue::Text("; tau: {\"monitor\":true}\n42".into());
+        }
+        h.handle_provider_response_finished(response)
+            .expect("dispatch");
+        assert!(event_log_contains_any_source(&h, |event| matches!(event,
+            Event::ProviderToolError(error) if error.call_id.as_str() == "denied" && error.message.contains("monitor")
+        )));
+        assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+        h.shutdown().expect("shutdown");
+    }
+}

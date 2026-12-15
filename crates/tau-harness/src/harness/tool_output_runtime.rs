@@ -146,7 +146,7 @@ impl Harness {
 
     /// Presentation follows the frozen declaration even if execution admission
     /// fails, no frame arrives, or restart repair has no live output lane.
-    pub(super) fn tool_call_streams_output(&self, cid: &AgentId, call: &ToolCallId) -> bool {
+    pub(crate) fn tool_call_streams_output(&self, cid: &AgentId, call: &ToolCallId) -> bool {
         self.persisted_tool_call_ref(cid, call)
             .is_some_and(|reference| {
                 self.agent_runtime
@@ -364,15 +364,63 @@ impl Harness {
         if self.runtime_io.codemode.observe_ordered_output(report) {
             return;
         }
+        self.accept_tool_output(
+            report.clone(),
+            peer.received_at.unwrap_or_else(Instant::now),
+        );
+    }
+
+    /// The authenticated live Python callback contributes only its text.
+    pub(crate) fn notify_monitor(
+        &mut self,
+        cid: &AgentId,
+        id: &ToolCallId,
+        call: Option<tau_proto::ToolCallRef>,
+        text: String,
+    ) -> bool {
+        if call.is_none()
+            || self.wait_tool_call_ref(cid, id) != call
+            || self.tool_routing.tool_runtime.tool_agents.get(id) != Some(cid)
+            || !self.is_running_tool_call(id)
+        {
+            return false;
+        }
+        let runtime = &self.tool_routing.tool_runtime;
+        let Some(lane) = runtime.output_lanes.get(id) else {
+            return false;
+        };
+        let sequence = lane.reports.len() as u64;
+        if sequence >= tau_proto::MAX_TOOL_OUTPUT_UPDATES
+            || text.len() > tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES
+            || text.trim().is_empty()
+        {
+            return false;
+        }
+        let report = tau_proto::ToolOutputReport {
+            call_id: id.clone(),
+            tool_name: ToolName::new(crate::codemode::NAME),
+            sequence,
+            text,
+            omitted_bytes: 0,
+        };
+        self.accept_tool_output(report, Instant::now())
+    }
+
+    /// Share bounded lane admission and terminal ordering with configured
+    /// output.
+    fn accept_tool_output(
+        &mut self,
+        mut report: tau_proto::ToolOutputReport,
+        received_at: Instant,
+    ) -> bool {
         let Some(tool) = self
             .tool_routing
             .tool_runtime
             .pending_tools
             .get(&report.call_id)
         else {
-            return;
+            return false;
         };
-        let mut report = report.clone();
         // Display names are invocation metadata, never producer payload
         // authority.
         report.tool_name = tool.name.clone();
@@ -383,10 +431,10 @@ impl Harness {
             .get(&report.call_id)
             .cloned()
         else {
-            return;
+            return false;
         };
         let Some(call) = self.wait_tool_call_ref(&cid, &report.call_id) else {
-            return;
+            return false;
         };
         let Some(lane) = self
             .tool_routing
@@ -394,7 +442,7 @@ impl Harness {
             .output_lanes
             .get_mut(&report.call_id)
         else {
-            return;
+            return false;
         };
         if report.sequence < lane.reports.len() as u64 {
             // Identical retransmission is idempotent; a conflict never replaces
@@ -402,7 +450,7 @@ impl Harness {
             if lane.reports.get(report.sequence as usize) != Some(&report) {
                 tracing::warn!(call_id = %report.call_id, "conflicting tool output sequence");
             }
-            return;
+            return false;
         }
         if report.sequence != lane.reports.len() as u64
             || lane.terminal_started
@@ -410,17 +458,17 @@ impl Harness {
             || (report.text.is_empty() && report.omitted_bytes == 0)
         {
             tracing::warn!(call_id = %report.call_id, "tool output sequence or budget rejected");
-            return;
+            return false;
         }
         lane.bytes += report.text.len();
         lane.reports.push(report.clone());
-        lane.received_at
-            .push(peer.received_at.unwrap_or_else(Instant::now));
+        lane.received_at.push(received_at);
         lane.pending.push_back(tau_proto::ToolOutputUpdate {
             call,
             output: report.clone(),
         });
         self.drive_tool_output_lane(&cid, &report.call_id);
+        true
     }
 
     /// Offer only the head; a terminal cannot overtake rejected or parked

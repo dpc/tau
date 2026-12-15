@@ -13,11 +13,20 @@ Tool text and injected source framing follow
 This record owns source custody, ordering, and lifecycle behavior.
 
 Tools opt into ordered text output with the `tool:output-stream` declaration tag.
-The harness freezes the policy from the effective prompt tool snapshot and
-records the exact opted-in output-item indices on the canonical provider
-declaration. Registry changes, silence, admission failure, and restart do not
-change that declaration's policy. Image-capable tool declarations retain their
-ordinary native foreground image closure rather than entering this text lane.
+An explicit `monitor: true` opts a single harness-owned Python `exec`
+invocation into ordered text output. The harness fixes the policy from the
+prompt and call so argument repair or interception cannot change the decision
+before execution. It records the exact opted-in output-item indices on the canonical
+provider declaration. Registry changes, silence, admission failure, and restart
+do not change that declaration's policy. Image-capable tool declarations retain
+their ordinary native foreground image closure rather than entering this text lane.
+
+The live worker sends nonblank monitor text through the authenticated
+`notify(text)` callback. The harness derives identity and sequence from the
+active `exec` invocation and applies the limits and publication order for
+configured output. The harness acknowledges admission, not delivery.
+Monitor feeds exclude media and user-answer helpers. Replay does not restore
+worker state.
 
 Configured Tool, Core, and Provider extensions may report incremental text only
 for their own current routed invocation and connection generation. Provider

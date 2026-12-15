@@ -19,6 +19,9 @@ use crate::{AgentId, Harness};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    Notify {
+        text: String,
+    },
     PrintAudio {
         arguments: Value,
     },
@@ -66,9 +69,10 @@ impl Request {
             Self::Call { .. } | Self::Wait { .. } | Self::Select { .. } => {
                 interpreter == Interpreter::Scheme
             }
-            Self::AsyncCall { .. } | Self::Resolve { .. } | Self::PendingCalls => {
-                interpreter == Interpreter::Python
-            }
+            Self::Notify { .. }
+            | Self::AsyncCall { .. }
+            | Self::Resolve { .. }
+            | Self::PendingCalls => interpreter == Interpreter::Python,
             _ => true,
         }
     }
@@ -294,7 +298,24 @@ impl Harness {
         };
         let (namespace, name, arguments) = match request {
             Request::PrintImage { arguments } | Request::PrintAudio { arguments } => {
+                if self.tool_call_streams_output(&key.0, &outer) {
+                    let _ = reply.try_send(json!({"error":"monitor is text-only"}));
+                    return;
+                }
                 (String::new(), String::new(), Some(arguments))
+            }
+            Request::Notify { text } => {
+                let result = if vm.cancelled || !incarnation.load(Ordering::Acquire) {
+                    json!({"interrupt":true})
+                } else if !self.tool_call_streams_output(&key.0, &outer) {
+                    json!({"error":"notify requires monitor=true on this exec call"})
+                } else if self.notify_monitor(&key.0, &outer, call_ref, text) {
+                    json!({"ok":null})
+                } else {
+                    json!({"error":"monitor output limit reached or lane closed"})
+                };
+                let _ = reply.try_send(result);
+                return;
             }
             Request::PendingCalls => {
                 let _ = reply.try_send(json!({"ok":vm.events.pending_calls()}));

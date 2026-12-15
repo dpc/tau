@@ -186,8 +186,8 @@ granted `exec` as raw Python on models that support Custom tools, including
 Codex. Send the Python snippet as-is, without JSON escaping. The Lark grammar
 follows Codex’s pattern of an optional pragma followed by raw source. For
 Tau, the pragma is a first-line Python comment that starts with `# tau:`.
-Put a JSON object in that comment to select a VM or set a foreground wait.
-Both fields are optional:
+The comment takes a JSON object with optional fields for the VM, foreground
+wait, and monitor mode:
 
 ```python
 # tau: {"vm_id":"build","wait_seconds":120}
@@ -195,7 +195,7 @@ print(42)
 ```
 
 On models without Custom tool support, Tau exposes `exec` as the JSON function
-`exec(code, vm_id="main", wait_seconds=15)`. Traditional mode does not expose
+`exec(code, vm_id="main", wait_seconds=15, monitor=false)`. Traditional mode does not expose
 the built-in Python `exec` tool. The input format is separate from the Responses
 mode: only exclusive code mode selects [Responses Lite](providers.md) for eligible private
 ChatGPT models. Hybrid and traditional use Standard Responses, which supports
@@ -317,6 +317,50 @@ With `await f` inside `terminal_path`, you can start `seal` when the export
 succeeds, even if `enrich` is still running. If you call `seal` after
 `await asyncio.gather(reader(f), f)`, you wait for both. Progress updates
 can be omitted, so handle `sample` being `None`.
+
+Set `monitor: true` on a Python `exec` call so that snippet can send updates
+to the model through `notify(text)` before it finishes. You can launch a
+streaming tool in the snippet or watch one already running if you have its
+live future in the same VM. You don't need a dedicated VM or separate service.
+On Function models, pass `"monitor": true` alongside `code`, `vm_id`, and
+`wait_seconds`. On Custom models, use the pragma below. Use the shell tool
+name you have enabled.
+
+```python
+# tau: {"vm_id":"watch","monitor":true,"wait_seconds":120}
+f = tools.shell_command(command="make test", stream=True)
+async for event in updates(f):
+    u = event["update"]
+    if u and "FAIL" in u.get("text", ""):
+        notify(u["text"])
+r = await f
+print(r.message if isinstance(r, ToolError) else r["shell_process_facts"])
+```
+
+The snippet forwards only batches containing `FAIL`. Check the final capture
+even if no update matches. If you saved the live future as `f`, omit the
+launch line and use `updates(f)` in the same VM to consume subsequent
+updates. You can't attach by PID or outer call ID, subscribe across VMs, or
+replay missed output.
+
+Use a different VM for concurrent reactions. If you cancel the monitor,
+the nested call can keep running. Recover its future on the same VM to
+check or cancel the call.
+
+`notify(text)` returns `None` as soon as Tau accepts the text. Tau sends
+notifications as [ordinary streamed tool output](../specs/SPEC-streamed-tool-output.md).
+It can batch them for ten seconds or fold them into a quick foreground result.
+Tau delivers `print` output when the snippet ends. Shell progress adds its
+own delay (15 seconds idle or 30 seconds since the batch started). Updates
+can interrupt a native `wait` unless it sets `complete_only`; they never
+interrupt active inference. The foreground wait sets the fallback for the
+tool call; it doesn't set a runtime limit for the monitor.
+
+A monitor accepts up to 64 nonblank notifications: 8 KiB of UTF-8 per
+notification and 64 KiB total. `notify` raises if Tau rejects an update.
+Tau orders accepted updates before the terminal result, even on error
+or cancellation. Monitors have an 8 KiB final capture limit and can't use
+media, `print_user`, or `finish`, even if they send no updates.
 
 With the `cancel` grant, `await tools.cancel(handle=f.handle)` returns
 `{}` when Tau accepts a request to cancel a nested call on this VM. To

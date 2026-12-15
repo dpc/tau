@@ -13,6 +13,7 @@ mod finish;
 mod images;
 mod information;
 mod messaging;
+mod monitor;
 mod pressure;
 mod scheme;
 mod status;
@@ -623,6 +624,10 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             ));
         }
         let instructions = &prompt.system_prompt;
+        assert_eq!(
+            instructions.contains("notify(text)"),
+            mode != Codemode::Disabled
+        );
         let direct = mode != Codemode::ExecOnly;
         let hybrid = mode == Codemode::Hybrid;
         for (tool, guidance) in [
@@ -957,7 +962,15 @@ fn switching_to_a_function_only_model_projects_raw_exec_without_rewriting_histor
         .push(destination.clone());
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
-    batch(&mut h, &prompt, &[("outer", "state", "42")]);
+    let code = "# tau: {\"vm_id\":\"state\",\"monitor\":true}\n42";
+    let mut response =
+        provider_tool_response(&prompt, "outer", "exec", CborValue::Text(code.into()));
+    let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+        unreachable!()
+    };
+    call.tool_type = tau_proto::ToolType::Custom;
+    h.handle_provider_response_finished(response)
+        .expect("raw monitor");
     drive(&mut h, 1);
     let mut previous = read_nth_prompt_created(&h, 1);
     // Simulate the registration state after a restart without code mode.
@@ -1007,8 +1020,11 @@ fn switching_to_a_function_only_model_projects_raw_exec_without_rewriting_histor
             })
             .expect("call");
         assert_eq!(call.tool_type, expected);
-        let code = "# tau: {\"vm_id\":\"state\"}\n42";
         if expected == tau_proto::ToolType::Function {
+            assert_eq!(
+                tau_proto::cbor_bool_field(&call.arguments, "monitor"),
+                Some(true)
+            );
             assert_eq!(
                 tau_proto::cbor_text_field(&call.arguments, "vm_id").as_deref(),
                 Some("state")

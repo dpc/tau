@@ -632,3 +632,43 @@ fn codemode_rules_freeze_each_prompt_across_model_switch() {
     );
     h.shutdown().expect("shutdown");
 }
+
+/// The name and arguments alone never authorize streaming on a configured
+/// tool while code mode is off.
+#[test]
+fn configured_exec_monitor_argument_is_not_a_harness_monitor() {
+    let state = TempDir::new().expect("directory");
+    let mut h = quiet_provider_harness(state.path()).expect("harness");
+    connect_ready_configured_extension(&mut h, "external", "external", tau_proto::ClientKind::Tool);
+    let mut spec = shared_test_tool_spec("exec");
+    spec.parameters =
+        Some(serde_json::json!({"type":"object","properties":{"monitor":{"type":"boolean"}}}));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("external"), spec);
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("run".into()))
+        .expect("prompt");
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert!(prompt.tools.iter().any(|spec| spec.name.as_str() == "exec"));
+    let mut response = provider_tool_response(
+        &prompt,
+        "external-call",
+        "exec",
+        tau_proto::json_to_cbor(&serde_json::json!({"monitor":true})),
+    );
+    response.streamed_tool_items = vec![0];
+    h.handle_provider_response_finished(response)
+        .expect("dispatch");
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderResponseFinished(r)
+        if r.agent_prompt_id == prompt.agent_prompt_id && r.streamed_tool_items.is_empty())
+    ));
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ToolStarted(r)
+        if r.call_id.as_str() == "external-call")
+    ));
+    h.shutdown().expect("shutdown");
+}

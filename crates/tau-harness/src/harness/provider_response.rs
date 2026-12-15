@@ -574,44 +574,40 @@ impl Harness {
         });
         let selection = self.prompt_selection(&response.agent_prompt_id);
         let mode = selection.mode;
-        response.streamed_tool_items = self
-            .prompt_coordination
-            .prompt_runtime
-            .tool_specs
-            .get(&response.agent_prompt_id)
-            .map(|specs| {
-                response
-                    .output_items
+        response.streamed_tool_items = response
+            .output_items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let ContextItem::ToolCall(call) = item else {
+                    return None;
+                };
+                if !projection
+                    .tool_calls
                     .iter()
-                    .enumerate()
-                    .filter_map(|(index, item)| {
-                        let ContextItem::ToolCall(call) = item else {
-                            return None;
-                        };
-                        if !projection
-                            .tool_calls
-                            .iter()
-                            .any(|invocation| invocation.id == call.call_id)
-                        {
-                            return None;
-                        }
-                        specs
-                            .iter()
-                            .any(|spec| {
-                                self.direct_tool(mode, spec) && self.tool_model_visible_name(spec) == &call.name
-                            // This is a text-only lane. Native image-bearing
-                            // results retain their existing provider closure.
-                            && spec.provider_media().is_none()
-                            && spec.tags.iter().any(|tag| {
-                                tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG
-                            })
-                            })
-                            .then(|| u32::try_from(index).ok())
-                            .flatten()
-                    })
-                    .collect()
+                    .any(|invocation| invocation.id == call.call_id)
+                {
+                    return None;
+                }
+                // Use the same frozen backing as dispatch. An extension's
+                // display alias or argument named `monitor` is not an opt-in.
+                let spec = self
+                    .resolve_enabled_tool_spec_for_prompt(&call.name, &response.agent_prompt_id)?;
+                if spec.provider_media().is_some() {
+                    return None;
+                }
+                let monitor = spec.name.as_str() == crate::codemode::NAME
+                    && self.has_internal_capability(crate::codemode::NAME)
+                    && crate::codemode::monitor_requested(&call.arguments, selection);
+                let tagged = spec
+                    .tags
+                    .iter()
+                    .any(|tag| tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG);
+                (monitor || tagged)
+                    .then(|| u32::try_from(index).ok())
+                    .flatten()
             })
-            .unwrap_or_default();
+            .collect();
         if mode == path_tau_config_settings::Codemode::ExecOnly {
             response.full_tool_call_displays = response
                 .output_items

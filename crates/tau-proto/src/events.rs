@@ -7275,9 +7275,9 @@ pub struct ProviderResponseFinished {
     /// fragments when materializing provider history, never as live actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_trailer_text: Vec<crate::response_trailer::OmittedText>,
-    /// Harness-owned opt-in output policy, frozen from this prompt's tool
-    /// specs. Indices identify tool-call items in `output_items`, in
-    /// strictly increasing order. This policy remains authoritative for
+    /// Harness-owned output policy frozen from tool specs and explicit
+    /// Python exec monitor options. Indices identify calls in `output_items`,
+    /// in strictly increasing order. This policy remains authoritative for
     /// silent calls and restart repair; later registry changes cannot alter
     /// it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

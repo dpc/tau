@@ -41,6 +41,9 @@ struct HostFrame<'a> {
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request<'a> {
+    Notify {
+        text: &'a str,
+    },
     PrintAudio {
         arguments: AudioArguments<'a>,
         #[serde(skip)]
@@ -86,8 +89,8 @@ pub(super) fn lookup(
         .into(),
         (
             None,
-            "pending_calls" | "next_update" | "import_tool" | "signature" | "print_image" | "image"
-            | "audio" | "finish" | "print_user",
+            "notify" | "pending_calls" | "next_update" | "import_tool" | "signature"
+            | "print_image" | "image" | "audio" | "finish" | "print_user",
         ) => MontyObject::function(name, None).into(),
         (None, "ToolError") => terminal::tool_error_type().into(),
         (object_id, name)
@@ -187,6 +190,15 @@ pub(super) fn dispatch(
         }
         (Some(TOOLS_INSTANCE), "__call__") => {
             return Ok(type_error("tools is a namespace, not a callable").into());
+        }
+        (None, "notify") => {
+            let Some(text) = parameters(&call.args, ["text"]).and_then(|[v]| v.as_str()) else {
+                return Ok(type_error("notify expects one text string").into());
+            };
+            if text.trim().is_empty() || text.len() > 8192 {
+                return Ok(value_error("notify expects nonblank text up to 8 KiB").into());
+            }
+            Ok(Request::Notify { text })
         }
         (None, name @ ("finish" | "print_user")) => {
             return Ok(match delivery.stage(name, &call.args) {
@@ -377,6 +389,7 @@ impl Request<'_> {
                     None,
                 ))
             }
+            Self::Notify { .. } => Ok(MontyObject::none()),
             Self::Signature { .. } => Ok(python(value)),
             Self::PendingCalls | Self::AsyncCall { .. } => unreachable!("handled by dispatch"),
         }
