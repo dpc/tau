@@ -997,6 +997,7 @@ const BUILT_IN_SKILL_NAMES: &[&str] = &[
     "tau-self-knowledge-tracing",
     "tau-self-knowledge-e2e-testing",
     "tau-self-knowledge-exec",
+    "tau-self-knowledge-model-evals",
 ];
 
 /// Ensures every embedded Markdown source satisfies the ordinary loader's

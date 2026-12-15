@@ -1,6 +1,6 @@
 ---
 name: tau-self-knowledge-exec
-description: Use when running nested Tau sessions with tau exec, testing a candidate build, or designing repeatable benchmarks and evaluations with forwarded providers and per-run accounting.
+description: Use tau exec to run nested Tau sessions, test candidate builds, benchmark models, or collect per-run accounting with forwarded providers.
 advertise: false
 ---
 
@@ -9,6 +9,8 @@ advertise: false
 `tau exec` runs one literal prompt in a fresh session in the current directory.
 Use it to compare candidate builds, models, prompts or role settings. When
 testing runner logic alone, start with a deterministic provider.
+Use `tau-self-knowledge-model-evals` to design comparisons, minimize prompts
+with A/B tests, and report results.
 
 ## Prepare a trial
 
