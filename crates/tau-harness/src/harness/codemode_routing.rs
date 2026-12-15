@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use tau_config::settings::Interpreter;
+
 use super::invalid_tool_call::Rejection;
 use super::*;
 use crate::codemode::{Admission, Intent, OutputMode};
@@ -324,7 +326,12 @@ impl Target {
 
     /// Signature of this authorized target under the calling prompt's name.
     pub(crate) fn signature(&self, harness: &Harness, visible: &ToolName) -> String {
-        harness.exec_signature(visible, &self.spec, &self.suffix)
+        harness.exec_signature(
+            visible,
+            &self.spec,
+            &self.suffix,
+            harness.prompt_selection(&self.prompt).interpreter,
+        )
     }
 }
 
@@ -336,8 +343,13 @@ impl Harness {
         visible: &ToolName,
         spec: &tau_proto::ToolSpec,
         suffix: &str,
+        interpreter: Interpreter,
     ) -> String {
-        let mut signature = format!("{visible}{suffix}");
+        // Extension-provided suffixes are opaque type metadata, not programs.
+        let mut signature = match interpreter {
+            Interpreter::Python => format!("{visible}{suffix}"),
+            Interpreter::Scheme => format!("{visible}: {suffix}"),
+        };
         self.append_delegate_roles(&spec.name, &mut signature);
         signature
     }

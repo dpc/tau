@@ -8,7 +8,8 @@ use crate::harness::codemode_routing::PrintGrant;
 #[derive(Default)]
 pub(in crate::harness) struct PromptToolRouting {
     /// The direct/nested split outlives provider completion and model switches.
-    pub(in crate::harness) codemode: HashMap<AgentPromptId, tau_config::settings::Codemode>,
+    pub(in crate::harness) codemode:
+        HashMap<AgentPromptId, tau_config::settings::CodemodeSelection>,
     /// Exact chosen connections for aliases participating in scoped selection.
     pub(in crate::harness) backing_tool_connections:
         HashMap<AgentPromptId, HashMap<ToolName, ConnectionId>>,

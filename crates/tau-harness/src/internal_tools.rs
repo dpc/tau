@@ -1109,7 +1109,7 @@ impl<'a> InternalToolHost<'a> {
     pub(crate) fn submit_exec(
         &mut self,
         owner: AgentOwnedInternalToolCall,
-        args: crate::codemode::Arguments,
+        args: &tau_proto::CborValue,
     ) -> Result<(), &'static str> {
         self.harness.submit_exec(owner, args)
     }

@@ -1,10 +1,10 @@
-# Restricted Python tool (`exec`)
+# Code mode (`exec`)
 
-The `tau-with-codemode` Nix package bundles the Python worker beside Tau. If you build
-from source, use Rust 1.98 or newer and run
-`cargo build --release -p dpc-tau-codemode-worker --features monty-worker`.
-Install `tau-codemode-worker` next to the harness executable. Tau starts the
-worker only from that location; it does not search the agent workdir or `PATH`.
+The `tau-with-codemode` Nix package bundles the Python and Scheme workers beside Tau. To build from
+source, use Rust 1.98 or newer and run
+`cargo build --release -p dpc-tau-codemode-worker --features monty-worker,scheme-worker`.
+Install `tau-codemode-worker` (Python), `tau-codemode-worker-scheme` (Scheme), or both next to the harness executable. Tau starts the
+selected worker only from that location; it does not search the agent workdir or `PATH`.
 
 To try codemode in selected sessions, add this harness profile:
 
@@ -18,7 +18,8 @@ Start Tau with `tau --profile python`. Add `exec` to `enable_tools` for each
 role that needs it.
 
 Set `codemode` at the top level or in a profile. For routine use, choose
-standard tools (`false`) or exclusive code mode (`true`).
+standard tools (`false`) or exclusive code mode (`true`). The scalar settings
+work as follows:
 
 - `false` (default): Use standard tools only. Extensions can register the name
   `exec`.
@@ -34,10 +35,11 @@ standard tools (`false`) or exclusive code mode (`true`).
   to collect results from calls started in the same VM. Native `wait` joins
   outer background calls or waits for activating input.
 
-To choose by model, use an ordered list instead of a scalar:
+To choose a mode and interpreter by model, use an ordered list instead of a scalar:
 
 ```yaml
 codemode:
+  - {model: "local/qwen*", mode: exclusive, interpreter: scheme}
   - {model: "chatgpt/*", mode: exclusive}
   - {mode: disabled}
 ```
@@ -57,6 +59,37 @@ grant to use it.
 Switching models affects the next prompt. A live checkpointed continuation
 after a tool call keeps its original model and code mode. After a restart, Tau
 keeps the recovered model and selects its code mode using the new startup policy.
+
+## Experimental Scheme
+
+Each rule can specify `interpreter: python` (default) or `interpreter: scheme`.
+Scalar policies use Python. A live continuation keeps its interpreter.
+If the selected worker is missing, the call fails without falling back to the other interpreter.
+Named VMs are local to an agent and language. Switching languages leaves the
+previous VM and its nested calls intact. Switch back to reuse live globals and
+handles. Both languages count toward the same limits.
+
+The Scheme worker runs a small in-tree interpreter (`tau-scheme`). Bind a
+tool with `(import-tool "functions" "name")`. Call it with alternating quoted
+argument names and values, then pass the returned handle to `wait`.
+The catalog shows type metadata rather than Scheme call syntax. For example,
+when the role grants `shell_command`:
+
+```scheme
+(define run (import-tool "functions" "shell_command"))
+(define h (run 'command "echo ready" 'stream #f))
+(define r (wait h))
+(if (tool-error? r) (get r "message") (get r "stdout"))
+```
+
+On Function models, send the same `code`, `vm_id` and `wait_seconds` fields.
+On Custom models, send raw Scheme with an optional first line such as
+`; tau: {"vm_id":"build","wait_seconds":120}`. This is a source envelope,
+not a constraint on Scheme syntax. See the
+[Scheme prompt](../crates/tau-harness/src/codemode/scheme.md) for the
+subset and delivery helpers. The following examples use Python.
+
+## Python
 
 Use `print_user(text)` to show intermediate output in the user's conversation.
 This example shows the user the computed rows and gives the model only a
@@ -231,7 +264,7 @@ The harness allows up to 128 VMs per agent and 512 per session. A new VM can
 replace another agent's least recently used eligible VM only when the session
 pool is full. A VM is eligible only if its owner is done and idle, with no
 pending work or unread results in any of its VMs. When the owner next wakes,
-Tau tells it which VMs lost their Python state.
+Tau tells it which VMs lost their state.
 
 Each VM can queue up to 8 snippets, with a 32 KiB limit per snippet. The harness
 admits at most 1,024 live nested calls per VM and per session. Each VM
@@ -302,12 +335,12 @@ Display overflow alone does not raise `MemoryError`. If VM memory is low, the wo
 
 ## Tests
 
-Look for `codemode` when searching for the `exec` implementation and tests. For harness tests that exercise model calls through the real worker, see [`crates/tau-harness/src/harness/tests/dispatch/codemode.rs`](../crates/tau-harness/src/harness/tests/dispatch/codemode.rs). Build the debug worker before running the harness tests so they can find it beside their target profile:
+Look for `codemode` when searching for the `exec` implementation and tests. For harness tests that exercise model calls through the real worker, see [`crates/tau-harness/src/harness/tests/dispatch/codemode.rs`](../crates/tau-harness/src/harness/tests/dispatch/codemode.rs). Build the debug workers first so the harness tests can find them beside their target profile:
 
 ```sh
-cargo build -p dpc-tau-codemode-worker --features monty-worker
+cargo build -p dpc-tau-codemode-worker --features monty-worker,scheme-worker
 cargo nextest run -p dpc-tau-harness --features codemode-integration-tests -E 'test(/::codemode::/)'
 cargo nextest run -p dpc-tau-e2e-tests --features codemode-integration-tests --test deterministic_provider -E 'test(owned_project_skill) | test(nested_message_receipts)'
 ```
 
-For worker protocol and interpreter tests, see [`crates/tau-codemode-worker/tests/session.rs`](../crates/tau-codemode-worker/tests/session.rs) and [`crates/tau-codemode-worker/src/tests.rs`](../crates/tau-codemode-worker/src/tests.rs). Run both with `cargo nextest run -p dpc-tau-codemode-worker --features monty-worker`.
+For worker protocol and interpreter tests, see [`scheme_session.rs`](../crates/tau-codemode-worker/tests/scheme_session.rs), [`crates/tau-codemode-worker/tests/session.rs`](../crates/tau-codemode-worker/tests/session.rs) and [`crates/tau-codemode-worker/src/tests.rs`](../crates/tau-codemode-worker/src/tests.rs). Run the worker tests with `cargo nextest run -p dpc-tau-codemode-worker --features monty-worker,scheme-worker`.

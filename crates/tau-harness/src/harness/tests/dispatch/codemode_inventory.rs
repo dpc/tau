@@ -280,6 +280,30 @@ fn exec_inventory_matches_granted_direct_backings() {
     assert_eq!(gaps, DIRECT_ONLY.iter().map(|s| s.to_string()).collect());
 }
 
+/// Real built-in fragments, including the hidden status tool, must agree with
+/// the nested aliases on a Scheme-only function route.
+#[test]
+fn scheme_prompt_uses_granted_shell_alias_and_status() {
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    install_inventory(&mut h, Codemode::ExecOnly);
+    h.config.accepted_harness_settings.startup.codemode =
+        serde_json::from_value(serde_json::json!([
+            {"mode":"exclusive","interpreter":"scheme"}
+        ]))
+        .expect("policy");
+    let cid = inventory_agent(&mut h, ShellToolStyle::Replace, true);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let text = &prompt.system_prompt;
+    assert!(text.contains(r#"(import-tool "functions" "shell")"#));
+    assert!(text.contains(r#"(import-tool "functions" "status")"#));
+    assert!(text.contains("dir_lock: ("));
+    assert!(!text.contains("Python") && !text.contains("tools.status("));
+    h.shutdown().expect("shutdown");
+}
+
 /// Function-only routes (including small local models) see one coherent set
 /// of native definitions, nested signatures and examples in the same request.
 #[test]

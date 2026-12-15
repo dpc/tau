@@ -268,7 +268,10 @@ impl InternalToolHandler for BuiltinTools {
              "### Reporting work status\n\n\
              For substantive work, report `working` once at the start. \
              {{#if capabilities.tools.exec_status}}\
-             If using `exec`, include `wait(tools.status(state='working', description='Reviewing the change'))` in your first snippet, adapting the description. Otherwise use a commentary trailer. \
+             If using `exec`, include \
+             {{#if capabilities.tools.exec_scheme}}`(wait ((import-tool \"functions\" \"status\") 'state \"working\" 'description \"Reviewing the change\"))`\
+             {{else}}`wait(tools.status(state='working', description='Reviewing the change'))`{{/if}} \
+             in your first snippet, adapting the description. Otherwise use a commentary trailer. \
              {{else}}Use a commentary trailer. {{/if}}\
              Skip the start report for very short tasks.\n\n\
              `tau-status: <state> - <description>`\n\n\

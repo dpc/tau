@@ -296,11 +296,13 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) parallel_calls: bool,
     /// Whether code mode excludes ordinary direct tools.
     pub(crate) exec_only: bool,
-    /// Registered Python signatures for the effective nested tool surface.
+    /// Whether the active exec catalog uses Scheme calls.
+    pub(crate) exec_scheme: bool,
+    /// Registered signatures for the effective nested tool surface.
     pub(crate) exec_catalog: String,
-    /// Whether Python can report status through the hidden status tool.
+    /// Whether exec can report status through the hidden status tool.
     pub(crate) exec_status: bool,
-    /// Whether Python can acquire directory locks.
+    /// Whether exec can acquire directory locks.
     pub(crate) exec_dir_lock: bool,
     /// A pinned image utility and a provider supporting both delivery paths.
     pub(crate) print_image: bool,
@@ -316,6 +318,7 @@ impl Default for PromptToolCapabilities {
             available: Vec::new(),
             parallel_calls: true,
             exec_only: false,
+            exec_scheme: false,
             exec_catalog: String::new(),
             exec_status: false,
             exec_dir_lock: false,

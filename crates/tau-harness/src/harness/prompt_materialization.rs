@@ -3,7 +3,7 @@
 //! This boundary preserves system-template gating and the committed compaction
 //! window authority described by `SPEC-compaction-and-context-recovery`.
 
-use tau_config::settings::Codemode;
+use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
 
 use super::prompt_discovery_render::PromptModelMetadata;
 #[cfg(test)]
@@ -18,22 +18,22 @@ use crate::codemode::OutputMode;
 mod tool_backing;
 use tool_backing::{RankedBacking, select_backing, select_ordinary_backings};
 
-/// Unlike other tool guidance, Python guidance depends on the resolved route.
+/// Unlike other tool guidance, exec guidance depends on the resolved route.
 fn tool_prompt_fragment(
     provider: &tau_core::ToolProvider,
-    mode: Codemode,
+    selection: CodemodeSelection,
 ) -> Option<PromptFragment> {
-    if mode != Codemode::Disabled
+    if selection.mode != Codemode::Disabled
         && provider.kind == tau_core::ToolProviderKind::Internal
         && provider.tool.name.as_str() == crate::codemode::NAME
     {
-        Some(crate::codemode::prompt_fragment(mode))
+        Some(crate::codemode::prompt_fragment(selection))
     } else {
         provider.prompt_fragment.clone()
     }
 }
 
-/// Determine whether the effective surface can reach the Python catalog.
+/// Determine whether the effective surface can reach the exec catalog.
 fn has_exec_tool(specs: &[tau_proto::ToolSpec]) -> bool {
     specs
         .iter()
@@ -1626,12 +1626,12 @@ impl Harness {
                     .is_some_and(|(_, _, resume)| resume.is_some()),
             ),
         );
-        let mode = self.codemode(Some(&model));
+        let selection = self.codemode_selection(Some(&model));
         self.prompt_coordination
             .prompt_runtime
             .tool_routing
             .codemode
-            .insert(agent_prompt_id.clone(), mode);
+            .insert(agent_prompt_id.clone(), selection);
         let backing_connections = self.selected_backing_connections(&tool_specs);
         if tool_specs
             .iter()
@@ -2587,10 +2587,11 @@ impl Harness {
                 )),
             ));
         }
-        let mode = self.codemode(model);
+        let selection = self.codemode_selection(model);
+        let mode = selection.mode;
         let (prompt_fragments, tool_prompt_fragments) = self
             .gather_prompt_fragment_groups_for_role_snapshot(
-                mode,
+                selection,
                 role_name,
                 providers,
                 effective_tool_names,
@@ -2644,7 +2645,7 @@ impl Harness {
             .template_value_filtered(context_agent_id, |key, contributor| {
                 key.as_ref() != "workdir" || visible_workdir_contributors.contains(contributor)
             });
-        // Keep the full role surface for the Python catalog, but expose only
+        // Keep the full role surface for the exec catalog, but expose only
         // direct calls to template capability checks.
         // Hosted search has a visible name but no ordinary registration.
         let mut direct = tool_specs
@@ -2673,6 +2674,7 @@ impl Harness {
         .with_parallel_tool_calls(parallel);
         capabilities.tools.exec_only = mode == Codemode::ExecOnly;
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
+            capabilities.tools.exec_scheme = selection.interpreter == Interpreter::Scheme;
             let mut shell_alias: Option<&ToolName> = None;
             let mut catalog: Vec<_> = tool_specs
                 .iter()
@@ -2693,7 +2695,7 @@ impl Harness {
                     {
                         shell_alias = Some(alias);
                     }
-                    Some(self.exec_signature(alias, spec, projection.suffix))
+                    Some(self.exec_signature(alias, spec, projection.suffix, selection.interpreter))
                 })
                 .collect();
             catalog.sort_unstable();
@@ -2827,14 +2829,14 @@ impl Harness {
     /// Gather ordered fragments from an already-sorted provider snapshot.
     fn gather_prompt_fragment_groups_for_role_snapshot(
         &self,
-        mode: Codemode,
+        selection: CodemodeSelection,
         role_name: &str,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: &HashSet<ToolName>,
     ) -> (Vec<PromptFragment>, Vec<ToolPromptFragment>) {
         let (fragments, tool_fragments) = self
             .gather_sourced_prompt_fragment_groups_for_provider_snapshot(
-                mode,
+                selection,
                 role_name,
                 providers,
                 Some(effective_tool_names),
@@ -2867,7 +2869,7 @@ impl Harness {
                 .collect::<HashSet<_>>()
         });
         self.gather_sourced_prompt_fragment_groups_for_provider_snapshot(
-            self.codemode(self.config.selected_model.as_ref()),
+            self.codemode_selection(self.config.selected_model.as_ref()),
             role_name,
             &providers,
             effective_tool_names.as_ref(),
@@ -2878,7 +2880,7 @@ impl Harness {
     /// snapshot.
     fn gather_sourced_prompt_fragment_groups_for_provider_snapshot(
         &self,
-        mode: Codemode,
+        selection: CodemodeSelection,
         role_name: &str,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: Option<&HashSet<ToolName>>,
@@ -3002,7 +3004,7 @@ impl Harness {
                 });
             if !tool_prompt_repeated_by_group
                 && provider_enabled(provider)
-                && let Some(fragment) = tool_prompt_fragment(provider, mode)
+                && let Some(fragment) = tool_prompt_fragment(provider, selection)
             {
                 tool_fragments.push(SourcedToolPromptFragment {
                     source: PromptFragmentSource::Tool {
@@ -3075,26 +3077,41 @@ impl Harness {
     }
 
     fn codemode(&self, model: Option<&ModelId>) -> Codemode {
+        self.codemode_selection(model).mode
+    }
+
+    fn codemode_selection(&self, model: Option<&ModelId>) -> CodemodeSelection {
         self.config
             .accepted_harness_settings
             .startup
             .codemode
-            .select(model.map(|id| (id.provider.as_str(), id.model.as_str())))
+            .resolve(model.map(|id| (id.provider.as_str(), id.model.as_str())))
+    }
+
+    /// Look up the admitted outer call, never the agent's current model.
+    pub(crate) fn exec_interpreter(&self, id: &tau_proto::ToolCallId) -> Option<Interpreter> {
+        let runtime = &self.prompt_coordination.prompt_runtime;
+        let prompt = runtime.tool_call_prompt(id)?;
+        Some(runtime.tool_routing.codemode.get(prompt)?.interpreter)
     }
 
     /// Pending calls retain the interface selected before the provider
     /// responded.
     pub(super) fn prompt_codemode(&self, prompt: &AgentPromptId) -> Codemode {
+        self.prompt_selection(prompt).mode
+    }
+
+    pub(super) fn prompt_selection(&self, prompt: &AgentPromptId) -> CodemodeSelection {
         self.prompt_coordination
             .prompt_runtime
             .tool_routing
             .codemode
             .get(prompt)
             .copied()
-            .unwrap_or_else(|| self.codemode(None))
+            .unwrap_or_else(|| self.codemode_selection(None))
     }
 
-    /// Exclusive codemode exposes Python and the authorized native controls.
+    /// Exclusive codemode exposes exec and the authorized native controls.
     /// Hosted tools are selected separately from registered tools.
     pub(super) fn direct_tool(&self, mode: Codemode, spec: &tau_proto::ToolSpec) -> bool {
         let name = spec.name.as_str();
@@ -3110,7 +3127,7 @@ impl Harness {
     }
 
     /// Select direct tools and hidden controls for tool prompt fragments.
-    /// Keep the specs intact for the separate Python catalog projection.
+    /// Keep the specs intact for the separate exec catalog projection.
     fn prompt_capability_selectors(
         &self,
         mode: Codemode,
@@ -3395,8 +3412,14 @@ impl Harness {
                     )
             })
             .map(|provider| {
-                if raw_exec(provider) {
-                    crate::codemode::raw_spec(provider.tool.clone())
+                if provider.kind == tau_core::ToolProviderKind::Internal
+                    && provider.tool.name.as_str() == crate::codemode::NAME
+                {
+                    crate::codemode::exec_spec(
+                        provider.tool.clone(),
+                        self.codemode_selection(model).interpreter,
+                        raw_exec(provider),
+                    )
                 } else {
                     provider.tool.clone()
                 }
@@ -3404,7 +3427,7 @@ impl Harness {
             .collect()
     }
 
-    /// Present the same available roles in direct definitions and Python.
+    /// Present the same available roles in direct definitions and exec.
     pub(super) fn append_delegate_roles(&self, name: &ToolName, text: &mut String) {
         if name.as_str() != "agent_start" {
             return;

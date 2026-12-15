@@ -495,7 +495,7 @@ impl Harness {
         let mut harness = Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
                 ui_alerts: None,
-                codemode: Default::default(),
+                codemode: crate::codemode::Runtime::new(&harness_settings.startup.codemode),
                 blobs: None,
                 blob_socket,
                 sockets: Default::default(),
@@ -1243,7 +1243,7 @@ impl Harness {
         Ok(Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
                 ui_alerts: None,
-                codemode: Default::default(),
+                codemode: crate::codemode::Runtime::new(&parts.harness_settings.startup.codemode),
                 blobs: None,
                 blob_socket,
                 sockets: Default::default(),

@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::symlink;
 
-use tau_config::settings::Codemode;
+use tau_config::settings::{Codemode, Interpreter};
 
 use super::*;
 
@@ -14,6 +14,7 @@ mod images;
 mod information;
 mod messaging;
 mod pressure;
+mod scheme;
 mod status;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
@@ -78,7 +79,10 @@ fn enable_worker(h: &mut Harness, mode: Codemode) {
         .map(|dir| dir.join("tau-codemode-worker"))
         .find(|p| p.is_file())
         .expect("candidate worker binary in target profile");
-    h.runtime_io.codemode.worker = Some(path);
+    h.runtime_io
+        .codemode
+        .workers
+        .insert(Interpreter::Python, path);
 }
 
 fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
@@ -841,7 +845,8 @@ fn batch(h: &mut Harness, prompt: &AgentPromptCreated, items: &[(&str, &str, &st
         );
         if raw && let ContextItem::ToolCall(call) = &mut response.output_items[0] {
             call.tool_type = tau_proto::ToolType::Custom;
-            call.arguments = CborValue::Text(format!("# tau: {{\"vm_id\":\"{vm}\"}}\n{code}"));
+            let prefix = if prompt.tools.iter().any(|spec| spec.name.as_str()=="exec" && matches!(&spec.format, Some(tau_proto::ToolFormat::Grammar{definition,..}) if definition.contains("; tau:"))) { ";" } else { "#" };
+            call.arguments = CborValue::Text(format!("{prefix} tau: {{\"vm_id\":\"{vm}\"}}\n{code}"));
         }
         response
     });
@@ -2011,7 +2016,12 @@ fn record_worker_pid(h: &mut Harness, td: &TempDir) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = td.path().join("launch-worker");
     let pidfile = td.path().join("pid");
-    let real = h.runtime_io.codemode.worker.take().expect("worker");
+    let real = h
+        .runtime_io
+        .codemode
+        .workers
+        .remove(&Interpreter::Python)
+        .expect("worker");
     std::fs::write(
         &path,
         format!(
@@ -2022,7 +2032,10 @@ fn record_worker_pid(h: &mut Harness, td: &TempDir) -> std::path::PathBuf {
     )
     .expect("launcher");
     std::fs::set_permissions(&path, Permissions::from_mode(0o700)).expect("executable");
-    h.runtime_io.codemode.worker = Some(path);
+    h.runtime_io
+        .codemode
+        .workers
+        .insert(Interpreter::Python, path);
     pidfile
 }
 

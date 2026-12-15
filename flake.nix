@@ -378,7 +378,7 @@
             };
             # Keep the feature graph identical across the workspace build and
             # every nextest invocation so filtered lanes reuse the same binaries.
-            testWorkspaceArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker,dpc-tau-harness/codemode-integration-tests,dpc-tau-e2e-tests/codemode-integration-tests";
+            testWorkspaceArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker,dpc-tau-codemode-worker/scheme-worker,dpc-tau-harness/codemode-integration-tests,dpc-tau-e2e-tests/codemode-integration-tests";
             workspaceBuildCommand = "cargo build --profile $CARGO_PROFILE --locked ${testWorkspaceArgs} --all-targets";
             workspaceCheckCommand = "cargo check --profile $CARGO_PROFILE --locked --workspace";
             workspaceDocsCommand = "cargo doc --profile $CARGO_PROFILE --workspace --locked --no-deps";

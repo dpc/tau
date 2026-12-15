@@ -572,7 +572,8 @@ impl Harness {
             };
             self.prepare_standalone_terminal(&cid, &response, plan)
         });
-        let mode = self.prompt_codemode(&response.agent_prompt_id);
+        let selection = self.prompt_selection(&response.agent_prompt_id);
+        let mode = selection.mode;
         response.streamed_tool_items = self
             .prompt_coordination
             .prompt_runtime
@@ -629,6 +630,7 @@ impl Harness {
                     }
                     Some(crate::codemode::invocation_display(
                         u32::try_from(index).ok()?,
+                        selection.interpreter,
                         &call.arguments,
                     ))
                 })

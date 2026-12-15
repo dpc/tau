@@ -7795,7 +7795,7 @@ profiles:
   scoped:
     codemode:
       - {model: "current/*", mode: disabled}
-      - {model: "work/*", mode: exclusive}
+      - {model: "work/*", mode: exclusive, interpreter: scheme}
       - {model: "*/qwen*", mode: hybrid}
 "#,
     )
@@ -7816,8 +7816,20 @@ profiles:
             .expect("configured role model"),
     );
     assert_eq!(
-        policy.select(Some((id.provider.as_str(), id.model.as_str()))),
-        Codemode::ExecOnly
+        policy.resolve(Some((id.provider.as_str(), id.model.as_str()))),
+        CodemodeSelection {
+            mode: Codemode::ExecOnly,
+            interpreter: Interpreter::Scheme
+        }
+    );
+    assert_eq!(policy.resolve(None), CodemodeSelection::default());
+    assert_eq!(
+        policy.resolve(Some(("other", "qwen/test"))).interpreter,
+        Interpreter::Python
+    );
+    assert_eq!(
+        policy.provider_config()[1],
+        serde_json::json!({"model":"work/*","mode":"exclusive"})
     );
     assert_eq!(
         policy.select(Some(("other", "qwen/test"))),
@@ -7831,6 +7843,7 @@ profiles:
         r#"[{model: "work/[", mode: hybrid}]"#,
         "[{mode: disabled}, {mode: hybrid}]",
         "[{mode: mixed}]",
+        "[{mode: exclusive, interpreter: ruby}]",
         "[{models: '*', mode: exclusive}]",
     ] {
         std::fs::write(&path, format!("codemode: {rules}\n")).expect("write invalid policy");

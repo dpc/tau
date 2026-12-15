@@ -17,7 +17,9 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 use std::{fmt, io as path_std_io};
 
-pub use codemode::{Codemode, CodemodePolicy, PROVIDER_CODEMODE_KEY};
+pub use codemode::{
+    Codemode, CodemodePolicy, CodemodeSelection, Interpreter, PROVIDER_CODEMODE_KEY,
+};
 pub use compaction_idle::CompactionIdle;
 use indexmap::IndexMap;
 use serde::de::Error as _;

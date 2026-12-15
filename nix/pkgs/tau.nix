@@ -80,7 +80,7 @@ let
         "--package"
         "dpc-tau-codemode-worker"
         "--features"
-        "monty-worker"
+        "monty-worker,scheme-worker"
       ];
     }
   );
@@ -101,6 +101,7 @@ stdenv.mkDerivation (finalAttrs: {
     ${lib.optionalString withCodemode ''
       # Tau finds the worker beside the executable path reported by the OS.
       install -m755 ${codemodeWorker}/bin/tau-codemode-worker "$out/bin/"
+      install -m755 ${codemodeWorker}/bin/tau-codemode-worker-scheme "$out/bin/"
     ''}
     runHook postInstall
   '';

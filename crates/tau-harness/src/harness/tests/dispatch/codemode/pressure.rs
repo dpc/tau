@@ -1,6 +1,6 @@
 use super::*;
 
-fn finish(h: &mut Harness, prompt: AgentPromptCreated) {
+pub(super) fn finish(h: &mut Harness, prompt: AgentPromptCreated) {
     h.handle_provider_response_finished(provider_text_response(
         &prompt.agent_prompt_id,
         prompt.agent_id,

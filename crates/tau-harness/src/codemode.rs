@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tau_config::settings::Codemode;
+use tau_config::settings::{Codemode, CodemodePolicy, CodemodeSelection, Interpreter};
 use tau_proto::{CborValue, Event, ToolCallId, ToolName, ToolSpec, ToolType};
 
 use crate::event::{HarnessCommand, HarnessEvent};
@@ -37,8 +37,8 @@ const MAX_WAIT_SECONDS: u64 = 1440;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Arguments {
-    /// Restricted Python source, bounded in bytes.
+struct Arguments {
+    /// Restricted source, bounded in bytes.
     code: String,
     /// Omitted names select the agent's main VM.
     vm_id: Option<String>,
@@ -46,7 +46,7 @@ pub(crate) struct Arguments {
     wait_seconds: Option<u64>,
 }
 
-/// A Python comment keeps the snippet valid source on the raw interface.
+/// A comment keeps the snippet valid source on the raw interface.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawOptions {
@@ -56,25 +56,35 @@ struct RawOptions {
     wait_seconds: Option<u64>,
 }
 
-fn raw_options(source: &str) -> Result<RawOptions, &'static str> {
+fn pragma(interpreter: Interpreter) -> &'static str {
+    match interpreter {
+        Interpreter::Python => "# tau:",
+        Interpreter::Scheme => "; tau:",
+    }
+}
+
+fn raw_options(source: &str, interpreter: Interpreter) -> Result<RawOptions, &'static str> {
     let Some(json) = source
         .lines()
         .next()
-        .and_then(|line| line.strip_prefix("# tau:"))
+        .and_then(|line| line.strip_prefix(pragma(interpreter)))
     else {
+        if source.starts_with("# tau:") || source.starts_with("; tau:") {
+            return Err("wrong exec options prefix for this interpreter");
+        }
         return Ok(RawOptions::default());
     };
     if !json.trim_start().starts_with('{') {
-        return Err("expected # tau: followed by a JSON object");
+        return Err("expected tau: followed by a JSON object");
     }
     serde_json::from_str(json)
-        .map_err(|_| "invalid # tau: options; expected vm_id and/or wait_seconds")
+        .map_err(|_| "invalid tau: options; expected vm_id and/or wait_seconds")
 }
 
 impl Arguments {
-    fn parse(arguments: &CborValue) -> Result<Self, &'static str> {
+    fn parse(arguments: &CborValue, interpreter: Interpreter) -> Result<Self, &'static str> {
         if let CborValue::Text(code) = arguments {
-            let options = raw_options(code)?;
+            let options = raw_options(code, interpreter)?;
             return Ok(Self {
                 code: code.clone(),
                 vm_id: options.vm_id,
@@ -90,10 +100,16 @@ impl Arguments {
 /// Describe the invocation without duplicating the source in the journal.
 pub(crate) fn invocation_display(
     item_index: u32,
+    interpreter: Interpreter,
     arguments: &CborValue,
 ) -> tau_proto::FullToolCallDisplay {
     let (vm_id, text_argument) = match arguments {
-        CborValue::Text(source) => (raw_options(source).ok().and_then(|opts| opts.vm_id), None),
+        CborValue::Text(source) => (
+            raw_options(source, interpreter)
+                .ok()
+                .and_then(|opts| opts.vm_id),
+            None,
+        ),
         _ => (
             arguments.as_map().and_then(|fields| {
                 fields
@@ -143,7 +159,12 @@ pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {
                     let CborValue::Text(source) = &mut call.arguments else {
                         continue;
                     };
-                    let options = raw_options(source).unwrap_or_default();
+                    let interpreter = if source.starts_with(pragma(Interpreter::Scheme)) {
+                        Interpreter::Scheme
+                    } else {
+                        Interpreter::Python
+                    };
+                    let options = raw_options(source, interpreter).unwrap_or_default();
                     let mut args = vec![(
                         CborValue::Text("code".into()),
                         CborValue::Text(std::mem::take(source)),
@@ -173,24 +194,33 @@ pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {
 }
 
 /// Select the raw interface only on the effective, harness-owned declaration.
-pub(crate) fn raw_spec(mut spec: ToolSpec) -> ToolSpec {
+pub(crate) fn exec_spec(mut spec: ToolSpec, interpreter: Interpreter, raw: bool) -> ToolSpec {
+    if !raw {
+        if interpreter == Interpreter::Scheme {
+            spec.description = Some("Run restricted Scheme in a named VM (default main). Use the Scheme tool catalog in the system prompt.".into());
+        }
+        return spec;
+    }
+    let prefix = pragma(interpreter);
     spec.tool_type = ToolType::Custom;
     spec.parameters = None;
     // Adapt openai/codex's codex-rs/core/src/tools/code_mode/execute_spec.rs
     // to the exact first-line comment accepted by raw_options.
     spec.format = Some(tau_proto::ToolFormat::Grammar {
         syntax: tau_proto::ToolGrammarSyntax::Lark,
-        definition: include_str!("codemode/exec.lark").to_owned(),
+        definition: include_str!("codemode/exec.lark").replace("# tau:", prefix),
     });
-    spec.description = Some(r#"Send restricted Python source directly, without JSON or fences. Use the Python tool catalog in the system prompt. Optional first line: # tau: {"vm_id":"main","wait_seconds":120}
-Both fields are optional. Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#.into());
+    spec.description = Some(format!(
+        r#"Send restricted {interpreter:?} source directly, without JSON or fences. Use the {interpreter:?} tool catalog in the system prompt. Optional first line: {prefix} {{"vm_id":"main","wait_seconds":120}}
+Both fields are optional. Quiet foreground wait: 2–1440 seconds from dispatch (default 15). Ready input after 2s or an earlier sibling deadline can background the round sooner. Expiry does not cancel work or join children."#
+    ));
     spec
 }
 
-/// Read only the dispatch preference, leaving Python source in place.
-pub(crate) fn quiet_wait(arguments: &CborValue) -> Option<Duration> {
+/// Read only the dispatch preference, leaving source in place.
+pub(crate) fn quiet_wait(arguments: &CborValue, interpreter: Interpreter) -> Option<Duration> {
     let seconds = match arguments {
-        CborValue::Text(source) => raw_options(source).ok()?.wait_seconds?,
+        CborValue::Text(source) => raw_options(source, interpreter).ok()?.wait_seconds?,
         _ => u64::try_from(tau_proto::cbor_int_field(arguments, "wait_seconds")?).ok()?,
     };
     (MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS)
@@ -199,7 +229,7 @@ pub(crate) fn quiet_wait(arguments: &CborValue) -> Option<Duration> {
 }
 
 /// Isolated VM identity within this live harness session.
-type Key = (AgentId, String);
+type Key = (AgentId, Interpreter, String);
 
 struct Job {
     /// Real model declaration, retained until completion.
@@ -285,7 +315,7 @@ pub(crate) struct Completed {
 #[derive(Default)]
 pub(crate) struct Runtime {
     /// Coalesce losses until the owner's next passive notice commits.
-    resets: HashMap<AgentId, BTreeSet<String>>,
+    resets: HashMap<AgentId, BTreeSet<(Interpreter, String)>>,
     /// Exercise real transfers without spawning hundreds of processes.
     #[cfg(test)]
     pub(crate) session_limit: Option<usize>,
@@ -298,16 +328,45 @@ pub(crate) struct Runtime {
     /// Override the shared live call limit in deterministic routing fixtures.
     #[cfg(test)]
     nested_limit: Option<usize>,
-    /// Explicit test worker; production selects a trusted binary sibling.
-    #[cfg(test)]
-    pub(crate) worker: Option<PathBuf>,
+    /// Workers installed beside Tau when this harness started.
+    pub(crate) workers: HashMap<Interpreter, PathBuf>,
 }
 
 impl Runtime {
+    /// Snapshot installed workers before the event loop. A missing worker
+    /// must not displace another agent's VM just to discover it cannot start.
+    pub(crate) fn new(policy: &CodemodePolicy) -> Self {
+        let mut runtime = Self::default();
+        if policy.reserves_exec()
+            && let Ok(executable) = std::env::current_exe()
+        {
+            runtime.discover_workers(policy, &executable);
+        }
+        runtime
+    }
+
+    pub(crate) fn discover_workers(
+        &mut self,
+        policy: &CodemodePolicy,
+        executable: &std::path::Path,
+    ) {
+        for (language, binary) in [
+            (Interpreter::Python, "tau-codemode-worker"),
+            (Interpreter::Scheme, "tau-codemode-worker-scheme"),
+        ] {
+            if policy.uses_interpreter(language) {
+                let path = executable.with_file_name(binary);
+                if path.is_file() {
+                    self.workers.insert(language, path);
+                }
+            }
+        }
+    }
+
     /// Require the original VM and a quiescent owner, including unread results.
     pub(crate) fn ready_to_finish(&self, cid: &AgentId, source: &Arc<AtomicBool>) -> bool {
         let mut current = false;
-        for ((owner, _), vm) in &self.vms {
+        for ((owner, ..), vm) in &self.vms {
             if owner == cid {
                 current |= Arc::ptr_eq(&vm.alive, source);
                 if !vm.reclaimable() {
@@ -389,7 +448,7 @@ impl Runtime {
 
     pub(crate) fn retire_agent(&mut self, agent: &AgentId) {
         self.resets.remove(agent);
-        self.vms.retain(|(owner, _), _| owner != agent);
+        self.vms.retain(|(owner, ..), _| owner != agent);
     }
 
     fn session_limit(&self) -> usize {
@@ -449,7 +508,7 @@ impl Runtime {
             .replace('<', "\\u003c")
             .replace('>', "\\u003e");
         Some(format!(
-            "Python exec VMs {names} were reset while idle because the session VM pool was full. Recreate their globals, helpers and handles before reuse."
+            "exec VMs (language, name) {names} were reset while idle because the session VM pool was full. Recreate their globals, helpers and handles before reuse."
         ))
     }
 
@@ -472,8 +531,18 @@ impl crate::Harness {
     pub(crate) fn submit_exec(
         &mut self,
         owner: AgentOwnedInternalToolCall,
-        args: Arguments,
+        arguments: &CborValue,
     ) -> Result<(), &'static str> {
+        let interpreter = self
+            .exec_interpreter(&owner.call().id)
+            .ok_or("exec prompt retired")?;
+        let args = Arguments::parse(arguments, interpreter)?;
+        if args
+            .wait_seconds
+            .is_some_and(|s| !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&s))
+        {
+            return Err("wait_seconds must be an integer from 2 to 1440");
+        }
         if args.code.len() > 32 * 1024 {
             return Err("exec code exceeds 32 KiB");
         }
@@ -481,7 +550,7 @@ impl crate::Harness {
         if name.is_empty() || name.len() > 64 {
             return Err("vm_id must contain 1 to 64 bytes");
         }
-        let key = (owner.conversation_id().clone(), name);
+        let key = (owner.conversation_id().clone(), interpreter, name);
         if !self.runtime_io.codemode.vms.contains_key(&key) {
             self.admit_vm(&key)?;
         }
@@ -505,14 +574,13 @@ impl crate::Harness {
     fn admit_vm(&mut self, key: &Key) -> Result<(), &'static str> {
         let runtime = &mut self.runtime_io.codemode;
         let agent = runtime.acquire_agent(&key.0)?;
-        let (vm, assignment) = Vm::new(key.clone(), agent, runtime.nested_call_limit());
+        let path = runtime.workers.get(&key.1).cloned().ok_or(match key.1 {
+            Interpreter::Python => "Python exec worker unavailable; install tau-codemode-worker beside Tau and restart",
+            Interpreter::Scheme => "Scheme exec worker unavailable; install tau-codemode-worker-scheme beside Tau and restart",
+        })?;
+        let (vm, assignment) = Vm::new(key.clone(), path, agent, runtime.nested_call_limit());
         if let Some(session) = runtime.acquire_session() {
-            let path = std::env::current_exe()
-                .map_err(|_| "exec worker unavailable")?
-                .with_file_name("tau-codemode-worker");
-            #[cfg(test)]
-            let path = runtime.worker.clone().unwrap_or(path);
-            assignment.start(path, self.runtime_io.tx.clone(), session)?;
+            assignment.start(self.runtime_io.tx.clone(), session)?;
         } else {
             // A slot already being reaped is not grounds for another reset.
             if runtime.vms.len() < runtime.session_limit() {
@@ -538,7 +606,11 @@ impl crate::Harness {
                 .try_send(assignment)
                 .map_err(|_| SESSION_FULL)?;
             runtime.vms.remove(&victim);
-            runtime.resets.entry(victim.0).or_default().insert(victim.1);
+            runtime
+                .resets
+                .entry(victim.0)
+                .or_default()
+                .insert((victim.1, victim.2));
         }
         self.runtime_io.codemode.vms.insert(key.clone(), vm);
         Ok(())
@@ -573,6 +645,8 @@ impl Runtime {
 /// One incarnation on a session-charged supervisor. Each handoff creates
 /// fresh channels; no snippets or callbacks cross the process boundary.
 struct Assignment {
+    /// Each successor selects its own binary even when reusing a slot.
+    path: PathBuf,
     /// Owner and VM name.
     key: Key,
     /// Identity shared with the central loop.
@@ -586,19 +660,14 @@ struct Assignment {
 }
 
 impl Assignment {
-    fn start(
-        self,
-        path: PathBuf,
-        tx: Sender<HarnessEvent>,
-        session: Arc<()>,
-    ) -> Result<(), &'static str> {
+    fn start(self, tx: Sender<HarnessEvent>, session: Arc<()>) -> Result<(), &'static str> {
         thread::Builder::new()
             .name("tau-exec".into())
             .spawn(move || {
                 let _slot = session;
                 let mut current = self;
                 loop {
-                    if current.incarnation.load(Ordering::Acquire) && !current.run(&path, &tx) {
+                    if current.incarnation.load(Ordering::Acquire) && !current.run(&tx) {
                         break;
                     }
                     // Process::drop has killed and waited. Even after worker
@@ -614,14 +683,14 @@ impl Assignment {
         Ok(())
     }
 
-    fn run(&self, path: &std::path::Path, tx: &Sender<HarnessEvent>) -> bool {
+    fn run(&self, tx: &Sender<HarnessEvent>) -> bool {
         let Self {
             key,
             incarnation,
             rx,
             ..
         } = self;
-        let mut process = process::Process::start(path).ok();
+        let mut process = process::Process::start(&self.path).ok();
         loop {
             let code = match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(code) => Some(code),
@@ -677,11 +746,12 @@ impl Vm {
             && self.events.reclaimable()
     }
 
-    fn new(key: Key, agent: Arc<()>, nested_limit: usize) -> (Self, Assignment) {
+    fn new(key: Key, path: PathBuf, agent: Arc<()>, nested_limit: usize) -> (Self, Assignment) {
         let (feed, rx) = mpsc::sync_channel(1);
         let (successor, next) = mpsc::sync_channel(1);
         let alive = Arc::new(AtomicBool::new(true));
         let assignment = Assignment {
+            path,
             key,
             incarnation: alive.clone(),
             rx,
@@ -756,7 +826,12 @@ impl crate::Harness {
             .and_then(|v| v.finish.clone())
             .map(|text| (text, done.incarnation));
         let result = done.outcome.map_or_else(
-            || Err("exec worker unavailable or terminated; VM retired".into()),
+            || {
+                Err(format!(
+                    "{:?} exec worker unavailable or terminated; VM retired",
+                    done.key.1
+                ))
+            },
             |v| match v.result {
                 Ok(value) => Ok(format!("{}{value}", v.printed)),
                 Err(error) => Err(format!("{}{error}", v.printed)),
@@ -864,7 +939,11 @@ impl crate::Harness {
                 }),
             ),
             (Ok(mut text), Some(_)) => {
-                text.push_str("\nSnippet completed but print_user requires a foreground user turn and compatible UI. Reply normally; do not repeat side effects.");
+                let helper = match self.exec_interpreter(&call.id) {
+                    Some(Interpreter::Scheme) => "print-user",
+                    _ => "print_user",
+                };
+                text.push_str(&format!("\nSnippet completed but {helper} requires a foreground user turn and compatible UI. Reply normally; do not repeat side effects."));
                 (Err(text), None)
             }
             (result, _) => (result, None),
@@ -891,8 +970,16 @@ impl crate::Harness {
     }
 }
 
-/// Select Python guidance for the prompt's resolved model.
-pub(crate) fn prompt_fragment(mode: Codemode) -> tau_proto::PromptFragment {
+/// Select sandbox guidance for the prompt's resolved model.
+pub(crate) fn prompt_fragment(selection: CodemodeSelection) -> tau_proto::PromptFragment {
+    if selection.interpreter == Interpreter::Scheme {
+        return tau_proto::PromptFragment::new(
+            "exec.scheme",
+            tau_proto::PromptPriority::new(0),
+            include_str!("codemode/scheme.md"),
+        );
+    }
+    let mode = selection.mode;
     tau_proto::PromptFragment::new(
         "exec.python",
         tau_proto::PromptPriority::new(0),
@@ -952,16 +1039,7 @@ impl InternalToolHandler for Handler {
         let result = host
             .agent_owned_internal_started_call(started)
             .ok_or("Only an agent can invoke exec")
-            .and_then(|owner| {
-                let args = Arguments::parse(&call.arguments)?;
-                if args
-                    .wait_seconds
-                    .is_some_and(|s| !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&s))
-                {
-                    return Err("wait_seconds must be an integer from 2 to 1440");
-                }
-                host.submit_exec(owner, args)
-            });
+            .and_then(|owner| host.submit_exec(owner, &call.arguments));
         if let Err(error) = result {
             host.finish_tool_with_error(&cid, call.id, name, call.tool_type, error.into(), None);
         }
