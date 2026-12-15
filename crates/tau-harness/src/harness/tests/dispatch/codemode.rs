@@ -430,7 +430,7 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
     }));
     let catalog = prompt
         .system_prompt
-        .split_once("### Available tools")
+        .split_once("### Python functions inside `exec`")
         .expect("exec fragment")
         .1;
     let line = catalog
@@ -471,14 +471,9 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
             role.disable_tools.push(ToolName::new("shell"));
         }
         let prompt = start_exec_prompt(&mut h, true);
-        let heading = if mode == Codemode::ExecOnly {
-            "### Python functions inside `exec`"
-        } else {
-            "### Available tools"
-        };
         let (instructions, catalog) = prompt
             .system_prompt
-            .split_once(heading)
+            .split_once("### Python functions inside `exec`")
             .expect("exec catalog");
         assert!(
             catalog
@@ -591,10 +586,9 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
                 "{mode:?}: {guidance}"
             );
         }
-        assert_eq!(instructions.contains("### Available tools"), hybrid);
         assert_eq!(
             instructions.contains("### Python functions inside `exec`"),
-            !direct
+            mode != Codemode::Disabled
         );
         assert_eq!(
             instructions.contains("Call the native `wait` tool directly"),
@@ -691,12 +685,15 @@ fn catalog_and_binding_exclude_ineligible_tools() {
     let state = TempDir::new().expect("test state");
     let (mut h, prompt) = setup(state.path(), true);
     assert_eq!(
-        prompt.system_prompt.matches("### Available tools").count(),
+        prompt
+            .system_prompt
+            .matches("### Python functions inside `exec`")
+            .count(),
         1
     );
     let catalog = prompt
         .system_prompt
-        .split_once("### Available tools")
+        .split_once("### Python functions inside `exec`")
         .expect("exec catalog")
         .1;
     assert!(catalog.lines().any(|l| l == "structured() -> dict"));
@@ -1012,7 +1009,11 @@ fn named_exec_dispatches_real_worker_retains_globals_and_isolates_other_names() 
 fn exec_requires_an_explicit_tool_grant() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), false);
-    assert!(!prompt.system_prompt.contains("### Available tools"));
+    assert!(
+        !prompt
+            .system_prompt
+            .contains("### Python functions inside `exec`")
+    );
     assert!(!prompt.system_prompt.contains("Prefer `exec`"));
     batch(&mut h, &prompt, &[("one", "main", "print(123)")]);
     assert!(event_log_contains_any_source(

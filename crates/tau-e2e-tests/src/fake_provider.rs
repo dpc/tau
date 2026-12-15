@@ -41,7 +41,7 @@ const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still work
 const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
     When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
 const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
-    For substantive work, report `working` once at the start. If using `exec`, include `wait(tools.status(state='working', description='Reviewing the change'))` in your first snippet, adapting the description. Otherwise use a commentary trailer. Skip the start report for very short tasks.\n\n\
+    For substantive work, report `working` once at the start. Use a commentary trailer. Skip the start report for very short tasks.\n\n\
     `tau-status: <state> - <description>`\n\n\
     End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Keep descriptions short and understandable on their own.";
 const STATUS_TASK: &str = "Exercise current status policy";

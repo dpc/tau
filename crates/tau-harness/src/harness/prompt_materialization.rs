@@ -2682,6 +2682,9 @@ impl Harness {
                         .resolve_provider(spec.name.as_str())?;
                     let projection = self.exec_eligible(spec, provider, agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
+                    capabilities.tools.exec_status |= self.is_status_capability(spec);
+                    capabilities.tools.exec_dir_lock |=
+                        spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
                     if projection.output == OutputMode::Shell
                         && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
                         && shell_alias.is_none_or(|current| alias.as_str() < current.as_str())

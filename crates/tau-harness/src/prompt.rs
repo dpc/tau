@@ -298,6 +298,10 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_only: bool,
     /// Registered Python signatures for the effective nested tool surface.
     pub(crate) exec_catalog: String,
+    /// Whether Python can report status through the hidden status tool.
+    pub(crate) exec_status: bool,
+    /// Whether Python can acquire directory locks.
+    pub(crate) exec_dir_lock: bool,
     /// A pinned image utility and a provider supporting both delivery paths.
     pub(crate) print_image: bool,
     /// Model-visible alias of a nested shell command tool, if available.
@@ -311,6 +315,8 @@ impl Default for PromptToolCapabilities {
             parallel_calls: true,
             exec_only: false,
             exec_catalog: String::new(),
+            exec_status: false,
+            exec_dir_lock: false,
             print_image: false,
             exec_shell: None,
         }
@@ -336,11 +342,7 @@ impl PromptCapabilities {
         Self {
             tools: PromptToolCapabilities {
                 available: sorted_unique(available_tools),
-                parallel_calls: true,
-                exec_only: false,
-                exec_catalog: String::new(),
-                print_image: false,
-                exec_shell: None,
+                ..Default::default()
             },
             extensions: PromptExtensionCapabilities {
                 enabled: sorted_unique(enabled_extensions),

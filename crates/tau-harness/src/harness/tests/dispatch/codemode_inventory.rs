@@ -279,3 +279,116 @@ fn exec_inventory_matches_granted_direct_backings() {
     }
     assert_eq!(gaps, DIRECT_ONLY.iter().map(|s| s.to_string()).collect());
 }
+
+/// Function-only routes (including small local models) see one coherent set
+/// of native definitions, nested signatures and examples in the same request.
+#[test]
+fn function_prompt_matches_mode_and_grants() {
+    use Codemode::{Disabled, ExecOnly, Hybrid};
+    for (mode, denied) in [
+        (Disabled, &[][..]),
+        (Disabled, &["status", "dir_lock", "shell", "shell_command"]),
+        (Hybrid, &[]),
+        (ExecOnly, &[]),
+        (Hybrid, &["exec"]),
+        (ExecOnly, &["exec"]),
+        (Hybrid, &["status"]),
+        (Hybrid, &["dir_lock", "shell", "shell_command"]),
+        (ExecOnly, &["dir_lock"]),
+        (ExecOnly, &["status", "shell", "shell_command"]),
+    ] {
+        let state = TempDir::new().expect("test state");
+        let mut h =
+            lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+        install_inventory(&mut h, mode);
+        let cid = inventory_agent(&mut h, ShellToolStyle::Replace, true);
+        let policy = h
+            .config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("role");
+        policy
+            .enable_tools
+            .retain(|name| !denied.contains(&name.as_str()));
+        policy
+            .disable_tools
+            .extend(denied.iter().copied().map(ToolName::new));
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let direct = |name: &str| {
+            prompt.tools.iter().find(|tool| {
+                tool.model_visible_name
+                    .as_ref()
+                    .unwrap_or(&tool.name)
+                    .as_str()
+                    == name
+            })
+        };
+        let text = &prompt.system_prompt;
+        let nested = |name: &str| {
+            text.lines()
+                .any(|line| line.starts_with(&format!("{name}(")))
+        };
+        let native = mode != ExecOnly;
+        let python = mode != Disabled && !denied.contains(&"exec");
+        let status = !denied.contains(&"status");
+        let case = format!("{mode:?}, denied {denied:?}");
+        assert_eq!(direct("exec").is_some(), python, "{case}");
+        if let Some(exec) = direct("exec") {
+            assert_eq!(exec.tool_type, tau_proto::ToolType::Function);
+            assert_eq!(
+                exec.parameters.as_ref().expect("schema")["required"],
+                serde_json::json!(["code"])
+            );
+        }
+        for name in [
+            "read",
+            "edit",
+            "shell",
+            "shell_command",
+            "dir_lock",
+            "agent_start",
+            "skill",
+        ] {
+            let granted = !denied.contains(&name);
+            assert_eq!(
+                direct(name).is_some(),
+                native && granted,
+                "{case}: direct {name}"
+            );
+            assert_eq!(nested(name), python && granted, "{case}: nested {name}");
+        }
+        for name in ["replace", "gpt_shell", "status"] {
+            assert!(direct(name).is_none(), "{case}: direct {name}");
+        }
+        for name in ["replace", "gpt_shell", "wait", "exec"] {
+            assert!(!nested(name), "{case}: nested {name}");
+        }
+        assert!(direct("wait").is_some());
+        assert_eq!(nested("status"), python && status, "{case}");
+        for (needle, expected) in [
+            ("`exec`", python),
+            ("### Python functions inside `exec`", python),
+            ("Prefer `exec`", python && native),
+            ("Call catalog functions as Python", python && !native),
+            ("Use the `skill` tool", native),
+            ("### Shell workdirs", native),
+            ("`tau-status:", status),
+            ("wait(tools.status(", status && python),
+            (
+                "save the `update` handle",
+                python && !denied.contains(&"dir_lock"),
+            ),
+            ("```python", python && !denied.contains(&"shell")),
+            (
+                r#"import_tool("functions", "shell")"#,
+                python && !denied.contains(&"shell"),
+            ),
+            ("print_image", false),
+        ] {
+            assert_eq!(text.contains(needle), expected, "{case}: {needle}");
+        }
+        h.shutdown().expect("shutdown");
+    }
+}

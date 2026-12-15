@@ -9,15 +9,17 @@ Call the native `wait` tool directly to join outer background calls or wait for 
 
 Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Filter large results in Python: each tool can return up to 1 MiB, but prints and the final value or error share a 16 KiB display.
 
-Use `print_user(text)` to show computed intermediate Markdown in the user's chat. Pass one nonblank string up to 16 KiB. Call it once in a foreground snippet without `finish` or `print_image`. It returns `None`; Tau publishes the text only if the snippet succeeds. You get neither the text nor a receipt. Use `print` for any output you need, then continue and give a final reply.
+Use `print_user(text)` to show computed intermediate Markdown in the user's chat. Pass one nonblank string up to 16 KiB. Call it once in a foreground snippet without `finish`{{#if capabilities.tools.print_image}} or `print_image`{{/if}}. It returns `None`; Tau publishes the text only if the snippet succeeds. You get neither the text nor a receipt. Use `print` for any output you need, then continue and give a final reply.
 
 If Python can compute the full answer, check nested results (including shell exit status and truncation), then put `finish(text)` last to request a reply without another inference. Otherwise, use `print` and reply normally. Call `finish` once, alone in a foreground round, with no images. Pass one nonblank string up to 16 KiB. It returns `None`; only a successful snippet can finish. Tau takes the answer literally, so reply normally if you still owe a status or attention signal. Save the answer in a VM variable in case Tau needs a follow-up. If Tau restarts before delivery, only the receipt and ordinary output survive. Use ordinary output or durable storage for irreplaceable evidence. Never repeat side effects to recover an answer.
 
 Pass handles from this VM to Python's `wait`. `r = wait(h)` returns one tool value (see `->` in the catalog) or a `ToolError` with `.message`, `.details`, and `.cancelled`. Independent calls in parallel, not shell loops: `results = wait([a, b])` or `results = wait(a, b)` returns a **list** in input order, with one value or `ToolError` per handle. Iterate over it or unpack it before accessing result fields; even `wait([h])` returns a list.
 
 Snippets on the same named VM run in order and share globals. If the session VM pool fills while you're done and idle, Tau may reset a VM and will tell you on wake. A wait consumes the selected terminal events and leaves sibling calls' results available. Save returned values for reuse. Unread terminals survive across snippets within retention limits; an evicted terminal yields an error.
+{{#if capabilities.tools.exec_dir_lock}}
 
-If your catalog includes `dir_lock`, save the `update` handle in a VM global. Response barriers apply only to direct calls, so wait for acquisition before starting protected work and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Wait on the saved handle in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.
+For directory locks, save the `update` handle in a VM global. Response barriers apply only to direct calls, so wait for acquisition before starting protected work and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Wait on the saved handle in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.
+{{/if}}
 
 `select([h, ...])` returns `(handle, event)` or `None` when exhausted. An event has `update`, `result`, `error`, or `cancelled`. Reading an update leaves the terminal available; reading a terminal consumes it. Updates may be omitted (`{"omitted": True}`); UI-only reports stay out of Python.
 {{#if capabilities.tools.print_image}}
@@ -54,11 +56,7 @@ for r in wait(calls):
 ```
 {{/if}}
 
-{{#if capabilities.tools.exec_only}}
 ### Python functions inside `exec`
-{{else}}
-### Available tools
-{{/if}}
 
 Each line gives a callable signature. `->` shows the shape of the value returned by a successful `wait(h)`; `update:` shows the shape of `event["update"]` when present. `...` marks an omittable argument; `key?` marks an optional record field.
 ```
