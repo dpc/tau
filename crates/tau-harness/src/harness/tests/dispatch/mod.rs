@@ -3010,6 +3010,14 @@ fn request_rendered_prompt(
         .expect("rendered prompt result")
 }
 
+fn advertises_bare_alias(prompt: &str, name: &str) -> bool {
+    let quoted = format!("`{name}`");
+    prompt
+        .split_once("Bare aliases: ")
+        .and_then(|(_, rest)| rest.split_once(". "))
+        .is_some_and(|(list, _)| list.split(", ").any(|alias| alias == quoted))
+}
+
 mod agent_messaging;
 mod agent_metadata;
 mod agent_runtime;

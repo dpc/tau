@@ -29,7 +29,10 @@ const TOOL_PREFIX: &str = "$tau-tool:";
 
 fn is_bare_tool(name: &str) -> bool {
     // Same public names as the Python prompt's exec_bare_tools capability.
-    matches!(name, "read" | "edit" | "shell" | "shell_command")
+    matches!(
+        name,
+        "read" | "edit" | "apply_patch" | "shell" | "shell_command"
+    )
 }
 
 #[derive(Serialize)]

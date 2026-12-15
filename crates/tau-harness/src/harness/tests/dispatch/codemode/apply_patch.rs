@@ -27,6 +27,74 @@ fn add_file(path: &Path) -> String {
 }
 
 #[test]
+fn bare_apply_patch_binding_and_call_follow_the_role_grant() {
+    for granted in [true, false] {
+        let state = TempDir::new().expect("test state");
+        let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
+        select_codex_patch(&mut h);
+        if !granted {
+            h.config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role")
+                .disable_tools
+                .push(ToolName::new("apply_patch"));
+        }
+        let prompt = start_exec_prompt(&mut h, true);
+        assert_exclusive_tools(&prompt, ["exec", "wait"]);
+        assert_eq!(
+            advertises_bare_alias(&prompt.system_prompt, "apply_patch"),
+            granted
+        );
+
+        let direct = state.path().join("direct.txt");
+        let bound = state.path().join("bound.txt");
+        let direct_patch = python_string(&add_file(&direct));
+        let bound_patch = python_string(&add_file(&bound));
+        let code = if granted {
+            format!(
+                r#"
+assert (await apply_patch(patch={direct_patch})).startswith("A ")
+p = apply_patch
+assert signature(p) == signature(tools.apply_patch)
+assert (await p(patch={bound_patch})).startswith("A ")
+"done"
+"#
+            )
+        } else {
+            format!(
+                r#"
+try:
+    await apply_patch(patch={direct_patch})
+    assert False, "call should be denied"
+except RuntimeError as exc:
+    assert "tool not enabled" in str(exc), exc
+try:
+    p = apply_patch
+    assert False, "binding should be denied"
+except RuntimeError as exc:
+    assert "tool not enabled" in str(exc), exc
+"done"
+"#
+            )
+        };
+        assert_snippet(&mut h, &prompt, &code, "done");
+        assert_eq!(
+            nested_calls(&h, "outer", "apply_patch").len(),
+            if granted { 2 } else { 0 }
+        );
+        for file in [direct, bound] {
+            if granted {
+                assert_eq!(std::fs::read_to_string(file).expect("patched"), "patched\n");
+            } else {
+                assert!(!file.exists());
+            }
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn nested_patch_alias_applies_exact_text_and_reports_partial_changes() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);

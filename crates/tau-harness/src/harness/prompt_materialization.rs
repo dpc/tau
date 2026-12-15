@@ -2688,7 +2688,10 @@ impl Harness {
                     let alias = self.tool_model_visible_name(spec);
                     // Same public names as the Python worker's is_bare_tool.
                     if selection.interpreter == Interpreter::Python
-                        && matches!(alias.as_str(), "read" | "edit" | "shell" | "shell_command")
+                        && matches!(
+                            alias.as_str(),
+                            "read" | "edit" | "apply_patch" | "shell" | "shell_command"
+                        )
                     {
                         capabilities.tools.exec_bare_tools.push(alias.to_string());
                     }

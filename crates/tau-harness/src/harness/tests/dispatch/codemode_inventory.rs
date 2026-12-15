@@ -394,7 +394,7 @@ fn function_prompt_matches_mode_and_grants() {
             assert_eq!(nested(name), python && granted, "{case}: nested {name}");
             let bare = matches!(name, "read" | "edit" | "shell" | "shell_command");
             assert_eq!(
-                text.contains(&format!("`await {name}(keyword=value)`")),
+                advertises_bare_alias(text, name),
                 bare && python && granted,
                 "{case}: bare {name}"
             );

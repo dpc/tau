@@ -434,12 +434,9 @@ fn bare_shell_binding_and_call_follow_the_role_grant() {
             .extend([denied, "read", "edit"].map(ToolName::new));
         let prompt = start_exec_prompt(&mut h, true);
         let text = &prompt.system_prompt;
-        assert!(text.contains(&format!("`await {granted}(keyword=value)`")));
+        assert!(advertises_bare_alias(text, granted));
         for name in [denied, "read", "edit", "workdir"] {
-            assert!(
-                !text.contains(&format!("`await {name}(keyword=value)`")),
-                "{name}"
-            );
+            assert!(!advertises_bare_alias(text, name), "{name}");
         }
         let code = format!(
             r#"
