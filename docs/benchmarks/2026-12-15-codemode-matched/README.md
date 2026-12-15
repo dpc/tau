@@ -2,10 +2,10 @@
 
 Tau revision `969059a67e13c2fc5005380ec51a213e2f706fce` (`pxxyvkms`).
 We compared the production tool routes for Terra, Sol, Astra, and Qwen IQ6,
-with three repetitions per model, mode, and task. The six tasks
-covered a small coding repair, a multi-file edit, independent lookups, dependent
-pipelines, incident investigation, and streaming output. The run used isolated
-coding agents, natural cache behavior, and fixed prompts.
+with three attempts per model, mode, and task. We used isolated coding agents,
+fixed prompts, and natural cache behavior across six tasks: a small coding
+repair, a multi-file edit, independent lookups, a dependent pipeline, incident
+investigation, and streaming output.
 
 - [Methods and scoring](methods.md)
 - [Sanitized trials](trials.csv) and [slot schedule](schedule.txt)
@@ -16,69 +16,72 @@ coding agents, natural cache behavior, and fixed prompts.
   fixture files, and runner inputs. The archive includes the task texts and
   schedule; it omits the full fixtures and runner.
 
-## All attempts
+## Results by model
 
-All 144 slots ran: 18 per model and mode. Traditional mode scored **71/72
-correct and 65/72 strict**; exclusive mode scored **70/72 correct and 67/72
-strict**. Mean wall time across all attempts was 23.27 s traditional and 26.51 s
-exclusive.
+Read each cell as **traditional → exclusive**. Each mode ran all 18 scheduled
+attempts per model, including failures and timeouts. Turns are provider-prompt
+records (inference requests), not user messages. Tool errors are counts of
+non-OK outer calls; a failed \`exec\` may count as one while inner failures can
+go uncounted.
 
-| Model | Mode | Correct / 18 | Strict / 18 | Median / max wall (s) | Outer tool errors |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Terra | Traditional | 18 | 18 | 18.44 / 38.85 | 0 |
-| Terra | Exclusive | 18 | 18 | 18.32 / 42.03 | 2 |
-| Sol | Traditional | 18 | 17 | 21.82 / 38.74 | 0 |
-| Sol | Exclusive | 18 | 18 | 24.46 / 41.13 | 11 |
-| Astra | Traditional | 18 | 18 | 23.76 / 36.27 | 0 |
-| Astra | Exclusive | 18 | 18 | 20.76 / 42.92 | 5 |
-| Qwen IQ6 | Traditional | 17 | 12 | 16.09 / 49.08 | 2 |
-| Qwen IQ6 | Exclusive | 16 | 13 | 17.59 / 120.02 | 10 |
-
-All three incorrect trials were Qwen: one traditional repair failed the
-hidden oracle; two exclusive stream attempts reached the 120 s timeout.
-The timeouts count in the table above. Their token and cost totals in the
-CSV are incomplete. Exclusive mode recorded 28 outer tool errors versus 2 in traditional mode.
-The trace can count a failed `exec` without counting every inner failure, so
-these counts do not give a per-command error rate.
-
-## Matched comparisons
-
-We matched trials by model, task, and repetition. The table includes the 69
-pairs in which both modes passed the correctness check and had complete
-accounting. We calculated the percentage change from traditional to exclusive
-for each pair, then took the median. For requests, we took the median of the
-within-pair differences in provider-prompt records. These comparisons apply
-only to successful pairs. Use the all-attempt results to assess reliability
-within this run.
-
-| Model | Pairs | Wall | Fresh input | Output | Requests | Nominal cost |
+| Model | Correct / 18 | Strict / 18 | Mean wall (s) | Max wall (s) | Mean turns | Tool errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Terra | 18 | +3.9% | +30.3% | −2.0% | 0 | +12.1% |
-| Sol | 18 | +6.8% | +59.9% | +42.0% | +1 | +46.2% |
-| Astra | 18 | −4.8% | +44.9% | +4.0% | 0 | +27.5% |
-| Qwen IQ6 | 15 | +0.5% | +12.0% | +6.7% | 0 | +11.1% |
+| Terra | 18 → 18 | 18 → 18 | 20.79 → 21.57 | 38.85 → 42.03 | 5.33 → 4.89 | 0 → 2 |
+| Sol | 18 → 18 | 17 → 18 | 23.80 → 27.18 | 38.74 → 41.13 | 6.06 → 6.11 | 0 → 11 |
+| Astra | 18 → 18 | 18 → 18 | 24.63 → 23.51 | 36.27 → 42.92 | 5.78 → 4.94 | 0 → 5 |
+| Qwen IQ6 | 17 → 16 | 12 → 13 | 23.84 → 33.78 | 49.08 → 120.02 | 6.83 → 7.06 | 2 → 10 |
 
-Pooled across those pairs, the mean wall time was 23.11 → 24.02 s;
-fresh input was 3,444 → 4,455 tokens; output was 837 → 924 tokens;
-provider-prompt records were 6.01 → 5.81. The per-model cost changes are
-accounting estimates for cloud routes and use a proxy price for Qwen; they
-do not measure billed or marginal cost.
+### Mean cost and tokens per attempt
 
-## Observations
+| Model | Nominal USD | Fresh input tokens | Cached input tokens | Output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Terra | $0.00542 → $0.00628 | 2,900 → 3,416 | 9,544 → 14,472 | 409 → 427 |
+| Sol | $0.01114 → $0.01660 | 2,798 → 4,402 | 11,401 → 18,810 | 441 → 591 |
+| Astra | $0.04205 → $0.05415 | 2,731 → 3,962 | 10,373 → 13,310 | 402 → 428 |
+| Qwen IQ6 | $0.00119 → ≥$0.00197 | 5,482 → ≥7,233 | 24,590 → ≥32,088 | 2,174 → ≥4,018 |
 
-- **Dependent pipelines:** Exclusive mode overlapped more queries at different
-  pipeline depths: 103 cross-depth pairs versus 14 in traditional mode across
-  the 12 deploy trials per mode. Terra and Astra cut median service span from
-  9.64 s and 10.76 s to about 1.91 s each. Sol and Qwen saw no comparable
-  change. Service span covers evidence gathering only.
-- **Independent lookups:** Every attempt reached all 15 possible overlaps
-  among the first valid queries. The CLI tasks logged 12 duplicate queries
-  in traditional versus 5 in exclusive.
-- **Streaming:** Inspection overlapped the watch once in each mode (traditional
-  Qwen and exclusive Astra). The two Qwen exclusive timeouts are part of the
-  latency and correctness results; we kept the stream task in the benchmark.
-- **Scope:** The results show how the production modes differed on these six
-  fixtures without establishing an overall winner. The cloud routes differed
-  in both request framing (standard versus Lite over WebSocket) and tool
-  interfaces, so the comparison does not isolate Python execution or prompt
-  wording.
+We estimate nominal cost from provider accounting for Terra, Sol, and Astra
+and use a proxy price for Qwen IQ6. These figures represent neither actual
+charges nor the cost of local inference. Two Exclusive Qwen streaming
+attempts timed out with incomplete provider accounting. For that mode, we
+divide the recorded cost and token totals by all 18 attempts. The ≥ symbol
+marks a floored lower-bound mean. Both timeouts count in the wall time, turn,
+error, and correctness figures above. The other incorrect result was a
+Traditional Qwen repair that failed the hidden oracle.
+
+### Matched successful Qwen attempts
+
+We pair attempts by task and repetition, then keep pairs with correct results
+and complete usage in both modes. That leaves 15 of 18 Qwen pairs: we drop the
+two streaming timeout pairs and the Traditional repair failure pair. All 18
+pairs qualify for each of Terra, Sol, and Astra, so their means stay the same.
+Use the all-attempt tables above to compare reliability and see the longest
+wall times.
+
+| Model | Pairs | Mean wall (s) | Mean turns | Nominal USD | Fresh input | Cached input | Output |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen IQ6 | 15 | 23.23 → 23.78 | 7.07 → 7.60 | $0.00127 → $0.00139 | 5,726 → 6,357 | 26,334 → 34,579 | 2,347 → 2,515 |
+
+## Task breakdown
+
+See [results for each task within each model](by-task.md) for correctness,
+strict adherence, mean wall time, turns, cost, tokens, and tool errors.
+
+### Parallelism and redundant work
+
+For each model and mode, all three lookup attempts reached the maximum of
+15 overlaps among the first valid queries. In dependent pipelines, Terra and
+Astra overlapped queries across depths more often and cut mean CLI service
+span to under two seconds in exclusive mode. Service span covers only CLI
+evidence gathering; end-to-end wall time includes the model and Tau.
+
+| Model | Deploy: mean service span (s) | Deploy: cross-depth overlaps | Stream: overlapping inspection trials | All CLI: duplicate queries |
+| --- | ---: | ---: | ---: | ---: |
+| Terra | 9.48 → 1.91 | 0 → 42 | 0 → 0 | 0 → 0 |
+| Sol | 12.83 → 8.34 | 14 → 14 | 0 → 0 | 6 → 0 |
+| Astra | 13.71 → 1.91 | 0 → 42 | 0 → 1 | 0 → 0 |
+| Qwen IQ6 | 8.51 → 8.03 | 0 → 5 | 1 → 0 | 6 → 5 |
+
+These comparisons apply to the six fixtures. For the cloud routes, we changed
+both the request framing (standard versus Lite over WebSocket) and the tool
+interfaces, so the results cannot separate their effects.
