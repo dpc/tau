@@ -36,11 +36,11 @@ workspace = true
 
 [dependencies]
 # Native async REPL recovery, interruption and async for require the Tau fork.
-monty = { git = "https://github.com/dpc/monty", rev = "f457c7e1e61d9974f26690b622a18a7c001f2989", optional = true }
-monty-alloc = { git = "https://github.com/dpc/monty", rev = "f457c7e1e61d9974f26690b622a18a7c001f2989", optional = true, features = [
+monty = { git = "https://github.com/dpc/monty", rev = "d9aa5df5d9f2a3ef53df967754e4b093f12373d1", optional = true }
+monty-alloc = { git = "https://github.com/dpc/monty", rev = "d9aa5df5d9f2a3ef53df967754e4b093f12373d1", optional = true, features = [
   "exit-code",
 ] }
-monty-types = { git = "https://github.com/dpc/monty", rev = "f457c7e1e61d9974f26690b622a18a7c001f2989", optional = true }
+monty-types = { git = "https://github.com/dpc/monty", rev = "d9aa5df5d9f2a3ef53df967754e4b093f12373d1", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tau-scheme = { workspace = true, optional = true }

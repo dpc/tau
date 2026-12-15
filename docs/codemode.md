@@ -267,6 +267,11 @@ other admission errors raise. At the live-call limit, the future yields a
 reuse its resolved value. If decoded data exceeds the worker's memory budget,
 the await can raise a catchable `MemoryError`, even for a single result.
 
+In successful Python tool results, you can read dictionary fields with
+`r.stdout` or `r["stdout"]`, including nested fields such as
+`r.shell_process_facts.exit_code`. Dictionary methods take precedence:
+use `r["items"]` for a key named `items`.
+
 Start the tool call and save its future as `f`. Use `async for` over
 `updates(f)` to read progress, then await `f` for the final result:
 

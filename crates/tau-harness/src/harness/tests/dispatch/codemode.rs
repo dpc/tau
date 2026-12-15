@@ -403,12 +403,16 @@ import asyncio
 first_handle = shell_command(command='echo hello; exit 7')
 second_handle = shell(command='echo world >&2', stream=False)
 first, second = await asyncio.gather(first_handle, second_handle)
+assert isinstance(first, dict)
+assert first.stdout == first.get('stdout') == 'hello\n'
+assert first.shell_process_facts.exit_code == 7
 assert first['shell_process_facts']['exit_code'] == 7
 assert first['stdout'] == 'hello\n' and not first['stderr']
 assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
 streaming_enabled = await tools.shell(command='echo captured', stream=True)
 assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
+assert (await shell_command(command='echo direct')).stdout == 'direct\n'
 first['body'].strip() + '; ' + second['body'].strip()
 "#;
     assert_snippet(&mut h, &prompt, code, "out hello; err world");

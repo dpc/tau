@@ -214,6 +214,31 @@ fn print_overflow_keeps_a_contiguous_prefix_even_on_exception() {
 }
 
 #[test]
+fn result_attributes_survive_reawait_without_repeating_the_call() {
+    let mut worker = Session::start();
+    worker.send("pending = tools.echo()\n(await pending)[0].value");
+    call(&mut worker, "echo", 1);
+    resolve(
+        &mut worker,
+        &[1],
+        &[],
+        1,
+        false,
+        json!({"result":[{"value":42, "get":"data"}]}),
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"42"}));
+    worker.send(
+        r#"import json
+row = (await pending)[0]
+assert row.get('get') == 'data'
+assert row.value == row['value']
+assert not hasattr(json.loads(json.dumps(row)), 'value')
+row.value"#,
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"42"}));
+}
+
+#[test]
 fn eager_calls_and_gather_keep_mixed_outcomes_in_input_order() {
     let mut worker = Session::start();
     worker.send(
@@ -223,6 +248,8 @@ failed = tools.echo(value=8)
 cancelled = tools.echo(value=9)
 outcomes = await asyncio.gather(failed, successful, cancelled)
 failure, success, cancellation = outcomes
+assert success.error == 'ordinary data'
+assert not hasattr(failure.details, 'exit_code')
 (isinstance(outcomes, list), isinstance(failure, ToolError), failure.message,
  failure.details, failure.cancelled, success, isinstance(success, ToolError),
  isinstance(cancellation, ToolError), cancellation.cancelled, cancellation.details,

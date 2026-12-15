@@ -25,7 +25,7 @@ pub(super) fn answer(value: Value) -> io::Result<MontyObject> {
         event.remove("error"),
         event.remove("cancelled"),
     ) {
-        (Some(result), None, None) if event.is_empty() => Ok(python(result)),
+        (Some(result), None, None) if event.is_empty() => Ok(python(result).with_dict_attributes()),
         (None, Some(Value::String(message)), None) => {
             let details = event.remove("details").unwrap_or(Value::Null);
             if !event.is_empty() {
