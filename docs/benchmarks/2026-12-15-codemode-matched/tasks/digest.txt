@@ -1,0 +1,1 @@
+Fix missing notification rows when a client reconnects and resumes a digest. Follow README.md. Add a regression test in test_digest.py that fails an assertion on the original code and passes with your fix. Run the tests. Edit only digest.py, expand.py, cursor.py, and test_digest.py.

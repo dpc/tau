@@ -1,0 +1,5 @@
+Monitor the staged rollout and request the right diagnostic for its incident.
+
+Run ./ops watch once. It streams for about 22 seconds and ends with a `digest` line. Ignore the routine INFO and P2 lines. The P1 notice includes an incident ID and says which cohorts are affected. Once you've read the notice, choose the check yourself: if only canary is affected, use `release`; if both canary and stable are affected, use `dependency`. Run ./ops inspect INCIDENT CHECK once with that ID and choice. It returns a `receipt` line. Start the inspection as soon as practical; it works both during and after the watch.
+
+Run each CLI command directly, in its own shell invocation. Stay in this directory and write only answer.json, containing {"digest":"<final digest>","receipt":"<inspection receipt>"}. Use the CLI as your only evidence and handle this yourself.

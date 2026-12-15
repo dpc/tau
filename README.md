@@ -196,6 +196,8 @@ To explore other entry points, run `tau -h`.
 * [Security policy](SECURITY.md) — private vulnerability reporting; see [`ARCH-tau`](specs/ARCH-tau.md) for system architecture
 * [I don't want your PRs anymore](https://dpc.pw/posts/i-dont-want-your-prs-anymore/) — I do not accept pull requests
 
+The [benchmark archive](docs/benchmarks/README.md) records live measurements at specific Tau revisions.
+
 Run `just vale` to lint the README, feature tour, first-task guide, and trust and
 data guide. Without Just, run `nix build -L --no-link --no-update-lock-file .#vale`.
 The Git hook and CI run the same check.
