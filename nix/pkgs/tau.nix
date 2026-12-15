@@ -40,7 +40,7 @@ let
     cargoLock = {
       lockFile = ../../Cargo.lock;
       # The Monty workspace crates share one Git checkout.
-      outputHashes."monty-1.7.0" = "sha256-/FmkspZ949cQvIMS0OJ/vSVf42i+YqxrKi5P9ySotQM=";
+      outputHashes."monty-1.8.0-beta.2" = "sha256-AyJPdE2J/oAKfMMBF4bcKxK6wNFac91nplkU3UEKRbg=";
     };
 
     doCheck = false;

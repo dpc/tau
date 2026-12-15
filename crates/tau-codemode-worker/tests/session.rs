@@ -37,6 +37,30 @@ fn run(snippets: &[&str]) -> Vec<Value> {
 }
 
 #[test]
+fn next_stops_at_the_first_matching_row() {
+    let replies = run(&[
+        "rows = [{'id': 1}, {'id': 2}, {}]\nnext(row for row in rows if row['id'] == 2)['id']",
+        "matches = (row['id'] for row in rows if 'id' in row)\nnext(matches)",
+        "next(matches), next(matches, None)",
+    ]);
+    assert_eq!(replies[0]["result"], json!({"Ok":"2"}));
+    assert_eq!(replies[1]["result"], json!({"Ok":"1"}));
+    assert_eq!(replies[2]["result"], json!({"Ok":"(2, None)"}));
+}
+
+#[test]
+fn shlex_preserves_shell_argument_boundaries() {
+    let replies = run(&[
+        r#"import shlex
+args = ["echo", "it's here", "", "$(date)"]
+shlex.split(shlex.join(args)) == args"#,
+        "shlex.quote('a b; c')",
+    ]);
+    assert_eq!(replies[0]["result"], json!({"Ok":"True"}));
+    assert_eq!(replies[1]["result"], json!({"Ok":"'a b; c'"}));
+}
+
+#[test]
 fn persistent_vm_recovers_after_budget_and_os_denial() {
     let replies = run(&[
         "state = [41]\nprint('ready')\nstate[0]",

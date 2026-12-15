@@ -2922,8 +2922,8 @@ dependencies = [
 
 [[package]]
 name = "monty"
-version = "1.7.0"
-source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
+version = "1.8.0-beta.2"
+source = "git+https://github.com/dpc/monty?rev=f457c7e1e61d9974f26690b622a18a7c001f2989#f457c7e1e61d9974f26690b622a18a7c001f2989"
 dependencies = [
  "ahash",
  "bytecount",
@@ -2959,20 +2959,21 @@ dependencies = [
  "unicode-normalization",
  "unicode_names2",
  "wide",
+ "zmij",
 ]
 
 [[package]]
 name = "monty-alloc"
-version = "1.7.0"
-source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
+version = "1.8.0-beta.2"
+source = "git+https://github.com/dpc/monty?rev=f457c7e1e61d9974f26690b622a18a7c001f2989#f457c7e1e61d9974f26690b622a18a7c001f2989"
 dependencies = [
  "monty-types",
 ]
 
 [[package]]
 name = "monty-macros"
-version = "1.7.0"
-source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
+version = "1.8.0-beta.2"
+source = "git+https://github.com/dpc/monty?rev=f457c7e1e61d9974f26690b622a18a7c001f2989#f457c7e1e61d9974f26690b622a18a7c001f2989"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2981,12 +2982,12 @@ dependencies = [
 
 [[package]]
 name = "monty-types"
-version = "1.7.0"
-source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
+version = "1.8.0-beta.2"
+source = "git+https://github.com/dpc/monty?rev=f457c7e1e61d9974f26690b622a18a7c001f2989#f457c7e1e61d9974f26690b622a18a7c001f2989"
 dependencies = [
  "jiff 1.1.0",
  "monty-macros",
- "nix 0.31.4",
+ "nix 0.32.0",
  "num-bigint",
  "num-traits",
  "ruff_python_stdlib",
@@ -3021,9 +3022,9 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.31.4"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -4005,9 +4006,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_ast"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df8f77693e5f11e7d574c84a8dd63190142ae683749f5ef019bafeffb952fd19"
+checksum = "da688acabe541602971031f4318366c86f8a23808a8abb5c719eacec964d10c9"
 dependencies = [
  "aho-corasick",
  "arrayvec",
@@ -4027,9 +4028,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_codegen"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f99c33386b5b52b293c55ac0d3571f6b70a1da632d98547e105d54abcf1fe4e"
+checksum = "ea72e9b46039920104da6e581783a30b019d5724fe033470a45ae26e36eb598c"
 dependencies = [
  "ruff_python_ast",
  "ruff_python_literal",
@@ -4040,9 +4041,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_literal"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11091a416e2475394ce8434a9b9419e9409de6f36e5936f90a02fb2e8fc1cf60"
+checksum = "577c1fec1be8f7bc277113414f46fb5f3c885c0027954c0ad6dd33315452f1ea"
 dependencies = [
  "bitflags",
  "icu_normalizer",
@@ -4053,9 +4054,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_parser"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c567873f6a0e094d3f72b37862a8420a6eb4b3fc2950b4975e5a61b46aab3acc"
+checksum = "a89b8f125cd57b841691ee7ce6e4cde84cb311e5996c4e6ebb5251c261c93b09"
 dependencies = [
  "bitflags",
  "bstr",
@@ -4077,9 +4078,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_stdlib"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9b01762bf93d113efb6c8b0ac8e6b7b4e40014524b9bb328e6d05f840c5509a"
+checksum = "97b22287b8adb645eec7bc16a8749a5c12fcbea6b3f9d67b7208d50356ca6dd0"
 dependencies = [
  "bitflags",
  "unicode-ident",
@@ -4087,10 +4088,11 @@ dependencies = [
 
 [[package]]
 name = "ruff_python_trivia"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78209bfee4543e650edffee040849c5ca828a05d60c7d3b8b53bb63d2dd49a70"
+checksum = "0e1bb843ece076f810b8489e4c3ab12730803e6f14881707cce0570b38b406a4"
 dependencies = [
+ "bstr",
  "itertools 0.15.0",
  "memchr",
  "ruff_source_file",
@@ -4102,9 +4104,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_source_file"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b2159c6129bf08ecde949e8aca0edc5411fbcbaaecdbd401fd75385f5a74e95"
+checksum = "bec3b26f0345e304ff0b4211c19311b3d5154633d6bd5118fe6774afd00f33f9"
 dependencies = [
  "memchr",
  "ruff_text_size",
@@ -4112,18 +4114,18 @@ dependencies = [
 
 [[package]]
 name = "ruff_text_size"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb9ffcbeaefe5f3a7bef2c80dbf591a0fa1f9ec22c5ce7bf4f4c2397104e6496"
+checksum = "d5381758e8f1ac2dcc174062797e84b5c9dbcb6ec3f3d48bdca88ef4d8871f8b"
 dependencies = [
  "get-size2",
 ]
 
 [[package]]
 name = "ruff_unicode_names2"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bc534053fd582ce4b3431d94f6e9f398bb214eb9baf497b06b5c8d6446f379d"
+checksum = "647488d2d136ad180065bf5ded231f4154f1872ab6d231debd865dc60a7f27ec"
 dependencies = [
  "phf 0.14.0",
  "ruff_unicode_names2_generator",
@@ -4131,9 +4133,9 @@ dependencies = [
 
 [[package]]
 name = "ruff_unicode_names2_generator"
-version = "0.0.21"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3b540b2b312bde02dbfd5261013e06dda9d3ecd33cb6e62f962b019903ae56c"
+checksum = "5f00655d0c7171e23ec4d34bea6c2b601d170a37ed77162dbe15fc0f100feac8"
 dependencies = [
  "phf_codegen 0.14.0",
  "rand 0.10.1",
