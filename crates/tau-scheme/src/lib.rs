@@ -1,7 +1,7 @@
 //! A small, immutable Scheme subset. No ambient primitives, imports, macros,
 //! continuations or evaluation of data as source. The caller supplies resource
 //! checks, hard process limits and the entire host-call surface.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 mod primitives;
@@ -88,7 +88,7 @@ fn lambda(params: &[Value], body: &[Value], locals: &Locals) -> Eval<Value> {
         return Err("expected a lambda body".into());
     }
     let mut parameters = Vec::new();
-    let mut unique = std::collections::BTreeSet::new();
+    let mut unique = BTreeSet::new();
     for param in params {
         let name = param.symbol()?;
         if !unique.insert(name) {

@@ -22,7 +22,7 @@ fn skip<'a>(source: &mut &'a str) -> &'a str {
     }
 }
 fn form(source: &mut &str, nesting: usize) -> Eval<Value> {
-    if nesting > 128 {
+    if 128 < nesting {
         return Err("source too deeply nested".into());
     }
     let s = skip(source);

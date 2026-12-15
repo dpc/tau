@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::provider_usage_writer::ProviderUsageWriter;
 use super::*;
+use crate::codemode::Runtime as CodemodeRuntime;
 
 /// Select the namespace once, before admitting any clients. Never treat a
 /// missing projected socket as a request to create a local namespace.
@@ -495,7 +496,7 @@ impl Harness {
         let mut harness = Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
                 ui_alerts: None,
-                codemode: crate::codemode::Runtime::new(&harness_settings.startup.codemode),
+                codemode: CodemodeRuntime::new(&harness_settings.startup.codemode),
                 blobs: None,
                 blob_socket,
                 sockets: Default::default(),
@@ -1243,7 +1244,7 @@ impl Harness {
         Ok(Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
                 ui_alerts: None,
-                codemode: crate::codemode::Runtime::new(&parts.harness_settings.startup.codemode),
+                codemode: CodemodeRuntime::new(&parts.harness_settings.startup.codemode),
                 blobs: None,
                 blob_socket,
                 sockets: Default::default(),

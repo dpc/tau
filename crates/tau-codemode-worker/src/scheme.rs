@@ -319,7 +319,7 @@ impl Host for Bridge<'_, '_> {
                 match &event {
                     Json::Null => {}
                     Json::Array(pair)
-                        if pair.len() == 2 && pair[0].as_u64().is_some_and(|id| id > 0) => {}
+                        if pair.len() == 2 && pair[0].as_u64().is_some_and(|id| 0 < id) => {}
                     _ => protocol_error(),
                 }
                 Value::from_json(event)
@@ -327,7 +327,7 @@ impl Host for Bridge<'_, '_> {
             ("print", _) | ("display", [_]) | ("newline", []) => {
                 for (i, v) in args.iter().enumerate() {
                     self.checkpoint()?;
-                    if i > 0 {
+                    if 0 < i {
                         self.capture.append(" ")
                     }
                     self.read_result(v)?

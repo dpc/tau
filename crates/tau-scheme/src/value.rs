@@ -36,7 +36,7 @@ pub(crate) enum Node {
 
 pub(crate) fn depth<'a>(items: impl Iterator<Item = &'a Value>) -> Eval<usize> {
     let depth = 1 + items.map(Value::depth).max().unwrap_or(0);
-    if depth > 128 {
+    if 128 < depth {
         return Err("value too deeply nested".into());
     }
     Ok(depth)
