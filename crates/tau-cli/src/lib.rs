@@ -13,6 +13,8 @@ mod action_commands;
 mod agent_activity;
 mod agent_navigation;
 mod binding_commands;
+mod blob_download;
+mod blob_file;
 mod chat;
 mod daemon;
 mod debug_commands;
@@ -850,8 +852,19 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 std::env::var_os(key)
             }
         };
-        let provider_alias_environment = ambient(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
-        let model_alias_environment = ambient(tau_config::settings::TAU_MODEL_ALIASES_ENV);
+        // A link viewer reads the local store independently of startup aliases
+        // inherited from the terminal environment.
+        let alias_environment = |name| {
+            if !version && matches!(&command, Some(cli::Command::Blob { .. })) {
+                None
+            } else {
+                ambient(name)
+            }
+        };
+        let provider_alias_environment =
+            alias_environment(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
+        let model_alias_environment =
+            alias_environment(tau_config::settings::TAU_MODEL_ALIASES_ENV);
         let alias_input_presence = ModelReferenceAliasInputPresence {
             provider_flag: !harness.provider_alias.is_empty(),
             model_flag: !harness.model_alias.is_empty(),
@@ -1071,6 +1084,9 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     | cli::DevCommand::PrintTools
                     | cli::DevCommand::PreviewDeclarations,
             }) => {}
+            DispatchCommand::Other(cli::Command::Blob { .. }) => {
+                reject_harness_config_overrides(&harness_config_overrides, "blob download")?;
+            }
             DispatchCommand::Other(cli::Command::Message { .. }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "message")?;
             }
@@ -1309,6 +1325,9 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 }
             }
 
+            DispatchCommand::Other(cli::Command::Blob {
+                command: cli::BlobCommand::Download { uri },
+            }) => blob_download::run(uri),
             DispatchCommand::Other(cli::Command::Message {
                 recipient,
                 message,

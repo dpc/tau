@@ -52,6 +52,25 @@ for full64hex physical filenames. It is not a tool argument or public identity,
 and its Debug output is redacted. Neither representation establishes provenance
 or safety. See [SPEC-shared-blobs](../specs/SPEC-shared-blobs.md).
 
+## Download a local file from a link
+
+Run `tau blob download tau-blob:0123456789abcdef01234567` to stage a private
+copy for a local viewer. Pass the plain URI without Markdown angle brackets.
+The helper uses the Tau state directory selected by `--harness-state-dir` or
+`TAU_HARNESS_STATE_DIR`. It needs no running session.
+
+On success, the helper writes only the absolute UTF-8 file path and a trailing
+newline to stdout. The file contains the verified original bytes. Tau keeps safe
+recorded filenames and adds `.tar.zst` to directory blob filenames; it does not
+extract the archive. On failure, the helper exits nonzero and writes an error
+to stderr.
+
+Tau stages copies in `blob-downloads` under the selected Tau state directory.
+The path remains usable after the helper exits. Later downloads prune copies
+older than an hour, so make a separate copy if you need to keep the file.
+Choose a viewer and pass it the path as one argument. A valid blob key
+proves content identity, not that the content is safe to open.
+
 ## Share blobs with a nested Tau
 
 On Unix, enable forwarding in the outer `harness.yaml`:

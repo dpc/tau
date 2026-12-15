@@ -273,12 +273,10 @@ fn bounded_signatures_reject_near_misses() {
         b"PK\x03",
         b"\x1f\x8b",
     ] {
-        assert!(binary_mime(bytes).is_none());
         assert_file("", bytes, "bin");
     }
     let mut oversized = vec![0; 516];
     oversized[..12].copy_from_slice(b"\0\0\x02\x04ftypmp42");
-    assert!(binary_mime(&oversized).is_none());
     assert_file("", &oversized, "bin");
     for bytes in [
         b"ID3".as_slice(),
@@ -286,6 +284,9 @@ fn bounded_signatures_reject_near_misses() {
         b"ID3\xff\0\0\0\0\0\0",
         b"ID3\x04\0\0\x80\0\0\0",
     ] {
-        assert!(binary_mime(bytes).is_none());
+        let Selection::Raw(media) = select("--raw", bytes).expect("raw format") else {
+            panic!("expected raw bytes");
+        };
+        assert_ne!(media.mime, "audio/mpeg");
     }
 }

@@ -23,6 +23,8 @@ mod forwarded;
 #[cfg(test)]
 mod identity_tests;
 mod listing;
+mod local_download;
+pub use local_download::download_local_blob;
 mod metadata;
 #[cfg(test)]
 mod migration_tests;

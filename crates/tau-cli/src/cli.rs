@@ -171,6 +171,11 @@ pub struct RunArgs {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Access known blobs in the local store.
+    Blob {
+        #[command(subcommand)]
+        command: BlobCommand,
+    },
     /// Deliver a message to a running agent or session without starting a CLI
     /// agent.
     Message {
@@ -333,6 +338,17 @@ pub enum Command {
         /// harness extensions. Only valid with `tau component harness`.
         #[arg(long, hide = true)]
         initial_ui_stdio: bool,
+    },
+}
+
+/// Commands for working with the local blob store.
+#[derive(Subcommand)]
+pub enum BlobCommand {
+    /// Stage a verified original and print its absolute local file path.
+    Download {
+        /// Blob URI in the form tau-blob:<24 lowercase hex digits>.
+        #[arg(value_parser = crate::blob_download::parse_uri)]
+        uri: tau_proto::BlobKey,
     },
 }
 
