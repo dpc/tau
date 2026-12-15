@@ -85,6 +85,13 @@ The native `apply_patch` declaration uses the Codex single-environment Lark
 grammar. Parser and filesystem tests cover updates without a first `@@`
 marker, including after a move. They also cover explicit markers on later
 chunks, end-of-file markers, and rejection of empty chunks.
+The offline fixtures in `src/tools/apply_patch/tests/codex.rs` compare which
+patches Tau and `codex-cli 0.174.0 --codex-run-as-apply-patch` accept or reject
+and what bytes they leave on disk. These fixtures test the raw handler, where
+Codex accepts forms outside the generation grammar, including a literal EOF
+heredoc and an empty Add File. To protect existing files, Tau rejects Add File
+and Move to when the destination already exists, including self-moves. Tau
+rejects Environment ID because it targets a single environment.
 Harness worker tests call the same patch handler through `tools.apply_patch(patch=...)`.
 They cover alias routing, partial changes, manual locks, and intercepted starts.
 `apply_patch` tests retain path-labelled UI-only diffs for every changed file,

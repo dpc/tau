@@ -333,6 +333,14 @@ and accepts raw patch text without a JSON wrapper. Verify that an update can
 omit the first `@@` marker, including after `*** Move to:`, and that each
 later chunk requires one.
 
+Check raw patches against the offline Codex fixtures in
+`crates/tau-ext-shell/src/tools/apply_patch/tests/codex.rs`. Cover mixed line
+endings, relaxed Unicode and whitespace matching, trailing blank lines, and
+overlapping EOF chunks. Check the resulting file bytes. Verify that rejecting
+a chunk leaves all edits in that Update File hunk unapplied and that writes
+from earlier file operations can persist. Verify that Add File and Move to
+refuse to overwrite existing paths.
+
 For `apply_patch` success, verify that the explicit output has the header
 `format: status path...` and escaped `A`/`M`/`D` path records grouped in that
 order in the body.

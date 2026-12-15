@@ -122,11 +122,13 @@ enum Hunk {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct UpdateChunk {
     change_context: Option<String>,
     old_lines: Vec<String>,
     new_lines: Vec<String>,
+    /// Paired offsets of unchanged lines in the old and new sequences.
+    context: Vec<(usize, usize)>,
     is_end_of_file: bool,
 }
 
@@ -616,29 +618,96 @@ fn resolve_path(cwd: &Path, path: &Path) -> PathBuf {
     }
 }
 
+/// Keep the original bytes together; only matching ignores the terminator.
+fn source_lines(mut text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    while let Some(index) = text.find(['\r', '\n']) {
+        let size = if text[index..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        let (line, rest) = text.split_at(index + size);
+        lines.push(line);
+        text = rest;
+    }
+    if !text.is_empty() {
+        lines.push(text);
+    }
+    lines
+}
+
 fn derive_new_contents_from_chunks(
     path: &Path,
     original_contents: &str,
     chunks: &[UpdateChunk],
 ) -> Result<String, UpdateDiagnostic> {
-    let mut original_lines: Vec<String> = original_contents.split('\n').map(String::from).collect();
-    if original_lines.last().is_some_and(String::is_empty) {
-        original_lines.pop();
+    let lines = source_lines(original_contents);
+    let bodies: Vec<_> = lines
+        .iter()
+        .map(|line| line.trim_end_matches(['\r', '\n']))
+        .collect();
+    let ending = match lines.first() {
+        Some(line) if line.ends_with("\r\n") => "\r\n",
+        Some(line) if line.ends_with('\r') => "\r",
+        _ => "\n",
+    };
+    let replacements = compute_replacements(&bodies, path, chunks)?;
+    let mut result = String::with_capacity(original_contents.len());
+    let mut cursor = 0;
+    // A final empty edit copies the untouched suffix through the same path.
+    for (start, len, insertion) in replacements.into_iter().chain([(lines.len(), 0, &[][..])]) {
+        for line in &lines[cursor..start] {
+            result.push_str(line);
+            if !line.ends_with(['\r', '\n']) {
+                result.push_str(ending);
+            }
+        }
+        cursor = start + len;
+        for line in insertion {
+            result.push_str(line);
+            result.push_str(ending);
+        }
     }
-
-    let replacements = compute_replacements(&original_lines, path, chunks)?;
-    let mut new_lines = apply_replacements(original_lines, &replacements);
-    if !new_lines.last().is_some_and(String::is_empty) {
-        new_lines.push(String::new());
-    }
-    Ok(new_lines.join("\n"))
+    Ok(result)
 }
 
-fn compute_replacements(
-    original_lines: &[String],
+type Replacement<'a> = (usize, usize, &'a [String]);
+
+/// Emit only changed spans. In particular, an insertion after the final
+/// context line shares a position with other appends, in patch order.
+fn changed_spans<'a>(
+    start: usize,
+    old_len: usize,
+    new: &'a [String],
+    context: &[(usize, usize)],
+    replacements: &mut Vec<Replacement<'a>>,
+) {
+    let mut old_offset = 0;
+    let mut new_offset = 0;
+    for (old_end, new_end) in context
+        .iter()
+        .copied()
+        .take_while(|&(i, j)| i < old_len && j < new.len())
+        .chain([(old_len, new.len())])
+    {
+        if old_end != old_offset || new_end != new_offset {
+            replacements.push((
+                start + old_offset,
+                old_end - old_offset,
+                &new[new_offset..new_end],
+            ));
+        }
+        old_offset = old_end + 1;
+        new_offset = new_end + 1;
+    }
+}
+
+fn compute_replacements<'a>(
+    original_lines: &[&str],
     path: &Path,
-    chunks: &[UpdateChunk],
-) -> Result<Vec<(usize, usize, Vec<String>)>, UpdateDiagnostic> {
+    chunks: &'a [UpdateChunk],
+) -> Result<Vec<Replacement<'a>>, UpdateDiagnostic> {
     let mut replacements = Vec::new();
     let mut line_index = 0usize;
 
@@ -661,17 +730,12 @@ fn compute_replacements(
         }
 
         if chunk.old_lines.is_empty() {
-            let insertion_idx = if original_lines.last().is_some_and(String::is_empty) {
-                original_lines.len().saturating_sub(1)
-            } else {
-                original_lines.len()
-            };
-            replacements.push((insertion_idx, 0, chunk.new_lines.clone()));
+            replacements.push((original_lines.len(), 0, chunk.new_lines.as_slice()));
             continue;
         }
 
-        let mut pattern: &[String] = &chunk.old_lines;
-        let mut new_slice: &[String] = &chunk.new_lines;
+        let mut pattern = chunk.old_lines.as_slice();
+        let mut new_slice = chunk.new_lines.as_slice();
         let mut found = seek_sequence(original_lines, pattern, line_index, chunk.is_end_of_file);
 
         if found.is_none() && pattern.last().is_some_and(String::is_empty) {
@@ -683,7 +747,13 @@ fn compute_replacements(
         }
 
         if let Some(start_idx) = found {
-            replacements.push((start_idx, pattern.len(), new_slice.to_vec()));
+            changed_spans(
+                start_idx,
+                pattern.len(),
+                new_slice,
+                &chunk.context,
+                &mut replacements,
+            );
             line_index = start_idx + pattern.len();
         } else {
             let rendered_path = render_path(path);
@@ -747,61 +817,37 @@ fn truncate_utf8(value: &str, max_bytes: usize, marker: &str) -> String {
     format!("{}{marker}", &value[..retained_end])
 }
 
-fn apply_replacements(
-    mut lines: Vec<String>,
-    replacements: &[(usize, usize, Vec<String>)],
-) -> Vec<String> {
-    for (start_idx, old_len, new_segment) in replacements.iter().rev() {
-        for _ in 0..*old_len {
-            if *start_idx < lines.len() {
-                lines.remove(*start_idx);
-            }
-        }
-        for (offset, new_line) in new_segment.iter().enumerate() {
-            lines.insert(*start_idx + offset, new_line.clone());
-        }
-    }
-    lines
-}
-
-fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
+fn seek_sequence(lines: &[&str], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
     if pattern.is_empty() {
         return Some(start);
     }
-    if pattern.len() > lines.len() {
-        return None;
-    }
-
-    let search_start = if eof && lines.len() >= pattern.len() {
-        lines.len() - pattern.len()
-    } else {
-        start
+    let last = lines.len().checked_sub(pattern.len())?;
+    let first = if eof { start.max(last) } else { start };
+    let find = |matches: fn(&str, &str) -> bool| {
+        (first..=last).find(|&i| {
+            lines[i..]
+                .iter()
+                .zip(pattern)
+                .all(|(line, expected)| matches(line, expected))
+        })
     };
+    // Prefer a later exact match over an earlier approximate one.
+    find(|a, b| a == b)
+        .or_else(|| find(|a, b| a.trim_end() == b.trim_end()))
+        .or_else(|| find(|a, b| a.trim() == b.trim()))
+        .or_else(|| find(|a, b| folded(a).eq(folded(b))))
+}
 
-    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
-        if lines[i..i + pattern.len()] == *pattern {
-            return Some(i);
-        }
-    }
-    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
-        let ok = pattern
-            .iter()
-            .enumerate()
-            .all(|(p_idx, pat)| lines[i + p_idx].trim_end() == pat.trim_end());
-        if ok {
-            return Some(i);
-        }
-    }
-    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
-        let ok = pattern
-            .iter()
-            .enumerate()
-            .all(|(p_idx, pat)| lines[i + p_idx].trim() == pat.trim());
-        if ok {
-            return Some(i);
-        }
-    }
-    None
+// Character equivalences from openai/codex rust-v0.174.0 (Apache-2.0),
+// codex-rs/apply-patch/src/seek_sequence.rs. Compare without allocating.
+fn folded(line: &str) -> impl Iterator<Item = char> + '_ {
+    line.trim().chars().map(|ch| match ch {
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{2018}'..='\u{201b}' => '\'',
+        '\u{201c}'..='\u{201f}' => '"',
+        '\u{a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+        _ => ch,
+    })
 }
 
 fn parse_patch(patch: &str) -> Result<Vec<Hunk>, String> {
@@ -817,11 +863,18 @@ struct PatchParser<'a> {
 
 impl<'a> PatchParser<'a> {
     fn new(patch: &'a str) -> Result<Self, String> {
-        let lines: Vec<&str> = patch.trim().lines().collect();
-        if lines.first().copied() != Some("*** Begin Patch") {
+        let mut lines: Vec<_> = patch.trim().lines().collect();
+        // Codex accepts a literal heredoc from shell-trained callers.
+        if matches!(lines.first(), Some(&"<<EOF" | &"<<'EOF'" | &"<<\"EOF\""))
+            && lines.last().is_some_and(|line| line.ends_with("EOF"))
+        {
+            lines.pop();
+            lines.remove(0);
+        }
+        if lines.first().map(|line| line.trim()) != Some("*** Begin Patch") {
             return Err("invalid patch: missing '*** Begin Patch' header".to_owned());
         }
-        if lines.last().copied() != Some("*** End Patch") {
+        if lines.last().map(|line| line.trim()) != Some("*** End Patch") {
             return Err("invalid patch: missing '*** End Patch' footer".to_owned());
         }
 
@@ -831,6 +884,15 @@ impl<'a> PatchParser<'a> {
     fn parse(mut self) -> Result<Vec<Hunk>, String> {
         let mut hunks = Vec::new();
         while self.has_body_line() {
+            // Codex accepts one repeated footer. Only recognize it between
+            // hunks: an indented marker inside an update is context.
+            if self.current_line().trim() == "*** End Patch"
+                && self.lines[self.index + 1..self.lines.len() - 1]
+                    .iter()
+                    .all(|line| line.trim().is_empty())
+            {
+                break;
+            }
             hunks.push(self.parse_hunk()?);
         }
 
@@ -841,7 +903,7 @@ impl<'a> PatchParser<'a> {
     }
 
     fn parse_hunk(&mut self) -> Result<Hunk, String> {
-        let line = self.current_line();
+        let line = self.current_line().trim();
         if let Some(path) = line.strip_prefix("*** Add File: ") {
             return self.parse_add(path);
         }
@@ -860,28 +922,22 @@ impl<'a> PatchParser<'a> {
 
     fn parse_add(&mut self, path: &str) -> Result<Hunk, String> {
         self.advance();
-        let mut contents = Vec::new();
-        while self.has_body_line() && !self.current_line().starts_with("*** ") {
+        let mut contents = String::new();
+        while self.has_body_line() && !self.current_line().trim_start().starts_with("*** ") {
             let Some(content) = self.current_line().strip_prefix('+') else {
                 return Err(format!(
                     "invalid add-file line: {}",
                     escape_path_text(self.current_line())
                 ));
             };
-            contents.push(content.to_owned());
+            contents.push_str(content);
+            contents.push('\n');
             self.advance();
-        }
-
-        if contents.is_empty() {
-            return Err(format!(
-                "Add File hunk for {} must contain at least one line",
-                escape_path_text(path)
-            ));
         }
 
         Ok(Hunk::Add {
             path: PathBuf::from(path),
-            contents: contents.join("\n") + "\n",
+            contents,
         })
     }
 
@@ -916,15 +972,22 @@ impl<'a> PatchParser<'a> {
     }
 
     fn parse_move_path(&mut self) -> Option<PathBuf> {
-        if self.has_body_line()
-            && let Some(dest) = self.current_line().strip_prefix("*** Move to: ")
-        {
-            let move_path = PathBuf::from(dest);
-            self.advance();
-            Some(move_path)
-        } else {
-            None
+        let mut destination = None;
+        while self.has_body_line() {
+            let line = self.current_line().trim_end();
+            // Before a first chunk, Codex treats an EOF marker as a no-op.
+            if line == "*** End of File" {
+                self.advance();
+            } else if destination.is_none()
+                && let Some(dest) = line.strip_prefix("*** Move to: ")
+            {
+                destination = Some(PathBuf::from(dest));
+                self.advance();
+            } else {
+                break;
+            }
         }
+        destination
     }
 
     fn parse_update_chunk(&mut self, path: &str, first: bool) -> Result<UpdateChunk, String> {
@@ -934,15 +997,21 @@ impl<'a> PatchParser<'a> {
         } else {
             self.parse_update_header()?
         };
-        let mut chunk = ParsedUpdateChunk::default();
+        let mut chunk = UpdateChunk {
+            change_context,
+            ..Default::default()
+        };
 
         while self.has_body_line()
             && !self.current_line().starts_with("@@")
             && !self.current_line_is_patch_operation_boundary()
         {
-            if self.current_line() == "*** End of File" {
+            if self.current_line().trim_end() == "*** End of File" {
                 chunk.is_end_of_file = true;
                 self.advance();
+                while self.has_body_line() && self.current_line().trim().is_empty() {
+                    self.advance();
+                }
                 break;
             }
             self.parse_update_line(&mut chunk)?;
@@ -956,16 +1025,11 @@ impl<'a> PatchParser<'a> {
             ));
         }
 
-        Ok(UpdateChunk {
-            change_context,
-            old_lines: chunk.old_lines,
-            new_lines: chunk.new_lines,
-            is_end_of_file: chunk.is_end_of_file,
-        })
+        Ok(chunk)
     }
 
     fn parse_update_header(&mut self) -> Result<Option<String>, String> {
-        let header = self.current_line();
+        let header = self.current_line().trim_end();
         let change_context = if header == "@@" {
             None
         } else if let Some(context) = header.strip_prefix("@@ ") {
@@ -980,25 +1044,19 @@ impl<'a> PatchParser<'a> {
         Ok(change_context)
     }
 
-    fn parse_update_line(&self, chunk: &mut ParsedUpdateChunk) -> Result<(), String> {
+    fn parse_update_line(&self, chunk: &mut UpdateChunk) -> Result<(), String> {
         let line = self.current_line();
         let mut chars = line.chars();
         match chars.next() {
-            None => {
-                chunk.old_lines.push(String::new());
-                chunk.new_lines.push(String::new());
-            }
-            Some(' ') => {
-                let rest = chars.as_str().to_owned();
-                chunk.old_lines.push(rest.clone());
-                chunk.new_lines.push(rest);
-            }
-            Some('-') => {
+            None | Some(' ') => {
+                chunk
+                    .context
+                    .push((chunk.old_lines.len(), chunk.new_lines.len()));
                 chunk.old_lines.push(chars.as_str().to_owned());
-            }
-            Some('+') => {
                 chunk.new_lines.push(chars.as_str().to_owned());
             }
+            Some('-') => chunk.old_lines.push(chars.as_str().to_owned()),
+            Some('+') => chunk.new_lines.push(chars.as_str().to_owned()),
             _ => {
                 return Err(format!(
                     "invalid update hunk line: {}",
@@ -1010,7 +1068,10 @@ impl<'a> PatchParser<'a> {
     }
 
     fn current_line(&self) -> &'a str {
-        self.lines[self.index]
+        // After unwrapping a heredoc, Codex's streaming parser strips
+        // one more CR beyond the one removed by str::lines.
+        let line = self.lines[self.index];
+        line.strip_suffix('\r').unwrap_or(line)
     }
 
     fn advance(&mut self) {
@@ -1022,15 +1083,9 @@ impl<'a> PatchParser<'a> {
     }
 
     fn current_line_is_patch_operation_boundary(&self) -> bool {
-        self.current_line().starts_with("*** ") && self.current_line() != "*** End of File"
+        self.current_line().starts_with("*** ")
+            && self.current_line().trim_end() != "*** End of File"
     }
-}
-
-#[derive(Default)]
-struct ParsedUpdateChunk {
-    old_lines: Vec<String>,
-    new_lines: Vec<String>,
-    is_end_of_file: bool,
 }
 
 #[cfg(test)]

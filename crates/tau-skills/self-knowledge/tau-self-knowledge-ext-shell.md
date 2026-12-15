@@ -44,8 +44,12 @@ advertise: false
   insert; EOF append uses `total_lines + 1` at both endpoints. `context_line`
   must match the original preceding line, or be empty at file start. Nonempty
   replacement text without a final line ending becomes a full line.
-- `apply_patch`: patch-style edits. Editing tools send separate UI-only diffs;
-  oversized diffs may be omitted without changing the edit outcome.
+- `apply_patch`: apply patches in a single environment. Use new paths for add
+  and move destinations. Updates search forward, trying exact matches before
+  relaxing whitespace and typographic punctuation matching. Updates preserve
+  the original context bytes, use the file's first line ending for new lines
+  (LF by default), and terminate the last line. Editing tools send separate
+  UI-only diffs; they may omit oversized diffs without affecting the edit.
 - `shell`: command execution with call-local `cwd`; no implicit execution timeout.
 - `gpt_shell`, visible as `shell_command`: equivalent GPT-style surface with
   call-local `workdir`, not `cwd`.

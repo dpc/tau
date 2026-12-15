@@ -28,7 +28,7 @@ fn parse_update_hunk_with_move_destination() {
                 change_context: None,
                 old_lines: vec!["old".to_owned()],
                 new_lines: vec!["new".to_owned()],
-                is_end_of_file: false,
+                ..Default::default()
             }],
         }]
     );
@@ -74,6 +74,8 @@ fn implicit_first_chunk_before_later_context_and_eof() {
         assert_eq!(source.exists(), !moved);
     }
 }
+
+mod codex;
 
 #[test]
 fn rejects_empty_update_chunks_and_implicit_later_chunk() {
@@ -137,28 +139,28 @@ fn escaped_overlong_delete_path_produces_unreportable_terminal() {
 /// range after mismatch diagnostics become structured.
 #[test]
 fn compute_replacements_with_context() {
-    let original = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    let original = ["a", "b", "c"];
     let chunks = vec![UpdateChunk {
         change_context: Some("a".to_owned()),
         old_lines: vec!["b".to_owned()],
         new_lines: vec!["B".to_owned()],
-        is_end_of_file: false,
+        ..Default::default()
     }];
     let replacements = compute_replacements(&original, Path::new("file.txt"), &chunks)
         .expect("replacement plan should compute");
-    assert_eq!(replacements, vec![(1, 1, vec!["B".to_owned()])]);
+    assert_eq!(replacements, vec![(1, 1, chunks[0].new_lines.as_slice())]);
 }
 
 /// Ensures a missing expected sequence keeps the provider error header
 /// single-line and returns bounded multiline recovery text separately.
 #[test]
 fn expected_line_mismatch_separates_header_and_recovery_output() {
-    let original = vec!["present".to_owned()];
+    let original = ["present"];
     let chunks = vec![UpdateChunk {
         change_context: None,
         old_lines: vec!["missing one".to_owned(), "missing two".to_owned()],
         new_lines: vec!["replacement".to_owned()],
-        is_end_of_file: false,
+        ..Default::default()
     }];
 
     let error = compute_replacements(&original, Path::new("line\tbreak.txt"), &chunks)
@@ -366,7 +368,7 @@ fn move_update_remove_failure_records_destination_as_partial_add() {
                 change_context: None,
                 old_lines: vec!["old".to_owned()],
                 new_lines: vec!["new".to_owned()],
-                is_end_of_file: false,
+                ..Default::default()
             }],
         }],
         &mut world,
