@@ -8,6 +8,9 @@ repair, a multi-file edit, independent lookups, a dependent pipeline, incident
 investigation, and streaming output.
 
 - [Methods and scoring](methods.md)
+- [Offline cloud request-size diagnostic](cloud-request-size.md): why exclusive
+  mode sends a larger first request with the benchmark grant and a smaller one
+  with the built-in engineer grant, and how bytes differ from live token counts.
 - [Sanitized trials](trials.csv) and [slot schedule](schedule.txt)
 - Task prompts: [repair](tasks/repair.txt), [digest](tasks/digest.txt),
   [lookup](tasks/lookup.txt), [deploy](tasks/deploy.txt),
