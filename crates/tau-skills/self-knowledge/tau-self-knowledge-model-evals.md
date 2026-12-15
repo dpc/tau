@@ -82,6 +82,14 @@ See `tau-self-knowledge-debugging` for private provider request captures.
   and observed cached input tokens: a fresh session or unique prefix does not
   guarantee a cold provider cache. Label separate cache or configuration
   diagnostics rather than pooling them with the main comparison.
+- When tuning shared guidance, test the same tasks and prompt variants on all
+  target models in parallel, with serial trials within each model. If model
+  lanes contend for resources, run them serially to protect scores and timing.
+  Check configured grants and
+  verify that the rendered tool declarations and guidance expose equivalent
+  capabilities. Compare each variant with the baseline for that model. Report
+  effects by model so gains on one model do not hide regressions on another.
+  Note differences in provider, effort, or tools.
 - For stochastic model comparisons, run at least three independent attempts
   per task per arm, including controls and shorter prompt variants. Run more
   attempts if results are noisy, and report all attempts. To test whether the
