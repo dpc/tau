@@ -29,6 +29,7 @@ members = [
   "crates/tau-provider-codex",
   "crates/tau-provider-grok",
   "crates/tau-provider-responses",
+  "crates/tau-scheme",
   "crates/tau-session-inspect",
   "crates/tau-shell-interaction",
   "crates/tau-skills",
@@ -100,6 +101,7 @@ tau-provider-chatgpt = { package = "dpc-tau-provider-chatgpt", path = "crates/ta
 tau-provider-codex = { package = "dpc-tau-provider-codex", path = "crates/tau-provider-codex", version = "=0.4.0" }
 tau-provider-grok = { package = "dpc-tau-provider-grok", path = "crates/tau-provider-grok", version = "=0.4.0" }
 tau-provider-responses = { package = "dpc-tau-provider-responses", path = "crates/tau-provider-responses", version = "=0.4.0" }
+tau-scheme = { package = "dpc-tau-scheme", path = "crates/tau-scheme", version = "=0.1.0" }
 tau-session-inspect = { package = "dpc-tau-session-inspect", path = "crates/tau-session-inspect", version = "=0.4.0" }
 tau-skills = { package = "dpc-tau-skills", path = "crates/tau-skills", version = "=0.24.0" }
 tau-socket = { package = "dpc-tau-socket", path = "crates/tau-socket", version = "=0.4.0" }

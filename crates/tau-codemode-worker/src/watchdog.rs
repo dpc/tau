@@ -48,6 +48,15 @@ pub(super) struct FeedBudget<'a> {
 }
 
 impl FeedBudget<'_> {
+    /// Time spent computing across all segments, including the current one.
+    pub(super) fn elapsed(&self) -> Duration {
+        (self.watch.timeout - self.remaining)
+            + self
+                .active
+                .as_ref()
+                .map_or(Duration::ZERO, |(start, _)| start.elapsed())
+    }
+
     /// Starts charging time against the remaining feed budget.
     pub(super) fn resume(&mut self) -> io::Result<()> {
         let (done, receiver) = sync_channel(1);
@@ -63,8 +72,9 @@ impl FeedBudget<'_> {
     /// Charges elapsed time and pauses the watchdog before blocking on the
     /// parent.
     pub(super) fn pause(&mut self) -> io::Result<()> {
-        let (started, done) = self.active.take().expect("active feed segment");
-        self.remaining = self.remaining.saturating_sub(started.elapsed());
+        let elapsed = self.elapsed();
+        let (_, done) = self.active.take().expect("active feed segment");
+        self.remaining = self.watch.timeout.saturating_sub(elapsed);
         if self.remaining.is_zero() {
             std::process::exit(124);
         }

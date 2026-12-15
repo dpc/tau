@@ -8,17 +8,16 @@
 //! The allocator bounds live allocations, not RSS. The feed watchdog covers
 //! execution and serialization; end-to-end I/O deadlines belong to the parent.
 
+use std::borrow::Cow;
 use std::fmt::{self, Write as FmtWrite};
-use std::io::{self, Read, Write};
-use std::sync::atomic::Ordering;
+use std::io;
 use std::time::Duration;
 
 use monty::{MontyRepl, ReplProgress};
 use monty_types::{
-    BASELINE_MEMORY, CompileOptions, DateTimeSource, ExcType, LIVE_MEMORY, MontyException,
-    OsFunctionCall, OsPolicy, PrintWriter, RandomStart, ResourceLimits, ResourceTracker, SleepMode,
+    CompileOptions, DateTimeSource, ExcType, MontyException, OsFunctionCall, OsPolicy, PrintWriter,
+    PrintWriterCallback, RandomStart, ResourceLimits, ResourceTracker, SleepMode,
 };
-use serde::Serialize;
 
 use crate::watchdog::Watchdog;
 
@@ -26,35 +25,9 @@ mod host_bridge;
 mod print_capture;
 mod watchdog;
 
-#[global_allocator]
-static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
-
-const MAX_CODE: usize = 32 * 1024;
-const MAX_OUTPUT: usize = 16 * 1024;
-const HEAP_BYTES: usize = 32 * 1024 * 1024;
-
-/// Soft-limit headroom for importing host values into the interpreter.
-fn remaining_memory() -> usize {
-    let used = LIVE_MEMORY
-        .load(Ordering::Relaxed)
-        .saturating_sub(BASELINE_MEMORY.load(Ordering::Relaxed));
-    HEAP_BYTES.saturating_sub(used)
-}
-
-#[derive(Serialize)]
-struct Outcome {
-    /// Combined captured Python stdout and stderr in emission order.
-    printed: String,
-    /// Final expression or exception text.
-    result: Result<String, String>,
-    /// Optional final answer request, independent of the display budget.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    finish: Option<String>,
-    /// Optional nonterminal transcript output, mutually exclusive with finish.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    print_user: Option<String>,
-}
-
+mod shared;
+mod wire;
+use shared::*;
 fn main() -> io::Result<()> {
     serve(HEAP_BYTES + 4 * 1024 * 1024, Duration::from_secs(3))
 }
@@ -150,7 +123,12 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let outcome = match &mut result {
             Ok(value) | Err(value) => value,
         };
-        let printed = capture.finish(&mut repl, outcome);
+        let printed = capture.finish(outcome, |key, prefix| {
+            // Inject data as a named input, never source. Monty skips empty
+            // feeds.
+            let inputs = vec![(key.to_owned(), monty_types::MontyObject::string(prefix))];
+            repl.feed_run("pass", inputs, PrintWriter::Disabled).is_ok()
+        });
         let (finish, print_user) = match delivery {
             host_bridge::Delivery::Final(text) if result.is_ok() => (Some(text), None),
             host_bridge::Delivery::Conversation(text) if result.is_ok() => (None, Some(text)),
@@ -168,32 +146,6 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
     Ok(())
 }
 
-fn read_frame(
-    input: &mut impl Read,
-    limit: usize,
-    oversize: &'static str,
-) -> io::Result<Option<Vec<u8>>> {
-    let mut header = [0; 4];
-    if input.read(&mut header[..1])? == 0 {
-        return Ok(None);
-    }
-    input.read_exact(&mut header[1..])?;
-    let size = u32::from_be_bytes(header) as usize;
-    if limit < size {
-        return Err(io::Error::other(oversize));
-    }
-    let mut body = vec![0; size];
-    input.read_exact(&mut body)?;
-    Ok(Some(body))
-}
-
-fn write_frame(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
-    let size = u32::try_from(body.len()).map_err(io::Error::other)?;
-    output.write_all(&size.to_be_bytes())?;
-    output.write_all(body)?;
-    output.flush()
-}
-
 fn render(value: &dyn fmt::Display) -> Result<String, String> {
     struct Limited(String);
     impl fmt::Write for Limited {
@@ -208,6 +160,18 @@ fn render(value: &dyn fmt::Display) -> Result<String, String> {
     let mut text = Limited(String::new());
     write!(&mut text, "{value}").map_err(|_| "exec outcome exceeds 16 KiB".to_owned())?;
     Ok(text.0)
+}
+
+impl PrintWriterCallback for print_capture::PrintCapture {
+    fn stdout_write(&mut self, output: Cow<'_, str>) -> Result<(), MontyException> {
+        self.append(&output);
+        Ok(())
+    }
+
+    fn stdout_push(&mut self, end: char) -> Result<(), MontyException> {
+        self.append(end.encode_utf8(&mut [0; 4]));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

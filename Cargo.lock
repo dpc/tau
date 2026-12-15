@@ -1012,6 +1012,7 @@ dependencies = [
 name = "dpc-tau-codemode-worker"
 version = "0.1.0"
 dependencies = [
+ "dpc-tau-scheme",
  "monty",
  "monty-alloc",
  "monty-types",
@@ -1432,6 +1433,14 @@ dependencies = [
  "tracing-subscriber",
  "tungstenite",
  "zstd",
+]
+
+[[package]]
+name = "dpc-tau-scheme"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

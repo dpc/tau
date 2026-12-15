@@ -1,7 +1,7 @@
 [package]
 name = "dpc-tau-codemode-worker"
 version.workspace = true
-description = "Process-isolated Monty REPL worker for Tau."
+description = "Process-isolated REPL workers for Tau."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,15 @@ name = "tau-codemode-worker"
 path = "src/main.rs"
 required-features = ["monty-worker"]
 
+[[bin]]
+name = "tau-codemode-worker-scheme"
+path = "src/scheme.rs"
+required-features = ["scheme-worker"]
+
+[[test]]
+name = "scheme_session"
+required-features = ["scheme-worker"]
+
 [[test]]
 name = "session"
 required-features = ["monty-worker"]
@@ -20,6 +29,7 @@ required-features = ["monty-worker"]
 # The separately installed worker needs Rust 1.98; normal Tau builds retain
 # the workspace MSRV and do not include an interpreter.
 monty-worker = ["dep:monty", "dep:monty-alloc", "dep:monty-types"]
+scheme-worker = ["dep:monty-alloc", "dep:monty-types", "dep:tau-scheme"]
 
 [lints]
 workspace = true
@@ -30,3 +40,4 @@ monty-alloc = { version = "=1.7.0", optional = true, features = ["exit-code"] }
 monty-types = { version = "=1.7.0", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+tau-scheme = { workspace = true, optional = true }

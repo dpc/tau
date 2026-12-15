@@ -1,8 +1,3 @@
-use std::borrow::Cow;
-
-use monty::MontyRepl;
-use monty_types::{MontyException, MontyObject, PrintWriter, PrintWriterCallback};
-
 use super::MAX_OUTPUT;
 
 const MAX_RETAINED: usize = 1024 * 1024;
@@ -30,7 +25,11 @@ impl PrintCapture {
 
     /// Budget print and outcome together, and publish print overflow before
     /// the next snippet, even if that snippet fails to parse.
-    pub(super) fn finish(self, repl: &mut MontyRepl, outcome: &mut String) -> String {
+    pub(super) fn finish(
+        self,
+        outcome: &mut String,
+        save: impl FnOnce(&str, String) -> bool,
+    ) -> String {
         if self.total <= MAX_OUTPUT - outcome.len() {
             return self.prefix;
         }
@@ -38,7 +37,7 @@ impl PrintCapture {
         let preview =
             self.prefix[..self.prefix.floor_char_boundary(MAX_OUTPUT - outcome.len())].to_owned();
         let total = self.total;
-        let recovery = self.save(repl);
+        let recovery = self.save(save);
         let mut printed = format!("Print truncated ({total} bytes): {recovery}.\n");
 
         // The notice has priority so the model always knows whether it can
@@ -61,41 +60,21 @@ impl PrintCapture {
     }
 
     /// Save the retained prefix and describe the actual recovery available.
-    fn save(self, repl: &mut MontyRepl) -> String {
+    fn save(self, save: impl FnOnce(&str, String) -> bool) -> String {
         let Self { prefix, total } = self;
         let retained = prefix.len();
-        // Monty can bind inputs before checking its memory limit. Leave room
-        // for a VM copy and feed bookkeeping before attempting publication.
+        // Leave room for a VM copy and feed bookkeeping.
         if crate::remaining_memory() < retained + 64 * 1024 {
             "not saved; low VM memory".to_owned()
-        } else {
-            // Inject data as a named input, never source. Monty skips empty
-            // feeds.
-            let inputs = vec![(GLOBAL.to_owned(), MontyObject::string(prefix))];
-            if repl.feed_run("pass", inputs, PrintWriter::Disabled).is_ok() {
-                let extent = if retained == total {
-                    "complete output".to_owned()
-                } else {
-                    format!("first {retained} bytes only")
-                };
-                format!(
-                    "{extent} in {GLOBAL} in this VM; next successful overflow save replaces it"
-                )
+        } else if save(GLOBAL, prefix) {
+            let extent = if retained == total {
+                "complete output".to_owned()
             } else {
-                format!("could not confirm saving this output in {GLOBAL}")
-            }
+                format!("first {retained} bytes only")
+            };
+            format!("{extent} in {GLOBAL} in this VM; next successful overflow save replaces it")
+        } else {
+            format!("could not confirm saving this output in {GLOBAL}")
         }
-    }
-}
-
-impl PrintWriterCallback for PrintCapture {
-    fn stdout_write(&mut self, output: Cow<'_, str>) -> Result<(), MontyException> {
-        self.append(&output);
-        Ok(())
-    }
-
-    fn stdout_push(&mut self, end: char) -> Result<(), MontyException> {
-        self.append(end.encode_utf8(&mut [0; 4]));
-        Ok(())
     }
 }

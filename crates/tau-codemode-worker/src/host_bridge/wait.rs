@@ -13,58 +13,7 @@ const TOOL_ERROR_CLASS: MontyUuid = MontyUuid::from_u128(3);
 // The lower IDs are reserved for the Tools class, its instance, and ToolError.
 static NEXT_ERROR_INSTANCE: AtomicU64 = AtomicU64::new(4);
 
-/// Budgets decoded values while the interpreter is suspended, including the
-/// final list assembly and its import into the VM.
-pub(super) struct ReplyBudget {
-    /// Unspent portion of the interpreter's soft limit at the start of the
-    /// wait.
-    remaining: usize,
-}
-
-impl ReplyBudget {
-    pub(super) fn new() -> Self {
-        Self {
-            remaining: crate::remaining_memory(),
-        }
-    }
-
-    /// Four copies of the compact wire value alone must fit. The fixed
-    /// overhead in `charge` more than covers counting the `{"ok":…}` wrapper.
-    pub(super) fn admits_frame(&self, size: usize) -> bool {
-        size <= self.remaining.min(crate::remaining_memory()) / 4
-    }
-
-    /// Conservatively charge strings, containers and their entries before
-    /// decoding. A small JSON frame can expand into thousands of arena nodes.
-    pub(super) fn charge(&mut self, wire: &[u8]) -> bool {
-        let mut quoted = false;
-        let mut escaped = false;
-        let mut slots = 1;
-        for &byte in wire {
-            if quoted {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    quoted = false;
-                }
-            } else {
-                quoted = byte == b'"';
-                slots += usize::from(matches!(byte, b'"' | b'{' | b'[' | b':' | b','));
-            }
-        }
-        // Allow for simultaneous JSON, Monty arena and interpreter storage,
-        // geometric container growth, and the envelope/class nodes.
-        let cost = 4096 + slots * 512 + wire.len() * 4;
-        let Some(remaining) = self.remaining.checked_sub(cost) else {
-            return false;
-        };
-        self.remaining = remaining;
-        true
-    }
-}
-
+use crate::wire::ReplyBudget;
 /// Returns the shared Python type used by terminal failure values.
 pub(super) fn tool_error_type() -> MontyObject {
     MontyObject::class_type("ToolError", TOOL_ERROR_CLASS, true, false, [])

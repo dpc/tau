@@ -7,19 +7,14 @@ use monty_types::{
     ObjectRef,
 };
 use serde::ser::{Error as _, SerializeMap, SerializeSeq};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use crate::watchdog::FeedBudget;
-use crate::write_frame;
+use crate::wire::{self, Failure};
 
 mod wait;
 
-// Keep in sync with tau-harness/src/codemode/process.rs.
-const MAX_REQUEST: usize = 200 * 1024;
-const MAX_CONTROL_REPLY: usize = 200 * 1024;
-const MAX_EVENT_REPLY: usize = 6656 * 1024;
 const MAX_ARG_DEPTH: usize = 64;
 const FUNCTIONS: &str = "functions";
 // Only callbacks on the instance (not its type or other objects) address tools.
@@ -63,23 +58,13 @@ enum Request<'a> {
     Select {
         handles: Handles<'a>,
         #[serde(skip)]
-        replies: wait::ReplyBudget,
+        replies: wire::ReplyBudget,
     },
     Wait {
         handle: u64,
         #[serde(skip)]
-        replies: &'a mut wait::ReplyBudget,
+        replies: &'a mut wire::ReplyBudget,
     },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Reply<'a> {
-    // Borrow until the event's expanded size or control frame size is checked.
-    #[serde(borrow)]
-    Ok(&'a RawValue),
-    Error(&'a RawValue),
-    Interrupt(bool),
 }
 
 /// Resolves host globals and authorizes first-class tool bindings.
@@ -251,7 +236,7 @@ pub(super) fn dispatch(
             };
             Ok(Request::Select {
                 handles: Handles(handles),
-                replies: wait::ReplyBudget::new(),
+                replies: wire::ReplyBudget::new(),
             })
         }
         (None, "wait") => return wait::dispatch(&call.args, input, output, budget),
@@ -299,45 +284,25 @@ fn exchange(
     budget: &mut FeedBudget<'_>,
 ) -> io::Result<Result<MontyObject, MontyException>> {
     let mut frame = HostFrame { host: request };
-    let mut bytes = FrameBuffer(Vec::new());
-    if let Err(error) = serde_json::to_writer(&mut bytes, &frame) {
-        return Ok(Err(type_error(error.to_string())));
-    }
-    budget.pause()?;
-    write_frame(output, &bytes.0)?;
-    drop(bytes);
+    let bytes = match wire::encode(&frame) {
+        Ok(bytes) => bytes,
+        Err(error) => return Ok(Err(type_error(error))),
+    };
     let replies = match &mut frame.host {
         Request::Wait { replies, .. } => Some(&mut **replies),
         Request::Select { replies, .. } => Some(replies),
         _ => None,
     };
-    let reply = read_reply(input, replies.as_deref())?;
-    budget.resume()?;
-    let Some(reply) = reply else {
-        return Ok(Err(memory_error()));
-    };
-    let result = match serde_json::from_slice(&reply)? {
-        Reply::Error(message) => {
-            if reply.len() > MAX_CONTROL_REPLY {
-                return Err(io::Error::other("oversized host error"));
+    Ok(
+        match wire::exchange(bytes, replies, input, output, budget)? {
+            Ok(value) => Ok(frame.host.answer(value)?),
+            Err(Failure::Memory) => Err(memory_error()),
+            Err(Failure::Interrupt) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
+            Err(Failure::Host(message)) => {
+                Err(MontyException::new(ExcType::RuntimeError, Some(message)))
             }
-            Err(MontyException::new(
-                ExcType::RuntimeError,
-                Some(serde_json::from_str(message.get())?),
-            ))
-        }
-        Reply::Interrupt(true) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
-        Reply::Interrupt(false) => return Err(io::Error::other("invalid host interrupt reply")),
-        Reply::Ok(value) => {
-            let json = value.get();
-            // A drained selection returns null without consuming an event.
-            if json != "null" && replies.is_some_and(|budget| !budget.charge(json.as_bytes())) {
-                return Ok(Err(memory_error()));
-            }
-            Ok(frame.host.answer(serde_json::from_str(json)?)?)
-        }
-    };
-    Ok(result)
+        },
+    )
 }
 
 fn memory_error() -> MontyException {
@@ -345,39 +310,6 @@ fn memory_error() -> MontyException {
         ExcType::MemoryError,
         Some("tool results exceed the worker memory budget".into()),
     )
-}
-
-/// A valid but unaffordable event has already been consumed at the host.
-/// Drain just that frame so the next exchange can use the same stream.
-fn read_reply(
-    input: &mut impl Read,
-    replies: Option<&wait::ReplyBudget>,
-) -> io::Result<Option<Vec<u8>>> {
-    let mut header = [0; 4];
-    input.read_exact(&mut header)?;
-    let mut size = u32::from_be_bytes(header) as usize;
-    if MAX_EVENT_REPLY < size {
-        return Err(io::Error::other("oversized host reply"));
-    }
-    // Always read small frames so interrupts and callback errors take
-    // precedence over memory pressure, even late in a grouped wait.
-    if MAX_CONTROL_REPLY < size {
-        let Some(replies) = replies else {
-            return Err(io::Error::other("oversized host control reply"));
-        };
-        if !replies.admits_frame(size) {
-            let mut scratch = [0; 8192];
-            while 0 < size {
-                let chunk = size.min(scratch.len());
-                input.read_exact(&mut scratch[..chunk])?;
-                size -= chunk;
-            }
-            return Ok(None);
-        }
-    }
-    let mut body = vec![0; size];
-    input.read_exact(&mut body)?;
-    Ok(Some(body))
 }
 
 impl Request<'_> {
@@ -477,23 +409,6 @@ fn parameters<'a, const N: usize>(
 
 fn type_error(message: impl Into<String>) -> MontyException {
     MontyException::new(ExcType::TypeError, Some(message.into()))
-}
-
-/// A writer that enforces the frame bound before buffering the JSON.
-struct FrameBuffer(Vec<u8>);
-
-impl Write for FrameBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if MAX_REQUEST - self.0.len() < bytes.len() {
-            return Err(io::Error::other("host request exceeds 200 KiB"));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// Audio accepts one blob key without raster options.
