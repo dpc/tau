@@ -1,0 +1,1 @@
+Is yesterday's release deployed everywhere yet? Check the four production regions following RUNBOOK.md and leave the rollout summary in answer.json. Use the documented CLI for all evidence, stay in this directory, leave other files unchanged and handle this yourself.

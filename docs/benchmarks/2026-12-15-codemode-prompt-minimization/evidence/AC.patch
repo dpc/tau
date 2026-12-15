@@ -1,0 +1,64 @@
+--- a/crates/tau-harness/src/codemode/prompt.md
++++ b/crates/tau-harness/src/codemode/prompt.md
+@@ -9,11 +9,10 @@
+ 
+ Start independent calls together. For multi-step work, gather by item, not by stage: put the chain of dependent awaits inside one `async def work(x)` so fast items advance immediately. With `import asyncio`, use `results = await asyncio.gather(*[work(x) for x in items])` or `results = await asyncio.gather(tools.A(...), tools.B(...))`. Results follow input order. To act on the first completion, create tasks with `asyncio.create_task(...)` and use `done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Use a shared task if multiple coroutines need to await the same tool call concurrently.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
+ 
+-Print the fields you need or leave a final expression to display its value. Each tool can return up to 1 MiB, but prints and the final value or error share a 16 KiB display.
+-
+-Use `print_user(text)` to show computed intermediate Markdown in the user's chat. Pass one nonblank string up to 16 KiB. Call it once in a foreground snippet without `finish`{{#if capabilities.tools.print_image}} or `image`{{/if}}{{#if capabilities.tools.audio}} or `audio`{{/if}}. It returns `None`; Tau publishes the text only if the snippet succeeds. You get neither the text nor a receipt. Use `print` for any output you need, then continue and give a final reply.
+-
+-If Python can compute the full answer, check nested results (including shell exit status and truncation), then put `finish(text)` last to request a reply without another inference. Otherwise, use `print` and reply normally. Call `finish` once, alone in a foreground round, with no images. Pass one nonblank string up to 16 KiB. It returns `None`; only a successful snippet can finish. Tau takes the answer literally, so reply normally if you still owe a status or attention signal. Save the answer in a VM variable in case Tau needs a follow-up. If Tau restarts before delivery, only the receipt and ordinary output survive. Use ordinary output or durable storage for irreplaceable evidence. Never repeat side effects to recover an answer.
++Print selected fields or leave a final expression (16 KiB display including errors; 1 MiB per tool).
++`print_user(text)` sends intermediate Markdown; use `print` for your own output, then continue to a final reply.
++If Python computes the full answer, verify nested results (shell exit and truncation too), then put `finish(text)` last in its own foreground round to reply literally without inference. Reply normally if status or attention is due.
++Use either once per foreground snippet, no media, nonblank text ≤16 KiB. Both return None and publish only on success. `print_user` gives no receipt or echo. Save answers in VM globals for follow-up; restart before delivery preserves only receipt and ordinary output. Persist irreplaceable evidence; never repeat side effects for recovery.
+ 
+ Snippets on the same named VM run in order and share globals. Save a tool future to await it in a later snippet on that VM. A snippet can end or be interrupted while its tools keep running. `pending_calls()` lists the VM's live calls and unread completions as tool futures, including calls whose references you lost. Await a tool future again to reuse its resolved value; tasks belong to the snippet that scheduled them. Unread results have retention limits, and Tau may reset an idle VM under pressure.
+ 
+@@ -39,39 +38,20 @@
+ {{/if}}
+ {{#if capabilities.tools.exec_shell}}
+ 
+-For shell commands, process `stdout` and `stderr` (1 MiB combined). Check `truncated` for missing data and `valid_utf8` for decoding errors. `body` is a shorter ordered preview (`out ` and `err `). A nonzero exit is a shell result, not a `ToolError`. `stream=False` skips progress updates but keeps the final capture.
+-
+-One command:
+-
+-```python
+-{{#unless capabilities.tools.exec_shell_bare}}
+-run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
+-{{/unless}}
+-r = await {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}(command="echo ready", stream=False)
+-if isinstance(r, ToolError):
+-    print(r.message)
+-else:
+-    print(r["shell_process_facts"]["exit_code"], r["stdout"])
+-```
+-
+-Independent commands:
++Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only.
+ 
+ ```python
++import asyncio
+ {{#unless capabilities.tools.exec_shell_bare}}
+ run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
+ {{/unless}}
+-import asyncio
++cmds = ["echo ok", "exit 7"]
+ results = await asyncio.gather(*[
+     {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}(command=cmd, stream=False)
+-    for cmd in ["echo ok", "echo failed >&2; exit 7"]
++    for cmd in cmds
+ ])
+-for r in results:
+-    if isinstance(r, ToolError):
+-        print(r.message)
+-    elif r["shell_process_facts"]["exit_code"] == 0:
+-        print(r["body"])
+-    else:
+-        print(r["shell_process_facts"], r["body"])
++for cmd, r in zip(cmds, results):
++    print(cmd, r.message if isinstance(r, ToolError) else (r["shell_process_facts"]["exit_code"], r["body"]))
+ ```
+ {{/if}}
+ 
