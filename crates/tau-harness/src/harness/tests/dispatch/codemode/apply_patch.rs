@@ -87,16 +87,16 @@ for args in [{{}}, {{"patch": 1}}, {{"patch": {patch}, "extra": True}}]:
         assert False
     except RuntimeError as e:
         assert "exactly one keyword argument" in str(e), str(e)
-assert wait(p(patch={patch})) == "A " + {first}
-bad = wait(p(patch="not a patch"))
+assert await p(patch={patch}) == "A " + {first}
+bad = await p(patch="not a patch")
 assert isinstance(bad, ToolError), bad
 assert isinstance(bad.details, str) and bad.details
-assert wait(p(patch={patch})).details == {{"path": {first}}}
-r = wait(p(patch={partial_patch}))
+assert (await p(patch={patch})).details == {{"path": {first}}}
+r = await p(patch={partial_patch})
 assert r.message == "patch-target-exists", r
 assert r.details["path"] == {first}
 assert r.details["partial_changes"] == [{{"status": "A", "path": {partial}}}], r.details
-d = select([p(patch={mismatch})])[1]["details"]
+d = (await p(patch={mismatch})).details
 assert d["partial_changes"] == [{{"status": "A", "path": {before_mismatch}}}], d
 assert d["path"] == {first}
 assert "Failed to find expected lines" in d["body"] and ":\nabsent" in d["body"], d
@@ -163,13 +163,13 @@ patch = '*** Begin Patch\n'
 for i in range(29):
     patch += '*** Add File: ' + prefix + str(i) + '\n+created\n'
 patch += '*** Update File: target\n@@\n-' + 'x' * 4200 + '\n+wrong\n*** End Patch'
-r = wait(tools.apply_patch(patch=patch))
+r = await tools.apply_patch(patch=patch)
 assert r.details and len(r.details['partial_changes']) == 29, r.message
 assert 'context truncated' in r.details['body']
 assert r.details['partial_changes'][-1]['path'] == prefix + '28'
 deep = ('b' * 199 + '/') * 10 + 'target'
 second = patch.replace(prefix, ('c' * 199 + '/') * 5).replace('File: target', 'File: ' + deep)
-r = wait(tools.apply_patch(patch=second))
+r = await tools.apply_patch(patch=second)
 assert r.details and len(r.details['partial_changes']) == 29, r.message
 assert r.details['path'].endswith(deep)
 assert 'context truncated' in r.details['body']
@@ -204,16 +204,16 @@ fn nested_patch_respects_manual_lock_coverage() {
         uncovered.display()
     );
     let code = format!(
-        r#"assert wait(tools.dir_lock(command="update", directory={covered})) == {{}}
-duplicate = select([tools.dir_lock(command="update", directory={covered})])[1]["details"]
+        r#"assert await tools.dir_lock(command="update", directory={covered}) == {{}}
+duplicate = (await tools.dir_lock(command="update", directory={covered})).details
 assert duplicate["blocking_directory"] == {covered} and "Unlock" in duplicate["body"]
-r = wait(tools.apply_patch(patch={patch}))
+r = await tools.apply_patch(patch={patch})
 assert isinstance(r, ToolError), r
 assert r.message == "dir-lock-outside-coverage", r
 assert r.details["blocking_directory"] == {covered}, r.details
 assert r.details["requested_directory"] == {root}, r.details
 assert "Release" in r.details["body"]
-assert wait(tools.dir_lock(command="unlock", directory={covered})) == {{}}
+assert await tools.dir_lock(command="unlock", directory={covered}) == {{}}
 "blocked"
 "#,
         covered = python_string(covered.to_str().expect("path")),
@@ -239,7 +239,7 @@ fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
         &mut h,
         &holder,
         &format!(
-            "assert wait(tools.dir_lock(command='update', directory={lock_dir})) == {{}}\n'held'"
+            "assert await tools.dir_lock(command='update', directory={lock_dir}) == {{}}\n'held'"
         ),
         "held",
     );
@@ -254,7 +254,7 @@ fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
     let waiter_prompt = read_nth_prompt_created(&h, 2);
     let file = state.path().join("queued.txt");
     let code = format!(
-        "pending = tools.apply_patch(patch={})\n_, event = select([pending])\nassert 'waiting for directory lock' in event['update']['message']\nwait(pending)",
+        "pending = tools.apply_patch(patch={})\nevent = await next_update(pending.handle)\nassert 'waiting for directory lock' in event['update']['message']\nawait pending",
         python_string(&add_file(&file))
     );
     batch(&mut h, &waiter_prompt, &[("wait-patch", "main", &code)]);
@@ -276,13 +276,13 @@ fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
     });
     let waiter_next = read_nth_prompt_created(&h, 3);
     let release =
-        format!("assert wait(tools.dir_lock(command='unlock', directory={lock_dir})) == {{}}");
+        format!("assert await tools.dir_lock(command='unlock', directory={lock_dir}) == {{}}");
     batch(&mut h, &holder_next, &[("release", "main", &release)]);
     snippet_result_for(&mut h, "release");
     batch(
         &mut h,
         &waiter_next,
-        &[("recover", "main", "wait(pending)")],
+        &[("recover", "main", "await pending")],
     );
     assert_eq!(
         snippet_result_for(&mut h, "recover").as_text(),
@@ -311,7 +311,7 @@ fn intercepted_patch_start_keeps_custom_terminal_and_does_not_edit() {
     let prompt = start_exec_prompt(&mut h, true);
     let path = state.path().join("intercepted.txt");
     let code = format!(
-        "p = import_tool('functions', 'apply_patch')\nwait(p(patch={})).message",
+        "p = import_tool('functions', 'apply_patch')\n(await p(patch={})).message",
         python_string(&add_file(&path))
     );
     batch(&mut h, &prompt, &[("outer", "main", &code)]);

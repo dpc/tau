@@ -304,6 +304,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_bare_tools: Vec<String>,
     /// Whether exec can report status through the hidden status tool.
     pub(crate) exec_status: bool,
+    /// Whether exec grants the built-in nested cancellation tool.
+    pub(crate) exec_cancel: bool,
     /// Whether exec can acquire directory locks.
     pub(crate) exec_dir_lock: bool,
     /// A pinned image utility and a provider supporting both delivery paths.
@@ -326,6 +328,7 @@ impl Default for PromptToolCapabilities {
             exec_catalog: String::new(),
             exec_bare_tools: Vec::new(),
             exec_status: false,
+            exec_cancel: false,
             exec_dir_lock: false,
             print_image: false,
             audio: false,

@@ -182,7 +182,11 @@ while ext-shell lifecycle started/result events retain `replace`. The explicit
 `shell:tool-style:edit` selector uses the line-coordinate schema above.
 `apply_patch` should follow safe patch semantics rather than shell `patch` clobber semantics. Verify `Add File` rejects an already-existing destination and preserves its original content. Verify move hunks reject moves whose destination already exists, preserving both the source and the existing destination; a move is distinct from an explicit update/delete and must not silently clobber another file. Context, line, hunk, add, delete, and move validation failures should not silently mutate unrelated content, and all file changes that are applied before a later partial failure must be reported clearly.
 
-In `exec`, use `wait(tools.apply_patch(patch=patch_text))` if you have an `apply_patch` grant. Check that the call follows the same authorization, locking, and file mutation rules as a direct Freeform call. Verify that `wait` returns the summary as text on success and that `ToolError.details` reports any partial changes on failure.
+In Python `exec`, use `await tools.apply_patch(patch=patch_text)` if you have
+an `apply_patch` grant. Check that the call follows the same authorization,
+locking, and file mutation rules as a direct Freeform call. Verify that
+awaiting the call returns the summary as text on success and that
+`ToolError.details` reports any partial changes on failure.
 
 `apply_patch` output should stay compact and should not echo the full patch text back to the agent. Its status header should name the first changed path, append `,…` when multiple distinct paths changed, and show the `NF` file count before aggregate `+N/-M` diff totals; a failure before any filesystem effect should not fabricate path or count metadata. For UTF-8 files it mutates, the tool should attach structured UI-only diffs; multi-file patches should attach one structured diff per changed file. When a later hunk fails after earlier hunks have already been applied, the agent-visible error must include structured partial-mutation details for the files/paths that changed where applicable, while the UI still receives diffs and the same truthful compact path/count metadata for those applied UTF-8 changes. Invalid UTF-8 or binary-like files should not produce misleading text diffs; report any missing, duplicated, or agent-visible raw diff payloads as tool-output regressions.
 

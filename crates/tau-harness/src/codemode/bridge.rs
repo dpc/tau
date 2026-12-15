@@ -38,12 +38,40 @@ pub(super) enum Request {
         name: String,
         arguments: Value,
     },
+    AsyncCall {
+        namespace: String,
+        name: String,
+        arguments: Value,
+    },
+    PendingCalls,
+    Resolve {
+        terminals: Vec<u64>,
+        updates: Vec<u64>,
+    },
     Wait {
         handle: u64,
     },
     Select {
         handles: Vec<u64>,
     },
+}
+
+impl Request {
+    /// Keep the installed workers in sync with the host. In particular, never
+    /// launch a side effect through an old Python worker which returns an int
+    /// where the caller now expects an awaitable.
+    fn supports(&self, interpreter: super::Interpreter) -> bool {
+        use super::Interpreter;
+        match self {
+            Self::Call { .. } | Self::Wait { .. } | Self::Select { .. } => {
+                interpreter == Interpreter::Scheme
+            }
+            Self::AsyncCall { .. } | Self::Resolve { .. } | Self::PendingCalls => {
+                interpreter == Interpreter::Python
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Private reply path from a suspended worker through the central event loop.
@@ -64,6 +92,9 @@ impl Callback {
     ) -> io::Result<Value> {
         if !incarnation.load(Ordering::Acquire) || child.try_wait()?.is_some() {
             return Err(io::Error::other("VM retired"));
+        }
+        if !request.supports(key.1) {
+            return Err(io::Error::other("incompatible exec worker protocol"));
         }
         let (reply, rx) = mpsc::sync_channel(1);
         let cmd = Self {
@@ -265,6 +296,14 @@ impl Harness {
             Request::PrintImage { arguments } | Request::PrintAudio { arguments } => {
                 (String::new(), String::new(), Some(arguments))
             }
+            Request::PendingCalls => {
+                let _ = reply.try_send(json!({"ok":vm.events.pending_calls()}));
+                return;
+            }
+            Request::Resolve { terminals, updates } => {
+                vm.events.resolve(terminals, updates, reply);
+                return;
+            }
             Request::Wait { handle } => {
                 vm.events.wait(handle, reply);
                 return;
@@ -276,7 +315,12 @@ impl Harness {
             Request::Import { namespace, name } | Request::Signature { namespace, name } => {
                 (namespace, name, None)
             }
-            Request::Call {
+            Request::AsyncCall {
+                namespace,
+                name,
+                arguments,
+            }
+            | Request::Call {
                 namespace,
                 name,
                 arguments,

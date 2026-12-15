@@ -152,11 +152,11 @@ fn nested_papercut_listing_keeps_snapshot_headers_without_doubling_large_results
 empty = tools.a_papercut_list()
 large = tools.a_papercut_list()
 other = tools.a_my_papercut_list()
-assert wait(empty) == 'generation: ' + '0' * 64 + '\ncount: 0'
-listing = select([large])[1]['result']
+assert await empty == 'generation: ' + '0' * 64 + '\ncount: 0'
+listing = await large
 assert listing.startswith('generation: ' + '1' * 64 + '\ncount: 1\n\n1: ')
 assert len(listing) > 40960 and listing.endswith('[session]\n')
-assert wait(other) == 'plain'
+assert await other == 'plain'
 'listed'
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
@@ -214,7 +214,7 @@ fn nested_workdir_returns_the_shell_instances_path() {
         &mut h,
         &prompt,
         &format!(
-            "assert select([tools.workdir()])[1]['result'] == {cwd:?}\npath = wait(tools.workdir(path='alias'))\nassert path == wait(tools.workdir()), path\npath"
+            "assert await tools.workdir() == {cwd:?}\npath = await tools.workdir(path='alias')\nassert path == await tools.workdir(), path\npath"
         ),
         next.to_str().expect("path"),
     );
@@ -241,7 +241,7 @@ fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
             "main",
             r#"lock = tools.dir_lock
 assert signature(lock) == signature(import_tool("functions", "dir_lock"))
-r = wait(lock(command="update", directory="."))
+r = await lock(command="update", directory=".")
 assert r == {}, r
 signature(lock)"#,
         )],
@@ -267,12 +267,13 @@ signature(lock)"#,
             "interrupted",
             "main",
             r#"pending = tools.dir_lock(command="update", directory=".")
-_, event = select([pending])
+event = await next_update(pending.handle)
 blocker = event["update"]["message"]
-wait(pending)"#,
+await pending"#,
         )],
     );
-    // Call, select the real extension's progress, then wait for the grant.
+    // Start the call, read the real extension's progress, then park awaiting
+    // the grant.
     for _ in 0..3 {
         callback(&mut h);
     }
@@ -300,7 +301,7 @@ wait(pending)"#,
         &[(
             "release",
             "main",
-            r#"assert wait(lock(command="unlock", directory=".")) == {}
+            r#"assert await lock(command="unlock", directory=".") == {}
 "released""#,
         )],
     );
@@ -315,8 +316,11 @@ wait(pending)"#,
             "recover",
             "main",
             r#"assert "waiting for directory lock" in blocker
-assert wait(pending) == {}
-assert wait(tools.dir_lock(command="unlock", directory=".")) == {}
+recoverable = pending_calls()
+assert len(recoverable) == 1 and recoverable[0] is pending
+assert await recoverable[0] == {}
+assert pending_calls() == []
+assert await tools.dir_lock(command="unlock", directory=".") == {}
 blocker"#,
         )],
     );
@@ -394,19 +398,15 @@ fn nested_shell_aliases_return_buffered_output_and_process_status() {
     let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
-def finish(handle):
-    _, event = select([handle])
-    assert 'result' in event, event
-    assert select([handle]) is None
-    return event['result']
+import asyncio
 first_handle = shell_command(command='echo hello; exit 7')
 second_handle = shell(command='echo world >&2', stream=False)
-first, second = wait(first_handle, second_handle)
+first, second = await asyncio.gather(first_handle, second_handle)
 assert first['shell_process_facts']['exit_code'] == 7
 assert first['stdout'] == 'hello\n' and not first['stderr']
 assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
-streaming_enabled = finish(tools.shell(command='echo captured', stream=True))
+streaming_enabled = await tools.shell(command='echo captured', stream=True)
 assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
 first['body'].strip() + '; ' + second['body'].strip()
 "#;
@@ -433,10 +433,10 @@ fn bare_shell_binding_and_call_follow_the_role_grant() {
             .extend([denied, "read", "edit"].map(ToolName::new));
         let prompt = start_exec_prompt(&mut h, true);
         let text = &prompt.system_prompt;
-        assert!(text.contains(&format!("`{granted}(keyword=value)`")));
+        assert!(text.contains(&format!("`await {granted}(keyword=value)`")));
         for name in [denied, "read", "edit", "workdir"] {
             assert!(
-                !text.contains(&format!("`{name}(keyword=value)`")),
+                !text.contains(&format!("`await {name}(keyword=value)`")),
                 "{name}"
             );
         }
@@ -452,7 +452,7 @@ try:
     assert False, 'call should be denied'
 except RuntimeError as exc:
     assert 'tool not enabled' in str(exc), exc
-wait({granted}(command='echo granted', stream=False))['stdout'].strip()
+(await {granted}(command='echo granted', stream=False))['stdout'].strip()
 "#
         );
         assert_snippet(&mut h, &prompt, &code, "granted");
@@ -539,11 +539,12 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
             panic!("expected one single-command and one batch example");
         };
         assert!(
-            single.contains(&format!("wait({shell_alias}(command=")),
+            single.contains(&format!("await {shell_alias}(command=")),
             "{single}"
         );
         assert!(
-            group.contains(&format!("calls = [{shell_alias}(command=")),
+            group.contains("await asyncio.gather(")
+                && group.contains(&format!("{shell_alias}(command=")),
             "{group}"
         );
         batch(
@@ -687,7 +688,7 @@ fn nested_read_passes_a_full_mib_to_python_before_display() {
     std::fs::write(path, format!("{}end\n", "x".repeat(1048576 - 5))).expect("write fixture");
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
-text = wait(tools.read(path="input"))
+text = await tools.read(path="input")
 assert len(text) == 1048576
 assert text.startswith("1 x") and text.endswith("end")
 print(text[:16000])
@@ -708,15 +709,13 @@ fn only_split_capture_overflow_saves_the_ordered_shell_rendering() {
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
 cmd = 'seq -f "%063g" 16384'
-exact = wait(tools.shell_command(command=cmd, stream=False))
+exact = await tools.shell_command(command=cmd, stream=False)
 assert len(exact['stdout']) == 1048576 and not exact['stderr']
 assert exact['valid_utf8'] and not exact['truncated']
 assert len(exact['body']) < len(exact['stdout'])
 assert exact['output_retention']['omission'] is not None
 assert exact['output_retention']['saved'] is None
-h = tools.shell(command=cmd + '; echo', stream=False)
-_, event = select([h])
-r = event['result']
+r = await tools.shell(command=cmd + '; echo', stream=False)
 assert r['stdout'] == exact['stdout'] and not r['stderr']
 assert r['valid_utf8'] and r['truncated']
 file = r['output_retention']['saved']['available']
@@ -806,8 +805,8 @@ fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
 f = tools.find_item
 assert signature(f) == '{line}'
 child = f(key='data')
-assert select([child])[1]['update']['message'] == 'searching'
-wait(child)['answer']
+assert (await next_update(child.handle))['update']['message'] == 'searching'
+(await child)['answer']
 "#
         );
         batch(&mut h, &prompt, &[("outer", "main", &code)]);
@@ -1131,12 +1130,13 @@ b = tools.streamed()
 c = tools.streamed()
 d = tools.streamed()
 large = tools.streamed()
-assert select([a])[1]['update'] == {'text': 'first', 'sequence': 0, 'omitted_bytes': 2}
-assert wait(a) == 'bounded aggregate'
-assert wait(b) == {'count': 9}
-assert select([c])[1]['result'] == 'complete'
-assert 'missing aggregate' in wait(d).message
-assert 'retention limit' in wait(large).message
+assert (await next_update(a.handle))['update'] == {'text': 'first', 'sequence': 0, 'omitted_bytes': 2}
+assert await a == 'bounded aggregate'
+assert await b == {'count': 9}
+assert await next_update(c.handle) is None
+assert await c == 'complete'
+assert 'missing aggregate' in (await d).message
+assert 'retention limit' in (await large).message
 'independent terminals'
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
@@ -1199,15 +1199,14 @@ assert 'retention limit' in wait(large).message
 }
 
 #[test]
-fn nested_shell_stream_then_wait_projects_the_full_capture() {
+fn nested_shell_progress_then_await_projects_the_full_capture() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     let code = r#"
 handle = tools.shell_fixture()
-selected, event = select([handle])
-assert selected == handle
+event = await next_update(handle.handle)
 assert event['update'] == {'text': 'out first\n', 'sequence': 0, 'omitted_bytes': 0}, event
-result = wait(handle)
+result = await handle
 assert result['shell_process_facts']['exit_code'] == 5, result
 assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
 assert result['stdout'] == 'first\n' + ('\x1b' * 14000)
@@ -1320,16 +1319,16 @@ assert 'data' not in result
 }
 
 #[test]
-fn terminal_select_uses_capture_even_with_empty_tail_and_rejects_missing_capture() {
+fn nested_await_uses_capture_even_with_empty_tail_and_rejects_missing_capture() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     let code = r#"
 good = tools.shell_fixture()
 bad = tools.shell_fixture()
-legacy = select([good])[1]['result']
+legacy = await good
 assert legacy['body'] == 'complete'
 assert 'stdout' not in legacy and 'stderr' not in legacy
-assert 'missing aggregate' in wait(bad).message
+assert 'missing aggregate' in (await bad).message
 'terminal views'
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
@@ -1374,14 +1373,15 @@ assert 'missing aggregate' in wait(bad).message
 }
 
 #[test]
-fn nested_wait_preserves_mixed_outcomes_in_requested_order() {
+fn nested_gather_preserves_mixed_outcomes_in_requested_order() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     let code = r#"
+import asyncio
 good = tools.structured()
 failed = tools.structured()
 empty = tools.structured()
-failure, nothing, value = wait([failed, empty, good])
+failure, nothing, value = await asyncio.gather(failed, empty, good)
 assert isinstance(failure, ToolError) and not failure.cancelled, failure
 assert failure.message == 'fixture failure' and failure.details == {'code': 7}, failure
 assert nothing is None, nothing
@@ -1429,7 +1429,7 @@ assert value == 'completed out of order', value
 }
 
 #[test]
-fn nested_wait_retains_terminals_before_and_during_vm_idle() {
+fn nested_gather_retains_terminals_before_and_during_vm_idle() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     batch(
@@ -1467,9 +1467,66 @@ fn nested_wait_retains_terminals_before_and_during_vm_idle() {
     assert_snippet(
         &mut h,
         &continuation,
-        "values = wait(late, early)\n'/'.join(values)",
+        "import asyncio\nvalues = await asyncio.gather(late, early)\n'/'.join(values)",
         "during/before",
     );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn first_completed_leaves_the_slow_operation_available_to_a_later_snippet() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+import asyncio
+slow = tools.structured()
+fast = tools.structured()
+slow_task = asyncio.create_task(slow)
+fast_task = asyncio.create_task(fast)
+done, pending = await asyncio.wait([slow_task, fast_task], return_when=asyncio.FIRST_COMPLETED)
+assert fast_task in done and len(done) == 1
+assert slow_task in pending and len(pending) == 1
+await fast_task
+"#;
+    batch(&mut h, &prompt, &[("race", "main", code)]);
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let [slow, fast]: [ToolCallId; 2] = nested_calls(&h, "race", "structured")
+        .try_into()
+        .expect("both calls started before either completed");
+    let owner = crate::test_connection_id("nested-owner");
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(fast.as_str(), "structured", "fast wins")),
+    )
+    .expect("finish only the second call");
+    assert_eq!(
+        snippet_result_for(&mut h, "race").as_text(),
+        Some("fast wins")
+    );
+
+    let continuation = read_nth_prompt_created(&h, 1);
+    let code = r#"
+recoverable = pending_calls()
+assert len(recoverable) == 1 and recoverable[0] is slow
+assert await fast == 'fast wins'
+await recoverable[0]
+"#;
+    batch(&mut h, &continuation, &[("outer", "main", code)]);
+    callback(&mut h);
+    callback(&mut h);
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(
+            slow.as_str(),
+            "structured",
+            "slow follows",
+        )),
+    )
+    .expect("finish the call inherited by the successor");
+    assert_snippet_result(&mut h, "slow follows");
+    assert!(nested_calls(&h, "outer", "structured").is_empty());
     h.shutdown().expect("shutdown");
 }
 
@@ -1489,7 +1546,7 @@ fn nested_batch_survives_queued_handoff_and_reverse_completion() {
             (
                 "outer",
                 "main",
-                "assert wait(calls) == list(range(32))\n'joined batch'",
+                "import asyncio\nassert await asyncio.gather(*calls) == list(range(32))\n'joined batch'",
             ),
         ],
     );
@@ -1523,13 +1580,12 @@ fn nested_capacity_returns_immediate_failures_without_starting_excess_calls() {
         r#"
 first = tools.structured()
 second = tools.structured()
-overflow_for_select = tools.structured()
-overflow_for_wait = tools.structured()
-assert len({first, second, overflow_for_select, overflow_for_wait}) == 4
-selected, event = select([overflow_for_select])
-assert selected == overflow_for_select and 'capacity' in event['error'], event
-failure = wait(overflow_for_wait)
-assert isinstance(failure, ToolError) and 'capacity' in failure.message, failure
+overflow_with_stream = tools.structured()
+overflow = tools.structured()
+assert len({first.handle, second.handle, overflow_with_stream.handle, overflow.handle}) == 4
+assert await next_update(overflow_with_stream.handle) is None
+for failure in [await overflow_with_stream, await overflow]:
+    assert isinstance(failure, ToolError) and 'capacity' in failure.message, failure
 'capacity failures'
 "#,
         "capacity failures",
@@ -1540,25 +1596,26 @@ assert isinstance(failure, ToolError) and 'capacity' in failure.message, failure
 }
 
 #[test]
-fn nested_select_delivers_semantic_progress_without_ui_display() {
+fn nested_stream_delivers_semantic_progress_without_ui_display() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     let code = r#"
 h = tools.structured()
-_, first = select([h])
+first = await next_update(h.handle)
 assert first['update']['message'] == 'indexing', first
 assert 'display' not in first['update'], first
 assert 'progress' not in first['update'], first
-_, second = select([h])
+second = await next_update(h.handle)
 assert second['update']['progress'] == {'current': 2, 'total': 3}, second
 assert 'display' not in second['update'], second
-assert select([h])[1] == {'result': 'finished'}
-assert select([h]) is None
-'selected progress and terminal'
+assert await next_update(h.handle) is None
+assert await h == 'finished'
+assert await next_update(h.handle) is None
+'read progress and terminal'
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     callback(&mut h); // Call the structured tool.
-    callback(&mut h); // Park the worker in select.
+    callback(&mut h); // Park the worker on its first progress read.
     let call_id = event_log_events(&h)
         .into_iter()
         .find_map(|event| match event {
@@ -1617,7 +1674,7 @@ assert select([h]) is None
         )),
     )
     .expect("report result");
-    assert_snippet_result(&mut h, "selected progress and terminal");
+    assert_snippet_result(&mut h, "read progress and terminal");
     let displays = event_log_events(&h)
         .into_iter()
         .filter_map(|event| match event {
@@ -1649,7 +1706,7 @@ fn nested_calls_route_to_owner_and_project_only_explicitly_selected_machine_data
         &[(
             "outer",
             "main",
-            "tool=tools.structured\na=tools.structured()\nb=tool()\nselect([b])[1]['result']['answer']",
+            "tool=tools.structured\na=tools.structured()\nb=tool()\n(await b)['answer']",
         )],
     );
     for _ in 0..4 {
@@ -1737,7 +1794,7 @@ fn nested_reports_stay_live_but_out_of_session_debug_jsonl() {
     batch(
         &mut h,
         &prompt,
-        &[("outer", "main", "len(wait(tools.structured()))")],
+        &[("outer", "main", "len(await tools.structured())")],
     );
     callback(&mut h);
     callback(&mut h);
@@ -1987,7 +2044,7 @@ fn cached_bare_shell_rechecks_current_role_for_calls_and_signatures() {
 }
 
 #[test]
-fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_tool() {
+fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_tool() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     batch(
@@ -1997,7 +2054,7 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
             (
                 "active",
                 "main",
-                "print_user('cancelled output')\ntool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n select([a])\nfinally:\n print('cleanup' * 2400)\n marker=41",
+                "print_user('cancelled output')\ntool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n await a\nfinally:\n print('cleanup' * 2400)\n marker=41",
             ),
             ("queued", "main", "marker=0"),
             (
@@ -2038,7 +2095,7 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
     ));
     assert_eq!(h.tool_routing.tool_runtime.exec_inner_calls.len(), 1);
     let continuation = read_nth_prompt_created(&h, 1);
-    batch(&mut h, &continuation, &[("outer", "main", "wait(a)")]);
+    batch(&mut h, &continuation, &[("outer", "main", "await a")]);
     callback(&mut h);
     let [child]: [ToolCallId; 1] = nested_calls(&h, "active", "structured")
         .try_into()
@@ -2300,7 +2357,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
 }
 
 #[test]
-fn worker_exit_during_select_retires_vm_and_fails_queued_call_without_replay() {
+fn worker_exit_during_await_retires_vm_and_fails_queued_call_without_replay() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     let pidfile = record_worker_pid(&mut h, &td);
@@ -2311,7 +2368,7 @@ fn worker_exit_during_select_retires_vm_and_fails_queued_call_without_replay() {
             (
                 "active",
                 "main",
-                "h=import_tool('functions','structured')()\nselect([h])",
+                "h=import_tool('functions','structured')()\nawait h",
             ),
             ("queued", "main", "1"),
         ],
@@ -2536,7 +2593,7 @@ fn invalid_exec_wait_rejects_the_snippet_before_dispatch_to_python() {
 fn background_exec_retains_nested_authority_and_returns_cancelled_cleanup_output() {
     let td = TempDir::new().expect("directory");
     let (mut h, prompt) = setup(td.path(), true);
-    let code = "tool=import_tool('functions','structured')\nh=tool()\ntry:\n select([h])\nfinally:\n print('cleanup ran' * 1000)";
+    let code = "tool=import_tool('functions','structured')\nh=tool()\ntry:\n await h\nfinally:\n print('cleanup ran' * 1000)";
     h.handle_provider_response_finished(provider_tool_response(
         &prompt,
         "background",
@@ -2588,7 +2645,7 @@ fn intercepted_inner_start_fails_its_handle_and_releases_the_route() {
         &[(
             "outer",
             "main",
-            "tool=import_tool('functions','structured')\nh=tool()\nprint(select([h])[1]['error'])",
+            "tool=import_tool('functions','structured')\nh=tool()\nprint((await h).message)",
         )],
     );
     callback(&mut h);
@@ -2624,18 +2681,19 @@ fn intercepted_inner_start_fails_its_handle_and_releases_the_route() {
 }
 
 #[test]
-fn nested_wait_handles_escaped_error_details_and_recovers_from_dense_group() {
+fn nested_await_handles_escaped_error_details_and_recovers_from_dense_gather() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     let code = r#"
+import asyncio
 failed = tools.structured()
 dense = tools.structured()
 sibling = tools.structured()
-failure = wait(failed)
+failure = await failed
 assert len(failure.message) == 65534
 assert len(failure.details) == 1048576 and failure.details[-1] == '\x01'
 try:
-    wait(dense, sibling)
+    await asyncio.gather(dense, sibling)
 except MemoryError:
     caught = True
 assert caught
@@ -2670,6 +2728,6 @@ assert caught
         Some("recovered")
     );
     let continuation = read_nth_prompt_created(&h, 1);
-    assert_snippet(&mut h, &continuation, "wait(sibling)", "still here");
+    assert_snippet(&mut h, &continuation, "await sibling", "still here");
     h.shutdown().expect("shutdown");
 }

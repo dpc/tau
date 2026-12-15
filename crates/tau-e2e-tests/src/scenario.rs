@@ -910,12 +910,12 @@ pub const EXEC_AGENT_MESSAGES: &str = r#"send = tools.message
 assert 'recipient_id:' in signature(send)
 assert 'delivery_delay' not in signature(send)
 for address in ['!cli-final', '!native-fixture/#private/thread', '!route:native-fixture/#private/thread']:
-    denied = wait(send(recipient_id=address, message='unauthorized'))
+    denied = await send(recipient_id=address, message='unauthorized')
     assert isinstance(denied, ToolError) and not denied.cancelled, address
-a = wait(send(recipient_id='@fixture-worker-a', message='nested text'))
-b = wait(send(recipient_id='@fixture-worker-a', attachments=[{'blob':'tau-blob:0123456789abcdef01234567'}]))
-c = wait(send(recipient_id='&peer-cutover-b', message='nested direct'))
+a = await send(recipient_id='@fixture-worker-a', message='nested text')
+b = await send(recipient_id='@fixture-worker-a', attachments=[{'blob':'tau-blob:0123456789abcdef01234567'}])
+c = await send(recipient_id='&peer-cutover-b', message='nested direct')
 a['msg_id'] + ' ' + b['msg_id'] + ' ' + c['msg_id']"#;
 
 /// Closed Python fixture: repeat the send over a bilateral connection.
-pub const EXEC_CONNECTED_MESSAGE: &str = "wait(tools.message(recipient_id='&peer-cutover-b/@fixture-main-b', message='nested connected'))['msg_id']";
+pub const EXEC_CONNECTED_MESSAGE: &str = "(await tools.message(recipient_id='&peer-cutover-b/@fixture-main-b', message='nested connected'))['msg_id']";

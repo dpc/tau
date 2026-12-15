@@ -2693,6 +2693,7 @@ impl Harness {
                         capabilities.tools.exec_bare_tools.push(alias.to_string());
                     }
                     capabilities.tools.exec_status |= self.is_status_capability(spec);
+                    capabilities.tools.exec_cancel |= spec.name.as_str() == "cancel";
                     capabilities.tools.exec_dir_lock |=
                         spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
                     if projection.output == OutputMode::Shell

@@ -97,6 +97,15 @@ pub(crate) fn exchange(
     budget.pause()?;
     write_frame(output, &bytes)?;
     drop(bytes);
+    receive(replies, input, budget)
+}
+
+/// Read a correlated event body after its compact header.
+pub(crate) fn receive(
+    replies: Option<&mut ReplyBudget>,
+    input: &mut impl Read,
+    budget: &mut FeedBudget<'_>,
+) -> io::Result<Result<Value, Failure>> {
     let reply = read_reply(input, replies.as_deref())?;
     budget.resume()?;
     let Some(reply) = reply else {

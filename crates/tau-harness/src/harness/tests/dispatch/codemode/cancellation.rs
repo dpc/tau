@@ -43,20 +43,20 @@ fn cancel_live_handle_at_capacity_replaces_delay_and_delivers_one_real_terminal(
             "outer",
             "main",
             &r#"
-denied = wait(tools.cancel(tool_call_id='CHILD'))
+denied = await tools.cancel(tool_call_id='CHILD')
 assert denied.message == 'cancel-failed' and 'unknown-tool-call' in str(denied.details)
-assert 'capacity' in wait(tools.shell_command(command='false')).message
+assert 'capacity' in (await tools.shell_command(command='false')).message
 try:
-    tools.cancel(handle=job, tool_call_id='CHILD')
+    tools.cancel(handle=job.handle, tool_call_id='CHILD')
     assert False
 except RuntimeError:
     pass
-assert wait(tools.cancel(handle=job, timeout=300)) == {}
-assert wait(tools.cancel(handle=job)) == {}
-assert wait(job).cancelled
-assert select([job]) is None
+assert await tools.cancel(handle=job.handle, timeout=300) == {}
+assert await tools.cancel(handle=job.handle) == {}
+assert (await job).cancelled
+assert await next_update(job.handle) is None
 try:
-    tools.cancel(handle=job)
+    tools.cancel(handle=job.handle)
     assert False
 except RuntimeError:
     pass
@@ -95,7 +95,7 @@ try:
     assert False
 except RuntimeError:
     pass
-assert wait(tools.cancel(tool_call_id='queued')) == {}
+assert await tools.cancel(tool_call_id='queued') == {}
 'scheduled'
 "#,
             ),

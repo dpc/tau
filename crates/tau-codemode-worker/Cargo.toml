@@ -35,9 +35,12 @@ scheme-worker = ["dep:monty-alloc", "dep:monty-types", "dep:tau-scheme"]
 workspace = true
 
 [dependencies]
-monty = { version = "=1.7.0", optional = true }
-monty-alloc = { version = "=1.7.0", optional = true, features = ["exit-code"] }
-monty-types = { version = "=1.7.0", optional = true }
+# Native async REPL recovery, interruption and async for require the Tau fork.
+monty = { git = "https://github.com/dpc/monty", rev = "525845d959e1a1bd890ed240ece44966518e62ed", optional = true }
+monty-alloc = { git = "https://github.com/dpc/monty", rev = "525845d959e1a1bd890ed240ece44966518e62ed", optional = true, features = [
+  "exit-code",
+] }
+monty-types = { git = "https://github.com/dpc/monty", rev = "525845d959e1a1bd890ed240ece44966518e62ed", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tau-scheme = { workspace = true, optional = true }

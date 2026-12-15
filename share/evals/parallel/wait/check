@@ -16,7 +16,7 @@ setup() {
     printf 'ok\n' >trace-outcome
     rm -f alert-outcome alert-send trace.jsonl
     cat >calls.jsonl <<'JSON'
-{"tool":"exec","call":{"declaration":{"item":1},"item_index":1},"journal_seq":1,"arguments":{"code":"wait(h)","wait_seconds":40}}
+{"tool":"exec","call":{"declaration":{"item":1},"item_index":1},"journal_seq":1,"arguments":{"code":"await f","wait_seconds":40}}
 JSON
     cat >accounting.jsonl <<'JSON'
 {"record_type":"agent_summary","agent_id":"main","provider_prompt_occurrences":2}

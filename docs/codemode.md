@@ -5,6 +5,7 @@ source, use Rust 1.98 or newer and run
 `cargo build --release -p dpc-tau-codemode-worker --features monty-worker,scheme-worker`.
 Install `tau-codemode-worker` (Python), `tau-codemode-worker-scheme` (Scheme), or both next to the harness executable. Tau starts the
 selected worker only from that location; it does not search the agent workdir or `PATH`.
+Install the worker and harness from the same build.
 
 To try codemode in selected sessions, add this harness profile:
 
@@ -31,9 +32,9 @@ work as follows:
 - `true`: Call `exec` and native controls (`wait`, `compact`, `agent_compact`,
   and `shutdown`) directly if your role grants them. Call provider-hosted
   `web_search` directly if the role's web policy selects it for the current
-  model. Use the Python catalog for other eligible tools and Python `wait(h)`
-  to collect results from calls started in the same VM. Native `wait` joins
-  outer background calls or waits for activating input.
+  model. For other eligible tools, use the Python catalog and await the results
+  inside `exec`. Use native `wait` to join outer background calls or wait for
+  activating input.
 
 To choose a mode and interpreter by model, use an ordered list instead of a scalar:
 
@@ -67,7 +68,7 @@ Scalar policies use Python. A live continuation keeps its interpreter.
 If the selected worker is missing, the call fails without falling back to the other interpreter.
 Named VMs are local to an agent and language. Switching languages leaves the
 previous VM and its nested calls intact. Switch back to reuse live globals and
-handles. Both languages count toward the same limits.
+tool futures or handles. Both languages count toward the same limits.
 
 The Scheme worker runs a small in-tree interpreter (`tau-scheme`). Bind a
 tool with `(import-tool "functions" "name")`. Call it with alternating quoted
@@ -204,72 +205,157 @@ still start multiple tools in parallel.
 
 `exec` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 
-If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. If nothing else happens, Tau waits up to two minutes before asking the model what to do next. The default fallback is 15 seconds. Choose an integer from 2 to 1440. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds, and an earlier fallback deadline for a sibling call can move the whole round into the background once all calls are eligible. The snippet keeps running in the background. If the snippet finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Use Python `wait` inside the snippet to collect any child results you need.
+If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. If nothing else happens, Tau waits up to two minutes before asking the model what to do next. The default fallback is 15 seconds. Choose an integer from 2 to 1440. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds, and an earlier fallback deadline for a sibling call can move the whole round into the background once all calls are eligible. The snippet keeps running in the background. If the snippet finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Inside the snippet, await the tool futures whose results you need.
 
-Globals, handles and queued snippets exist only in live runtime state. Replay reconstructs neither VMs nor side effects. If a worker fails hard, the harness retires its VM and fails the snippets queued for it. A later call can create a fresh VM.
+Globals, futures, and queued snippets exist only in live runtime state.
+Replay reconstructs neither VMs nor side effects. If a worker fails hard, Tau
+retires its VM and fails its queued snippets. A later call can create a fresh VM.
+
+Call a tool by its exact catalog name and await the result:
 
 ```python
-h = tools.shell_command(command='echo hello; exit 7')
-r = wait(h)
+r = await tools.shell_command(command='echo hello; exit 7', stream=False)
 if isinstance(r, ToolError):
     print(r.message)
 else:
     print(r['stdout'], r['shell_process_facts']['exit_code'])
 ```
 
-When the Python catalog includes `read`, `edit`, `shell`, or `shell_command`, you can call or bind those names directly. For example, `shell_command(command='echo ready')` returns the same kind of handle as `tools.shell_command(...)`. Use the spelling in your catalog and pass the handle to `wait` to get the result.
+Calling the tool starts it immediately and returns a tool future. Bare names such as
+`read`, `edit`, `shell`, and `shell_command` work the same way when granted.
+To bind without calling, use `lookup = tools.lookup`; for a dynamic name, a
+Python keyword, or a name starting with `_`, use
+`lookup = import_tool("functions", name)`. Pass tool arguments by keyword.
 
-Call an enabled tool with `tools.lookup(query='item')`, or bind an alias with `lookup = tools.lookup` and call it later with `lookup(query='item')`. Binding alone doesn't invoke the tool. Use dotted syntax for tool names that are Python identifiers, aren't keywords, and don't start with `_`. A bare `tools()` call is invalid. Use `import_tool('functions', name)` to bind a tool by its string name if you're authorized to call it from `exec`. Pass tool arguments by keyword.
+To collect concurrent results, use `import asyncio` and
+`results = await asyncio.gather(a, b)`. Results follow input order. Group
+dependent steps in an `async def` per item and gather the resulting
+coroutines so that each item advances as soon as its preceding step ends.
 
-The Python catalog in the `exec` prompt pairs each tool's visible name with its signature. With protocol 29.43 on both sides, Tau derives a signature at registration for ordinary extension functions that lack a usable explicit signature. The derived signature lists keyword arguments from the input schema and uses `object` for the unknown result type. Extension authors can supply an explicit signature to describe the result of `wait` and any semantic updates. Older extensions need an explicit signature for `exec`. Tag a tool `tool:direct-only` to keep it out of `exec`; omit the explicit signature too if you support older harnesses.
+To act on the first completion, schedule the coroutines with `asyncio.create_task`
+and use `done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`.
+If multiple coroutines need to await the same tool call concurrently, have
+them await a shared task. Tasks belong to the snippet that scheduled them.
+Save the underlying tool future in a global to await it in a later snippet on
+the same VM.
+
+The Python catalog in the `exec` prompt pairs each tool's visible name with its signature. With protocol 29.43 on both sides, Tau derives a signature at registration for ordinary extension functions that lack a usable explicit signature. The derived signature lists keyword arguments from the input schema and uses `object` for the unknown result type. Extension authors can supply an explicit signature to describe the result of `await` (or Scheme `wait`) and any semantic updates. Older extensions need an explicit signature for `exec`. Tag a tool `tool:direct-only` to keep it out of `exec`; omit the explicit signature too if you support older harnesses.
 
 For a bound tool, `signature(lookup)` returns its catalog line, including any alias. The harness checks the current grant against the original prompt when you bind, inspect, or call a tool. The old binding stops working if the grant is revoked or the backing provider changes.
 
 The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `cancel`, `skill`, `message`, `channel_action`, `route`, `session_connect`, `agent_list`, `agent_watch`, `agent_start`, `session_list`, `status`, `self_info`, `agent_trace_summary`, and `agent_trace_export` tools, subject to your grants. In both hybrid and exclusive code mode, Tau lists `status` only if you have a grant for it. The catalog omits `request_attention`. In addition to shell, ordinary extension functions tagged `tool:output-stream` support ordered text updates in `exec` when both sides support protocol 29.44, even if the function has no explicit signature. Tools can also report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
 
 If you have an `apply_patch` grant, pass the Codex patch text as the `patch`
-keyword argument: `wait(tools.apply_patch(patch=patch_text))`. For direct
+keyword argument: `await tools.apply_patch(patch=patch_text)`. For direct
 calls, send the same text as raw input using the Codex single-environment
 Lark grammar. Both forms follow the same authorization, file mutation, and
-locking rules. On success, `wait` returns the changed-file summary as text.
+locking rules. On success, the tool returns the changed-file summary as text.
 If a hunk fails after earlier changes, look for the partial changes in
 `ToolError.details`.
 
-Use `wait(tools.skill(query="project-guide"))` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The skill tool reads at most 64 KiB of source content per skill and returns at most 50 ranked matches. For large results, print slices to stay within the display limit.
+Use `await tools.skill(query="project-guide")` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The skill tool reads at most 64 KiB of source content per skill and returns at most 50 ranked matches. For large results, print slices to stay within the display limit.
 
-To send a Tau blob reference without uploading its bytes, use `wait(tools.message(recipient_id="@worker", attachments=[{"blob": key}]))`. For a native destination, use `wait(tools.channel_action(destination="!bridge/room", operation="describe"))` to discover supported options and attachment modes. Set `attachment_mode` explicitly when sending native attachments. Use a supplied one-shot CLI address only for the final text reply.
+To send a Tau blob reference without uploading its bytes, use `await tools.message(recipient_id="@worker", attachments=[{"blob": key}])`. For a native destination, use `await tools.channel_action(destination="!bridge/room", operation="describe")` to discover supported options and attachment modes. Set `attachment_mode` explicitly when sending native attachments. Use a supplied one-shot CLI address only for the final text reply.
 
-Calls return VM-local handles immediately. `wait(h)` consumes the terminal outcome and returns its JSON value or a `ToolError` with `.message`, `.details`, and `.cancelled`. Successful `None` values and dictionaries with an `error` key are ordinary data. `wait(a,b,...)` and `wait([a,b,...])` return a list of outcomes in input order. `wait([])` returns `[]`. Invalid arguments and other admission errors raise. At the live-call limit, the call returns a failed handle without launching the tool.
+### Results, progress, and cancellation
 
-`wait(tools.cancel(handle=h))` returns `{}` once the harness accepts your request to cancel a live handle in this VM. To cancel another outer call you own, pass `tool_call_id` in place of `handle`. Use `timeout` to replace the cancellation delay in seconds (default: 0). Cancellation is cooperative; use `wait(h)` to see how the call ended.
+Awaiting a tool future yields its JSON result or a `ToolError` value with
+`.message`, `.details`, and `.cancelled`. The await does not raise that error. Successful `None` values and
+dictionaries with an `error` key are ordinary data. Invalid arguments and
+other admission errors raise. At the live-call limit, the future yields a
+`ToolError` without starting the tool. Await the same future again to
+reuse its resolved value. If decoded data exceeds the worker's memory budget,
+the await can raise a catchable `MemoryError`, even for a single result.
 
-A group can contain up to 1,024 handles. `wait` raises `ValueError` before waiting on a larger group. The worker consumes terminals one at a time, so an interrupted group wait leaves earlier terminals consumed and later handles readable. If decoded results exceed the worker’s memory budget, `wait` raises a catchable `MemoryError`. This can happen with a single result. The worker consumes the terminal that puts it over budget, and the VM remains usable.
+Start the tool call and save its future as `f`. Use `async for` over
+`updates(f)` to read progress, then await `f` for the final result:
 
-`select([a,b,...])` consumes the oldest available event among those handles and returns `(handle, event)`. If the event exceeds the worker’s memory budget, `select` consumes it and raises a catchable `MemoryError`. If no event is available, it waits while a selected tool is running or returns `None` if all selected handles are drained. A terminal event is `{"result": value}`, `{"error": message, "details": ...}` (details optional), or `{"cancelled": True}`. Keep the terminal value if you need to reuse it: once you consume it, a subsequent `wait` on the same handle returns a `ToolError`.
+```python
+f = shell_command(command="make")
+async for event in updates(f):
+    print(event["update"])
+r = await f
+```
 
-An `update` event carries semantic messages or numeric progress, never UI display state. Shell source updates carry `text`, `sequence` and `omitted_bytes` under `update`. Progress is best effort: the VM drops updates for handles omitted from `select`, drops all updates during `wait` or while idle, and evicts the oldest updates on overflow. A queued snippet can use `select` to read its predecessor’s unread updates. The VM keeps unread terminals, including sibling results, across selective waits and idle gaps, subject to the retention limits below.
+Update envelopes carry semantic tool output or progress, not UI-only status.
+For shell source updates, look for `text`, `sequence`, and `omitted_bytes`
+under `update`. Progress is best effort: the VM keeps updates for interested
+readers, evicts old updates on overflow, and drops updates while idle. A
+queued snippet can read retained updates.
+
+To read one envelope, use `event = await next_update(f.handle)`. A bare
+`None` marks the end of the stream; an envelope can also have `None` in its
+`update` field. With either interface, you can still await the final result.
+
+Shell updates can omit the final lines. Check `r["stdout"]` and `r["stderr"]`
+in the final result. In a batch's `text`, ordinary `out ` and `err ` records
+have a leading newline rather than a trailing one. Read the last record in
+each batch immediately. The `no_nl` marker indicates a fragment.
+
+Use `asyncio.gather` to read progress updates while awaiting the tool result.
+In this example, `f` is the tool future for an export you started, and `enrich`
+and `seal` are async helpers:
+
+```python
+import asyncio
+
+async def reader(f):
+    async for event in updates(f):
+        if is_sample(event["update"]):
+            return await enrich(event["update"])
+
+async def terminal_path(f):
+    result = await f
+    if isinstance(result, ToolError):
+        return result
+    return await seal(result)
+
+sample, receipt = await asyncio.gather(reader(f), terminal_path(f))
+```
+
+With `await f` inside `terminal_path`, you can start `seal` when the export
+succeeds, even if `enrich` is still running. If you call `seal` after
+`await asyncio.gather(reader(f), f)`, you wait for both. Progress updates
+can be omitted, so handle `sample` being `None`.
+
+With the `cancel` grant, `await tools.cancel(handle=f.handle)` returns
+`{}` when Tau accepts a request to cancel a nested call on this VM. To
+cancel an outer call you own, pass `tool_call_id` instead of `handle`.
+`timeout` replaces the cancellation delay in seconds (default: 0).
+Await the original future to learn how the call ended.
 
 In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. Process the captured streams from `stdout` and `stderr`. For a short preview in output order, read `body`, which uses `out ` and `err ` prefixes. `shell_process_facts` reports the observed exit code or signal. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 
 The harness applies the invocation policy to every tool call. For an explicit
 tool output other than shell, the harness selects the producer's machine data
 for the nested result, or the complete bounded text if the producer supplies
-no machine data. Ordinary JSON values retain their shape. `wait` and a
-terminal `select` return the same aggregate even if you consumed updates.
+no machine data. Ordinary JSON values retain their shape. Awaiting a tool
+returns the full bounded result even after you read updates.
 Inner results do not become model tool responses or wait receipts. Print or
 return only the data the model needs.
 
 You can observe child reports live through the usual publication and
 interception paths. A child can outlast the snippet that launched it, and a
 later snippet in the same VM can read the retained terminal result. A restart
-does not restore the VM, its handles, or its unread results, and does not rerun
+does not restore the VM, its futures, or its unread results, and does not rerun
 the child.
 
 `papercut_list` returns the full listing as a Python string, with `generation:` and `count:` headers even when the list is empty. Pass the generation value as `expected_generation` to read or archive that snapshot.
 
-Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subsequent `wait` or `select` calls in an active snippet. An active child can finish independently; a later snippet on the same VM can still wait for it.
+Canceling a queued snippet skips it. Canceling an active snippet interrupts
+its await sites with `KeyboardInterrupt`. A nested call can still finish.
+Save the individual tool futures before gathering when you need to recover
+results after an interruption. A gather can consume some results before it
+is interrupted. You can await those saved futures later on the same VM.
+`pending_calls()` lists live calls and unread completions in handle order;
+if a result was already consumed, recover it from the saved future or result.
 
-If your Python tool catalog includes `dir_lock`, sequence the calls with `wait`: response barriers apply only to direct calls. Save the `update` handle in a VM global, wait for acquisition before starting protected work, and wait for that work to finish before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. To recover the result, wait on the saved handle in a later snippet on the same VM. If you acquired the lock, call `unlock` when you're done.
+If your Python catalog includes `dir_lock`, save the `update` future in a VM
+global. Response barriers apply only to direct calls, so await acquisition
+before starting protected work and await that work before calling `unlock`.
+Canceling the snippet can leave acquisition pending. To check whether you
+acquired the lock, await the saved future on the same VM. If you acquired it,
+call `unlock`.
 
 The harness allows up to 128 VMs per agent and 512 per session. A new VM can
 replace another agent's least recently used eligible VM only when the session
@@ -282,9 +368,9 @@ admits at most 1,024 live nested calls per VM and per session. Each VM
 has separate budgets for updates and unread terminals: 1,024 entries each,
 with up to 4 MiB for updates and 8 MiB for unread terminals. Both byte limits
 count event fields and escaping in compact JSON. To stay within the terminal
-limits, the VM evicts the oldest unread completion first. For a missing handle
-outside the retention window, `wait` returns `ToolError` and `select`
-raises `RuntimeError`.
+limits, the VM evicts the oldest unread completion first. Awaiting a Python
+future whose terminal was evicted returns a `ToolError`. In Scheme, `wait`
+returns a tool error, and `select` raises an error for an expired handle.
 
 The harness checks the caps only when admitting a new VM and keeps idle
 VMs and their state even at the caps. Reuse an existing `vm_id` to keep
@@ -351,6 +437,7 @@ Look for `codemode` when searching for the `exec` implementation and tests. For 
 ```sh
 cargo build -p dpc-tau-codemode-worker --features monty-worker,scheme-worker
 cargo nextest run -p dpc-tau-harness --features codemode-integration-tests -E 'test(/::codemode::/)'
+cargo build -p dpc-tau --bin tau
 cargo nextest run -p dpc-tau-e2e-tests --features codemode-integration-tests --test deterministic_provider -E 'test(owned_project_skill) | test(nested_message_receipts)'
 ```
 

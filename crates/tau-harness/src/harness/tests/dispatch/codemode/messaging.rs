@@ -50,13 +50,13 @@ fn cli_reply_consumes_one_address_once() {
         &prompt,
         &format!(
             r#"
-assert isinstance(wait(tools.session_connect(operation="list")), ToolError)
-assert isinstance(wait(tools.route()), ToolError)
+assert isinstance(await tools.session_connect(operation="list"), ToolError)
+assert isinstance(await tools.route(), ToolError)
 reply = tools.message
 address = {address:?}
-receipt = wait(reply(recipient_id=address, message="final"))
+receipt = await reply(recipient_id=address, message="final")
 assert isinstance(receipt, str), receipt
-assert isinstance(wait(reply(recipient_id=address, message="duplicate")), ToolError)
+assert isinstance(await reply(recipient_id=address, message="duplicate"), ToolError)
 "ok"
 "#
         ),
@@ -129,18 +129,18 @@ fn native_attempt_stays_bound_to_its_actor_and_offer_across_snippets() {
             "main",
             r#"
 room = "!bridge/room"
-assert wait(tools.session_connect(operation="list")) == []
-deny = wait(tools.route(operation="deny", source="&offline-peer"))
+assert await tools.session_connect(operation="list") == []
+deny = await tools.route(operation="deny", source="&offline-peer")
 assert isinstance(deny, dict), deny
-routes = wait(tools.route())
+routes = await tools.route()
 assert len(routes["assignments"]) == 1, routes
 assert routes["resources"], routes
-info = wait(tools.channel_action(destination=room, operation="describe"))
+info = await tools.channel_action(destination=room, operation="describe")
 assert info[0]["actions"][0]["modes"] == ["upload"], info
 files = [{"blob":"0123456789abcdef01234567", "filename":"test.txt", "content_type":"text/plain"}]
-assert isinstance(wait(tools.message(recipient_id=room, attachments=files, attachment_mode="reference")), ToolError)
+assert isinstance(await tools.message(recipient_id=room, attachments=files, attachment_mode="reference"), ToolError)
 send = tools.message(recipient_id=room, attachments=files, attachment_mode="upload", options={"mention":True})
-wait(send)
+await send
 "#,
         )],
     );
@@ -162,7 +162,11 @@ wait(send)
         )
     });
     let next = read_nth_prompt_created(&h, 1);
-    batch(&mut h, &next, &[("next", "main", "wait(send)['receipt']")]);
+    batch(
+        &mut h,
+        &next,
+        &[("next", "main", "(await send)['receipt']")],
+    );
     callback(&mut h);
     let invokes = sink
         .lock()
@@ -245,11 +249,11 @@ fn offline_revocation_settles_after_worker_notice() {
         &prompt,
         r#"
 connect = tools.session_connect
-consent = wait(connect(operation="list"))[0]
-assert len(wait(tools.route())["assignments"]) == 1
-result = wait(connect(operation="revoke", peer="offline-peer", generation=consent["local"]["generation"]))
+consent = (await connect(operation="list"))[0]
+assert len((await tools.route())["assignments"]) == 1
+result = await connect(operation="revoke", peer="offline-peer", generation=consent["local"]["generation"])
 assert result == {"local":None}, result
-assert wait(tools.route())["assignments"] == []
+assert (await tools.route())["assignments"] == []
 "revoked"
 "#,
         "revoked",

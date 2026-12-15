@@ -1249,13 +1249,14 @@ impl FakeState {
                             && prompt.system_prompt.contains("skill(*, query: str") =>
                     {
                         let code = r#"
-exact, search = wait(tools.skill(query='project-guide'), tools.skill(query='cormorant nests', search_content=True))
+import asyncio
+exact, search = await asyncio.gather(tools.skill(query='project-guide'), tools.skill(query='cormorant nests', search_content=True))
 assert 'The cormorant nests here.' in exact['content'], exact
 assert search['loaded_skill'] == exact and search['total_matches'] == 2, search
 assert [hit['name'] for hit in search['matches']] == ['project-guide', 'another-guide']
 for name in ['quasaralpha', 'quasarbeta', 'quasargamma']:
-    assert isinstance(wait(tools.skill(query=name)), str)
-large = wait(tools.skill(query='vastguide'))
+    assert isinstance(await tools.skill(query=name), str)
+large = await tools.skill(query='vastguide')
 assert large['name'] == 'vastguide' and large['truncated']
 frontmatter = "---\ndescription: Extra\n\n---\n"
 body, notice = large['content'].split('\n\n[skill content truncated at ')
@@ -1888,9 +1889,9 @@ exact['name']
             }
             #[cfg(feature = "codemode-integration-tests")]
             ScenarioActionV2::ExecFinish { .. } => {
-                let code = r#"result = wait(tools.restart_test_dummy())
+                let code = r#"result = await tools.restart_test_dummy()
 assert result == 'restart succeeded', result
-assert wait(tools.status(state='done', description='Checked restart')) == 'Status reported.'
+assert await tools.status(state='done', description='Checked restart') == 'Status reported.'
 print('diagnostic only')
 finish('"' + result + '"')"#;
                 emit_tool_call(

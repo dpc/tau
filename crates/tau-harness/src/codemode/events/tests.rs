@@ -247,3 +247,168 @@ fn escaped_terminals_evict_the_oldest_sibling_across_idle_and_fit_parked_wait() 
         42
     );
 }
+
+fn resolve(ev: &mut Events, terminals: &[u64], updates: &[u64]) -> Receiver<Value> {
+    let (tx, rx) = sync_channel(1);
+    ev.resolve(terminals.to_vec(), updates.to_vec(), tx);
+    rx
+}
+
+#[test]
+fn resolution_splits_interest_and_retains_aggregates_across_handoff() {
+    let mut ev = start(3, 3, 256);
+    let (a, b, c) = (admit(&mut ev), admit(&mut ev), admit(&mut ev));
+    let parked = resolve(&mut ev, &[a], &[b, c]);
+    assert!(!ev.wants(a, false));
+    ev.arrive(a, Some(json!({"update":0})), false);
+    ev.arrive(c, Some(json!({"update":1})), false);
+    assert_eq!(
+        parked.try_recv().expect("immediate response"),
+        json!({"ok":[c,true,{"update":1}]})
+    );
+    ev.arrive(b, Some(json!({"update":2})), false);
+    ev.arrive(a, Some(json!({"result":3})), true);
+    assert_eq!(
+        resolve(&mut ev, &[a], &[b])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[b,true,{"update":2}]})
+    );
+    assert_eq!(
+        resolve(&mut ev, &[a], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[a,false,{"result":3}]})
+    );
+    let end = resolve(&mut ev, &[b], &[b]);
+    ev.arrive(b, Some(json!({"cancelled":true})), true);
+    assert_eq!(
+        end.try_recv().expect("immediate response"),
+        json!({"ok":[b,true,null]})
+    );
+    let interrupted = resolve(&mut ev, &[c], &[]);
+    ev.cancel_wait();
+    assert_eq!(
+        interrupted.try_recv().expect("immediate response"),
+        json!({"interrupt":true})
+    );
+    ev.idle();
+    ev.arrive(c, Some(json!({"result":4})), true);
+    assert!(!ev.reclaimable());
+    ev.handoff();
+    assert_eq!(
+        resolve(&mut ev, &[b, c], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[b,false,{"cancelled":true}]})
+    );
+    assert_eq!(
+        resolve(&mut ev, &[c], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[c,false,{"result":4}]})
+    );
+    assert_eq!(
+        resolve(&mut ev, &[c], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[c,false,{"error":"tool result already consumed"}]})
+    );
+    ev.idle();
+    assert!(ev.reclaimable());
+}
+
+#[test]
+fn mixed_expiry_unknown_and_capacity_rejection_remain_per_handle() {
+    let mut ev = start(1, 1, 256);
+    let live = admit(&mut ev);
+    let Admission::Rejected(expired) = ev.allocate(false, false).expect("admission") else {
+        panic!()
+    };
+    let Admission::Live(cancel) = ev.allocate(false, true).expect("admission") else {
+        panic!()
+    };
+    let Admission::Rejected(rejected) = ev.allocate(false, true).expect("admission") else {
+        panic!()
+    };
+    let mut other = start(1, 1, 256);
+    assert!(
+        resolve(&mut other, &[live], &[])
+            .try_recv()
+            .expect("immediate response")["ok"][2]["invalid"]
+            .is_string()
+    );
+    assert_eq!(
+        resolve(&mut ev, &[live, expired], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[expired,false,{"error":format!("tool handle {expired} outside retention window")}]})
+    );
+    assert_eq!(
+        resolve(&mut ev, &[live, rejected], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[rejected,false,{"error":"nested call capacity reached"}]})
+    );
+    ev.arrive(cancel, Some(json!({"result":1})), true);
+    assert_eq!(
+        resolve(&mut ev, &[cancel; 4097], &[])
+            .try_recv()
+            .expect("immediate response")["error"],
+        "invalid resolver window"
+    );
+    assert_eq!(
+        resolve(&mut ev, &[cancel; 4096], &[])
+            .try_recv()
+            .expect("immediate response"),
+        json!({"ok":[cancel,false,{"result":1}]})
+    );
+    let parked = resolve(&mut ev, &[live], &[]);
+    assert_eq!(parked.try_recv(), Err(TryRecvError::Empty));
+    ev.arrive(live, Some(json!({"result":2})), true);
+    assert_eq!(
+        parked.try_recv().expect("immediate response"),
+        json!({"ok":[live,false,{"result":2}]})
+    );
+}
+
+#[test]
+fn expiry_wins_over_noisy_progress_without_consuming_it() {
+    let mut ev = start(1, 1, 256);
+    let live = admit(&mut ev);
+    let Admission::Rejected(expired) = ev.allocate(false, false).expect("first excess") else {
+        panic!()
+    };
+    ev.allocate(false, false).expect("evict");
+    ev.arrive(live, Some(json!({"update":1})), false);
+    let first = resolve(&mut ev, &[expired], &[live])
+        .try_recv()
+        .expect("expiry");
+    assert_eq!(first["ok"][0], expired);
+    assert!(first["ok"][2]["error"].is_string());
+    assert_eq!(
+        resolve(&mut ev, &[], &[live]).try_recv().expect("progress"),
+        json!({"ok":[live,true,{"update":1}]})
+    );
+}
+
+#[test]
+fn inventory_only_lists_live_and_retained_once() {
+    let mut ev = start(3, 2, 256);
+    let (a, b, c) = (admit(&mut ev), admit(&mut ev), admit(&mut ev));
+    ev.arrive(c, Some(json!({"update":1})), false);
+    ev.arrive(c, Some(json!({"result":2})), true);
+    ev.arrive(b, Some(json!({"result":3})), true);
+    assert_eq!(ev.pending_calls(), BTreeSet::from([a, b, c]));
+    assert_eq!(
+        resolve(&mut ev, &[], &[c]).try_recv().expect("progress"),
+        json!({"ok":[c,true,{"update":1}]})
+    );
+    ev.arrive(a, Some(json!({"result":4})), true);
+    assert_eq!(ev.pending_calls(), BTreeSet::from([a, b]));
+    ev.idle();
+    ev.handoff();
+    assert_eq!(ev.pending_calls(), BTreeSet::from([a, b]));
+    resolve(&mut ev, &[a], &[]).try_recv().expect("terminal");
+    assert_eq!(ev.pending_calls(), BTreeSet::from([b]));
+}

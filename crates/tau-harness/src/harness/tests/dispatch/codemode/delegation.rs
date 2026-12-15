@@ -79,18 +79,18 @@ fn exclusive_exec_delegates_and_contacts_a_real_child() {
             "main",
             r#"
 start = tools.agent_start
-me = [a["agent_id"] for a in wait(tools.agent_list())["agents"] if a["self"]][0]
-assert isinstance(wait(tools.agent_watch(agent_id=me, enable=True)), ToolError)
-failure = wait(start(role="absent", prompt="ignore"))
+me = [a["agent_id"] for a in (await tools.agent_list())["agents"] if a["self"]][0]
+assert isinstance(await tools.agent_watch(agent_id=me, enable=True), ToolError)
+failure = await start(role="absent", prompt="ignore")
 assert isinstance(failure, ToolError), failure
-child = wait(start(role="engineer", prompt="review"))
+child = await start(role="engineer", prompt="review")
 assert isinstance(child, dict), child
 cid = child["sub_agent_id"]
-listing = wait(tools.agent_list(query=cid))
+listing = await tools.agent_list(query=cid)
 assert listing["agents"][0]["agent_id"] == cid and not listing["truncated"], listing
-assert wait(tools.agent_watch(agent_id=cid, enable=False)) == {}
-assert isinstance(wait(tools.agent_watch(agent_id=cid, enable=True)), dict)
-receipt = wait(tools.message(recipient_id="@"+cid, message="follow-up"))
+assert await tools.agent_watch(agent_id=cid, enable=False) == {}
+assert isinstance(await tools.agent_watch(agent_id=cid, enable=True), dict)
+receipt = await tools.message(recipient_id="@"+cid, message="follow-up")
 assert isinstance(receipt, dict), receipt
 signature(start)
 "#,
@@ -206,7 +206,7 @@ fn intercepted_delegation(accept_after_vm_exit: bool) {
         &[(
             "outer",
             "main",
-            "r = wait(tools.agent_start(role='engineer', prompt='review'))\nassert isinstance(r, ToolError), r\n'rejected'",
+            "r = await tools.agent_start(role='engineer', prompt='review')\nassert isinstance(r, ToolError), r\n'rejected'",
         )],
     );
     while h.runtime_io.publication.pending_intercept.is_none() {
@@ -266,7 +266,7 @@ fn print_user_cannot_inherit_user_authority_during_execution() {
         &[(
             "outer",
             "main",
-            "wait(tools.agent_start(role='engineer', prompt='side task'))",
+            "await tools.agent_start(role='engineer', prompt='side task')",
         )],
     );
     snippet_result(&mut h);

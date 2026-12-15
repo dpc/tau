@@ -411,9 +411,11 @@ Use the fake history fixtures only: `cargo nextest run -p dpc-tau-ext-utils -p d
 Call `exec` directly with the snippet below. Use `tools.shell` if that is the enabled shell tool.
 
 ```python
+import asyncio
+
 a = tools.shell_command(command="echo first; echo second >&2; exit 7")
 b = tools.shell_command(command="echo sibling", stream=False)
-x, y = wait(a, b)
+x, y = await asyncio.gather(a, b)
 assert x["shell_process_facts"]["exit_code"] == 7
 assert x["stdout"] == "first\n" and x["stderr"] == "second\n"
 assert x["valid_utf8"] and not x["truncated"]
@@ -428,7 +430,14 @@ even though `body` is smaller. Check that only the second result sets
 `truncated` and reports the request to save the ordered rendering in
 `output_retention.saved`.
 
-For the streaming probe, run a command that prints one line, pauses past the shell's 15-second inactivity flush, then prints a final line. Read one source event with `select([h])` and check that `event["update"]["text"]` contains the first line. Then check that `wait(h)` returns an aggregate with both lines. Display-only updates must not wake `select`. See [Restricted Python tool: Tests](../../../docs/codemode.md#tests) for worker and harness fixtures, including `nested_select_delivers_semantic_progress_without_ui_display`.
+For the streaming probe, start a command that prints one line, pauses past the
+shell's 15-second inactivity flush, then prints a final line. Save the tool
+future `f`, use `event = await next_update(f.handle)`, and check that
+`event["update"]["text"]` contains the first line. Then check that `await f`
+returns an aggregate with both lines. Display-only updates must not resolve
+`next_update`. See [Restricted Python tool: Tests](../../../docs/codemode.md#tests)
+for worker and harness fixtures, including
+`nested_stream_delivers_semantic_progress_without_ui_display`.
 
 #### Model-visible parallel-call probe
 

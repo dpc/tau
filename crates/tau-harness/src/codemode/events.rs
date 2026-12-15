@@ -33,10 +33,29 @@ struct Item {
     payload: Box<[u8]>,
 }
 
+enum Mode {
+    Select,
+    Wait,
+    /// Python can request both a stream item and a terminal for one call.
+    Resolve {
+        updates: BTreeSet<u64>,
+    },
+}
+
 struct Wait {
     handles: BTreeSet<u64>,
-    terminal_only: bool,
+    mode: Mode,
     reply: SyncSender<Value>,
+}
+
+impl Wait {
+    fn wants_update(&self, handle: u64) -> bool {
+        match &self.mode {
+            Mode::Select => self.handles.contains(&handle),
+            Mode::Wait => false,
+            Mode::Resolve { updates } => updates.contains(&handle),
+        }
+    }
 }
 
 /// All state is local to one live VM, never replayed.
@@ -118,11 +137,7 @@ impl Events {
     pub(super) fn wants(&self, handle: u64, terminal: bool) -> bool {
         self.live.contains(&handle)
             && (terminal
-                || self.active
-                    && self
-                        .wait
-                        .as_ref()
-                        .is_none_or(|w| !w.terminal_only && w.handles.contains(&handle)))
+                || self.active && self.wait.as_ref().is_none_or(|w| w.wants_update(handle)))
     }
 
     /// Record one projected update or terminal; `None` represents projection
@@ -210,15 +225,51 @@ impl Events {
         });
     }
 
+    /// Return sorted live and unread terminal handles, excluding progress.
+    /// Reading this ephemeral inventory never consumes or registers interest.
+    pub(super) fn pending_calls(&self) -> BTreeSet<u64> {
+        self.live
+            .iter()
+            .copied()
+            .chain(self.queue.iter().filter(|e| e.terminal).map(|e| e.handle))
+            .collect()
+    }
+
     /// Read the oldest selected event, park, or report exhaustion.
     pub(super) fn select(&mut self, handles: Vec<u64>, reply: SyncSender<Value>) {
-        self.listen(handles.into_iter().collect(), false, reply);
+        self.listen(handles.into_iter().collect(), Mode::Select, reply);
     }
     /// Consume only the aggregate terminal of this handle.
     pub(super) fn wait(&mut self, handle: u64, reply: SyncSender<Value>) {
-        self.listen(BTreeSet::from([handle]), true, reply);
+        self.listen(BTreeSet::from([handle]), Mode::Wait, reply);
     }
-    fn listen(&mut self, handles: BTreeSet<u64>, terminal_only: bool, reply: SyncSender<Value>) {
+    /// Wait for one interested future, keyed by handle and lane. Scheme's
+    /// wait/select protocol and exhaustion semantics remain unchanged.
+    pub(super) fn resolve(
+        &mut self,
+        terminals: Vec<u64>,
+        updates: Vec<u64>,
+        reply: SyncSender<Value>,
+    ) {
+        let n = terminals.len() + updates.len();
+        if n == 0 || terminals.len() > 4096 || updates.len() > 4096 {
+            send(reply, json!({"error":"invalid resolver window"}));
+            return;
+        }
+        let handles = terminals
+            .into_iter()
+            .chain(updates.iter().copied())
+            .collect();
+        self.listen(
+            handles,
+            Mode::Resolve {
+                updates: updates.into_iter().collect(),
+            },
+            reply,
+        );
+    }
+
+    fn listen(&mut self, handles: BTreeSet<u64>, mode: Mode, reply: SyncSender<Value>) {
         if self.canceled {
             send(reply, json!({"interrupt":true}));
             return;
@@ -228,25 +279,81 @@ impl Events {
             return;
         }
         if let Some(h) = handles.iter().find(|&&h| h == 0 || h > self.last_handle) {
-            send(reply, json!({"error":format!("unknown tool handle {h}")}));
+            let message = format!("unknown tool handle {h}");
+            if let Mode::Resolve { updates } = mode {
+                send(
+                    reply,
+                    json!({"ok":[h,updates.contains(h),{"invalid": message}]}),
+                );
+            } else {
+                send(reply, json!({"error":message}));
+            }
             return;
         }
-        self.drop_updates(|h| terminal_only || !handles.contains(&h));
-        self.complete_or_park(Wait {
+        let wait = Wait {
             handles,
-            terminal_only,
+            mode,
             reply,
-        });
+        };
+        self.drop_updates(|h| !wait.wants_update(h));
+        self.complete_or_park(wait);
     }
+
+    fn resolve_or_park(&mut self, wait: Wait) {
+        // An expired interest must not park behind a noisy live stream.
+        let retained: BTreeSet<_> = self
+            .queue
+            .iter()
+            .filter(|e| e.terminal)
+            .map(|e| e.handle)
+            .collect();
+        if let Some(h) = wait
+            .handles
+            .iter()
+            .find(|h| !self.live.contains(h) && !retained.contains(h))
+        {
+            let update = wait.wants_update(*h);
+            let event = if update {
+                Value::Null
+            } else if *h <= self.expired_through {
+                json!({"error":format!("tool handle {h} outside retention window")})
+            } else {
+                json!({"error":"tool result already consumed"})
+            };
+            send(wait.reply, json!({"ok":[h,update,event]}));
+        } else if let Some(i) = self
+            .queue
+            .iter()
+            .position(|e| wait.handles.contains(&e.handle))
+        {
+            let item = &self.queue[i];
+            let h = item.handle;
+            let update = wait.wants_update(h);
+            // Reading EOF leaves the aggregate terminal in host custody.
+            let event: Value = if update && item.terminal {
+                Value::Null
+            } else {
+                serde_json::from_slice(&self.remove(i).payload).expect("retained event JSON")
+            };
+            send(wait.reply, json!({"ok":[h,update,event]}));
+        } else {
+            self.wait = Some(wait);
+        }
+    }
+
     fn complete_or_park(&mut self, wait: Wait) {
+        if matches!(wait.mode, Mode::Resolve { .. }) {
+            return self.resolve_or_park(wait);
+        }
+        let terminal_only = matches!(wait.mode, Mode::Wait);
         if let Some(i) = self
             .queue
             .iter()
-            .position(|e| wait.handles.contains(&e.handle) && (!wait.terminal_only || e.terminal))
+            .position(|e| wait.handles.contains(&e.handle) && (!terminal_only || e.terminal))
         {
             let e = self.remove(i);
             let event: Value = serde_json::from_slice(&e.payload).expect("retained event JSON");
-            let value = if wait.terminal_only {
+            let value = if terminal_only {
                 event
             } else {
                 json!([e.handle, event])
@@ -260,7 +367,7 @@ impl Events {
             let error = format!("tool handle {h} outside retention window");
             send(
                 wait.reply,
-                if wait.terminal_only {
+                if terminal_only {
                     json!({"ok":{"error":error}})
                 } else {
                     json!({"error":error})
@@ -271,7 +378,7 @@ impl Events {
         } else {
             send(
                 wait.reply,
-                if wait.terminal_only {
+                if terminal_only {
                     json!({"ok":{"error":"tool result already consumed"}})
                 } else {
                     json!({"ok":null})

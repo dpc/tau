@@ -13,7 +13,11 @@ use serde_json::Value;
 use crate::watchdog::FeedBudget;
 use crate::wire::{self, Failure};
 
-mod wait;
+mod terminal;
+
+// Two lanes of VM-local operations. A Future exposes only the low
+// 64 bits (the host handle); Monty retains the full token across feeds.
+const UPDATE: u128 = 1 << 64;
 
 const MAX_ARG_DEPTH: usize = 64;
 const FUNCTIONS: &str = "functions";
@@ -31,7 +35,7 @@ fn is_bare_tool(name: &str) -> bool {
 #[derive(Serialize)]
 struct HostFrame<'a> {
     /// The operation requested from the parent.
-    host: Request<'a>,
+    host: &'a Request<'a>,
 }
 
 #[derive(Serialize)]
@@ -55,20 +59,11 @@ enum Request<'a> {
         namespace: &'a str,
         name: &'a str,
     },
-    Call {
+    PendingCalls,
+    AsyncCall {
         namespace: &'a str,
         name: &'a str,
         arguments: Arguments<'a>,
-    },
-    Select {
-        handles: Handles<'a>,
-        #[serde(skip)]
-        replies: wire::ReplyBudget,
-    },
-    Wait {
-        handle: u64,
-        #[serde(skip)]
-        replies: &'a mut wire::ReplyBudget,
     },
 }
 
@@ -91,23 +86,19 @@ pub(super) fn lookup(
         .into(),
         (
             None,
-            "import_tool" | "signature" | "select" | "wait" | "print_image" | "image" | "audio"
-            | "finish" | "print_user",
+            "pending_calls" | "next_update" | "import_tool" | "signature" | "print_image" | "image"
+            | "audio" | "finish" | "print_user",
         ) => MontyObject::function(name, None).into(),
-        (None, "ToolError") => wait::tool_error_type().into(),
+        (None, "ToolError") => terminal::tool_error_type().into(),
         (object_id, name)
             if object_id == Some(TOOLS_INSTANCE) || (object_id.is_none() && is_bare_tool(name)) =>
         {
-            match exchange(
-                Request::Import {
-                    namespace: FUNCTIONS,
-                    name,
-                },
-                input,
-                output,
-                budget,
-            )? {
-                Ok(value) => value.into(),
+            let request = Request::Import {
+                namespace: FUNCTIONS,
+                name,
+            };
+            match exchange(&request, input, output, budget)? {
+                Ok(value) => request.answer(value)?.into(),
                 Err(error) => error.into(),
             }
         }
@@ -162,6 +153,19 @@ fn value_error(message: &str) -> MontyException {
     MontyException::new(ExcType::ValueError, Some(message.to_owned()))
 }
 
+/// Ordinary replies, one new operation, or a non-consuming recovery snapshot.
+pub(super) enum Answer {
+    Immediate(ExtFunctionResult),
+    Future(u128),
+    Inventory(Vec<u128>),
+}
+
+impl<T: Into<ExtFunctionResult>> From<T> for Answer {
+    fn from(value: T) -> Self {
+        Self::Immediate(value.into())
+    }
+}
+
 /// Serves an authorized bridge operation or raises a Python exception in place.
 pub(super) fn dispatch(
     call: &ReplFunctionCall,
@@ -170,9 +174,9 @@ pub(super) fn dispatch(
     budget: &mut FeedBudget<'_>,
     capture: &mut crate::print_capture::PrintCapture,
     delivery: &mut Delivery,
-) -> io::Result<ExtFunctionResult> {
+) -> io::Result<Answer> {
     if call.is_async {
-        return Ok(ExtFunctionResult::NotFound(call.function_name.clone()));
+        return Ok(ExtFunctionResult::NotFound(call.function_name.clone()).into());
     }
     let tool;
     let request = match (call.object_id, call.function_name.as_str()) {
@@ -215,6 +219,25 @@ pub(super) fn dispatch(
                 })
             }
         }
+        (None, "pending_calls") => {
+            if parameters(&call.args, []).is_none() {
+                return Ok(type_error("pending_calls takes no arguments").into());
+            }
+            Ok(Request::PendingCalls)
+        }
+        (None, "next_update") => {
+            let Some(h) = parameters(&call.args, ["handle"]).and_then(|[h]| {
+                match unstable::node(h) {
+                    MontyNode::Int(v) => u64::try_from(*v).ok(),
+                    MontyNode::BigInt(v) => u64::try_from(v).ok(),
+                    _ => None,
+                }
+                .filter(|h| *h != 0)
+            }) else {
+                return Ok(type_error("expected next_update(f.handle)").into());
+            };
+            return Ok(Answer::Future(UPDATE | u128::from(h)));
+        }
         (None, "import_tool") => {
             let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
                 .and_then(|[namespace, name]| Some([namespace.as_str()?, name.as_str()?]))
@@ -239,40 +262,48 @@ pub(super) fn dispatch(
                 name: &tool.1,
             })
         }
-        (None, "select") => {
-            let Some([handles]) = parameters(&call.args, ["handles"]) else {
-                return Ok(
-                    type_error("select expects one list of positive integer handles").into(),
-                );
-            };
-            Ok(Request::Select {
-                handles: Handles(handles),
-                replies: wire::ReplyBudget::new(),
-            })
-        }
-        (None, "wait") => return wait::dispatch(&call.args, input, output, budget),
         // Monty can call a global without looking it up first. Call and
         // Import both check the same host grant; no extra import is needed.
         (None, name) if is_bare_tool(name) => tool_call(FUNCTIONS, name, &call.args),
         (None, name) => {
             let Some(binding) = name.strip_prefix(TOOL_PREFIX) else {
-                return Ok(ExtFunctionResult::NotFound(name.to_owned()));
+                return Ok(ExtFunctionResult::NotFound(name.to_owned()).into());
             };
             // Bound in the name instead of a separate table, so unused bindings
             // live and die with their Monty values.
             tool = serde_json::from_str::<(String, String)>(binding).map_err(io::Error::other)?;
             tool_call(&tool.0, &tool.1, &call.args)
         }
-        (_, name) => return Ok(ExtFunctionResult::NotFound(name.to_owned())),
+        (_, name) => return Ok(ExtFunctionResult::NotFound(name.to_owned()).into()),
     };
 
-    Ok(match request {
-        Ok(request) => match exchange(request, input, output, budget)? {
-            Ok(value) => value.into(),
-            Err(error) => error.into(),
-        },
-        Err(error) => error.into(),
-    })
+    let request = match request {
+        Ok(request) => request,
+        Err(error) => return Ok(error.into()),
+    };
+    let value = match exchange(&request, input, output, budget)? {
+        Ok(value) => value,
+        Err(error) => return Ok(error.into()),
+    };
+    match request {
+        Request::PendingCalls => inventory(value),
+        Request::AsyncCall { .. } => Ok(Answer::Future(u128::from(reply_handle(&value)?))),
+        request => Ok(request.answer(value)?.into()),
+    }
+}
+
+fn inventory(value: Value) -> io::Result<Answer> {
+    // At most 1024 live calls + reserved cancel + 1024 unread terminals.
+    let handles: Vec<u64> = serde_json::from_value(value)?;
+    if handles.len() > 2049
+        || handles.first() == Some(&0)
+        || !handles.windows(2).all(|w| w[0] < w[1])
+    {
+        return Err(io::Error::other("invalid host inventory"));
+    }
+    Ok(Answer::Inventory(
+        handles.into_iter().map(u128::from).collect(),
+    ))
 }
 
 fn tool_call<'a>(
@@ -283,7 +314,7 @@ fn tool_call<'a>(
     if args.args().len() != 0 {
         return Err(type_error("tools accept keyword arguments only"));
     }
-    Ok(Request::Call {
+    Ok(Request::AsyncCall {
         namespace,
         name,
         arguments: Arguments(args),
@@ -292,31 +323,33 @@ fn tool_call<'a>(
 
 /// Exchange one bounded frame. Only the host wait suspends the feed budget.
 fn exchange(
-    request: Request<'_>,
+    request: &Request<'_>,
     input: &mut impl Read,
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
-) -> io::Result<Result<MontyObject, MontyException>> {
-    let mut frame = HostFrame { host: request };
+) -> io::Result<Result<Value, MontyException>> {
+    let frame = HostFrame { host: request };
     let bytes = match wire::encode(&frame) {
         Ok(bytes) => bytes,
         Err(error) => return Ok(Err(type_error(error))),
     };
-    let replies = match &mut frame.host {
-        Request::Wait { replies, .. } => Some(&mut **replies),
-        Request::Select { replies, .. } => Some(replies),
-        _ => None,
-    };
-    Ok(
-        match wire::exchange(bytes, replies, input, output, budget)? {
-            Ok(value) => Ok(frame.host.answer(value)?),
-            Err(Failure::Memory) => Err(memory_error()),
-            Err(Failure::Interrupt) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
-            Err(Failure::Host(message)) => {
-                Err(MontyException::new(ExcType::RuntimeError, Some(message)))
-            }
-        },
-    )
+    request_value(bytes, input, output, budget)
+}
+
+fn request_value(
+    bytes: Vec<u8>,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    budget: &mut FeedBudget<'_>,
+) -> io::Result<Result<Value, MontyException>> {
+    Ok(match wire::exchange(bytes, None, input, output, budget)? {
+        Ok(value) => Ok(value),
+        Err(Failure::Memory) => Err(memory_error()),
+        Err(Failure::Interrupt) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
+        Err(Failure::Host(message)) => {
+            Err(MontyException::new(ExcType::RuntimeError, Some(message)))
+        }
+    })
 }
 
 fn memory_error() -> MontyException {
@@ -345,22 +378,7 @@ impl Request<'_> {
                 ))
             }
             Self::Signature { .. } => Ok(python(value)),
-            Self::Call { .. } => Ok(unsigned_int(reply_handle(&value)?)),
-            Self::Select { .. } => match value {
-                Value::Null => Ok(MontyObject::none()),
-                Value::Array(items) => {
-                    let [handle, event] = <[_; 2]>::try_from(items)
-                        .map_err(|_| io::Error::other("expected a host select reply pair"))?;
-                    Ok(MontyObject::tuple([
-                        unsigned_int(reply_handle(&handle)?),
-                        python(event),
-                    ]))
-                }
-                _ => Err(io::Error::other(
-                    "expected a host select reply pair or null",
-                )),
-            },
-            Self::Wait { .. } => wait::answer(value),
+            Self::PendingCalls | Self::AsyncCall { .. } => unreachable!("handled by dispatch"),
         }
     }
 }
@@ -482,33 +500,6 @@ impl Serialize for Arguments<'_> {
     }
 }
 
-/// The validated list of handles a select can wait for.
-struct Handles<'a>(ObjectRef<'a>);
-
-impl Serialize for Handles<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let MontyNode::List(ids) = unstable::node(self.0) else {
-            return Err(S::Error::custom("select expects a list of handles"));
-        };
-        let mut list = serializer.serialize_seq(Some(ids.len()))?;
-        for id in ids {
-            let handle = handle_argument(unstable::child(self.0, *id))
-                .ok_or_else(|| S::Error::custom("select expects positive integer handles"))?;
-            list.serialize_element(&handle)?;
-        }
-        list.end()
-    }
-}
-
-fn handle_argument(value: ObjectRef<'_>) -> Option<u64> {
-    match unstable::node(value) {
-        MontyNode::Int(value) => u64::try_from(*value).ok(),
-        MontyNode::BigInt(value) => u64::try_from(value).ok(),
-        _ => None,
-    }
-    .filter(|handle| *handle > 0)
-}
-
 /// Streams a strict JSON subset of Monty values without expanding shared nodes
 /// into a second tree before the output limit can be checked.
 struct JsonArgument<'a> {
@@ -560,4 +551,77 @@ impl Serialize for JsonArgument<'_> {
             _ => Err(S::Error::custom("tool arguments must be JSON values")),
         }
     }
+}
+
+/// Resolve at most one interested future, never bulk-decode results. An
+/// oversized event settles only that future; unrelated work remains readable.
+pub(super) fn resolve(
+    tokens: &[(u32, u128)],
+    input: &mut impl Read,
+    output: &mut impl Write,
+    budget: &mut FeedBudget<'_>,
+) -> io::Result<Result<(u32, ExtFunctionResult), MontyException>> {
+    if tokens.is_empty() {
+        return Ok(Err(value_error("no interested futures")));
+    }
+    let bytes = resolver_window(tokens)?;
+    let header = match request_value(bytes, input, output, budget)? {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (handle, update): (u64, bool) = serde_json::from_value(header)?;
+    let key = u128::from(handle) | if update { UPDATE } else { 0 };
+    let &(id, _) = tokens
+        .iter()
+        .find(|(_, token)| *token == key)
+        .ok_or_else(|| io::Error::other("unexpected host resolution"))?;
+    budget.pause()?;
+    let result = match wire::receive(Some(&mut wire::ReplyBudget::new()), input, budget)? {
+        Err(Failure::Memory) => memory_error().into(),
+        Err(_) => return Err(io::Error::other("invalid resolution body")),
+        Ok(event) => {
+            if let Some(message) = event.get("invalid").and_then(Value::as_str) {
+                value_error(message).into()
+            } else if update {
+                if !event.is_null()
+                    && !event
+                        .as_object()
+                        .is_some_and(|v| v.len() == 1 && v.contains_key("update"))
+                {
+                    return Err(io::Error::other("invalid progress event"));
+                }
+                python(event).into()
+            } else {
+                terminal::answer(event)?.into()
+            }
+        }
+    };
+    Ok(Ok((id, result)))
+}
+
+fn resolver_window(tokens: &[(u32, u128)]) -> io::Result<Vec<u8>> {
+    // One host response wakes one local awaiter. Duplicate readers compete
+    // for consecutive updates. Two lanes of 4096 u64s fit the 200 KiB frame.
+    // More than 1025 distinct handles always includes a settled, expired or
+    // unknown handle, so a full window cannot park and starve omitted work.
+    let mut window = std::collections::BTreeMap::<u64, [bool; 2]>::new();
+    for &(_, token) in tokens {
+        let h = token as u64;
+        if window.len() < 4096 || window.contains_key(&h) {
+            window.entry(h).or_default()[usize::from(token & UPDATE != 0)] = true;
+        }
+    }
+    let mut updates = Vec::new();
+    let mut terminals = Vec::new();
+    for (h, [terminal, update]) in window {
+        if terminal {
+            terminals.push(h);
+        }
+        if update {
+            updates.push(h);
+        }
+    }
+    let request =
+        serde_json::json!({"host":{"op":"resolve","terminals":terminals,"updates":updates}});
+    wire::encode(&request).map_err(io::Error::other)
 }

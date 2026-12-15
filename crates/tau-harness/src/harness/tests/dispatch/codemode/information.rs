@@ -40,14 +40,15 @@ fn exclusive_exec_reads_caller_information_without_reexporting_receipts() {
                 "outer",
                 "main",
                 r#"
-info, sessions, summary = wait(tools.self_info(), tools.session_list(limit=1), tools.agent_trace_summary(include_descendants=False))
+import asyncio
+info, sessions, summary = await asyncio.gather(tools.self_info(), tools.session_list(limit=1), tools.agent_trace_summary(include_descendants=False))
 assert isinstance(info, str), info
 assert isinstance(sessions, dict), sessions
 assert len(sessions['sessions']) <= 1 and isinstance(sessions['scan_truncated'], bool), sessions
 assert isinstance(summary, str) and 'wake:' in summary, summary
 me = info.split('\n')[0].split(': ')[1]
-assert isinstance(wait(tools.agent_trace_export(agent_id='missing')), ToolError)
-receipt = wait(tools.agent_trace_export(agent_id=me))
+assert isinstance(await tools.agent_trace_export(agent_id='missing'), ToolError)
+receipt = await tools.agent_trace_export(agent_id=me)
 assert isinstance(receipt,dict) and receipt['bytes'] > 0 and not receipt['truncated'], receipt
 info
 "#,

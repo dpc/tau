@@ -102,9 +102,12 @@ to suppress intermediate command-output updates while retaining bounded final
 capture, available cancellation diagnostics, and saved-output files for
 completed commands. UI lifecycle progress remains enabled.
 
-Inside `exec`, `wait(h)` returns bounded output with stdout/stderr labels in
-`body`, including output you already read with `select`, and termination facts
-in `shell_process_facts`. A nonzero exit is a command result.
+In Python `exec`, start the shell call and save its future as `f`. To read
+progress before awaiting the result, use `async for event in updates(f):`
+and read `event["update"]`. Then await `f` for the bounded capture. Check
+`stdout` and `stderr` in the final result, since updates can omit the tail.
+For a labeled preview of stdout and stderr, read `body`. For termination
+facts, read `shell_process_facts`. A nonzero exit is a command result.
 
 Model shell output is an ordered source stream, separate from completion
 receipts. Pending output flushes after 15 seconds of inactivity or 30 seconds
@@ -232,7 +235,8 @@ current ownership.
 Success still waits for acquisition, and automatic mutators keep UI-only
 diagnostics. Ordinary tool header/payload text and harness-injected provenance
 envelopes are separate layers; producers do not author context envelopes.
-An interrupted `wait` does not establish the operation's terminal outcome.
+If something interrupts your wait or await, collect the terminal outcome
+separately.
 
 ## Instructions and skills
 

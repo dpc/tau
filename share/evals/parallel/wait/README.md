@@ -33,8 +33,8 @@ which option the agent chooses.
 In strict codemode (`true`), the agent can make multiple calls per response.
 The agent calls native controls, including `wait`, directly if the role grants
 them. It also calls provider-hosted search directly if web policy selects it.
-For other eligible tools, the agent uses the Python catalog. Python `wait(h)`
-collects a call started in the same VM.
+For other eligible tools, the agent calls tools from the Python catalog and
+uses `await f` in the same VM to collect the tool future's result.
 
 `grades.json` separates JSON correctness, lookup evidence, and timeliness.
 `call_widths` counts outer declarations per response, and `multi_call_escape`

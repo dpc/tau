@@ -48,6 +48,8 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
     };
     let mut repl =
         MontyRepl::new("exec.py", tracker, CompileOptions::default()).with_os_policy(policy);
+    repl.feed_run(include_str!("updates.py"), vec![], PrintWriter::Disabled)
+        .map_err(|error| io::Error::other(format!("initialize exec updates: {error}")))?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     // Compilation and final-value conversion run outside interpreter
@@ -93,7 +95,24 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                         &mut capture,
                         &mut delivery,
                     )?;
-                    call.resume_in_turn(result, PrintWriter::Callback(&mut capture))
+                    match result {
+                        host_bridge::Answer::Inventory(tokens) => {
+                            call.resume_tokens_in_turn(tokens, PrintWriter::Callback(&mut capture))
+                        }
+                        host_bridge::Answer::Future(token) => {
+                            call.resume_token_in_turn(token, PrintWriter::Callback(&mut capture))
+                        }
+                        host_bridge::Answer::Immediate(result) => match result {
+                            monty_types::ExtFunctionResult::Error(error)
+                                if error.exc_type() == ExcType::KeyboardInterrupt =>
+                            {
+                                call.interrupt(PrintWriter::Callback(&mut capture))
+                            }
+                            result => {
+                                call.resume_in_turn(result, PrintWriter::Callback(&mut capture))
+                            }
+                        },
+                    }
                 }
                 Ok(ReplProgress::OsCall(call)) => match &call.function_call {
                     OsFunctionCall::Import(_) | OsFunctionCall::GetTypeHints(_) => call
@@ -111,13 +130,20 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                         call.abort(error, PrintWriter::Callback(&mut capture))
                     }
                 },
-                Ok(ReplProgress::ResolveFutures(futures)) => futures.abort(
-                    MontyException::new(
-                        ExcType::NotImplementedError,
-                        Some("async futures not supported by standard execution.".to_owned()),
-                    ),
-                    PrintWriter::Callback(&mut capture),
-                ),
+                Ok(ReplProgress::ResolveFutures(futures)) => match host_bridge::resolve(
+                    &futures.pending_tokens(),
+                    &mut input,
+                    &mut output,
+                    &mut budget,
+                )? {
+                    Ok(result) => futures.resume(vec![result], PrintWriter::Callback(&mut capture)),
+                    // A host interrupt applies to the whole pending set. Raise
+                    // it at await sites so Python can unwind through finally.
+                    Err(error) if error.exc_type() == ExcType::KeyboardInterrupt => {
+                        futures.interrupt(PrintWriter::Callback(&mut capture))
+                    }
+                    Err(error) => futures.abort(error, PrintWriter::Callback(&mut capture)),
+                },
             };
         };
         let outcome = match &mut result {

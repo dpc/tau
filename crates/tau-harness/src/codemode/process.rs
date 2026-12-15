@@ -115,11 +115,28 @@ impl Process {
                         super::bridge::Request::PrintImage { .. }
                             | super::bridge::Request::PrintAudio { .. }
                     );
-                    let events = matches!(
-                        host,
-                        super::bridge::Request::Wait { .. } | super::bridge::Request::Select { .. }
-                    );
-                    let value = exchange(host, &mut self.child)?;
+                    let resolve = matches!(host, super::bridge::Request::Resolve { .. });
+                    let events = resolve
+                        || matches!(
+                            host,
+                            super::bridge::Request::Wait { .. }
+                                | super::bridge::Request::Select { .. }
+                        );
+                    let mut value = exchange(host, &mut self.child)?;
+                    // Correlate the result before the worker must decide
+                    // whether it has room for even the encoded payload.
+                    if resolve && let Some(ok) = value.get_mut("ok") {
+                        let fields = ok
+                            .as_array_mut()
+                            .filter(|v| v.len() == 3)
+                            .ok_or_else(|| io::Error::other("invalid resolution"))?;
+                        let event = fields.pop().expect("resolution body");
+                        let header = serde_json::to_vec(&value)?;
+                        self.stream
+                            .write_all(&(header.len() as u32).to_be_bytes())?;
+                        self.stream.write_all(&header)?;
+                        value = serde_json::json!({"ok":event});
+                    }
                     // Match the worker's host_bridge limits. Only event
                     // payloads need room for a MiB of text with sixfold JSON
                     // escaping.

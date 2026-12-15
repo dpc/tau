@@ -127,7 +127,7 @@ fn language_switch_preserves_both_main_vms_and_routes_pending_children() {
                 format!("; tau: {{\"vm_id\":\"main\"}}\n{launch}")
             );
         }
-        assert_snippet(&mut h, &next, "wait(pending)", "python");
+        assert_snippet(&mut h, &next, "await pending", "python");
         h.shutdown().expect("shutdown");
     }
 }
@@ -314,5 +314,26 @@ fn implicit_wait_advisory_survives_media_rejection() {
             && e.message.contains("Scheme waited implicitly")
             && e.message.contains("exec media omitted")
     )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn integer_handle_worker_in_python_slot_cannot_launch_tools() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    // Scheme still issues the "call" operation used by old Python workers.
+    // If either is installed as the Python worker, reject that callback
+    // before a side effect could start and its caller await an integer.
+    add_scheme(&mut h, false, false);
+    let workers = &mut h.runtime_io.codemode.workers;
+    workers.insert(Interpreter::Python, workers[&Interpreter::Scheme].clone());
+    let launch = r#"(define f (import-tool "functions" "structured")) (f)"#;
+    batch(&mut h, &prompt, &[("outer", "main", launch)]);
+    drive(&mut h, 1);
+    assert!(nested_calls(&h, "outer", "structured").is_empty());
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolError(r) if r.call_id.as_str()=="outer" && r.message.contains("VM retired"))
+    ));
     h.shutdown().expect("shutdown");
 }

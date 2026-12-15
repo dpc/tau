@@ -56,7 +56,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 &[(
                     "report",
                     "main",
-                    "wait(tools.status(state='working', description='Checking the revision'))",
+                    "await tools.status(state='working', description='Checking the revision')",
                 )],
             );
             if enabled {

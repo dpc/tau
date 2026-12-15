@@ -57,8 +57,8 @@ rejects known log drops, though some dropped rows may go undetected.
   `null` if those pairs are missing or invalid. The helper sleeps 300 ms so
   you can see the overlap. A single shell call with peak 1 can hide serial
   reads. Peak 4 can come from four direct calls, one concurrent shell
-  command, or one `exec` that starts all handles before waiting. Check the
-  call arguments to tell them apart. The helper's sleep doesn't represent
+  command, or one `exec` that starts all calls before awaiting any results.
+  Check the call arguments to tell them apart. The helper's sleep doesn't represent
   the cost of real workloads.
 - `prompts` counts provider prompts, including the prompt that produces the final answer. `invocation_us` includes harness shutdown and accounting export and excludes offline grading. Sent tokens include cached tokens. Tau estimates cost.
 
@@ -106,5 +106,5 @@ the denominator. `ready` counts pairs whose inputs were available before
 either lookup started. Only first attempts earn credit.
 
 Look for repeated or invalid queries. Check the call arguments to
-distinguish concurrent shell commands from multiple handles. Run
-`bash cascade/check` to check the grader offline.
+tell whether one shell call ran concurrent commands or the snippet started
+multiple tool futures. Run `bash cascade/check` to check the grader offline.

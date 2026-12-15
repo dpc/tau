@@ -190,13 +190,14 @@ fn print_overflow_keeps_a_contiguous_prefix_even_on_exception() {
 }
 
 #[test]
-fn eager_calls_and_variadic_wait_keep_mixed_outcomes_in_input_order() {
+fn eager_calls_and_gather_keep_mixed_outcomes_in_input_order() {
     let mut worker = Session::start();
     worker.send(
-        r#"successful = tools.echo(value=7)
+        r#"import asyncio
+successful = tools.echo(value=7)
 failed = tools.echo(value=8)
 cancelled = tools.echo(value=9)
-outcomes = wait(failed, successful, cancelled)
+outcomes = await asyncio.gather(failed, successful, cancelled)
 failure, success, cancellation = outcomes
 (isinstance(outcomes, list), isinstance(failure, ToolError), failure.message,
  failure.details, failure.cancelled, success, isinstance(success, ToolError),
@@ -205,21 +206,33 @@ failure, success, cancellation = outcomes
     );
     for (value, handle) in [(7, 11), (8, 12), (9, 13)] {
         worker.exchange(
-            json!({"op":"call","namespace":"functions","name":"echo","arguments":{"value":value}}),
+            json!({"op":"async_call","namespace":"functions","name":"echo","arguments":{"value":value}}),
             json!({"ok":handle}),
         );
     }
-    worker.exchange(
-        json!({"op":"wait","handle":12}),
-        json!({"ok":{"error":"denied","details":{"exit_code":7}}}),
+    resolve(
+        &mut worker,
+        &[11, 12, 13],
+        &[],
+        12,
+        false,
+        json!({"error":"denied","details":{"exit_code":7}}),
     );
-    worker.exchange(
-        json!({"op":"wait","handle":11}),
-        json!({"ok":{"result":{"error":"ordinary data"}}}),
+    resolve(
+        &mut worker,
+        &[11, 13],
+        &[],
+        11,
+        false,
+        json!({"result":{"error":"ordinary data"}}),
     );
-    worker.exchange(
-        json!({"op":"wait","handle":13}),
-        json!({"ok":{"cancelled":true}}),
+    resolve(
+        &mut worker,
+        &[13],
+        &[],
+        13,
+        false,
+        json!({"cancelled":true}),
     );
     assert_eq!(
         worker.recv()["result"],
@@ -230,79 +243,82 @@ failure, success, cancellation = outcomes
 }
 
 #[test]
-fn wait_distinguishes_scalar_and_sequence_and_accepts_large_sibling_replies() {
+fn scalar_and_gather_accept_large_sibling_replies() {
     let mut worker = Session::start();
     worker.send(
-        "scalar = wait(1)\n\
-         single = wait([2])\n\
-         group = wait((3, 4))\n\
-         (scalar, single, wait([]), len(group[0]), group[0][0], len(group[1]), group[1][0])",
+        r#"import asyncio
+a,b,c,d=[tools.echo() for i in range(4)]
+scalar = await a
+single = await asyncio.gather(b)
+group = await asyncio.gather(c,d)
+(scalar, single, len(group[0]), group[0][0], len(group[1]), group[1][0])"#,
     );
-    worker.exchange(
-        json!({"op":"wait","handle":1}),
-        json!({"ok":{"result":null}}),
-    );
-    worker.exchange(json!({"op":"wait","handle":2}), json!({"ok":{"result":5}}));
-    for (handle, ch) in [(3, "a"), (4, "b")] {
-        worker.exchange(
-            json!({"op":"wait","handle":handle}),
-            json!({"ok":{"result":ch.repeat(110000)}}),
-        );
+    for id in 1..=4 {
+        call(&mut worker, "echo", id);
     }
+    resolve(&mut worker, &[1], &[], 1, false, json!({"result":null}));
+    resolve(&mut worker, &[2], &[], 2, false, json!({"result":5}));
+    resolve(
+        &mut worker,
+        &[3, 4],
+        &[],
+        4,
+        false,
+        json!({"result":"b".repeat(110000)}),
+    );
+    resolve(
+        &mut worker,
+        &[3],
+        &[],
+        3,
+        false,
+        json!({"result":"a".repeat(110000)}),
+    );
     assert_eq!(
         worker.recv()["result"],
-        json!({"Ok":"(None, [5], [], 110000, 'a', 110000, 'b')"})
+        json!({"Ok":"(None, [5], 110000, 'a', 110000, 'b')"})
     );
 }
 
 #[test]
-fn wait_rejects_an_oversized_handle_group_before_requesting_any_results() {
+fn gather_memory_error_is_catchable_and_preserves_the_repl() {
     let mut worker = Session::start();
     worker.send(
-        r#"try:
-    wait(list(range(1, 1026)))
-except ValueError:
-    rejected = True
-rejected"#,
-    );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
-}
-
-#[test]
-fn wait_memory_error_is_catchable_and_preserves_the_repl() {
-    let mut worker = Session::start();
-    worker.send(
-        r#"keep = 42
+        r#"import asyncio
+keep = 42
+items = [tools.echo() for i in range(32)]
 try:
-    answer = wait(list(range(1, 33)))
+    answer = await asyncio.gather(*items)
 except MemoryError:
-    print('wait memory limit')
+    print('memory limit')
 keep"#,
     );
-    // Each valid frame fits the wire bound; its dense array expands into
-    // substantially more native storage while gathering results.
-    let dense = json!({"ok":{"result":vec![0; 30_000]}}).to_string();
-    let mut requests = 0;
-    loop {
+    for id in 1..=32 {
+        call(&mut worker, "echo", id);
+    }
+    // Each valid frame fits, but the dense arrays expand in the VM.
+    let dense = json!({"ok":{"result":vec![0; 50_000]}}).to_string();
+    for id in 1..=32 {
         let frame = worker.recv();
         if frame.get("host").is_none() {
             assert_eq!(
                 frame,
-                json!({"printed":"wait memory limit\n","result":{"Ok":"42"}})
+                json!({"printed":"memory limit\n","result":{"Ok":"42"}})
             );
-            assert!((2..32).contains(&requests), "{requests} requests");
-            break;
+            assert!(id > 2);
+            worker.send("keep + 1");
+            assert_eq!(worker.recv()["result"], json!({"Ok":"43"}));
+            return;
         }
-        requests += 1;
-        assert_eq!(frame, json!({"host":{"op":"wait","handle":requests}}));
+        assert_eq!(frame["host"]["terminals"][0], id);
+        worker.send(&json!({"ok":[id,false]}).to_string());
         worker.send(&dense);
     }
-    worker.send("keep + 1");
-    assert_eq!(worker.recv()["result"], json!({"Ok":"43"}));
+    panic!("expected MemoryError");
 }
 
 #[test]
-fn imported_callable_and_selected_values_survive_feeds() {
+fn imported_callable_and_awaited_values_survive_feeds() {
     let mut worker = Session::start();
     worker.send("tool = import_tool('example', 'echo')");
     worker.exchange(
@@ -313,30 +329,33 @@ fn imported_callable_and_selected_values_survive_feeds() {
 
     worker.send(
         "handle = tool(message={'items':['hi', True, None], 'amount':1.25})\n\
-         event = select([handle])\n\
-         (event == (handle, {'text':'hello','items':[True, None]}), select([]) is None)",
+         event = await handle\n\
+         (event == {'text':'hello','items':[True, None]}, await handle is event)",
     );
     let handle = u64::MAX;
     worker.exchange(
-        json!({"op":"call","namespace":"example","name":"echo","arguments":{
+        json!({"op":"async_call","namespace":"example","name":"echo","arguments":{
             "message":{"items":["hi",true,null],"amount":1.25}
         }}),
         json!({"ok":handle}),
     );
-    worker.exchange(
-        json!({"op":"select","handles":[handle]}),
-        json!({"ok":[handle,{"text":"hello","items":[true,null]}]}),
+    resolve(
+        &mut worker,
+        &[handle],
+        &[],
+        handle,
+        false,
+        json!({"result":{"text":"hello","items":[true,null]}}),
     );
-    worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
     assert_eq!(worker.recv()["result"], json!({"Ok":"(True, True)"}));
 }
 
 #[test]
 fn tools_dispatch_directly_and_bind_callable_aliases_without_invoking_them() {
     let mut worker = Session::start();
-    worker.send("tools.workdir()");
+    worker.send("tools.workdir().handle");
     worker.exchange(
-        json!({"op":"call","namespace":"functions","name":"workdir","arguments":{}}),
+        json!({"op":"async_call","namespace":"functions","name":"workdir","arguments":{}}),
         json!({"ok":1}),
     );
     assert_eq!(worker.recv()["result"], json!({"Ok":"1"}));
@@ -348,24 +367,17 @@ fn tools_dispatch_directly_and_bind_callable_aliases_without_invoking_them() {
     );
     assert_eq!(worker.recv()["result"], json!({"Ok":"None"}));
 
-    worker.send("select([workdir(path='/tmp')])");
+    worker.send("await workdir(path='/tmp')");
     worker.exchange(
-        json!({"op":"call","namespace":"functions","name":"workdir","arguments":{"path":"/tmp"}}),
+        json!({"op":"async_call","namespace":"functions","name":"workdir","arguments":{"path":"/tmp"}}),
         json!({"ok":2}),
     );
-    worker.exchange(
-        json!({"op":"select","handles":[2]}),
-        json!({"ok":[2,{"result":"/tmp"}]}),
-    );
-    assert_eq!(
-        worker.recv()["result"],
-        json!({"Ok":"(2, {'result': '/tmp'})"})
-    );
-
+    resolve(&mut worker, &[2], &[], 2, false, json!({"result":"/tmp"}));
+    assert_eq!(worker.recv()["result"], json!({"Ok":"/tmp"}));
     // The binding does not cache authorization across feeds.
     worker.send("workdir()");
     worker.exchange(
-        json!({"op":"call","namespace":"functions","name":"workdir","arguments":{}}),
+        json!({"op":"async_call","namespace":"functions","name":"workdir","arguments":{}}),
         json!({"error":"tool not enabled for this snippet"}),
     );
     assert!(
@@ -383,8 +395,8 @@ fn bare_file_tools_bind_and_start_independent_calls_before_waiting() {
 assert signature(reader) == 'read(path: str) -> str'
 first = reader(path='a.txt')
 second = edit(path='b.txt')
-assert [first, second] == [5, 6]
-assert wait(second, first) == ['edited b.txt', 'contents of a.txt']
+assert [first.handle, second.handle] == [5, 6]
+assert [await second, await first] == ['edited b.txt', 'contents of a.txt']
 def read(path):
     return path.upper()
 read(path='local')
@@ -400,14 +412,18 @@ read(path='local')
     );
     for (name, path, handle) in [("read", "a.txt", 5), ("edit", "b.txt", 6)] {
         worker.exchange(
-            json!({"op":"call","namespace":"functions","name":name,"arguments":{"path":path}}),
+            json!({"op":"async_call","namespace":"functions","name":name,"arguments":{"path":path}}),
             json!({"ok":handle}),
         );
     }
     for (handle, result) in [(6, "edited b.txt"), (5, "contents of a.txt")] {
-        worker.exchange(
-            json!({"op":"wait","handle":handle}),
-            json!({"ok":{"result":result}}),
+        resolve(
+            &mut worker,
+            &[handle],
+            &[],
+            handle,
+            false,
+            json!({"result":result}),
         );
     }
     assert_eq!(worker.recv()["result"], json!({"Ok":"LOCAL"}));
@@ -426,7 +442,7 @@ fn interrupt_resumes_python_and_host_wait_does_not_use_compute_budget() {
     worker.send(
         r#"print('before')
 try:
-    select([1])
+    await next_update(1)
 except KeyboardInterrupt:
     print('caught')
 finally:
@@ -434,7 +450,10 @@ finally:
     print('finally')
 cleaned"#,
     );
-    assert_eq!(worker.recv(), json!({"host":{"op":"select","handles":[1]}}));
+    assert_eq!(
+        worker.recv(),
+        json!({"host":{"op":"resolve","terminals":[],"updates":[1]}})
+    );
     // Longer than both Monty's execution limit and the outer watchdog.
     thread::sleep(Duration::from_millis(3200));
     worker.send(r#"{"interrupt":true}"#);
@@ -469,7 +488,8 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
         "tool(payload=b'bytes')",
         "tool(payload='x' * 204800)",
         "x = []\nx.append(x)\ntool(payload=x)",
-        "select([True])",
+        "next_update(True)",
+        "next_update(0)",
         "wait()",
         "wait(1, True)",
         "wait([1, 0])",
@@ -480,19 +500,19 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
         let frame = worker.recv();
         assert!(frame["result"]["Err"].is_string(), "{source}: {frame}");
     }
-    worker.send("import_tool('functions', '__call__')()");
+    worker.send("import_tool('functions', '__call__')().handle");
     worker.exchange(
         json!({"op":"import","namespace":"functions","name":"__call__"}),
         json!({"ok":true}),
     );
     worker.exchange(
-        json!({"op":"call","namespace":"functions","name":"__call__","arguments":{}}),
+        json!({"op":"async_call","namespace":"functions","name":"__call__","arguments":{}}),
         json!({"ok":1}),
     );
     assert_eq!(worker.recv()["result"], json!({"Ok":"1"}));
 
-    worker.send("print('x' * 10000)\nselect([])\nprint('y' * 10000)");
-    worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
+    worker.send("print('x' * 10000)\npending_calls()\nprint('y' * 10000)");
+    worker.exchange(json!({"op":"pending_calls"}), json!({"ok":[]}));
     let frame = worker.recv();
     assert_eq!(frame["result"], json!({"Ok":"None"}));
     assert_eq!(frame["printed"].as_str().expect("printed").len() + 4, 16384);
@@ -501,7 +521,7 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
 
     worker.send("tool()");
     worker.exchange(
-        json!({"op":"call","namespace":"example","name":"echo","arguments":{}}),
+        json!({"op":"async_call","namespace":"example","name":"echo","arguments":{}}),
         json!({"error":"admission denied"}),
     );
     let frame = worker.recv();
@@ -519,15 +539,15 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
 fn repeated_resumes_share_one_feed_compute_budget() {
     let mut worker = Session::start();
     worker.send(
-        r#"select([])
+        r#"pending_calls()
 for step in range(100):
     total = 0
     for n in range(50000):
         total += n
-    select([])
+    pending_calls()
 "#,
     );
-    worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
+    worker.exchange(json!({"op":"pending_calls"}), json!({"ok":[]}));
     loop {
         let frame = worker.recv();
         if frame["host"].is_null() {
@@ -539,65 +559,72 @@ for step in range(100):
             );
             break;
         }
-        assert_eq!(frame, json!({"host":{"op":"select","handles":[]}}));
-        worker.send(r#"{"ok":null}"#);
+        assert_eq!(frame, json!({"host":{"op":"pending_calls"}}));
+        worker.send(r#"{"ok":[]}"#);
     }
     worker.send("17");
     assert_eq!(worker.recv()["result"], json!({"Ok":"17"}));
 }
 
 #[test]
-fn escaped_events_fit_at_the_reply_limit_but_not_twice_in_one_wait() {
+fn escaped_event_fits_at_reply_limit() {
     let mut worker = Session::start();
     let mut reply = json!({"ok":{"result":"\u{1}".repeat(1024 * 1024)}}).to_string();
-    // Pad inside the string to exercise the complete encoded frame ceiling.
     let padding = 6656 * 1024 - reply.len();
     reply.insert_str(reply.len() - 3, &"a".repeat(padding));
-    worker.send("len(wait(1))");
-    assert_eq!(worker.recv()["host"]["handle"], 1);
+    worker.send("len(await tools.echo())");
+    call(&mut worker, "echo", 1);
+    worker.exchange(
+        json!({"op":"resolve","terminals":[1],"updates":[]}),
+        json!({"ok":[1,false]}),
+    );
     worker.send(&reply);
     assert_eq!(
         worker.recv()["result"],
-        json!({"Ok":(1024 * 1024 + padding).to_string()})
+        json!({"Ok":(1024*1024+padding).to_string()})
     );
-
-    worker.send("try:\n    wait(2, 3, 4)\nexcept MemoryError:\n    print(wait(4))");
-    for handle in [2, 3] {
-        assert_eq!(worker.recv()["host"]["handle"], handle);
-        worker.send(&reply);
-    }
-    worker.exchange(json!({"op":"wait","handle":4}), json!({"ok":{"result":42}}));
-    assert_eq!(worker.recv()["printed"], "42\n");
 }
 
 #[test]
-fn select_charges_dense_values_and_drains_large_frames_under_pressure() {
+fn progress_charges_dense_values_and_drains_large_frames_under_pressure() {
     let mut worker = Session::start();
-    let select = json!({"op":"select","handles":[1]});
-    let recover = "try:\n    select([1])\nexcept MemoryError:\n    print('caught')";
+    let recover = "try:\n    await next_update(1)\nexcept MemoryError:\n    print('caught')";
     worker.send(recover);
-    worker.exchange(select.clone(), json!({"ok":[1,{"result":vec![0; 80_000]}]}));
+    resolve(
+        &mut worker,
+        &[],
+        &[1],
+        1,
+        true,
+        json!({"update":vec![0;80_000]}),
+    );
     assert_eq!(worker.recv()["printed"], "caught\n");
-
     worker.send("a = 'z' * 31800000");
     assert!(worker.recv()["result"]["Ok"].is_string());
     worker.send(recover);
-    let large = json!({"ok":[1,{"result":"\u{1}".repeat(1024 * 1024)}]});
-    worker.exchange(select.clone(), large.clone());
+    let large = json!({"update":"\u{1}".repeat(1024*1024)});
+    resolve(&mut worker, &[], &[1], 1, true, large.clone());
     assert_eq!(worker.recv()["printed"], "caught\n");
-    worker.send("try:\n    select([1])\nexcept KeyboardInterrupt:\n    print('interrupt')");
-    worker.exchange(select.clone(), json!({"interrupt":true}));
+    worker
+        .send("try:\n    await next_update(1)\nexcept KeyboardInterrupt:\n    print('interrupt')");
+    worker.exchange(
+        json!({"op":"resolve","terminals":[],"updates":[1]}),
+        json!({"interrupt":true}),
+    );
     assert_eq!(worker.recv()["printed"], "interrupt\n");
-    worker.send("a = None\nlen(select([1])[1]['result'])");
-    worker.exchange(select, large);
+    worker.send("a = None\nlen((await next_update(1))['update'])");
+    resolve(&mut worker, &[], &[1], 1, true, large);
     assert_eq!(worker.recv()["result"], json!({"Ok":"1048576"}));
 }
 
 #[test]
 fn oversize_host_reply_retires_worker_without_waiting_for_body() {
     let mut worker = Session::start();
-    worker.send("select([1])");
-    assert_eq!(worker.recv(), json!({"host":{"op":"select","handles":[1]}}));
+    worker.send("await next_update(1)");
+    worker.exchange(
+        json!({"op":"resolve","terminals":[],"updates":[1]}),
+        json!({"ok":[1,true]}),
+    );
     worker
         .input
         .write_all(&(6656 * 1024 + 1_u32).to_be_bytes())
@@ -719,3 +746,10 @@ fn print_user_stages_only_successful_independent_output() {
         );
     }
 }
+
+#[path = "session/futures.rs"]
+mod futures;
+use futures::{call, resolve};
+
+#[path = "session/updates.rs"]
+mod updates;

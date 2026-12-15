@@ -788,7 +788,7 @@ content.
 
 Tau records markers only for durable agents in durable sessions with live
 prompt snapshots and exact call references. The count excludes imports,
-signature lookups, worker-local failures, wait/select errors, unknown cancel
+signature lookups, worker-local failures, errors collecting results, unknown cancel
 targets, backing changes and downstream tool errors.
 
 Logging is best effort. `TAU_LOG` filters and session retention affect coverage,

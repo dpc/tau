@@ -2923,8 +2923,7 @@ dependencies = [
 [[package]]
 name = "monty"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf82d3894ecfa787716c1511358ec63e02efa07e100ca6967d8babd428d26c3c"
+source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
 dependencies = [
  "ahash",
  "bytecount",
@@ -2965,8 +2964,7 @@ dependencies = [
 [[package]]
 name = "monty-alloc"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bdb8b3c73b4eb9527fb5f21a6c58b9e6725f7aeac4581c008760f0872fa561d"
+source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
 dependencies = [
  "monty-types",
 ]
@@ -2974,8 +2972,7 @@ dependencies = [
 [[package]]
 name = "monty-macros"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb289a52eec65c2901f7f93c7f2d55298efe37536b96bb8a80fcbe4f8d4c6f46"
+source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2985,8 +2982,7 @@ dependencies = [
 [[package]]
 name = "monty-types"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a43e001fb18232bdb255dc9f6d5379910f8564c9c77736bfbb5679f0602baa3e"
+source = "git+https://github.com/dpc/monty?rev=525845d959e1a1bd890ed240ece44966518e62ed#525845d959e1a1bd890ed240ece44966518e62ed"
 dependencies = [
  "jiff 1.1.0",
  "monty-macros",

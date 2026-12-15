@@ -270,7 +270,7 @@ impl InternalToolHandler for BuiltinTools {
              {{#if capabilities.tools.exec_status}}\
              If using `exec`, include \
              {{#if capabilities.tools.exec_scheme}}`(wait ((import-tool \"functions\" \"status\") 'state \"working\" 'description \"Reviewing the change\"))`\
-             {{else}}`wait(tools.status(state='working', description='Reviewing the change'))`{{/if}} \
+             {{else}}`await tools.status(state='working', description='Reviewing the change')`{{/if}} \
              in your first snippet, adapting the description. Otherwise use a commentary trailer. \
              {{else}}Use a commentary trailer. {{/if}}\
              Skip the start report for very short tasks.\n\n\

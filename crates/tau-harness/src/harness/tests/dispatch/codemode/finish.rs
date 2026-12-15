@@ -256,7 +256,7 @@ fn exec_finish_requires_all_vms_to_settle_and_consume_handles() {
         }
     }
     let prompt = read_nth_prompt_created(&h, 3);
-    batch(&mut h, &prompt, &[("consume", "one", "finish(wait(job))")]);
+    batch(&mut h, &prompt, &[("consume", "one", "finish(await job)")]);
     drive(&mut h, 1);
     assert_eq!(counts(&h), (4, 1, 1));
     h.shutdown().expect("shutdown");
@@ -361,7 +361,7 @@ fn exec_finish_skips_regeneration_of_checked_shell_output() {
         let prompt = user_prompt(&mut h);
         let code = format!(
             r#"
-r = wait(tools.shell_command(command='cat {}', stream=False))
+r = await tools.shell_command(command='cat {}', stream=False)
 assert not isinstance(r, ToolError)
 assert r['shell_process_facts']['exit_code'] == 0 and not r['truncated'] and r['valid_utf8']
 {}(r['stdout'])

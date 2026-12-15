@@ -301,7 +301,7 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
     assert!(text.contains(r#"(import-tool "functions" "status")"#));
     assert!(text.contains("dir_lock: ("));
     assert!(!text.contains("Python") && !text.contains("tools.status("));
-    assert!(!text.contains("Inside `exec`, start independent calls together before waiting."));
+    assert!(!text.contains("asyncio.gather("));
     h.shutdown().expect("shutdown");
 }
 
@@ -323,7 +323,7 @@ fn function_prompt_matches_mode_and_grants() {
         (ExecOnly, &["exec"]),
         (Hybrid, &["status"]),
         (Hybrid, &["dir_lock", "shell", "shell_command"]),
-        (ExecOnly, &["dir_lock"]),
+        (ExecOnly, &["dir_lock", "cancel"]),
         (ExecOnly, &["shell", "edit"]),
         (ExecOnly, &["status", "shell", "shell_command"]),
     ] {
@@ -394,7 +394,7 @@ fn function_prompt_matches_mode_and_grants() {
             assert_eq!(nested(name), python && granted, "{case}: nested {name}");
             let bare = matches!(name, "read" | "edit" | "shell" | "shell_command");
             assert_eq!(
-                text.contains(&format!("`{name}(keyword=value)`")),
+                text.contains(&format!("`await {name}(keyword=value)`")),
                 bare && python && granted,
                 "{case}: bare {name}"
             );
@@ -429,6 +429,9 @@ fn function_prompt_matches_mode_and_grants() {
         }
         assert!(direct("wait").is_some());
         assert_eq!(nested("status"), python && status, "{case}");
+        for legacy in ["wait(tools.", "wait(h)", "select([", "results = wait("] {
+            assert!(!text.contains(legacy), "{case}: legacy guidance {legacy}");
+        }
         for (needle, expected) in [
             ("`exec`", python),
             ("### Python functions inside `exec`", python),
@@ -437,16 +440,18 @@ fn function_prompt_matches_mode_and_grants() {
             ("Use the `skill` tool", native),
             ("### Shell workdirs", native && !denied.contains(&"workdir")),
             ("`tau-status:", status),
-            ("wait(tools.status(", status && python),
+            ("await tools.status(", status && python),
             (
-                "save the `update` handle",
+                "save the `update` future",
                 python && !denied.contains(&"dir_lock"),
             ),
+            ("asyncio.gather(", python),
+            ("pending_calls()", python),
+            ("async for event in updates(f):", python),
             (
-                "Inside `exec`, start independent calls together before waiting.",
-                python,
+                "await tools.cancel(handle=f.handle)",
+                python && !denied.contains(&"cancel"),
             ),
-            ("`results = wait([a, b])` or `results = wait(a, b)`", python),
             (
                 "Use separate `shell` calls, not `;` or `&&`.",
                 python && !denied.contains(&"shell"),
@@ -460,11 +465,11 @@ fn function_prompt_matches_mode_and_grants() {
                 python && (!denied.contains(&"shell") || !denied.contains(&"shell_command")),
             ),
             (
-                r#"wait(shell(command="echo ready""#,
+                r#"await shell(command="echo ready""#,
                 python && !denied.contains(&"shell"),
             ),
             (
-                r#"wait(shell_command(command="echo ready""#,
+                r#"await shell_command(command="echo ready""#,
                 python && denied.contains(&"shell") && !denied.contains(&"shell_command"),
             ),
             ("print_image", false),
