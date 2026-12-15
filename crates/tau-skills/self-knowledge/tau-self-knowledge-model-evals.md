@@ -41,6 +41,20 @@ accounting. See \`share/evals/README.md\` in the source checkout (or
    \`parallel/incident\` and \`parallel/cascade\` cases go from two waves of
    lookups to repeated linked cohorts.
 
+## Investigate tool-call errors
+
+Investigate every tool-call error in traditional mode and codemode, including
+errors the model recovered from in passing runs. For local models, investigate
+at least a sample of errors with the same scrutiny.
+
+Start by looking for a harness bug. Compare the attempted call and its result
+with the tool declarations and instructions the model saw. Adapt Tau's tools
+to the model's reasonable expectations.
+
+Record what the evidence points to: a model mistake, a tool or harness
+failure, or misleading guidance. If the cause is unclear, say so. Explain
+any exclusion before dropping a run from the comparison.
+
 ## Improve built-in guidance, not task prompts
 
 Focus on improving Tau's built-in prompts and tool guidance so models can
