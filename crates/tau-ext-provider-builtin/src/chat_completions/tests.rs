@@ -2268,3 +2268,35 @@ fn audio_tags_cannot_enable_chat_completions_audio() {
             .any(|tag| tag.as_str() == tau_proto::AUDIO_RESULTS_TAG)
     );
 }
+
+#[test]
+fn scheme_exec_grammar_requires_effective_compat() {
+    let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+        "tags":[tau_proto::SCHEME_EXEC_GRAMMAR_TAG],
+        "compat":{"scheme_exec_grammar":true},
+        "models":[{"id":"qwen4:35b-a3b"},{"id":"baseline","compat":{}},{"id":"none","supported_tool_types":[]}]
+    })).expect("profile");
+    let models = models_for_provider(&tau_proto::ProviderName::new("local"), &provider);
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model
+                .tags
+                .iter()
+                .filter(|tag| tag.as_str() == tau_proto::SCHEME_EXEC_GRAMMAR_TAG)
+                .count())
+            .collect::<Vec<_>>(),
+        [1, 0, 0]
+    );
+    for profile in [
+        serde_json::json!({"extra_body":{"tool_argument_grammars":[]}}),
+        serde_json::json!({"models":[{"id":"local","extra_body":{"tool_argument_grammars":[]}}]}),
+        serde_json::json!({"models":[{"id":"local","effort_overrides":{"high":{"extra_body":{"tool_argument_grammars":[]}}}}]}),
+    ] {
+        let provider: ChatCompletionsProvider = serde_json::from_value(profile).expect("profile");
+        assert_eq!(
+            provider.validate(),
+            Err("tool_argument_grammars is reserved; use compat.scheme_exec_grammar")
+        );
+    }
+}

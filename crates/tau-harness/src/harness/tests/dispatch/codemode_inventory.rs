@@ -446,3 +446,42 @@ fn function_prompt_matches_mode_and_grants() {
         h.shutdown().expect("shutdown");
     }
 }
+
+#[test]
+fn scheme_exec_grammar_requires_both_scheme_and_route_support() {
+    for (scheme, enabled) in [(true, true), (true, false), (false, true)] {
+        let state = TempDir::new().expect("test state");
+        let mut h =
+            lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+        install_inventory(&mut h, Codemode::Hybrid);
+        if scheme {
+            h.config.accepted_harness_settings.startup.codemode = serde_json::from_value(
+                serde_json::json!([{"mode":"hybrid","interpreter":"scheme"}]),
+            )
+            .expect("policy");
+        }
+        if enabled {
+            for model in h.provider_runtime.model_info.values_mut() {
+                model
+                    .tags
+                    .push(tau_proto::ModelTag::new(tau_proto::SCHEME_EXEC_GRAMMAR_TAG));
+            }
+        }
+        let cid = inventory_agent(&mut h, ShellToolStyle::Replace, true);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let exec = prompt
+            .tools
+            .iter()
+            .find(|tool| tool.name.as_str() == "exec")
+            .expect("exec");
+        let code = &exec.parameters.as_ref().expect("schema")["properties"]["code"];
+        assert_eq!(
+            code.get(tau_proto::SCHEME_EXEC_MARKER)
+                .and_then(serde_json::Value::as_bool),
+            (scheme && enabled).then_some(true)
+        );
+        h.shutdown().expect("shutdown");
+    }
+}

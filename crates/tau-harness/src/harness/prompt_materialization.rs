@@ -3419,6 +3419,11 @@ impl Harness {
                         provider.tool.clone(),
                         self.codemode_selection(model).interpreter,
                         raw_exec(provider),
+                        model_info.is_some_and(|info| {
+                            info.tags
+                                .iter()
+                                .any(|tag| tag.as_str() == tau_proto::SCHEME_EXEC_GRAMMAR_TAG)
+                        }),
                     )
                 } else {
                     provider.tool.clone()

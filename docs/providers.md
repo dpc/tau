@@ -1149,6 +1149,11 @@ Profiles without `unix_socket` keep their existing network behavior.
 
 ### Chat Completions compatibility
 
+On a direct Chat Completions route with Renference grammar support, set
+[`compat.scheme_exec_grammar`](renference.md#experimental-scheme-grammar) to
+`true` to constrain Scheme `exec.code`. Tau reserves
+`tool_argument_grammars` in `extra_body` at every level.
+
 Set `compat.json_schema` to `true` on a direct Chat Completions route to use
 OpenAI-style `response_format` with
 [`tau exec --require-response-schema`](cli-exec.md#require-a-json-answer).

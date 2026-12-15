@@ -144,6 +144,7 @@ impl OpenRouterProfile {
             extra_body: BTreeMap::new(),
             compat: ChatCompletionsCompat {
                 json_schema: false,
+                scheme_exec_grammar: false,
                 stream_options: true,
                 parallel_tool_calls: false,
                 tool_choice: true,
@@ -347,6 +348,7 @@ fn openrouter_model(entry: OpenRouterModelEntry) -> Option<ChatCompletionsModel>
         max_output_tokens: None,
         compat: Some(ChatCompletionsCompat {
             json_schema: false,
+            scheme_exec_grammar: false,
             stream_options: true,
             parallel_tool_calls: supports_parallel_tool_calls,
             tool_choice: supports("tool_choice"),

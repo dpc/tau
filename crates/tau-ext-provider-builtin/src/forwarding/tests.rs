@@ -434,6 +434,7 @@ fn cancellation(responses: bool) {
 fn export_honors_effective_tool_and_effort_policy() {
     let mut settings = json!({"kind":"chat_completions","credential":{"kind":"none"},"base_url":"https://api.openai.com/v1","models":[{"id":"gpt-6.1-sol"},{"id":"qwen4:35b-a3b"}],"compat":ChatCompletionsCompat::openai_defaults()});
     settings["compat"]["json_schema"] = json!(true);
+    settings["compat"]["scheme_exec_grammar"] = json!(true);
     let profiles = crate::validate_configure_settings(&BTreeMap::from([(
         "p.json".into(),
         settings.to_string().into_bytes(),
@@ -453,7 +454,8 @@ fn export_honors_effective_tool_and_effort_policy() {
         public
             .models
             .iter()
-            .all(|model| model.compat.get("json_schema").is_none())
+            .all(|model| model.compat.get("json_schema").is_none()
+                && model.compat.get("scheme_exec_grammar").is_none())
     );
     let mut body =
         json!({"messages":[{"role":"user","content":"test"}],"stream":true,"tool_choice":"auto"});

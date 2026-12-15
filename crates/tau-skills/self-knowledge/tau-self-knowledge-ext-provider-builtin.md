@@ -341,6 +341,11 @@ preserves validated partial output/usage but never retries unchanged requests or
 executes truncated Function calls. Replay-safe plain reasoning-only output may
 use one bounded continuation. Other incomplete reasons remain failures.
 
+Set `compat.scheme_exec_grammar: true` only after you verify that the direct
+Chat Completions route has Renference argument grammars enabled. Tau
+constrains Scheme `exec.code` on ordinary inference requests that allow tool
+calls. Forwarding omits this setting.
+
 For `tau exec --require-response-schema`, enable native JSON Schema decoding
 only on direct Chat Completions endpoints known to accept
 `response_format.type = json_schema`. Set `json_schema: true` in the effective

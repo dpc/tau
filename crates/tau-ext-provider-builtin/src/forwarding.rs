@@ -149,6 +149,7 @@ fn plan(name: &str, export: Export, profiles: &BuiltinProviderProfiles) -> Optio
         }
         // The scoped forwarder does not admit response_format.
         compat.json_schema = false;
+        compat.scheme_exec_grammar = false;
         compat.parallel_tool_calls &= settings.supports_parallel_tool_calls;
         if compat.openai_prompt_cache.is_some()
             || !matches!(

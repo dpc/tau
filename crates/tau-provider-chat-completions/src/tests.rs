@@ -437,6 +437,7 @@ fn provider() -> TestProvider {
         extra_body: BTreeMap::new(),
         compat: AttemptCompat {
             json_schema: false,
+            scheme_exec_grammar: false,
             stream_options: true,
             parallel_tool_calls: true,
             tool_choice: true,
@@ -4770,6 +4771,7 @@ fn extra_body_rejects_every_reserved_request_member() {
         "stream",
         "stream_options",
         "tools",
+        "tool_argument_grammars",
         "tool_choice",
         "parallel_tool_calls",
         "prompt_cache_key",
@@ -5909,4 +5911,93 @@ fn json_schema_response_format_requires_a_compatible_tool_free_prompt() {
         created.response_schema = Some(Box::new(unsupported));
         assert!(body(&config, &created).get("response_format").is_none());
     }
+}
+
+#[test]
+fn scheme_exec_grammar_targets_only_the_visible_enabled_function() {
+    let model = provider().models[0].clone();
+    let mut config = resolved_provider(&provider());
+    let mut created = prompt();
+    let parameters = serde_json::json!({
+        "type":"object","properties":{"code":{"type":"string"},"vm_id":{"type":"string"}},
+        "required":["code"]
+    });
+    created.tools.push(ToolDefinition {
+        name: tau_proto::ToolName::new("exec"),
+        model_visible_name: Some(tau_proto::ToolName::new("run_code")),
+        description: Some("Run restricted Scheme".into()),
+        parameters: Some(parameters.clone()),
+        format: None,
+        tool_type: ToolType::Function,
+    });
+    let wire = |config: &AttemptConfig, prompt: &tau_proto::AgentPromptCreated| {
+        serde_json::to_value(build_request(config, &model, prompt)).expect("wire")
+    };
+    let baseline = wire(&config, &created);
+    assert!(baseline.get("tool_argument_grammars").is_none());
+    config.compat.scheme_exec_grammar = true;
+    assert_eq!(wire(&config, &created), baseline);
+    created.tools[0].parameters.as_mut().expect("schema")["properties"]["code"]
+        [tau_proto::SCHEME_EXEC_MARKER] = true.into();
+    config.compat.scheme_exec_grammar = false;
+    assert_eq!(wire(&config, &created), baseline);
+    config.compat.scheme_exec_grammar = true;
+    let mut expected = baseline;
+    expected["tool_argument_grammars"] = serde_json::json!([{
+        "name": "run_code","parameter":"code","syntax":"lark",
+        "definition":include_str!("scheme.lark")
+    }]);
+    assert_eq!(wire(&config, &created), expected);
+
+    // Set the limit one byte below what the constrained
+    // request needs. Summary must reuse the same omission.
+    let mut summary = created.clone();
+    summary
+        .context
+        .blocks
+        .push(image_tool_results_block("image", [1; 2048]));
+    let full = build_request(&config, &limited_vision_model(32 * 1024 * 1024), &summary);
+    let limit = serde_json::to_vec(&full).expect("JSON").len() as u32 - 1;
+    let limited = limited_vision_model(limit);
+    let ordinary = build_request(&config, &limited, &summary);
+    assert_eq!(ordinary.messages[1]["content"][1]["type"], "text");
+    assert!(ordinary.tool_argument_grammars.is_some());
+    config.compat.scheme_exec_grammar = false;
+    let fits = build_request(&config, &limited, &summary);
+    assert_eq!(fits.messages[1]["content"][1]["type"], "image_url");
+    config.compat.scheme_exec_grammar = true;
+    summary.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    summary
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::CompactionTrigger],
+            },
+        ));
+    config.local_summary_compaction = LocalSummaryCompactionConfig::default_for(8_192);
+    let compact = build_request(&config, &limited, &summary);
+    assert_eq!(compact.tools, ordinary.tools);
+    assert_eq!(
+        &compact.messages[..ordinary.messages.len()],
+        ordinary.messages
+    );
+    assert!(compact.tool_argument_grammars.is_none());
+
+    created.tool_choice = ToolChoice::None;
+    for selector in [false, true] {
+        config.compat.tool_choice = selector;
+        let disabled = wire(&config, &created);
+        assert!(disabled.get("tool_argument_grammars").is_none());
+        if selector {
+            assert_eq!(disabled["tools"][0]["function"]["parameters"], parameters);
+        }
+    }
+    created.tools.clear();
+    created.tool_choice = ToolChoice::Auto;
+    assert!(
+        wire(&config, &created)
+            .get("tool_argument_grammars")
+            .is_none()
+    );
 }

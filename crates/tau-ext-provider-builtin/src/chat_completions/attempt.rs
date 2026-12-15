@@ -142,10 +142,18 @@ pub fn models_for_provider(
             let tools_supported = !is_toolless_openai_route(provider, model);
             let background_images = tau_proto::ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG);
             tags.retain(|tag| {
-                tag != &background_images && tag.as_str() != tau_proto::AUDIO_RESULTS_TAG
+                tag != &background_images
+                    && tag.as_str() != tau_proto::AUDIO_RESULTS_TAG
+                    && tag.as_str() != tau_proto::SCHEME_EXEC_GRAMMAR_TAG
             });
             if model.supports_image_tool_results(provider) {
                 tags.push(background_images);
+            }
+            if tools_supported
+                && !model.supported_tool_types.is_empty()
+                && compat.scheme_exec_grammar
+            {
+                tags.push(tau_proto::ModelTag::new(tau_proto::SCHEME_EXEC_GRAMMAR_TAG));
             }
             tau_proto::ProviderModelInfo {
                 id: tau_proto::ModelId::new(provider_name.clone(), model.id.clone()),
@@ -506,6 +514,7 @@ fn lower_compat(
 ) -> tau_provider_chat_completions::AttemptCompat {
     tau_provider_chat_completions::AttemptCompat {
         json_schema: compat.json_schema,
+        scheme_exec_grammar: compat.scheme_exec_grammar,
         stream_options: compat.stream_options,
         parallel_tool_calls: compat.parallel_tool_calls,
         tool_choice: compat.tool_choice,

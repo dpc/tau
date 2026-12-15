@@ -272,6 +272,9 @@ pub struct ChatCompletionsCompat {
     /// Accept per-request JSON Schema response formats on tool-free inference.
     #[serde(default, skip_serializing_if = "is_false")]
     pub json_schema: bool,
+    /// Request Renference's Lark constraint on Scheme exec.code.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scheme_exec_grammar: bool,
     /// Request streamed usage.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stream_options: bool,
@@ -402,6 +405,17 @@ impl ChatCompletionsProvider {
                 })?;
         }
         self.compat.validate()?;
+        if self.extra_body.contains_key("tool_argument_grammars")
+            || self.models.iter().any(|model| {
+                model.extra_body.contains_key("tool_argument_grammars")
+                    || model
+                        .effort_overrides
+                        .values()
+                        .any(|tier| tier.extra_body.contains_key("tool_argument_grammars"))
+            })
+        {
+            return Err("tool_argument_grammars is reserved; use compat.scheme_exec_grammar");
+        }
         if self.compat.json_schema && self.extra_body.contains_key("response_format") {
             return Err("json_schema conflicts with extra_body.response_format");
         }
@@ -472,6 +486,7 @@ impl ChatCompletionsCompat {
     const fn without_optional_controls() -> Self {
         Self {
             json_schema: false,
+            scheme_exec_grammar: false,
             stream_options: false,
             parallel_tool_calls: false,
             tool_choice: true,
@@ -489,6 +504,7 @@ impl ChatCompletionsCompat {
     pub fn openai_defaults() -> Self {
         Self {
             json_schema: false,
+            scheme_exec_grammar: false,
             stream_options: true,
             parallel_tool_calls: true,
             tool_choice: true,

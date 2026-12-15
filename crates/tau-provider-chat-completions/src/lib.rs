@@ -402,6 +402,9 @@ pub use tau_provider::local_summary_compaction::Config as LocalSummaryCompaction
 pub struct AttemptCompat {
     /// Send supported JSON Schema hints for ordinary tool-free answers.
     pub json_schema: bool,
+    /// Send a Lark constraint for marked Scheme exec.code on ordinary
+    /// inference.
+    pub scheme_exec_grammar: bool,
     /// Send `stream_options.include_usage`.
     pub stream_options: bool,
     /// Send `parallel_tool_calls` when tools are present.
@@ -2280,6 +2283,9 @@ struct ChatRequest {
     stream_options: Option<StreamOptions>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,
+    /// Renference constraints apply to generated argument values, not history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_argument_grammars: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2435,6 +2441,7 @@ fn try_build_request(
         .iter()
         .map(convert_tool_definition)
         .collect::<Result<Vec<_>, _>>()?;
+    let tool_argument_grammars = scheme_exec_grammar(provider, prompt, &mut tools);
     let tool_choice = match (
         provider.compat.tool_choice,
         prompt.tool_choice,
@@ -2491,6 +2498,7 @@ fn try_build_request(
             .map_or(&provider.extra_body, |policy| &policy.extra_body)
             .clone(),
         tools,
+        tool_argument_grammars,
         tool_choice,
     };
     if let Some(route) = image_budget.route.take() {
@@ -2499,6 +2507,9 @@ fn try_build_request(
     // SPEC-compaction-and-context-recovery: never evict a warmed image
     // to fit a summary suffix. Final wire overflow signals capacity retreat.
     if let Some(summary) = summary_config {
+        // The grammar counts toward ordinary image selection, but a local
+        // summary never generates tool arguments.
+        request.tool_argument_grammars = None;
         (request.max_tokens, request.max_completion_tokens) = output_token_cap_fields(
             provider.compat.max_completion_tokens,
             summary
@@ -2527,6 +2538,7 @@ fn validate_extra_body(extra_body: &BTreeMap<String, serde_json::Value>) -> Resu
         "stream",
         "stream_options",
         "tools",
+        "tool_argument_grammars",
         "tool_choice",
         "parallel_tool_calls",
         "prompt_cache_key",
@@ -3167,6 +3179,35 @@ fn role_wire(role: &ContextRole) -> &'static str {
         ContextRole::User | ContextRole::ToolData => "user",
         ContextRole::Assistant => "assistant",
     }
+}
+
+/// Consume the private schema annotation even when tools are retained only
+/// for prefix reuse. Never select a grammar from descriptions or past calls.
+fn scheme_exec_grammar(
+    provider: &AttemptConfig,
+    prompt: &tau_proto::AgentPromptCreated,
+    tools: &mut [serde_json::Value],
+) -> Option<serde_json::Value> {
+    let (spec, tool) = prompt
+        .tools
+        .iter()
+        .zip(tools)
+        .find(|(spec, _)| spec.name.as_str() == "exec")?;
+    let code = tool
+        .pointer_mut("/function/parameters/properties/code")?
+        .as_object_mut()?;
+    if code.remove(tau_proto::SCHEME_EXEC_MARKER)?.as_bool() != Some(true)
+        || !provider.compat.scheme_exec_grammar
+        || prompt.tool_choice != ToolChoice::Auto
+    {
+        return None;
+    }
+    Some(serde_json::json!([{
+        "name": spec.model_visible_name.as_ref().unwrap_or(&spec.name),
+        "parameter": "code",
+        "syntax": "lark",
+        "definition": include_str!("scheme.lark"),
+    }]))
 }
 
 fn convert_tool_definition(tool: &ToolDefinition) -> Result<serde_json::Value, LlmError> {

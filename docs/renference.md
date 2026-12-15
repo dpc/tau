@@ -56,6 +56,27 @@ including replayed history. Tau [selects images newest first](providers.md#chat-
 and skips images whose long side is more than 200 times their short side.
 The context window is separate.
 
+## Experimental Scheme grammar
+
+On a direct Chat Completions endpoint that supports request-supplied Lark
+grammars, enable the server feature. Set `"scheme_exec_grammar": true` in the
+profile's `compat` object, or in the model's `compat` object if the model
+defines one. Select [Scheme code mode](codemode.md) for the model and grant
+`exec`. Use matching harness and provider builds (protocol 29.54 or later).
+The setting defaults to off. Leave it off for an unconstrained baseline.
+
+Tau sends `tool_argument_grammars` only on ordinary inference requests that
+allow calls to the harness's Scheme Function `exec`. The grammar targets the
+tool's visible name and constrains only its `code` string. Pass `vm_id` and
+`wait_seconds` separately.
+
+The [generation subset](../crates/tau-provider-chat-completions/src/scheme.lark)
+balances parentheses, requires whitespace between forms and omits comments.
+These constraints don't guarantee valid values, successful evaluation or
+completion before truncation. A server may reject or ignore an unsupported
+request. Verify that the server enforces the grammar before comparing runs.
+Tau does not retry without the grammar.
+
 ## Structured answers
 
 To constrain generation for `tau exec` answers, set `"json_schema": true` in

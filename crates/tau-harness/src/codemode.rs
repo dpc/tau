@@ -194,9 +194,17 @@ pub(crate) fn project_function_history(context: &mut tau_proto::PromptContext) {
 }
 
 /// Select the raw interface only on the effective, harness-owned declaration.
-pub(crate) fn exec_spec(mut spec: ToolSpec, interpreter: Interpreter, raw: bool) -> ToolSpec {
+pub(crate) fn exec_spec(
+    mut spec: ToolSpec,
+    interpreter: Interpreter,
+    raw: bool,
+    scheme_grammar: bool,
+) -> ToolSpec {
     if !raw {
         if interpreter == Interpreter::Scheme {
+            if scheme_grammar && let Some(parameters) = &mut spec.parameters {
+                parameters["properties"]["code"][tau_proto::SCHEME_EXEC_MARKER] = true.into();
+            }
             spec.description = Some("Run restricted Scheme in a named VM (default main). Use the Scheme tool catalog in the system prompt.".into());
         }
         return spec;

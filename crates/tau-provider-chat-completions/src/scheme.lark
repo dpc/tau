@@ -1,0 +1,7 @@
+start: WS? form rest
+rest: WS more |
+more: form rest |
+form: "(" WS? more ")" | "'" WS? form | ATOM | STRING
+ATOM: /[A-Za-z0-9_+*\/<>=?!.:#$%&~-]+/
+STRING: /"([^"\\\x00-\x1f]|\\["\\nrt])*"/
+WS: /[ \t\r\n]+/

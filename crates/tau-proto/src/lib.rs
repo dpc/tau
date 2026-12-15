@@ -199,7 +199,14 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 53);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 54);
+
+/// Models accepting a Scheme grammar for the harness's Function exec.code.
+pub const SCHEME_EXEC_GRAMMAR_TAG: &str = "tools:scheme-exec-grammar";
+
+/// Private Boolean schema annotation on the harness-owned Scheme code string.
+/// Opted-in adapters consume it before serializing the tool declaration.
+pub const SCHEME_EXEC_MARKER: &str = "x-tau-scheme-exec";
 
 /// Maximum combined number of images and audio clips on one sandbox execution.
 pub const MAX_EXEC_IMAGES: usize = 4;

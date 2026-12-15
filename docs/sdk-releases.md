@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+Protocol 29.54 adds the optional `tools:scheme-exec-grammar` model tag.
+Advertise this tag only if you consume the harness's Boolean
+`x-tau-scheme-exec` annotation on the Scheme `exec.code` schema before
+sending tools upstream. Mixed versions can continue without the experimental
+decoding hint if you omit `compat.scheme_exec_grammar`. Older built-in
+providers reject this key.
+
 Protocol 29.53 adds `PeerSessionProbe.origin` and `PeerConsentProbe.directions`.
 Use `None` for legacy Rust literals and `false` for the new
 `PeerSessionProbeResult.incomplete` flag. Both harnesses must upgrade to exchange

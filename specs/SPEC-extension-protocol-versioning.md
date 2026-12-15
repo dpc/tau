@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.54 adds the optional `tools:scheme-exec-grammar` model tag.
+For tagged models only, the harness adds `x-tau-scheme-exec` to its Scheme
+Function `exec.code` schema. The provider consumes this annotation before
+sending tool definitions. Older peers omit the opt-in decoding hint. Call
+authority and evaluation are unchanged.
+
 Protocol 29.53 gates remote inter-harness operations on authenticated probes
 and directional project policy at both endpoints. Older peer harnesses can
 complete Hello but cannot exchange discovery results, consent snapshots or
