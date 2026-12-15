@@ -505,7 +505,7 @@ where
 
 fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
     let dir_lock_guidance = if dir_lock_enabled {
-        "Commands are inferred read-write only while the agent holds a matching `dir_lock`; otherwise they are read-only. "
+        "Commands are inferred read-write only while the agent holds a matching directory lock; otherwise they are read-only. "
     } else {
         ""
     };
@@ -1049,7 +1049,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             "Execute a shell command via `sh -c`. \
              {dir_lock_guidance}\
              Non-zero exits are returned as structured command results with output details. \
-             Commands have no implicit execution timeout; use cancel to schedule cooperative cancellation. \
+             Commands have no implicit execution timeout. \
              The native `output` body is capped at 2000 lines / 15 KiB; small result \
              metadata is deliberately outside that budget, which does not cap fully \
              rendered provider text. Truncated output keeps the first 1000 and last 1000 lines \
@@ -1063,8 +1063,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              an `invalid-utf8` line flag. Lines that would exceed the 15 KiB output budget \
              are marker-only, e.g. `err(truncated)`. Truncated results include complete totals, a warning, and normally an exact temporary path to up to 16 MiB of rendered output; output beyond that saved cap is explicitly marked incomplete, while platforms or filesystems that cannot enforce private storage report `saved_output_unavailable: true`. Byte totals and artifacts count the complete rendered UTF-8 records, including stream prefixes, flags, and separators, rather than raw process bytes. \
              Stdin is closed and commands cannot receive interactive input. Stdout and stderr may be TTY-backed even though no controlling terminal exists. Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
-             Commands taking longer than 5 seconds include duration metadata. Prefer dedicated \
-             tools like `read`, `grep`, and `find` when they fit."
+             Commands taking longer than 5 seconds include duration metadata."
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
@@ -1081,7 +1080,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Working directory for this invocation only. Relative paths resolve from this shell instance's remembered workdir; omission uses the remembered workdir. This does not change later calls; use workdir in an earlier turn to change later calls."
+                    "description": "Working directory for this invocation only. Relative paths resolve from this shell instance's remembered workdir; omission uses the remembered workdir. This does not change later calls."
                 }
             },
             "required": ["command"],
@@ -1139,7 +1138,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                 },
                 "workdir": {
                     "type": "string",
-                    "description": "Working directory for this invocation, relative to one persisted with `workdir` tool. Default: `.`."
+                    "description": "Working directory for this invocation only. Relative paths resolve from this shell instance's remembered workdir, which is also the default."
                 }
             },
             "required": ["command"],

@@ -7,7 +7,7 @@ use super::*;
 /// defaults.
 #[test]
 fn shell_descriptions_only_include_active_directory_lock_guidance() {
-    let rule = "Commands are inferred read-write only while the agent holds a matching `dir_lock`; otherwise they are read-only.";
+    let rule = "Commands are inferred read-write only while the agent holds a matching directory lock; otherwise they are read-only.";
     for enabled in [false, true] {
         let tools = registered_tool_specs(enabled);
         for name in [SHELL_TOOL_NAME, GPT_SHELL_TOOL_NAME] {

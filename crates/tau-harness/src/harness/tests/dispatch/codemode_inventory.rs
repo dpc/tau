@@ -287,6 +287,10 @@ fn function_prompt_matches_mode_and_grants() {
     use Codemode::{Disabled, ExecOnly, Hybrid};
     for (mode, denied) in [
         (Disabled, &[][..]),
+        (
+            Disabled,
+            &["cancel", "read", "grep", "find", "workdir", "dir_lock"],
+        ),
         (Disabled, &["status", "dir_lock", "shell", "shell_command"]),
         (Hybrid, &[]),
         (ExecOnly, &[]),
@@ -343,7 +347,11 @@ fn function_prompt_matches_mode_and_grants() {
             );
         }
         for name in [
+            "cancel",
+            "grep",
+            "find",
             "read",
+            "workdir",
             "edit",
             "shell",
             "shell_command",
@@ -359,6 +367,28 @@ fn function_prompt_matches_mode_and_grants() {
             );
             assert_eq!(nested(name), python && granted, "{case}: nested {name}");
         }
+        for name in ["shell", "shell_command"] {
+            if let Some(shell) = direct(name) {
+                // Shell definitions also reach agents with no companion tools.
+                // Check the argument descriptions as well as the top-level
+                // text.
+                let description = shell.description.as_deref().expect("description");
+                let schema = shell.parameters.as_ref().expect("schema").to_string();
+                for ungranted in [
+                    "cancel",
+                    "`read`",
+                    "`grep`",
+                    "`find`",
+                    "`workdir`",
+                    "`dir_lock`",
+                ] {
+                    assert!(
+                        !description.contains(ungranted) && !schema.contains(ungranted),
+                        "{case}: {name} references {ungranted}"
+                    );
+                }
+            }
+        }
         for name in ["replace", "gpt_shell", "status"] {
             assert!(direct(name).is_none(), "{case}: direct {name}");
         }
@@ -373,7 +403,7 @@ fn function_prompt_matches_mode_and_grants() {
             ("Prefer `exec`", python && native),
             ("Call catalog functions as Python", python && !native),
             ("Use the `skill` tool", native),
-            ("### Shell workdirs", native),
+            ("### Shell workdirs", native && !denied.contains(&"workdir")),
             ("`tau-status:", status),
             ("wait(tools.status(", status && python),
             (
