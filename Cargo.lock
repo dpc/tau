@@ -2923,7 +2923,7 @@ dependencies = [
 [[package]]
 name = "monty"
 version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=d9aa5df5d9f2a3ef53df967754e4b093f12373d1#d9aa5df5d9f2a3ef53df967754e4b093f12373d1"
+source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
 dependencies = [
  "ahash",
  "bytecount",
@@ -2965,7 +2965,7 @@ dependencies = [
 [[package]]
 name = "monty-alloc"
 version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=d9aa5df5d9f2a3ef53df967754e4b093f12373d1#d9aa5df5d9f2a3ef53df967754e4b093f12373d1"
+source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
 dependencies = [
  "monty-types",
 ]
@@ -2973,7 +2973,7 @@ dependencies = [
 [[package]]
 name = "monty-macros"
 version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=d9aa5df5d9f2a3ef53df967754e4b093f12373d1#d9aa5df5d9f2a3ef53df967754e4b093f12373d1"
+source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2983,7 +2983,7 @@ dependencies = [
 [[package]]
 name = "monty-types"
 version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=d9aa5df5d9f2a3ef53df967754e4b093f12373d1#d9aa5df5d9f2a3ef53df967754e4b093f12373d1"
+source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
 dependencies = [
  "jiff 1.1.0",
  "monty-macros",

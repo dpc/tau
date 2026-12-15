@@ -239,6 +239,39 @@ row.value"#,
 }
 
 #[test]
+fn gather_expands_shell_generator_before_waiting_for_results() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"import asyncio
+results = await asyncio.gather(*(shell_command(command=cmd) for cmd in ["echo a", "echo b"]))
+[r.stdout for r in results]"#,
+    );
+    for (cmd, handle) in [("echo a", 1), ("echo b", 2)] {
+        worker.exchange(
+            json!({"op":"async_call","namespace":"functions","name":"shell_command","arguments":{"command":cmd}}),
+            json!({"ok":handle}),
+        );
+    }
+    resolve(
+        &mut worker,
+        &[1, 2],
+        &[],
+        2,
+        false,
+        json!({"result":{"stdout":"b"}}),
+    );
+    resolve(
+        &mut worker,
+        &[1],
+        &[],
+        1,
+        false,
+        json!({"result":{"stdout":"a"}}),
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"['a', 'b']"}));
+}
+
+#[test]
 fn eager_calls_and_gather_keep_mixed_outcomes_in_input_order() {
     let mut worker = Session::start();
     worker.send(
@@ -247,6 +280,8 @@ successful = tools.echo(value=7)
 failed = tools.echo(value=8)
 cancelled = tools.echo(value=9)
 outcomes = await asyncio.gather(failed, successful, cancelled)
+# Resolve the host type for the first time inside the generator.
+assert not all(not isinstance(r, ToolError) for r in outcomes)
 failure, success, cancellation = outcomes
 assert success.error == 'ordinary data'
 assert not hasattr(failure.details, 'exit_code')
