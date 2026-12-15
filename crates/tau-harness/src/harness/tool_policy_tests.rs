@@ -440,6 +440,12 @@ fn policy_harness_for_model(
     };
     let mut replace = tagged_tool("replace", false, &["shell:edit", "shell:edit:replace"]);
     replace.model_visible_name = Some(ToolName::new("edit"));
+    let mut image = tagged_tool(
+        "read_image",
+        true,
+        &["shell:read", "provider-content:image"],
+    );
+    image.model_visible_name = Some(ToolName::new("view_image"));
     for spec in [
         tagged_tool("edit", true, &["shell:edit", "shell:edit:line"]),
         replace,
@@ -451,11 +457,7 @@ fn policy_harness_for_model(
         tagged_tool("shell", true, &["shell:exec:generic"]),
         tagged_tool("gpt_shell", false, &["shell:exec:shell_command"]),
         tagged_tool("read", true, &["shell:read"]),
-        tagged_tool(
-            "read_image",
-            true,
-            &["shell:read", "provider-content:image"],
-        ),
+        image,
         tagged_tool("workdir", true, &["shell:workdir"]),
         tagged_tool("dir_lock", true, &["shell:lock"]),
     ] {
@@ -589,6 +591,23 @@ fn image_tool_requires_exact_route_modalities() {
         .harness
         .gather_effective_tool_specs_for_role_model(ROLE, Some(&model));
     assert!(with_image.iter().any(|tool| tool.name == "read_image"));
+    for selector in ["read_image", "view_image"] {
+        policy.harness.config.available_roles.insert(
+            ROLE.to_owned(),
+            AgentRole {
+                disable_tools: vec![ToolName::new(selector)],
+                ..AgentRole::default()
+            },
+        );
+        assert!(
+            !policy
+                .harness
+                .gather_effective_tool_specs_for_role_model(ROLE, Some(&model))
+                .iter()
+                .any(|tool| tool.name == "read_image"),
+            "{selector}"
+        );
+    }
 }
 
 fn effective_tool_names(harness: &Harness) -> Vec<String> {

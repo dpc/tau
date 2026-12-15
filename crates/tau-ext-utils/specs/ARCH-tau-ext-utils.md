@@ -2,8 +2,8 @@
 
 `tau-ext-utils` is a first-party utility extension. It owns the model-visible
 `timer` tool in the `timer` group, the provider-independent blob consumer
-`read_image(key)`, and a default-enabled `papercut` diagnostic reporter.
-`read_image` drives the existing directed Blob download state machine on
+`view_image(key)`, and a default-enabled `papercut` diagnostic reporter.
+The internal `read_image` tool drives the existing directed Blob download state machine on
 the main loop, rejects descriptors above its separate 8 MiB image-source
 limit before collecting bytes, verifies complete size and digest, and performs
 one bounded raster decode off-loop. At most eight image calls and pending

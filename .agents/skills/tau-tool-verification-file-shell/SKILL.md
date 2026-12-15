@@ -39,7 +39,7 @@ prompts and denials disclose them. An absent allowlist
 remains unrestricted; an empty list denies all. Treat this as a best-effort
 guardrail, not a sandbox test.
 
-`read_image` accepts exactly one PNG, JPEG, or WebP path, an optional
+`view_image` accepts exactly one PNG, JPEG, or WebP blob key, an optional
 `mode: high | overview`, and an optional `{x,y,width,height}` region; it has no
 multi-image or original-detail form. Bare calls and explicit high calls must
 retain the 2048-side/2,500-patch profile. Experimental overview must stay within

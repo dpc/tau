@@ -264,7 +264,7 @@ its long-dash character and fixed gap, not filter-independent chunk lengths.
 Do not claim stronger style
 stability or silently conflate different model names.
 
-**Inspect the real rendered PNGs with `read_image` before delivery.**
+**Inspect the real rendered PNGs with `view_image` before delivery.**
 Keep chart surfaces human-facing and minimal: metric titles, series legends,
 original-unit ticks, concise scale notation and readable dates such as
 “Sep 25 – Oct 9, 2026”. These dates are UTC date-only shorthand; exact instants

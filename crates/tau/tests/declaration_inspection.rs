@@ -53,6 +53,7 @@ fn declaration_cli_inspects_utils_without_state_or_agent_context() {
     assert_eq!(tools.len(), 3);
     assert_eq!(tools[0]["tool"]["name"], "work_timer");
     assert_eq!(tools[1]["tool"]["name"], "work_read_image");
+    assert_eq!(tools[1]["tool"]["model_visible_name"], "work_view_image");
     assert_eq!(tools[1]["tool"]["parameters"]["required"][0], "key");
     assert_eq!(tools[2]["tool"]["name"], "work_papercut");
     assert!(tools[2]["prompt_fragment"].is_object());

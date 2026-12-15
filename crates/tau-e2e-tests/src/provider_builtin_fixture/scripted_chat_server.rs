@@ -78,7 +78,7 @@ pub(super) struct ScriptedChatServer {
 /// One immutable response in the closed three-request fixture script.
 #[derive(Clone, Copy)]
 enum ScriptStep {
-    /// Request the known original through production read_image.
+    /// Request the known original through production view_image.
     ImageTool,
     /// Confirm the first prepared image continuation.
     ImageAccepted,
@@ -387,7 +387,7 @@ fn scripted_response_parts(
         ScriptStep::ImageTool => (
             "200 OK",
             "text/event-stream",
-            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"prepared-image-call\",\"type\":\"function\",\"function\":{\"name\":\"read_image\",\"arguments\":\"{\\\"key\\\":\\\"7f8459da232a4f4158f03add\\\"}\"}}]}}]}\n\n\
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"prepared-image-call\",\"type\":\"function\",\"function\":{\"name\":\"view_image\",\"arguments\":\"{\\\"key\\\":\\\"7f8459da232a4f4158f03add\\\"}\"}}]}}]}\n\n\
              data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
              data: [DONE]\n\n",
             None,

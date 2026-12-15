@@ -76,6 +76,14 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
         )))?;
         let initial = fixture.recv_request()?;
         assert_eq!(initial.body["model"], "image-model");
+        let names: Vec<_> = initial.body["tools"]
+            .as_array()
+            .expect("model tool list")
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().expect("function name"))
+            .collect();
+        assert!(names.contains(&"view_image"));
+        assert!(!names.contains(&"read_image"));
         let continuation = fixture.recv_request()?;
         let bytes = image_bytes(&continuation)?;
         assert_ne!(
@@ -134,6 +142,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
                     _ => None,
                 })
                 .ok_or("canonical image result missing")?;
+            assert_eq!(result.tool_name.as_str(), "view_image");
             let [ToolResultContentPart::ImageReference(reference)] =
                 result.provider_content.as_slice()
             else {

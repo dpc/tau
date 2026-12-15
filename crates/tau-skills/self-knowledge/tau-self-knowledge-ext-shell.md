@@ -34,7 +34,7 @@ advertise: false
   files, even when their bytes match a directory export.
   Extraction permits only regular files and directories, without executable permissions.
   Results include `kind: file|directory`. Import does not renew retention or
-  execute content. Pass image references directly to `read_image` for inspection.
+  execute content. Pass image references directly to `view_image` for inspection.
 - `edit`: normally the exact-text `replace` implementation. All `oldText` targets
   must match once in the original UTF-8 snapshot and cannot overlap. Matching
   normalizes CRLF/CR and ignores an initial BOM; writes preserve untouched bytes,

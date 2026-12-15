@@ -1,7 +1,7 @@
-# `read_image` visual-fidelity oracle
+# `view_image` visual-fidelity oracle
 
 The experimental overview profile is available for explicitly coarse
-inspection, but bare `read_image` remains high. Overview must not become the
+inspection, but bare `view_image` remains high. Overview must not become the
 default or general workflow guidance until this opt-in live oracle passes. The
 oracle is deliberately outside hermetic CI because it contacts configured
 models and measures model behavior rather than raster geometry.
@@ -36,7 +36,7 @@ it because replay is not new live-fidelity evidence. Preserve each unique trial
 directory with its dated trial id and record the command, candidate change id,
 model route, and three isolated outcomes. Each profile uses an independent
 provider turn that exports the fixture to Blob storage before passing its
-returned `<tau-blob:FULL_KEY>` reference to `read_image`. The test checks byte-free terminal transform
+returned `<tau-blob:FULL_KEY>` reference to `view_image`. The test checks byte-free terminal transform
 metadata so a wrong mode or crop cannot borrow answers from a retained high
 image.
 

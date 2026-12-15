@@ -35,7 +35,7 @@ Protocol 29.
 ## Keys and references
 
 Use a bare 24-digit lowercase hex blob key for tool arguments (`import`,
-`read_image`, and image-generation attachments) and clipboard commands.
+`view_image`, and image-generation attachments) and clipboard commands.
 Those inputs also accept `tau-blob:KEY` and `<tau-blob:KEY>`; brackets
 are for Markdown embedding and are not required for tool input. Tool argument
 structs use the shared `BlobReference` domain type, which deserializes all
@@ -255,7 +255,7 @@ Model-facing text refers to a blob with the canonical Markdown autolink
 `<tau-blob:0123456789abcdef01234567>`: exactly 24 lowercase hex digits,
 the first 96 bits of BLAKE3, without an algorithm label. The example illustrates
 syntax, not an available blob. Consumers share one formatter/parser;
-`import` and `read_image` also accept the bare 24-digit key.
+`import` and `view_image` also accept the bare 24-digit key.
 Only the fixed 96-bit identity is accepted. Old algorithm-labelled full-digest
 references, bare or wrapped, are rejected. This identity targets mostly trusted
 local development.
@@ -282,10 +282,14 @@ Import validates the reference, downloads and verifies the complete original,
 and returns `kind`, `path`, `size`, and recorded `mime_type` when present after
 writing it to a private mode-0600 file on the shell execution host; that local
 path can be passed to filesystem tools. The provider-independent
-`read_image(key)` tool instead consumes a verified original directly from
+`view_image(key)` tool instead consumes a verified original directly from
 Blob storage without granting shell or workdir authority. None of these
 tools exposes store paths, inline original bytes, or execution.
 Tau directory bundles are automatically extracted as described below.
+
+Role `required_tools` entries must use the public name `view_image` (with any
+instance prefix). Existing enable and disable rules can still select the
+internal `read_image` name.
 
 Import restores a safe recorded basename inside a fresh mode-0700 private
 directory, for example `/tmp/tau-blob-LMrKmo/example.txt`. Missing, unsafe or
@@ -397,7 +401,7 @@ contention can also cause `Busy`, which tools display as
 `blob storage is busy`. You cannot infer the exhausted resource or storage
 corruption from this error alone.
 
-If parallel `export`, `import`, or `read_image` calls return `Busy`, keep
+If parallel `export`, `import`, or `view_image` calls return `Busy`, keep
 successful blob references and imported files. Let outstanding calls finish,
 then retry only calls that failed with `Busy`, one at a time. Use a small fixed
 retry budget (for example, two retries per call). If `Busy` persists, stop and
@@ -535,7 +539,7 @@ prepared output; they are not silently promoted because a shared store exists.
 Prepared images are ordinary blobs. Age-based cleanup can remove the pixels
 while the successful tool result remains in history. In a later inference or
 compaction request, confirmed absence replaces the image with a text marker in
-that tool result for the request only. A fresh `read_image` call with a missing
+that tool result for the request only. A fresh `view_image` call with a missing
 source returns a tool error and asks for the source again. Corruption and other
 read failures stop the consuming request; Tau does not regenerate the prepared
 image from its source.

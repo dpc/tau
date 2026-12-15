@@ -33,6 +33,7 @@ fn fixture(dir: &std::path::Path, durable: bool, capable: bool) -> (Harness, Age
         }
     }
     let mut spec = shared_test_tool_spec("read_image");
+    spec.model_visible_name = Some(ToolName::new("view_image"));
     spec.tags = ["blob:read:image", "provider-content:image"]
         .map(tau_proto::ToolTag::new)
         .to_vec();

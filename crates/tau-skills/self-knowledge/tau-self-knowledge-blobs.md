@@ -1,6 +1,6 @@
 ---
 name: tau-self-knowledge-blobs
-description: Use for blob references, file export/import, read_image, large terminal paste retry, retention, and trust boundaries.
+description: Use for blob references, file export/import, view_image, large terminal paste retry, retention, and trust boundaries.
 advertise: false
 ---
 
@@ -63,7 +63,7 @@ permission. Blob retention is independent of extension state and cancellation.
 Tau stores immutable original bytes under a content-addressed key. Markdown and
 model-context prose use `<tau-blob:KEY>`; structured tool results use bare
 keys. Prefer the bare key in `import`,
-`read_image`, image-generation attachments, and clipboard commands; the complete
+`view_image`, image-generation attachments, and clipboard commands; the complete
 plain `tau-blob:KEY` URI or Markdown autolink also works.
 `KEY` is exactly 24 lowercase hex digits (96 bits of BLAKE3), with no
 algorithm label. Inputs normalize once to `BlobKey`; typed blob identity
@@ -81,7 +81,7 @@ Filename and effective MIME are immutable hash-bound metadata; an explicit file 
 overrides extension inference. `import(key)` verifies bytes and metadata, restores
 a safe filename inside a fresh private directory, and returns kind, path, size and
 recorded MIME when present. Legacy or unusable filenames use a generic private file.
-Files are mode 0600 and their parents mode 0700. `read_image(key)` consumes
+Files are mode 0600 and their parents mode 0700. `view_image(key)` consumes
 the original without granting shell or filesystem authority; use it for images
 when available. All three remain subject to their respective tool-role policy.
 Directory export packs standard tar+zstd bytes in-process without a custom header.
@@ -112,11 +112,11 @@ or raises an exception. On success, it adds a numbered label to the printed
 text. A successful snippet's completion includes up to four images after the
 text, in print order, even if the completion arrives in the background.
 
-`read_image` defaults to high detail. Experimental overview mode supports only
+`view_image` defaults to high detail. Experimental overview mode supports only
 coarse inspection; use high detail or native crops for fine claims. See
 `docs/read-image-fidelity-oracle.md` for the fidelity boundary.
 
-`read_image` limits the original source to 8192 pixels per side before EXIF
+`view_image` limits the original source to 8192 pixels per side before EXIF
 orientation, `region` cropping, or profile resizing. Neither `region` nor
 `mode: "overview"` bypasses this limit.
 For tall pages, capture bounded screenshots instead of one oversized full-page

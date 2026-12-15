@@ -1123,7 +1123,7 @@ fn operator_and_integration_help_has_searchable_routes() {
     for (name, terms) in [
         (
             "tau-self-knowledge-blobs",
-            &["blob", "paste", "read_image"][..],
+            &["blob", "paste", "view_image"][..],
         ),
         (
             "tau-self-knowledge-trust-and-data",

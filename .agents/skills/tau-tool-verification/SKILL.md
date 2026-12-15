@@ -15,8 +15,8 @@ Tau exposes different tool sets depending on configuration, provider/model
 capabilities, and extension setup. Common sets include:
 
 * ext-shell's `read`, `export`, `import`, `edit`, and `shell` tools, plus related
-  tools such as `dir_lock`, and std-utils' blob-backed `read_image`;
-  `read_image` appears only on explicitly
+  tools such as `dir_lock`, and std-utils' blob-backed `view_image`;
+  `view_image` appears only on explicitly
   image-capable provider routes;
 * provider/native tools such as `apply_patch` and `shell_command`.
 
@@ -45,7 +45,7 @@ Verify explicit MIME overrides inference and survives import. Changing a name or
 MIME changes identity; repeating the same tuple does not. Legacy missing metadata
 uses a generic private filename and omits MIME. Unsafe names never escape staging.
 Require exactly 24 lowercase hex digits without an algorithm label in exported
-references. Verify import and read_image reject old algorithm-labelled full-digest
+references. Verify import and view_image reject old algorithm-labelled full-digest
 references, full64hex, uppercase, whitespace, suffix paths/queries/fragments,
 and arbitrary shorter prefixes. Check that schemas admit all three forms and
 that `BlobReference` deserialization normalizes them to the same identity.
@@ -65,7 +65,7 @@ Explicit export MIME is a declaration, not verified media. Check a PNG clipboard
 blob inserts its reference with `mime_type: image/png`, never an invented filename.
 For an image original, pass
 the complete blob reference directly to
-`read_image`; import is needed only for filesystem tools.
+`view_image`; import is needed only for filesystem tools.
 Do not inspect harness State paths or treat the digest as provenance or safety.
 
 ## Goal
@@ -340,7 +340,7 @@ The rendering has a blank line after the format header and no prose preamble or
 redundant success header. Errors and partial-mutation recovery retain their
 existing structured details and UI-only diffs.
 
-For complete terminal-frame budgeting, verify an oversized `read_image` result
+For complete terminal-frame budgeting, verify an oversized `view_image` result
 fails as typed content without base64/text fallback. For an oversized
 `edit`/`apply_patch` structured diff, verify only the optional UI diff becomes
 an explicit truncation marker while success or partial failure and changed-file
@@ -369,7 +369,7 @@ Tool description should be short but informative. They should mention the line p
 Load the focused skill for every tool group in scope. The index contains shared
 output rules; the focused skills contain the detailed tool-specific plans.
 
-* `tau-tool-verification-file-shell` — `read`, both `edit` implementations
+* `tau-tool-verification-file-shell` — `read`, `view_image`, both `edit` implementations
   (including the internal exact-text `replace` lifecycle name), `apply_patch`,
   `shell`, and `shell_command`, including ranges, UTF-8, truncation, diffs,
   timeouts, mutation safety, and shell lock coverage.

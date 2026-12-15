@@ -45,7 +45,7 @@ fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
     let overview = run_case(
         "read_image_fidelity_overview",
         &png,
-        "Export fidelity.png exactly once, then pass its returned blob reference to read_image exactly once \
+        "Export fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
          with mode overview and no region. Report the \
          two large panel colors from left to right as exactly OVERVIEW=<LEFT>-<RIGHT>, replacing \
          the placeholders with uppercase color names and adding no other text.",
@@ -65,7 +65,7 @@ fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
     let high = run_case(
         "read_image_fidelity_high",
         &png,
-        "Export fidelity.png exactly once, then pass its returned blob reference to read_image exactly once \
+        "Export fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
          with mode high and no region. Count the \
          narrow black vertical bars inside the white target card near the lower right. Answer \
          exactly HIGH=<COUNT>, replacing the placeholder with the integer and adding no other text.",
@@ -85,7 +85,7 @@ fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
     let crop = run_case(
         "read_image_fidelity_crop",
         &png,
-        "Export fidelity.png exactly once, then pass its returned blob reference to read_image exactly once \
+        "Export fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
          with mode high and region \
          x=1450,y=750,width=200,height=120. Count the narrow black vertical bars in that crop. \
          Answer exactly CROP=<COUNT>, replacing the placeholder with the integer and adding no \
@@ -135,9 +135,9 @@ fn assert_transform(
     let calls = outcome
         .tool_calls
         .iter()
-        .filter(|call| call.name.as_str() == "read_image")
+        .filter(|call| call.name.as_str() == "view_image")
         .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 1, "expected one read_image call");
+    assert_eq!(calls.len(), 1, "expected one view_image call");
     assert!(map_text(&calls[0].arguments, "key").is_some());
     assert!(map_value(&calls[0].arguments, "path").is_none());
     assert_eq!(map_text(&calls[0].arguments, "mode"), Some(mode));
@@ -152,9 +152,9 @@ fn assert_transform(
     let results = outcome
         .tool_results
         .iter()
-        .filter(|result| result.tool_name.as_str() == "read_image")
+        .filter(|result| result.tool_name.as_str() == "view_image")
         .collect::<Vec<_>>();
-    assert_eq!(results.len(), 1, "expected one read_image result");
+    assert_eq!(results.len(), 1, "expected one view_image result");
     assert!(results[0].provider_content.is_empty());
     assert!(metadata_matches(&results[0].result, mode, output));
     assert!(region_matches(

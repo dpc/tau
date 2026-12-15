@@ -7,11 +7,11 @@ advertise: false
 # Standard utility tools
 
 `std-utils` provides `timer` and the default-enabled best-effort `papercut`
-reporter. It also supplies blob-backed `read_image`; load
+reporter. It also supplies blob-backed `view_image`; load
 `tau-self-knowledge-ext-shell` for shell blob transfer and
 `docs/blobs.md` for image/reference details.
 
-`read_image` prepares encoded pixels locally. Persistent invocations with scoped
+`view_image` prepares encoded pixels locally. Persistent invocations with scoped
 storage authority use durable Blob references; ephemeral/memory-only calls
 stay inline. Upload failure does not trigger fallback. Back up the complete
 Blob store alongside journals to preserve available pixels. If the source is

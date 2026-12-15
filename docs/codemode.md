@@ -125,7 +125,7 @@ print("Detail crop")
 print_image(key, region={"x": 10, "y": 20, "width": 512, "height": 256})
 ```
 
-`print_image` uses the same preparation and crop rules as `read_image`, with
+`print_image` uses the same preparation and crop rules as `view_image`, with
 high detail by default. It waits for preparation and returns `None` to Python
 or raises an exception. Python receives no pixels. Each successful call adds a
 numbered label to the printed text. A successful snippet's completion includes

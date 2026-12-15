@@ -2341,7 +2341,7 @@ fn read_image_tool_spec() -> ToolSpec {
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_IMAGE_TOOL_NAME),
-        model_visible_name: None,
+        model_visible_name: Some(tau_proto::ToolName::new("view_image")),
         description: Some("Read one blob key for visual inspection. Result size is the delivered raster; source_size, when present, is the full EXIF-oriented source before cropping or resizing.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({

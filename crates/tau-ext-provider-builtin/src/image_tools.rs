@@ -104,7 +104,7 @@ pub(super) fn declarations(
         if !matches!(profile, BuiltinProviderProfile::Chatgpt(profile) if profile.image_generation) {
             return None;
         }
-        Some(declaration(ToolName::new(format!("codex_image_{index}")), Some(provider.clone()), "Generate one original PNG using the selected ChatGPT account, or edit with optional ordered attachments (up to 5 blob keys for static PNG, JPEG or WebP originals). Omitted or empty attachments generate a new image. Attached original bytes, including metadata, are disclosed to that account; references can expire. Returns a bare blob key, size and MIME headers; pass directly to import or read_image. Originals persist independently of this session, including ephemeral sessions. No masks or batches."))
+        Some(declaration(ToolName::new(format!("codex_image_{index}")), Some(provider.clone()), "Generate one original PNG using the selected ChatGPT account, or edit with optional ordered attachments (up to 5 blob keys for static PNG, JPEG or WebP originals). Omitted or empty attachments generate a new image. Attached original bytes, including metadata, are disclosed to that account; references can expire. Returns a bare blob key, size and MIME headers; pass directly to import or view_image. Originals persist independently of this session, including ephemeral sessions. No masks or batches."))
     }).collect()
 }
 

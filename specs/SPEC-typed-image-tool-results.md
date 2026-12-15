@@ -90,7 +90,7 @@ before model submission. A verified cache hit can still supply the pixels.
 The sandbox helper `print_image(key, *, mode="high", region=None)` requires
 both image modalities, the `tools:background-images` model capability,
 provider protocol 29.46 or newer in this generation, and one authorized
-`read_image` utility. The harness pins the provider and utility connections
+`read_image` utility (visible as `view_image`). The harness pins the provider and utility connections
 at prompt assembly and rechecks the frozen and current grants. It applies
 the ordinary invocation policy and image validation to the private child.
 On success, the helper returns `None` to Python and adds a numbered label to
@@ -100,7 +100,7 @@ owns the images. The harness preserves their order regardless of print
 truncation and discards them if the snippet fails or is canceled.
 
 The provider-independent surface is `tau-ext-utils`'s one-image
-`read_image(key)` tool. Prefer a bare 24-digit lowercase hex blob key for the
+`view_image(key)` tool. The name follows Codex, but the utility takes a blob key instead of a path because it has no filesystem authority. Prefer a bare 24-digit lowercase hex blob key for the
 argument; it also accepts `tau-blob:KEY` or `<tau-blob:KEY>`.
 The input boundary normalizes these spellings once to `BlobKey`. Typed blob
 identity fields serialize only bare keys; original tool-call arguments retain
@@ -131,7 +131,7 @@ them to the final ToolData source, never the placeholder, notice or wait.
 See the native/source lane distinction
 in [SPEC-streamed-tool-output](SPEC-streamed-tool-output.md#source-and-completion).
 
-Direct `read_image` success text reports the delivered raster dimensions as `size: WxH`.
+Direct `view_image` success text reports the delivered raster dimensions as `size: WxH`.
 If those dimensions differ from the full EXIF-oriented source before cropping or
 resizing, it also reports the source dimensions as `source_size: WxH`. The source
 is the coordinate space for subsequent region requests. Detailed preparation

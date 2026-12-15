@@ -23,4 +23,4 @@ tests own Responses wire shape, Lite detail omission, fail-closed route gating,
 request-wide raw and data-URL budgets, and digest-preserving data-URL redaction.
 
 The opt-in real-provider oracle is documented in
-[`read_image` visual-fidelity oracle](../../docs/read-image-fidelity-oracle.md).
+[`view_image` visual-fidelity oracle](../../docs/read-image-fidelity-oracle.md).

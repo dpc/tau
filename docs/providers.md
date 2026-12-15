@@ -1829,7 +1829,7 @@ not-yet-ready invocations stay inline. Text-only routes omit
 historical images without fetching them. See [blob backup and compatibility
 requirements](blobs.md#prepared-image-history-and-backups).
 
-Audited ChatGPT/Codex models support `read_image` through native
+Audited ChatGPT/Codex models support Tau’s blob-backed `view_image` through native
 image tool-result blocks, including Sol 6.1 and account aliases such as
 `chatgpt-fedi/gpt-6-luna`. Tau's source audit checks upstream model modalities
 and Codex's native image function-output encoding, not just public API vision
@@ -2313,7 +2313,7 @@ decoder also accepts plain `tau-blob:KEY` URIs and Markdown autolinks;
 brackets are not required. Each occurrence counts in order as “image 1”,
 “image 2”, etc.;
 there is no automatic recent-image selection. Paths, HTTP/data URLs, OpenAI
-file IDs and resized `read_image` previews are not accepted. Actual original
+file IDs and resized `view_image` previews are not accepted. Actual original
 bytes must decode as static PNG, JPEG or WebP. Animation and unsupported or
 corrupt media fail locally before provider submission. Each original is limited
 to 16 MiB, all originals to 24 MiB, all data URLs including prefixes/padding to
@@ -2338,7 +2338,7 @@ available. Success returns `blob`, `size`, and `mime_type` output headers;
 The complete original PNG (up to 16 MiB, preserving alpha and metadata) lives
 in the harness-wide [blob store](blobs.md), independently of session
 lifetime. Pass the returned bare key directly to
-`read_image` if the model supports image tool results. Use shell `import(key)`
+`view_image` if the model supports image tool results. Use shell `import(key)`
 only when another filesystem tool
 needs a private local copy. No inline image or host storage path is returned by
 generation.

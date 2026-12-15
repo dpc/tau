@@ -1,7 +1,7 @@
 # std-utils
 
-`std-utils` provides the normal `timer` and blob-backed `read_image` tools,
-plus a default-enabled best-effort `papercut` reporter. `read_image(key)` verifies
+`std-utils` provides the normal `timer` and blob-backed `view_image` tools,
+plus a default-enabled best-effort `papercut` reporter. `view_image(key)` verifies
 one immutable original through Blob RPC, then applies the existing bounded
 PNG/JPEG/WebP preparation profiles and returns one typed image tool result. It
 does not grant filesystem or shell authority, and Blob reads do not renew

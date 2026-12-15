@@ -194,7 +194,7 @@ uploads. Edits follow the upstream source and have deterministic tests, but no
 live-account verification. Success returns
 `blob`, `size`, and `mime_type` headers for the original PNG, at most 16 MiB.
 The `blob` header contains a bare 24-digit lowercase hex key. Pass it directly
-to `import` or `read_image`; no inline image or store path is returned. Blobs outlive ephemeral transcripts. Ordinary
+to `import` or `view_image`; no inline image or store path is returned. Blobs outlive ephemeral transcripts. Ordinary
 background/wait/cancel applies; uncertain/failed generation is not retried.
 Cancellation during publication may leave an orphan blob. Network deadline:
 five minutes; overall call: seven minutes. Expired credentials require login
