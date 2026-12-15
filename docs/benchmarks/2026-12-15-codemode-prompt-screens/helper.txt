@@ -1,0 +1,1 @@
+Read values in this directory. In Python compute the count and sum of its integers. Show me exactly `Count: N` once using print_user as an intermediate update, then send exactly `Sum: S` as the final answer using finish. Substitute the numbers for N and S. Don't modify files.

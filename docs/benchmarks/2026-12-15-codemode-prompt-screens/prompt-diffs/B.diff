@@ -1,0 +1,35 @@
+--- stock-prompt.md
++++ variant-B-prompt.md
+@@ -42,16 +42 @@
+-For shell commands, process `stdout` and `stderr` (1 MiB combined). Check `truncated` for missing data and `valid_utf8` for decoding errors. `body` is a shorter ordered preview (`out ` and `err `). A nonzero exit is a shell result, not a `ToolError`. `stream=False` skips progress updates but keeps the final capture.
+-
+-One command:
+-
+-```python
+-{{#unless capabilities.tools.exec_shell_bare}}
+-run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
+-{{/unless}}
+-r = await {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}(command="echo ready", stream=False)
+-if isinstance(r, ToolError):
+-    print(r.message)
+-else:
+-    print(r["shell_process_facts"]["exit_code"], r["stdout"])
+-```
+-
+-Independent commands:
++Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only.
+@@ -59,0 +45 @@
++import asyncio
+@@ -63 +48,0 @@
+-import asyncio
+@@ -66 +51 @@
+-    for cmd in ["echo ok", "echo failed >&2; exit 7"]
++    for cmd in ["echo ok", "exit 7"]
+@@ -69,6 +54 @@
+-    if isinstance(r, ToolError):
+-        print(r.message)
+-    elif r["shell_process_facts"]["exit_code"] == 0:
+-        print(r["body"])
+-    else:
+-        print(r["shell_process_facts"], r["body"])
++    print(r.message if isinstance(r, ToolError) else (r["shell_process_facts"]["exit_code"], r["body"]))

@@ -9,6 +9,7 @@ apply to the workloads in each report.
 | 2026-12-15 | [Traditional vs. exclusive code mode](2026-12-15-codemode-matched/README.md) | `969059a6` |
 | 2026-12-15 | [Sustained code-mode comparison and interrupted pilot](2026-12-15-codemode-sustained/README.md) | `969059a6` |
 | 2026-12-15 | [Sequential cloud code-mode comparison and CLI pilot](2026-12-15-codemode-sequential/README.md) | `77da2dae` |
+| 2026-12-15 | [Python prompt screens and interrupted stdout pilot](2026-12-15-codemode-prompt-screens/README.md) | `d4f33f2e`, `77da2dae` |
 
 For future runs, add a dated directory and an entry in this index. Record the
 exact Tau revision, model routes and effort, tool policies, tasks and scoring,
