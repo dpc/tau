@@ -41,7 +41,24 @@ accounting. See \`share/evals/README.md\` in the source checkout (or
    \`parallel/incident\` and \`parallel/cascade\` cases go from two waves of
    lookups to repeated linked cohorts.
 
-## Improve behavior, then minimize the prompt
+## Improve built-in guidance, not task prompts
+
+Focus on improving Tau's built-in prompts and tool guidance so models can
+use the harness and its tools across tasks. Keep eval prompts and fixtures
+stable by default. If you need a small correction to measure the intended
+behavior, document the change and use the same corrected inputs in both arms.
+Keep fixture-specific hints, answers, and procedures out of the built-ins.
+
+At the first failure, compare the run trace with the request sent to the
+provider, including the rendered instructions and tool declarations, and with
+the tool results the model saw. Look for missing, ambiguous, or contradictory
+guidance about the harness or its tools. Clarify or remove misleading text
+at its source. If guidance is missing, add only enough to help models with
+the same behavior across tasks.
+
+See `tau-self-knowledge-debugging` for private provider request captures.
+
+## Measure behavior, then minimize the prompt
 
 - State the target and acceptance criteria first. For parallelism, measure
   whether independent calls actually overlap, dependencies stay ordered, and
@@ -50,8 +67,9 @@ accounting. See \`share/evals/README.md\` in the source checkout (or
   tool metric need not improve end-to-end latency.
 - Use the stock prompt as A. In B, target the observed mistake. Try different
   approaches: a short corrective rule, a contrast with the bad behavior, or a
-  worked example. Once a variant works, try deleting the instruction as a
-  control. Test compact rewrites against stock and the best longer candidate.
+  general example drawn from outside the eval fixture. Once a variant works,
+  try deleting the instruction as a control. Test compact rewrites against
+  stock and the best longer candidate.
   Prefer the shortest **tested** version that preserves the quality and behavior you
   need on the original and transfer tasks. If none improves on stock, keep
   stock. Measure the effective prompt size; fewer characters need not mean
@@ -64,10 +82,11 @@ accounting. See \`share/evals/README.md\` in the source checkout (or
   and observed cached input tokens: a fresh session or unique prefix does not
   guarantee a cold provider cache. Label separate cache or configuration
   diagnostics rather than pooling them with the main comparison.
-- Use a few pairs as a pilot. Repeat the comparison to check whether the gain
-  survives run-to-run variation. To test whether the gain transfers, reserve a
-  task at similar difficulty that you haven't used to tune or select the
-  prompt. Keep timeouts and bad model runs in the denominator. List invalid
+- For stochastic model comparisons, run at least three independent attempts
+  per task per arm, including controls and shorter prompt variants. Run more
+  attempts if results are noisy, and report all attempts. To test whether the
+  gain transfers, reserve a task at similar difficulty that you haven't used
+  to tune or select the prompt. Keep timeouts and bad model runs in the denominator. List invalid
   setup attempts separately and explain each exclusion.
 
 ## Report pass rate, cost, and wall clock
