@@ -1398,3 +1398,51 @@ fn loop_guard_preserves_blocked_breaker_after_background_cancellation() {
         "cancellation must retain its existing notification disposition"
     );
 }
+
+/// A tool-only stop must release one-shot callers and leave no continuation
+/// for cold restore, even though the runtime guard itself is not persisted.
+#[test]
+fn loop_guard_tool_stop_settles_once_across_resume() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    h.submit_user_prompt(test_session_id("s1"), "try a tool".to_owned())
+        .expect("submit");
+
+    // The third identical error triggers a pivot; the fourth exhausts it.
+    for idx in 0..4 {
+        let prompt = read_nth_prompt_created(&h, idx);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            &format!("failure-{idx}"),
+            "missing_tool",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("tool response");
+    }
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event, Event::HarnessNotice(notice)
+            if notice.message.contains("Loop guard stopped automatic continuation")
+    )));
+    let assert_settled = |h: &Harness| {
+        assert_eq!(
+            agent_event_count(h, |e| matches!(e, Event::AgentPromptStarted(_))),
+            4
+        );
+        assert_eq!(
+            agent_event_count(h, |e| matches!(e, Event::ProviderToolError(_))),
+            4
+        );
+        assert_eq!(
+            agent_event_count(h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            1
+        );
+    };
+    assert_settled(&h);
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut resumed =
+        echo_harness_with_start_reason("s1", td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    assert_settled(&resumed);
+    resumed.shutdown().expect("shutdown");
+}

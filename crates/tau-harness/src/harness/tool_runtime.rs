@@ -1462,6 +1462,9 @@ impl Harness {
                     .pending_prompts
                     .retain(|prompt| !prompt.is_loop_guard());
                 if conv.dispatch.pending_prompts.is_empty() && !has_ready_message_wake {
+                    // The temporary Idle above only closes the tool batch.
+                    // With no continuation left, publish outer-turn settlement.
+                    self.set_agent_turn_state(cid, AgentTurnState::Idle);
                     return;
                 }
             }
