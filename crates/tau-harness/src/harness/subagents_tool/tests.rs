@@ -4,6 +4,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::Command;
 
+use super::super::peer_access;
 use super::*;
 
 /// Queue admission must retain the combined body and notice weight rather than
@@ -67,7 +68,7 @@ fn probe_failure(
                 },
             },
         },
-        &crate::harness::peer_access::Access::fixture(policy.clone()),
+        &peer_access::Access::fixture(policy.clone()),
         &Arc::new(path_std_sync_atomic::AtomicBool::new(canceled)),
     )
     .expect_err("target must be unavailable")

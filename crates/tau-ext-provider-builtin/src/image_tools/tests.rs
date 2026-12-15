@@ -2,6 +2,7 @@ use std::io::{BufReader, Cursor};
 use std::time::Duration;
 
 use tau_client::{ExtensionBuilder, TauExtension, TauExtensionRunner};
+use tau_config::settings::Codemode;
 use tau_proto::{BlobDescriptor, BlobError, HarnessInputMessage, HarnessOutputMessage};
 
 use super::*;
@@ -330,7 +331,7 @@ fn image_declarations_default_on_but_remain_role_authorized() {
             BuiltinProviderProfile::Chatgpt(crate::ChatGptProfile {
                 image_generation: enabled,
                 codemode: if lite {
-                    tau_config::settings::Codemode::ExecOnly.into()
+                    Codemode::ExecOnly.into()
                 } else {
                     Default::default()
                 },

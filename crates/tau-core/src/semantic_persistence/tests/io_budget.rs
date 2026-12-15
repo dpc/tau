@@ -88,7 +88,7 @@ fn session_append_io_budget_after_late_write_failures() {
     // Fail three successive payloads after the header and a large prefix.
     *backend.traffic() = Traffic::default();
     backend.inject_short_writes(vec![(2, PREFIX), (4, PREFIX), (6, PREFIX)]);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     store
         .append_session_event_at(session, None, message("x".repeat(PREFIX)), now)
         .expect("seed");

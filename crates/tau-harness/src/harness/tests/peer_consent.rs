@@ -1,6 +1,8 @@
 //! A restored local offer remains inspectable and revocable with no remote
 //! process. Only the actual current main may change it.
 
+use std::sync::atomic::AtomicBool;
+
 use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::*;
 
@@ -108,7 +110,7 @@ fn peer_probe_callback_checks_operation_and_consumes_the_live_request() {
     let access = h.peer_access(PeerDirections::Outgoing);
     let caller = h.session_runtime.current_session_id.clone();
     let target: tau_proto::SessionId = "target".parse().expect("id");
-    let canceled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let canceled = Arc::new(AtomicBool::new(false));
     for wrong in [true, false] {
         let request = tau_proto::ObservationId::random();
         let probe = PeerConsentProbe {

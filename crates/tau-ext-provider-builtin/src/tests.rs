@@ -5,6 +5,7 @@ use std::net::Shutdown;
 use std::sync::{Condvar, atomic as path_std_sync_atomic};
 use std::{io as path_std_io, time as path_std_time};
 
+use tau_config::settings::Codemode;
 use tau_proto::ProviderBackendKind;
 use tau_provider_codex::oauth as path_tau_provider_codex_oauth;
 
@@ -3237,7 +3238,7 @@ fn oauth_auth_replacement_omits_runtime_surface() {
     let mut profile = ChatGptProfile {
         image_generation: false,
         auth: OpenAiAuth::default(),
-        codemode: tau_config::settings::Codemode::ExecOnly.into(),
+        codemode: Codemode::ExecOnly.into(),
         cache_diagnostics: Default::default(),
         ..Default::default()
     };

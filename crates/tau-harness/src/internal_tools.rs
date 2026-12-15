@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tau_proto::peer_consent::PeerDirections;
 use tau_proto::{
     CborValue, Event, ModelId, SessionId, StartAgentRequest, ToolCallId, ToolError, ToolName,
     ToolProgress, ToolResult, ToolSpec, ToolUseState, WorkStatusSnapshot,
@@ -822,9 +823,7 @@ impl<'a> InternalToolHost<'a> {
         };
         let tx = self.harness.runtime_io.tx.clone();
         let current_session_id = self.harness.session_runtime.current_session_id.clone();
-        let inter_session_policy = self
-            .harness
-            .peer_access(tau_proto::peer_consent::PeerDirections::Outgoing);
+        let inter_session_policy = self.harness.peer_access(PeerDirections::Outgoing);
         let command = crate::event::SessionDiscoveryCompletedCommand {
             conversation_id: conversation_id.clone(),
             session_generation: self.harness.session_runtime.current_session_generation,

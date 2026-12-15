@@ -23,6 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tau_config::settings::WaitTimeoutBounds;
+use tau_proto::peer_consent::PeerDirections;
 use tau_proto::{
     AgentContextKey, AgentContextValue, AgentId, AgentMessageReceived, AgentMessageSent,
     AgentWatchUpdateCause, AgentWatchesUpdated, CborValue, Event, ToolBackgroundError,
@@ -3000,7 +3001,7 @@ impl Harness {
         let tx = self.runtime_io.tx.clone();
         let session_generation = self.session_runtime.current_session_generation;
         let cancellation = self.inbound_cancellation(&client_id);
-        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Incoming);
+        let policy = self.peer_access(PeerDirections::Incoming);
         thread::spawn(move || {
             let result =
                 authenticate_external_agent_message_sender(&request, &pin, &policy, &cancellation)

@@ -301,7 +301,7 @@ fn live_shell_io_budget_after_large_prefix() {
         stream.poll(deadline);
         let report = receive(&rx);
         assert_eq!(report.sequence, batch);
-        if batch > 0 {
+        if 0 < batch {
             assert_eq!(report.text, "\nout tick");
         }
         stream.poll(deadline + Duration::from_secs(60));

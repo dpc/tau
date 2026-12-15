@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use tau_proto::peer_consent::{PeerConsentProbe, PeerConsentSnapshot, PeerEndpoint};
+use tau_proto::peer_consent::{
+    PeerConsentProbe, PeerConsentSnapshot, PeerDirections, PeerEndpoint,
+};
 use tau_proto::peer_lane::{
     ConnectedPeerRequest, HeldPeerTarget, PeerLaneOperation, PeerLaneQuery,
 };
@@ -211,7 +213,7 @@ impl Harness {
             },
         );
         let tx = self.runtime_io.tx.clone();
-        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Outgoing);
+        let policy = self.peer_access(PeerDirections::Outgoing);
         std::thread::spawn(move || {
             let result = observe(&peer, probe, &policy, &canceled);
             let _ = tx.send(HarnessEvent::Command(HarnessCommand::PeerSendSelected(
@@ -301,7 +303,7 @@ impl Harness {
                 message: r.message.clone(),
             },
         );
-        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Outgoing);
+        let policy = self.peer_access(PeerDirections::Outgoing);
         let tx = self.runtime_io.tx.clone();
         std::thread::spawn(move || {
             let result = transmit(socket, &s.request, pin, &policy, &s.canceled);

@@ -21,8 +21,8 @@ use tau_proto::{
 use crate::event_log::EventLog;
 use crate::extension::ExtensionConnectCommand;
 use crate::extension_isolation_tempdir::ExtensionIsolationTempDir;
-use crate::harness::SessionGeneration;
 use crate::harness::user_discovery::UserScan;
+use crate::harness::{SessionGeneration, peer_access};
 
 /// Grace period before a blocked supervised writer is forcefully unblocked.
 pub(crate) const SUPERVISED_CLEANUP_GRACE: Duration = Duration::from_secs(2);
@@ -80,7 +80,7 @@ pub(crate) enum HarnessCommand {
     /// Complete receiver-side authentication for an inbound external message.
     ExternalMessageAuthCompleted(Box<ExternalMessageAuthCompletedCommand>),
     /// Authentication of an inbound discovery or consent probe.
-    PeerProbeVerified(Box<crate::harness::peer_access::Verified>),
+    PeerProbeVerified(Box<peer_access::Verified>),
     /// Off-loop, content-free selection for an ordinary peer send.
     PeerSendSelected(tau_proto::ObservationId, Box<crate::harness::ObservedPeer>),
     /// A content-free exact-session query completed off the event loop.

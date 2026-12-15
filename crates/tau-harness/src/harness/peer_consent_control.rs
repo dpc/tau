@@ -240,7 +240,7 @@ impl Harness {
         let request = tau_proto::ObservationId::random();
         let permit = PeerIoPermit::outbound().ok_or("peer I/O busy")?;
         let tx = self.runtime_io.tx.clone();
-        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Either);
+        let policy = self.peer_access(PeerDirections::Either);
         let cancel = Arc::new(AtomicBool::new(false));
         self.peer_messaging.consent_control =
             Some(Pending::Lookup(pending, operation, request, cancel.clone()));
