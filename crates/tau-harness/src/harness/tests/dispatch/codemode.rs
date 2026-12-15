@@ -399,14 +399,14 @@ def finish(handle):
     assert 'result' in event, event
     assert select([handle]) is None
     return event['result']
-shell = import_tool('functions', 'shell_command')
-first = finish(shell(command='echo hello; exit 7'))
-second = finish(tools.shell(command='echo world >&2', stream=False))
+first_handle = shell_command(command='echo hello; exit 7')
+second_handle = shell(command='echo world >&2', stream=False)
+first, second = wait(first_handle, second_handle)
 assert first['shell_process_facts']['exit_code'] == 7
 assert first['stdout'] == 'hello\n' and not first['stderr']
 assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
-streaming_enabled = wait(tools.shell(command='echo captured', stream=True))
+streaming_enabled = finish(tools.shell(command='echo captured', stream=True))
 assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
 first['body'].strip() + '; ' + second['body'].strip()
 "#;
@@ -416,6 +416,52 @@ first['body'].strip() + '; ' + second['body'].strip()
         s.model_visible_name.as_ref().is_some_and(|name| name.as_str() == "shell_command")
     )));
     h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn bare_shell_binding_and_call_follow_the_role_grant() {
+    for (granted, denied) in [("shell", "shell_command"), ("shell_command", "shell")] {
+        let state = TempDir::new().expect("test state");
+        let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
+        let role = h
+            .config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("configured role");
+        role.enable_tools.retain(|tool| tool.as_str() != denied);
+        role.disable_tools
+            .extend([denied, "read", "edit"].map(ToolName::new));
+        let prompt = start_exec_prompt(&mut h, true);
+        let text = &prompt.system_prompt;
+        assert!(text.contains(&format!("`{granted}(keyword=value)`")));
+        for name in [denied, "read", "edit", "workdir"] {
+            assert!(
+                !text.contains(&format!("`{name}(keyword=value)`")),
+                "{name}"
+            );
+        }
+        let code = format!(
+            r#"
+try:
+    denied = {denied}
+    assert False, 'binding should be denied'
+except RuntimeError as exc:
+    assert 'tool not enabled' in str(exc), exc
+try:
+    {denied}(command='echo denied', stream=False)
+    assert False, 'call should be denied'
+except RuntimeError as exc:
+    assert 'tool not enabled' in str(exc), exc
+wait({granted}(command='echo granted', stream=False))['stdout'].strip()
+"#
+        );
+        assert_snippet(&mut h, &prompt, &code, "granted");
+        assert!(!event_log_contains_any_source(&h, |e| matches!(e,
+            Event::ToolStarted(s) if s.parent_call_id.is_some()
+                && s.model_visible_name.as_ref().unwrap_or(&s.tool_name).as_str() == denied
+        )));
+        h.shutdown().expect("shutdown");
+    }
 }
 
 #[test]
@@ -451,7 +497,7 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
         assert!(line.contains(field), "{line}");
     }
     assert!(!catalog.lines().any(|l| l.starts_with("gpt_shell(")));
-    let code = "f = tools.shell_command\nassert signature(import_tool('functions', 'shell_command')) == signature(f)\nsignature(f)";
+    let code = "f = shell_command\nassert signature(import_tool('functions', 'shell_command')) == signature(f) == signature(tools.shell_command)\nsignature(f)";
     assert_snippet(&mut h, &prompt, code, line);
     assert!(nested_calls(&h, "outer", "gpt_shell").is_empty());
     h.shutdown().expect("shutdown");
@@ -492,9 +538,14 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
         let [single, group] = examples.as_slice() else {
             panic!("expected one single-command and one batch example");
         };
-        for example in [single, group] {
-            assert!(example.contains(&format!("\"{shell_alias}\"")), "{example}");
-        }
+        assert!(
+            single.contains(&format!("wait({shell_alias}(command=")),
+            "{single}"
+        );
+        assert!(
+            group.contains(&format!("calls = [{shell_alias}(command=")),
+            "{group}"
+        );
         batch(
             &mut h,
             &prompt,
@@ -1885,6 +1936,52 @@ fn bound_alias_rechecks_current_role_before_starting_tool() {
     assert!(!event_log_contains_any_source(
         &h,
         |e| matches!(e, Event::ToolStarted(r) if r.call_id.as_str().starts_with("exec-"))
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn cached_bare_shell_rechecks_current_role_for_calls_and_signatures() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
+    let prompt = start_exec_prompt(&mut h, true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            ("bind", "main", "run = shell"),
+            ("invoke", "main", "run(command='echo denied')"),
+            ("reflect", "main", "signature(shell)"),
+        ],
+    );
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "bind")
+    ));
+
+    let role = h.role_name_for_agent_id(&prompt.agent_id);
+    let policy = h
+        .config
+        .available_roles
+        .get_mut(&role)
+        .expect("active role");
+    policy.enable_tools.retain(|tool| tool.as_str() != "shell");
+    policy.disable_tools.push(ToolName::new("shell"));
+    drive(&mut h, 2);
+    for id in ["invoke", "reflect"] {
+        assert!(
+            event_log_contains_any_source(&h, |e| matches!(
+                e,
+                Event::ProviderToolError(r) if r.call_id.as_str() == id
+                    && r.message.contains("current role does not enable this tool")
+            )),
+            "{id}"
+        );
+    }
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ToolStarted(r) if r.parent_call_id.is_some())
     ));
     h.shutdown().expect("shutdown");
 }

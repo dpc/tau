@@ -5,7 +5,7 @@ Call the native `wait` tool directly to join outer background calls or wait for 
 {{/if}}
 
 {{/if}}
-`exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. Call `tools.NAME(keyword=value)` using the exact catalog name. `f = tools.NAME` binds the tool without calling it; use `import_tool("functions", name)` for a dynamic name, Python keyword, or leading `_`. `signature(f)` shows its catalog line.
+`exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Call {{#each capabilities.tools.exec_bare_tools}}`{{this}}(keyword=value)`{{#unless @last}}, {{/unless}}{{/each}} directly. {{/if}}Call `tools.NAME(keyword=value)` using the exact catalog name. `f = tools.NAME` binds the tool without calling it; use `import_tool("functions", name)` for a dynamic name, Python keyword, or leading `_`. `signature(f)` shows its catalog line.
 
 Calling a catalog tool starts it and returns a handle, not its output. Wait for the result, then `print` the fields you need to see or leave a final expression to display its value. Filter large results in Python: each tool can return up to 1 MiB, but prints and the final value or error share a 16 KiB display.
 
@@ -36,8 +36,10 @@ For shell commands, process `stdout` and `stderr` (1 MiB combined). Check `trunc
 One command:
 
 ```python
+{{#unless capabilities.tools.exec_shell_bare}}
 run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
-r = wait(run(command="echo ready", stream=False))
+{{/unless}}
+r = wait({{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}(command="echo ready", stream=False))
 if isinstance(r, ToolError):
     print(r.message)
 else:
@@ -47,8 +49,10 @@ else:
 Independent commands:
 
 ```python
+{{#unless capabilities.tools.exec_shell_bare}}
 run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
-calls = [run(command=cmd, stream=False) for cmd in ["echo ok", "echo failed >&2; exit 7"]]
+{{/unless}}
+calls = [{{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}(command=cmd, stream=False) for cmd in ["echo ok", "echo failed >&2; exit 7"]]
 for r in wait(calls):
     if isinstance(r, ToolError):
         print(r.message)

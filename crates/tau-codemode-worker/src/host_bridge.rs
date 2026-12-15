@@ -23,6 +23,11 @@ const TOOLS_INSTANCE: MontyUuid = MontyUuid::from_u128(2);
 // Not a Python identifier. Only a successful host import mints this callable.
 const TOOL_PREFIX: &str = "$tau-tool:";
 
+fn is_bare_tool(name: &str) -> bool {
+    // Same public names as the Python prompt's exec_bare_tools capability.
+    matches!(name, "read" | "edit" | "shell" | "shell_command")
+}
+
 #[derive(Serialize)]
 struct HostFrame<'a> {
     /// The operation requested from the parent.
@@ -68,6 +73,8 @@ enum Request<'a> {
 }
 
 /// Resolves host globals and authorizes first-class tool bindings.
+/// Monty may retain resolved values across feeds; calls and signatures
+/// still go through the host's live grant checks.
 pub(super) fn lookup(
     lookup: &ReplNameLookup,
     input: &mut impl Read,
@@ -88,18 +95,22 @@ pub(super) fn lookup(
             | "finish" | "print_user",
         ) => MontyObject::function(name, None).into(),
         (None, "ToolError") => wait::tool_error_type().into(),
-        (Some(TOOLS_INSTANCE), name) => match exchange(
-            Request::Import {
-                namespace: FUNCTIONS,
-                name,
-            },
-            input,
-            output,
-            budget,
-        )? {
-            Ok(value) => value.into(),
-            Err(error) => error.into(),
-        },
+        (object_id, name)
+            if object_id == Some(TOOLS_INSTANCE) || (object_id.is_none() && is_bare_tool(name)) =>
+        {
+            match exchange(
+                Request::Import {
+                    namespace: FUNCTIONS,
+                    name,
+                },
+                input,
+                output,
+                budget,
+            )? {
+                Ok(value) => value.into(),
+                Err(error) => error.into(),
+            }
+        }
         _ => NameLookupResult::Undefined,
     })
 }
@@ -240,6 +251,9 @@ pub(super) fn dispatch(
             })
         }
         (None, "wait") => return wait::dispatch(&call.args, input, output, budget),
+        // Monty can call a global without looking it up first. Call and
+        // Import both check the same host grant; no extra import is needed.
+        (None, name) if is_bare_tool(name) => tool_call(FUNCTIONS, name, &call.args),
         (None, name) => {
             let Some(binding) = name.strip_prefix(TOOL_PREFIX) else {
                 return Ok(ExtFunctionResult::NotFound(name.to_owned()));

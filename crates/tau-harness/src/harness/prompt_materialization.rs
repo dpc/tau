@@ -2686,6 +2686,12 @@ impl Harness {
                         .resolve_provider(spec.name.as_str())?;
                     let projection = self.exec_eligible(spec, provider, agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
+                    // Same public names as the Python worker's is_bare_tool.
+                    if selection.interpreter == Interpreter::Python
+                        && matches!(alias.as_str(), "read" | "edit" | "shell" | "shell_command")
+                    {
+                        capabilities.tools.exec_bare_tools.push(alias.to_string());
+                    }
                     capabilities.tools.exec_status |= self.is_status_capability(spec);
                     capabilities.tools.exec_dir_lock |=
                         spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
@@ -2700,6 +2706,14 @@ impl Harness {
                 .collect();
             catalog.sort_unstable();
             capabilities.tools.exec_catalog = catalog.join("\n");
+            capabilities.tools.exec_bare_tools.sort_unstable();
+            capabilities.tools.exec_shell_bare = shell_alias.is_some_and(|alias| {
+                capabilities
+                    .tools
+                    .exec_bare_tools
+                    .iter()
+                    .any(|name| name == alias.as_str())
+            });
             capabilities.tools.print_image = model
                 .and_then(|model| self.print_grant(model, tool_specs, tau_proto::ToolMedia::Image))
                 .is_some();

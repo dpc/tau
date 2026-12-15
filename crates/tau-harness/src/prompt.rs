@@ -300,6 +300,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_scheme: bool,
     /// Registered signatures for the effective nested tool surface.
     pub(crate) exec_catalog: String,
+    /// Granted nested names callable directly in the Python REPL.
+    pub(crate) exec_bare_tools: Vec<String>,
     /// Whether exec can report status through the hidden status tool.
     pub(crate) exec_status: bool,
     /// Whether exec can acquire directory locks.
@@ -310,6 +312,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) audio: bool,
     /// Model-visible alias of a nested shell command tool, if available.
     pub(crate) exec_shell: Option<String>,
+    /// Whether the chosen shell alias is a Python global.
+    pub(crate) exec_shell_bare: bool,
 }
 
 impl Default for PromptToolCapabilities {
@@ -320,11 +324,13 @@ impl Default for PromptToolCapabilities {
             exec_only: false,
             exec_scheme: false,
             exec_catalog: String::new(),
+            exec_bare_tools: Vec::new(),
             exec_status: false,
             exec_dir_lock: false,
             print_image: false,
             audio: false,
             exec_shell: None,
+            exec_shell_bare: false,
         }
     }
 }

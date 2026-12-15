@@ -323,6 +323,7 @@ fn function_prompt_matches_mode_and_grants() {
         (Hybrid, &["status"]),
         (Hybrid, &["dir_lock", "shell", "shell_command"]),
         (ExecOnly, &["dir_lock"]),
+        (ExecOnly, &["shell", "edit"]),
         (ExecOnly, &["status", "shell", "shell_command"]),
     ] {
         let state = TempDir::new().expect("test state");
@@ -390,6 +391,12 @@ fn function_prompt_matches_mode_and_grants() {
                 "{case}: direct {name}"
             );
             assert_eq!(nested(name), python && granted, "{case}: nested {name}");
+            let bare = matches!(name, "read" | "edit" | "shell" | "shell_command");
+            assert_eq!(
+                text.contains(&format!("`{name}(keyword=value)`")),
+                bare && python && granted,
+                "{case}: bare {name}"
+            );
         }
         for name in ["shell", "shell_command"] {
             if let Some(shell) = direct(name) {
@@ -434,10 +441,17 @@ fn function_prompt_matches_mode_and_grants() {
                 "save the `update` handle",
                 python && !denied.contains(&"dir_lock"),
             ),
-            ("```python", python && !denied.contains(&"shell")),
             (
-                r#"import_tool("functions", "shell")"#,
+                "```python",
+                python && (!denied.contains(&"shell") || !denied.contains(&"shell_command")),
+            ),
+            (
+                r#"wait(shell(command="echo ready""#,
                 python && !denied.contains(&"shell"),
+            ),
+            (
+                r#"wait(shell_command(command="echo ready""#,
+                python && denied.contains(&"shell") && !denied.contains(&"shell_command"),
             ),
             ("print_image", false),
         ] {

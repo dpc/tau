@@ -376,6 +376,51 @@ fn tools_dispatch_directly_and_bind_callable_aliases_without_invoking_them() {
 }
 
 #[test]
+fn bare_file_tools_bind_and_start_independent_calls_before_waiting() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"reader = read
+assert signature(reader) == 'read(path: str) -> str'
+first = reader(path='a.txt')
+second = edit(path='b.txt')
+assert [first, second] == [5, 6]
+assert wait(second, first) == ['edited b.txt', 'contents of a.txt']
+def read(path):
+    return path.upper()
+read(path='local')
+"#,
+    );
+    worker.exchange(
+        json!({"op":"import","namespace":"functions","name":"read"}),
+        json!({"ok":true}),
+    );
+    worker.exchange(
+        json!({"op":"signature","namespace":"functions","name":"read"}),
+        json!({"ok":"read(path: str) -> str"}),
+    );
+    for (name, path, handle) in [("read", "a.txt", 5), ("edit", "b.txt", 6)] {
+        worker.exchange(
+            json!({"op":"call","namespace":"functions","name":name,"arguments":{"path":path}}),
+            json!({"ok":handle}),
+        );
+    }
+    for (handle, result) in [(6, "edited b.txt"), (5, "contents of a.txt")] {
+        worker.exchange(
+            json!({"op":"wait","handle":handle}),
+            json!({"ok":{"result":result}}),
+        );
+    }
+    assert_eq!(worker.recv()["result"], json!({"Ok":"LOCAL"}));
+
+    worker.send("workdir()");
+    assert!(
+        worker.recv()["result"]["Err"]
+            .as_str()
+            .is_some_and(|error| error.contains("NameError"))
+    );
+}
+
+#[test]
 fn interrupt_resumes_python_and_host_wait_does_not_use_compute_budget() {
     let mut worker = Session::start();
     worker.send(

@@ -217,6 +217,8 @@ else:
     print(r['stdout'], r['shell_process_facts']['exit_code'])
 ```
 
+When the Python catalog includes `read`, `edit`, `shell`, or `shell_command`, you can call or bind those names directly. For example, `shell_command(command='echo ready')` returns the same kind of handle as `tools.shell_command(...)`. Use the spelling in your catalog and pass the handle to `wait` to get the result.
+
 Call an enabled tool with `tools.lookup(query='item')`, or bind an alias with `lookup = tools.lookup` and call it later with `lookup(query='item')`. Binding alone doesn't invoke the tool. Use dotted syntax for tool names that are Python identifiers, aren't keywords, and don't start with `_`. A bare `tools()` call is invalid. Use `import_tool('functions', name)` to bind a tool by its string name if you're authorized to call it from `exec`. Pass tool arguments by keyword.
 
 The Python catalog in the `exec` prompt pairs each tool's visible name with its signature. With protocol 29.43 on both sides, Tau derives a signature at registration for ordinary extension functions that lack a usable explicit signature. The derived signature lists keyword arguments from the input schema and uses `object` for the unknown result type. Extension authors can supply an explicit signature to describe the result of `wait` and any semantic updates. Older extensions need an explicit signature for `exec`. Tag a tool `tool:direct-only` to keep it out of `exec`; omit the explicit signature too if you support older harnesses.
