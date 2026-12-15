@@ -748,7 +748,7 @@ impl Harness {
         })
     }
 
-    /// Lower the Python keyword map to the frozen provider's argument shape.
+    /// Lower the worker's arguments to the frozen provider's argument shape.
     pub(crate) fn prepare_exec_request(
         &self,
         cid: &AgentId,
@@ -757,17 +757,32 @@ impl Harness {
         target: &Target,
     ) -> Result<ToolRequest, (Rejection<'static>, &'static str)> {
         let arguments = if is_exec_patch(&target.spec) {
-            let patch = args
-                .as_object()
-                .filter(|args| args.len() == 1)
-                .and_then(|args| args.get("patch"))
-                .and_then(serde_json::Value::as_str)
-                .ok_or((
-                    Rejection::PatchShape,
-                    "apply_patch expects exactly one keyword argument: patch (str)",
-                ))?;
+            let patch = match &args {
+                serde_json::Value::String(patch)
+                    if visible.as_str() == "apply_patch"
+                        && target.spec.name.as_str() == "apply_patch"
+                        && self.prompt_selection(&target.prompt).interpreter
+                            == Interpreter::Python =>
+                {
+                    Some(patch.as_str())
+                }
+                serde_json::Value::Object(fields) if fields.len() == 1 => {
+                    fields.get("patch").and_then(serde_json::Value::as_str)
+                }
+                _ => None,
+            }
+            .ok_or((
+                Rejection::PatchShape,
+                "apply_patch expects exactly one keyword argument: patch (str)",
+            ))?;
             CborValue::Text(patch.to_owned())
         } else {
+            if args.is_string() {
+                return Err((
+                    Rejection::NestedSchema,
+                    "tools accept keyword arguments only",
+                ));
+            }
             tau_proto::json_to_cbor(&args)
         };
         validate_tool_arguments(&target.spec, &arguments)

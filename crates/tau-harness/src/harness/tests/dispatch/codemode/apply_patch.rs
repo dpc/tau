@@ -54,10 +54,30 @@ fn bare_apply_patch_binding_and_call_follow_the_role_grant() {
         let code = if granted {
             format!(
                 r#"
-assert (await apply_patch(patch={direct_patch})).startswith("A ")
+for invoke in [
+    lambda: tools.apply_patch(1),
+    lambda: tools.apply_patch({{"patch": {direct_patch}}}),
+    lambda: tools.apply_patch({direct_patch}, {bound_patch}),
+    lambda: tools.apply_patch({direct_patch}, patch={bound_patch}),
+    lambda: tools.shell_command("echo not a patch"),
+]:
+    try:
+        invoke()
+        assert False, "invalid positional arguments"
+    except TypeError:
+        pass
+try:
+    tools.apply_patch(input={direct_patch})
+    assert False, "input= is not a patch argument"
+except RuntimeError:
+    pass
+assert (await apply_patch({direct_patch})).startswith("A ")
 p = apply_patch
 assert signature(p) == signature(tools.apply_patch)
 assert (await p(patch={bound_patch})).startswith("A ")
+patch_again = import_tool("functions", "apply_patch")
+assert (await patch_again({direct_patch})).message == "patch-target-exists"
+assert (await tools.apply_patch({bound_patch})).message == "patch-target-exists"
 "done"
 "#
             )
@@ -65,7 +85,7 @@ assert (await p(patch={bound_patch})).startswith("A ")
             format!(
                 r#"
 try:
-    await apply_patch(patch={direct_patch})
+    await apply_patch({direct_patch})
     assert False, "call should be denied"
 except RuntimeError as exc:
     assert "tool not enabled" in str(exc), exc
@@ -81,7 +101,7 @@ except RuntimeError as exc:
         assert_snippet(&mut h, &prompt, &code, "done");
         assert_eq!(
             nested_calls(&h, "outer", "apply_patch").len(),
-            if granted { 2 } else { 0 }
+            if granted { 4 } else { 0 }
         );
         for file in [direct, bound] {
             if granted {
@@ -92,6 +112,33 @@ except RuntimeError as exc:
         }
         h.shutdown().expect("shutdown");
     }
+}
+
+#[test]
+fn positional_patch_text_does_not_reach_an_ordinary_tool_with_the_same_name() {
+    let state = TempDir::new().expect("test state");
+    let mut h = quiet_provider_harness(state.path()).expect("harness");
+    enable_worker(&mut h, Codemode::ExecOnly);
+    connect_ready_configured_extension(&mut h, "fixture", "fixture", tau_proto::ClientKind::Tool);
+    let mut spec = shared_test_tool_spec("apply_patch");
+    spec.exec_signature = Some("(text: str) -> str".into());
+    spec.parameters = Some(serde_json::json!({"type": "string"}));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("fixture"), spec);
+    let prompt = start_exec_prompt(&mut h, true);
+    assert!(advertises_bare_alias(&prompt.system_prompt, "apply_patch"));
+    let code = r#"
+try:
+    await tools.apply_patch("not a patch tool")
+    assert False, "the ordinary tool should reject positional arguments"
+except RuntimeError as exc:
+    assert "keyword arguments only" in str(exc), exc
+"done"
+"#;
+    assert_snippet(&mut h, &prompt, code, "done");
+    assert!(nested_calls(&h, "outer", "apply_patch").is_empty());
+    h.shutdown().expect("shutdown");
 }
 
 #[test]
@@ -148,6 +195,11 @@ try:
     import_tool("functions", "apply_patch")
     assert False
 except RuntimeError:
+    pass
+try:
+    p({patch})
+    assert False, "the renamed patch still takes only keyword arguments"
+except TypeError:
     pass
 for args in [{{}}, {{"patch": 1}}, {{"patch": {patch}, "extra": True}}]:
     try:

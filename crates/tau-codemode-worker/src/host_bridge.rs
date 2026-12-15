@@ -326,13 +326,25 @@ fn tool_call<'a>(
     name: &'a str,
     args: &'a CallArgs,
 ) -> Result<Request<'a>, MontyException> {
-    if args.args().len() != 0 {
-        return Err(type_error("tools accept keyword arguments only"));
-    }
+    let mut positional = args.args();
+    let arguments = if let Some(value) = positional.next() {
+        if namespace != FUNCTIONS || name != "apply_patch" {
+            return Err(type_error("tools accept keyword arguments only"));
+        }
+        let patch = value
+            .as_str()
+            .filter(|_| positional.len() == 0 && args.kwargs().len() == 0)
+            .ok_or_else(|| {
+                type_error("apply_patch expects one positional patch string or patch=")
+            })?;
+        Arguments::PositionalPatch(patch)
+    } else {
+        Arguments::Keywords(args)
+    };
     Ok(Request::AsyncCall {
         namespace,
         name,
-        arguments: Arguments(args),
+        arguments,
     })
 }
 
@@ -500,13 +512,20 @@ impl Serialize for ImageArguments<'_> {
     }
 }
 
-/// The validated keyword object for a tool call.
-struct Arguments<'a>(&'a CallArgs);
+/// A keyword object or a raw string that the host must authorize as a patch.
+enum Arguments<'a> {
+    Keywords(&'a CallArgs),
+    PositionalPatch(&'a str),
+}
 
 impl Serialize for Arguments<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let args = match self {
+            Self::Keywords(args) => args,
+            Self::PositionalPatch(patch) => return serializer.serialize_str(patch),
+        };
         let mut object = serializer.serialize_map(None)?;
-        for (key, value) in self.0.kwargs() {
+        for (key, value) in args.kwargs() {
             let key = key
                 .as_str()
                 .ok_or_else(|| S::Error::custom("expected a keyword string"))?;
