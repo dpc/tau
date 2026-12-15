@@ -13,15 +13,17 @@ blob_limits:
 agent_retention: null
 diagnostic_retention: 30d
 # Other sessions are readable only for occurrences written under a matching project root.
-agent_trace_export:
-  by_reader: []
-  by_writer: []
+# Use permissions.outgoing (reader) or permissions.incoming (writer).
+agent_trace_export: {}
 # Saved agents may be loaded from the same startup project by default.
 agent_load:
   allow_project_roots: []
+# Remote discovery and messaging require an explicit grant at each end.
+# notices.outgoing and notices.incoming are optional advisory strings.
 inter_session:
-  outgoing_notice: null
-  incoming_notice: null
+  permissions:
+    outgoing: []
+    incoming: []
   allow_project_roots: null
   deny_project_roots: null
 # Show a one-line Tau onboarding prompt to the initial interactive UI.

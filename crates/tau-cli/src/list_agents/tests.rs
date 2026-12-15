@@ -668,6 +668,7 @@ fn run_roster_timeout_peer(
                 if let Err(error) =
                     writer.write_message(&HarnessOutputMessage::PeerSessionProbeResult(
                         tau_proto::PeerSessionProbeResult {
+                            incomplete: false,
                             request_id: format!("unrelated-{index}"),
                             available: false,
                         },
@@ -694,6 +695,7 @@ fn run_roster_timeout_peer(
         RosterTimeoutPeerBehavior::PartialFrameTrickle => {
             let frame = tau_proto::encode_message_to_vec(
                 &HarnessOutputMessage::PeerSessionProbeResult(tau_proto::PeerSessionProbeResult {
+                    incomplete: false,
                     request_id: "unrelated-".repeat(128),
                     available: false,
                 }),

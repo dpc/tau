@@ -24,6 +24,13 @@ pub(super) fn seed_test_peer(
     delegate: Option<&AgentId>,
     remote_worker: bool,
 ) -> (PeerConsent, PeerLaneSelection, RouteMember) {
+    h.config
+        .accepted_harness_settings
+        .inter_session
+        .allow_project_roots = Some(vec![
+        tau_config::inter_session_policy::ProjectRootGlob::new("/**".into())
+            .expect("all fixture projects"),
+    ]);
     let main = h.ensure_main_agent().expect("main").expect("available");
     let local = PeerEndpoint {
         session: h.session_runtime.current_session_id.clone(),
@@ -674,7 +681,7 @@ fn check_peer_handoff(
     let grant = remote.clone();
     let server = std::thread::spawn(move || {
         let (mut reader, mut writer) =
-            admit_test_peer(&listener, &session, tau_proto::ProtocolVersion::new(29, 18));
+            admit_test_peer(&listener, &session, tau_proto::PROTOCOL_VERSION);
         let Some(tau_proto::HarnessInputMessage::PeerConsentProbe(probe)) =
             reader.read_message().expect("lookup")
         else {
@@ -799,172 +806,22 @@ fn check_peer_handoff(
 /// Admission of a 29.17 peer must stop before any consent probe or message.
 #[test]
 fn connected_send_refuses_peer_revision_29_17_without_fallback() {
-    check_send_refuses_older_peer(true, 17, "does not support connected lanes");
+    check_send_refuses_older_peer(true, 17, "peer unavailable");
 }
 
 /// An already running older daemon sees only hello, never a raw fallback.
 #[test]
 fn direct_send_refuses_peer_revision_29_19_without_fallback() {
-    check_send_refuses_older_peer(false, 19, "requires explicit session_connect");
+    check_send_refuses_older_peer(false, 19, "peer unavailable");
 }
 
-/// A 29.35 main can accept a main's exact send, not a worker's exact fallback.
+/// Even the previous revision must not receive metadata before policy
+/// admission.
 #[test]
-fn worker_fallback_requires_29_36_before_transmitting() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    configure_main_role(&mut h, "engineer");
-    h.ensure_main_agent().expect("main");
-    let worker =
-        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
-    let session = "previous-worker-peer".parse().expect("session");
-    let (consent, mut selection, _) = seed_test_peer(&mut h, &session, Some(&worker), true);
-    let remote = consent.local.owner.clone();
-    let recipient = tau_proto::ExternalAgentMessageRecipient::Exact(selection.target.agent.clone());
-    selection.target = remote.main.clone();
-    selection.assignment = None;
-    let stem = td.path().join("previous-worker-peer");
-    let listener = UnixListener::bind(crate::runtime_dir::socket_path(&stem)).expect("socket");
-    let _registration = crate::runtime_dir::register_test_permitted_session_harness(
-        session.as_str(),
-        stem,
-        td.path().to_owned(),
-    );
-    let server = std::thread::spawn(move || {
-        let (mut reader, mut writer) = admit_test_peer(
-            &listener,
-            &remote.session,
-            tau_proto::ProtocolVersion::new(29, 35),
-        );
-        let Some(tau_proto::HarnessInputMessage::PeerConsentProbe(probe)) =
-            reader.read_message().expect("probe")
-        else {
-            panic!("expected selection")
-        };
-        writer
-            .write_message(&tau_proto::HarnessOutputMessage::PeerConsentSnapshot(
-                Box::new(PeerConsentSnapshot {
-                    request: probe.request,
-                    endpoint: Some(remote),
-                    consent: Some(consent),
-                    member: None,
-                    selection: Some(selection),
-                    worker_selection: None,
-                }),
-            ))
-            .expect("selection");
-        writer.flush().expect("flush");
-        assert!(reader.read_message().expect("clean close").is_none());
-    });
-    let cid = h.agent_runtime.agent_registry.agent_routes[&worker].clone();
-    let call_id = ToolCallId::new("worker-fallback");
-    h.tool_routing
-        .tool_runtime
-        .tool_agents
-        .insert(call_id.clone(), cid.clone());
-    crate::InternalToolHost::new(&mut h)
-        .publish_external_agent_message(
-            &cid,
-            session,
-            recipient,
-            "must stay local".into(),
-            call_id.clone(),
-            ToolName::new("message"),
-            tau_proto::ToolType::Function,
-            tau_proto::CborValue::Null,
-            None,
-        )
-        .expect("send");
-    finish_test_peer_selection(&mut h);
-    server.join().expect("previous peer");
-    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(error) if error.call_id==call_id && error.message.contains("recipient selection"))));
-    h.shutdown().expect("shutdown");
-}
-
-/// A connected 29.34 peer may still select a worker for a bare address.
-/// The same selection for an explicit main address must stop before the body.
-#[test]
-fn connected_main_redirection_requires_29_35_after_selection() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    configure_main_role(&mut h, "engineer");
-    let session = "previous-peer".parse().expect("session");
-    let (consent, selection, _) = seed_test_peer(&mut h, &session, None, true);
-    let remote = consent.local.owner.clone();
-    let main = remote.main.agent.clone();
-    let stem = td.path().join("previous-peer");
-    let listener = UnixListener::bind(crate::runtime_dir::socket_path(&stem)).expect("socket");
-    let _registration = crate::runtime_dir::register_test_permitted_session_harness(
-        session.as_str(),
-        stem,
-        td.path().to_owned(),
-    );
-    let server = std::thread::spawn(move || {
-        for exact in [true, false] {
-            let (mut reader, mut writer) = admit_test_peer(
-                &listener,
-                &remote.session,
-                tau_proto::ProtocolVersion::new(29, 34),
-            );
-            let Some(tau_proto::HarnessInputMessage::PeerConsentProbe(probe)) =
-                reader.read_message().expect("probe")
-            else {
-                panic!("expected selection")
-            };
-            writer
-                .write_message(&tau_proto::HarnessOutputMessage::PeerConsentSnapshot(
-                    Box::new(PeerConsentSnapshot {
-                        request: probe.request,
-                        endpoint: Some(remote.clone()),
-                        consent: Some(consent.clone()),
-                        member: None,
-                        selection: Some(selection.clone()),
-                        worker_selection: None,
-                    }),
-                ))
-                .expect("selection");
-            writer.flush().expect("flush");
-            let submission = reader.read_message().expect("submission or clean close");
-            if exact {
-                assert!(submission.is_none());
-            } else {
-                assert!(
-                    matches!(submission, Some(tau_proto::HarnessInputMessage::ConnectedPeerMessage(m))
-                    if m.pin.selected == selection && m.request.message.body() == "bare")
-                );
-            }
-        }
-    });
-    use tau_proto::ExternalAgentMessageRecipient as Recipient;
-    let cid = h.agent_runtime.agent_registry.agent_routes[h.main_agent_id().expect("main")].clone();
-    for (id, recipient) in [
-        ("exact", Recipient::Exact(main)),
-        ("bare", Recipient::BareEntrypoint),
-    ] {
-        let call_id = ToolCallId::new(id);
-        h.tool_routing
-            .tool_runtime
-            .tool_agents
-            .insert(call_id.clone(), cid.clone());
-        crate::InternalToolHost::new(&mut h)
-            .publish_external_agent_message(
-                &cid,
-                session.clone(),
-                recipient,
-                id.to_owned(),
-                call_id,
-                ToolName::new("message"),
-                tau_proto::ToolType::Function,
-                tau_proto::CborValue::Null,
-                None,
-            )
-            .expect("send");
-        finish_test_peer_selection(&mut h);
+fn peer_policy_requires_29_53_before_any_selection() {
+    for connected in [true, false] {
+        check_send_refuses_older_peer(connected, 52, "peer unavailable");
     }
-    server.join().expect("previous peer");
-    assert!(event_log_events(&h).iter().any(|e| matches!(e, Event::ToolError(error)
-        if error.call_id == ToolCallId::new("exact") && error.message.contains("recipient selection"))));
-    h.shutdown().expect("shutdown");
 }
 
 fn check_send_refuses_older_peer(connected: bool, minor: u32, expected: &str) {
@@ -973,6 +830,13 @@ fn check_send_refuses_older_peer(connected: bool, minor: u32, expected: &str) {
     configure_main_role(&mut h, "engineer");
     let session: tau_proto::SessionId = "consent-only-peer".parse().expect("session");
     h.ensure_main_agent().expect("main").expect("available");
+    h.config
+        .accepted_harness_settings
+        .inter_session
+        .allow_project_roots = Some(vec![
+        tau_config::inter_session_policy::ProjectRootGlob::new("/**".into())
+            .expect("all fixture projects"),
+    ]);
     if connected {
         seed_test_peer(&mut h, &session, None, false);
     }

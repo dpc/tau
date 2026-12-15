@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.53 adds `PeerSessionProbe.origin` and `PeerConsentProbe.directions`.
+Use `None` for legacy Rust literals and `false` for the new
+`PeerSessionProbeResult.incomplete` flag. Both harnesses must upgrade to exchange
+peer messages or metadata. These fields do not affect journal replay.
+
 Protocol 29.52 adds `ToolResultContentPart::Audio` and `AudioReference`.
 Update exhaustive matches and use `is_media_reference` and
 `encoded_media_bytes` for both images and audio. Keep audio bytes and

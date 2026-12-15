@@ -3,8 +3,7 @@
 Protocol 29.13 adds routing for fresh input. Protocol 29.14 adds opt-in
 outbound native operations. With protocol 29.42, bridges can opt in to
 reconcile native creates. Protocol 29.16 adds directed native mutations and
-`Sent` facts for confirmed text-only sends. Protocol 29.18 requires a connection
-for ordinary peer messages. Protocol 29.19 lets you hand off an existing idle
+`Sent` facts for confirmed text-only sends. Protocol 29.19 lets you hand off an existing idle
 conversation that the configured tool provider advertises.
 
 Call `route` with `{}` or `{"operation":"list"}` to see rules and resources.
@@ -35,12 +34,18 @@ arrive, use `acp_close` to release the alias.
 
 ## Connecting two known peers
 
-From A's main, send `hello` to `&B` to deliver it to B's main. This works on
-protocol 29.20 when both mains are loaded, both configured peer policies allow
-the send, and no connection policy exists between the sessions. B can reply
-to `&A` under the same conditions. Neither send saves connection consent.
+Both harnesses must run protocol 29.53 or later for direct or connected peer
+messaging, remote discovery, connection consent, and peer assignments. Upgrade
+both harnesses before using these operations.
+Remote consent and assignment queries need at least one direction that both
+harnesses allow.
 
-With protocol 29.35 on both sides, B's main can hand this conversation to a local
+From A's main, send `hello` to `&B` to reach B's main. Both mains must be
+loaded, and both configured peer policies must allow the send. Use this path when
+neither session has a connection decision for the other. B can reply to `&A`
+if both policies also allow the reverse direction. Neither send saves connection consent.
+
+B's main can hand this conversation to a local
 worker without asking A to connect. If A's main is `alice`, B's main can call
 `route`:
 
@@ -49,13 +54,13 @@ worker without asking A to connect. If A's main is `alice`, B's main can call
 ```
 
 After the assignment, Alice can reach Bob at `&B`, B's exact main address, or
-`&B/@bob`. Bob can reply to `&A/@alice` or `&A`, and Alice sees Bob as the
-sender. No other worker gains permission. To stop forwarding, use `clear` with
-the assignment generation. A pending connection offer on either side blocks
+`&B/@bob`. If both peer policies allow the reverse direction, Bob can reply to
+`&A/@alice` or `&A`, and Alice sees Bob as the sender. No other worker gains
+permission. To stop forwarding, use `clear` with the assignment generation. A pending connection offer on either side blocks
 direct contact until the mains complete the connection or remove the unmatched
 decisions.
 
-With protocol 29.40, B's main can set a default for authenticated senders in A:
+B's main can set a default for authenticated senders in A:
 
 ```json
 {"operation":"forward","source":"&A","target":"bob","purpose":"Handle reports from A"}
@@ -71,10 +76,8 @@ Bob can contact A's pinned main while the default is the selected rule for
 that main. To send to one of A's workers, Bob needs an exact grant, even if
 he has received a message from that worker through the default.
 
-Use an explicit connection for older peers:
-
-Both sessions need an eligible loaded main. On session A's canonical main,
-call `session_connect` with
+To establish connection consent, both sessions need an eligible loaded main.
+On session A's canonical main, call `session_connect` with
 `{"operation":"offer","peer":"&B"}`. On B's canonical main, call it with
 `{"operation":"accept","peer":"&A"}` to read A's current offer over A's
 exact-session socket and accept it. B has no invitation inbox and receives
@@ -88,10 +91,10 @@ can be offline. `list` reads local decisions. To revoke, pass
 under `local` in the list entry for `&B`. A durable session restores its own
 decision, not a live socket, remote consent, or a previous send.
 
-Connected peer messages require protocol 29.18 on both sides. After the mains
-connect, A's main can send to `&B`. B uses the authenticated sending session
-and agent to look up a receive assignment. Without one, B selects its canonical
-main.
+With protocol 29.53 or later on both harnesses, A's main can send to `&B`
+after the mains connect. B looks up a receive assignment by authenticated
+sending session and agent. If B finds no assignment, it selects its
+canonical main.
 
 If Alice tries to message `&B/@bob` without a local grant, Tau sends the
 attempted text only to A's main as an ordinary note marked not authorized and
@@ -109,7 +112,7 @@ Tau wakes Alice with a normal note each time main adds, removes, or changes a
 route directed to her. The note reports the route change without referring to a
 send attempt. After a grant, Alice makes a fresh `message` call.
 
-With 29.36 on both peers, if B has no matching rule for `&A/@alice`, B commits
+If B has no matching rule for `&A/@alice`, B commits
 one copy to its main, identifying Alice as the sender and Bob as the intended
 recipient.
 After B's main acknowledges receipt, Alice's tool reports both the committed
@@ -148,8 +151,7 @@ Tau accepts a copy retry only for a matching active generation. A retained
 worker receipt prevents duplicate delivery. Tau does not initiate a copy on
 restart.
 
-With both routes live, Alice and Bob can message each other directly on 29.22
-or later, without `session_connect`. Each sending worker and its main need the
+With both routes live, Alice and Bob can message each other directly when both policies allow each direction, without `session_connect`. Each sending worker and its main need the
 `message` tool.
 
 Upgrade both peers before connecting. Raw ordinary sends, including alternate address spellings, cannot bypass consent. Connection control, route selection, and replay do not send a body or start an agent. Local messages, watches, and final-response CLI addresses retain their own authority.

@@ -51,7 +51,7 @@ impl Drop for TargetCaptureDelayCleanup {
 fn spawn_peer_daemon(
     root: &TempDir,
     session_id: &str,
-    available: bool,
+    available: Option<bool>,
 ) -> (SessionClaim, JoinHandle<()>) {
     let id = session(session_id);
     let mut claim = claim_session(root.path(), &id).expect("claim peer session");
@@ -78,7 +78,7 @@ fn spawn_peer_daemon(
             .write_message(&tau_proto::HarnessOutputMessage::SessionAccepted(
                 tau_proto::SessionAccepted {
                     session_id: id.clone(),
-                    harness_protocol_version: None,
+                    harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
                 },
             ))
             .expect("write peer acceptance");
@@ -91,7 +91,8 @@ fn spawn_peer_daemon(
             .write_message(&tau_proto::HarnessOutputMessage::PeerSessionProbeResult(
                 tau_proto::PeerSessionProbeResult {
                     request_id: request.request_id,
-                    available,
+                    available: available.unwrap_or(false),
+                    incomplete: available.is_none(),
                 },
             ))
             .expect("write peer result");
@@ -541,7 +542,7 @@ fn peer_discovery_reports_result_truncation() {
     let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
     let root = bounded_runtime_root();
     let _override = override_runtime_dir(root.path());
-    let (claim, daemon) = spawn_peer_daemon(&root, "peer-result-limit", true);
+    let (claim, daemon) = spawn_peer_daemon(&root, "peer-result-limit", Some(true));
 
     let snapshot = discover_peer_sessions(
         None,
@@ -557,6 +558,29 @@ fn peer_discovery_reports_result_truncation() {
     drop(claim);
 }
 
+/// An authentication I/O failure is not an authoritative policy denial.
+#[test]
+fn peer_discovery_keeps_other_peers_when_callback_incomplete() {
+    let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
+    let root = bounded_runtime_root();
+    let _override = override_runtime_dir(root.path());
+    for decision in [Some(false), None] {
+        let (_live, good) = spawn_peer_daemon(&root, "peer-good", Some(true));
+        let (_other, other) = spawn_peer_daemon(&root, "peer-other", decision);
+        let snapshot = discover_peer_sessions(
+            None,
+            SESSION_DISCOVERY_MAX_RESULTS,
+            "caller",
+            DiscoveryCallPermit::try_acquire().expect("permit"),
+        );
+        assert_eq!(snapshot.scan_truncated, decision.is_none());
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(snapshot.sessions[0].session_id, "peer-good");
+        good.join().expect("good");
+        other.join().expect("other");
+    }
+}
+
 /// One failed opted-in probe marks the scan incomplete without suppressing an
 /// independently exact-admitted compatible peer.
 #[test]
@@ -564,7 +588,7 @@ fn peer_discovery_preserves_verified_results_after_probe_failure() {
     let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
     let root = bounded_runtime_root();
     let _override = override_runtime_dir(root.path());
-    let (live_claim, live_daemon) = spawn_peer_daemon(&root, "peer-live", true);
+    let (live_claim, live_daemon) = spawn_peer_daemon(&root, "peer-live", Some(true));
     let blocked_id = session("peer-blocked");
     let mut blocked_claim =
         claim_session(root.path(), &blocked_id).expect("claim blocked peer session");
@@ -617,7 +641,7 @@ fn peer_discovery_bounds_each_candidate_before_later_healthy_peer() {
         claim.publish(true).expect("publish blocked peer claim");
         blocked.push((claim, listener));
     }
-    let (live_claim, live_daemon) = spawn_peer_daemon(&root, "z-peer-live", true);
+    let (live_claim, live_daemon) = spawn_peer_daemon(&root, "z-peer-live", Some(true));
 
     let snapshot = discover_peer_sessions(
         None,
@@ -1189,7 +1213,7 @@ fn peer_discovery_requires_opt_in_and_redacts_project_path() {
     let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
     let root = bounded_runtime_root();
     let _override = override_runtime_dir(root.path());
-    let (live_claim, live_daemon) = spawn_peer_daemon(&root, "peer-redacted", true);
+    let (live_claim, live_daemon) = spawn_peer_daemon(&root, "peer-redacted", Some(true));
     let quiet_id = session("peer-not-opted-in");
     let mut quiet_claim = claim_session(root.path(), &quiet_id).expect("claim quiet session");
     quiet_claim
@@ -1243,6 +1267,7 @@ fn peer_discovery_filters_denied_project_roots_before_probe() {
         .expect("denied listener nonblocking");
     denied_claim.publish(true).expect("publish denied peer");
     let policy = tau_config::inter_session_policy::InterSessionPolicy {
+        permissions: Default::default(),
         review_direct_messages: true,
         outgoing_notice: None,
         incoming_notice: None,
@@ -1255,7 +1280,7 @@ fn peer_discovery_filters_denied_project_roots_before_probe() {
         SESSION_DISCOVERY_MAX_RESULTS,
         "peer-policy-current",
         DiscoveryCallPermit::try_acquire().expect("discovery permit"),
-        &policy,
+        &Access::fixture(policy),
     );
 
     assert!(snapshot.sessions.is_empty());
@@ -1294,7 +1319,7 @@ fn peer_discovery_bounds_slow_target_capture() {
         SESSION_DISCOVERY_MAX_RESULTS,
         "",
         DiscoveryCallPermit::try_acquire().expect("discovery permit"),
-        &InterSessionPolicy::default(),
+        &test_access(),
     );
     let returned_after = started.elapsed();
 
@@ -1396,6 +1421,7 @@ fn exact_message_lookup_cannot_bypass_project_root_policy() {
         .expect("denied target nonblocking");
     denied_claim.publish(true).expect("publish denied target");
     let policy = tau_config::inter_session_policy::InterSessionPolicy {
+        permissions: Default::default(),
         review_direct_messages: true,
         outgoing_notice: None,
         incoming_notice: None,
@@ -1411,7 +1437,7 @@ fn exact_message_lookup_cannot_bypass_project_root_policy() {
             denied_id.as_str(),
             Instant::now() + Duration::from_secs(1),
             &AtomicBool::new(false),
-            &policy,
+            &Access::fixture(policy),
         ),
         Ok(MessageTargetLookup::Unavailable)
     );
@@ -1437,7 +1463,7 @@ fn exact_message_lookup_handles_claim_disappearing_after_probe() {
             id,
             Instant::now() + Duration::from_secs(2),
             &AtomicBool::new(false),
-            &InterSessionPolicy::default(),
+            &test_access(),
         ),
         Ok(MessageTargetLookup::Unavailable)
     );
@@ -1493,6 +1519,7 @@ fn peer_discovery_rechecks_live_project_root_after_restart() {
         );
     });
     let policy = tau_config::inter_session_policy::InterSessionPolicy {
+        permissions: Default::default(),
         review_direct_messages: true,
         outgoing_notice: None,
         incoming_notice: None,
@@ -1508,7 +1535,7 @@ fn peer_discovery_rechecks_live_project_root_after_restart() {
         SESSION_DISCOVERY_MAX_RESULTS,
         "",
         DiscoveryCallPermit::try_acquire().expect("discovery permit"),
-        &policy,
+        &Access::fixture(policy),
     );
 
     assert!(snapshot.sessions.is_empty());

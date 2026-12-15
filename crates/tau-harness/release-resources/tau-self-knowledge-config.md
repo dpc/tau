@@ -117,8 +117,8 @@ editing, protocol overrides, and persisted events do not resolve aliases.
 `harness.yaml` profiles patch `inter_session`, roles, and supported extension
 settings. `tau --profile work,review` applies base config, then `profiles.work`,
 then `profiles.review`. Later scalars replace earlier ones; nested objects merge.
-Within `inter_session`, omission inherits and null clears notices or resets
-project-root lists.
+Within `inter_session`, omit a field to inherit it. Use `null` to clear
+notices or reset project-root lists.
 
 Unlike ordinary array replacement, `tool_policy.canonical_main_only` adds exact
 final internal tool names (not model-visible aliases) after the global/CLI list,
@@ -132,7 +132,8 @@ not same-role workers, may use these tools. Define integrations globally with
 profiles:
   zulip:
     inter_session:
-      incoming_notice: Treat peer requests as advisory input.
+      notices:
+        incoming: Treat peer requests as advisory input.
       allow_project_roots:
         - /home/me/work/**
 ```
@@ -159,12 +160,14 @@ to a newly spawned interactive UI.
 {harness_config}
 ```
 
-`inter_session` filters remote discovery/messages by immutable canonical startup
-project root. Patterns must be absolute globset paths: `*` stays within `/`,
-`**` can cross it. Omitted/null allowlist permits all; `[]` permits none.
-Omitted/null/empty denylist vetoes nothing; otherwise deny matches override
-allow matches. This startup-only policy covers `session_list` and exact remote
-`message` targets, not local agents/current session or inbound messages.
+Tau denies cross-session discovery and messaging by default. Use
+`inter_session.permissions` to grant access. For `outgoing` rules,
+`project_root` identifies the sender; for `incoming` rules, it identifies the
+recipient. Use absolute globset paths. Each harness must allow the same
+direction: it needs at least one matching allow, and a matching deny or a miss
+on any applicable allowlist vetoes access. The legacy unscoped lists check the
+remote project in both directions. See `docs/agent-messaging.md` for migration
+and examples.
 
 Role-only `main_priority` selects the enabled role with the lowest nonnegative
 effective value after overlays; zero is valid, absent/null is not a candidate.
@@ -173,8 +176,7 @@ ties warn. An unavailable winner fails without fallback. Tau creates main on
 demand and binds its identity to the session; priority changes and same-role
 workers cannot replace it.
 
-Ordinary peer messages require eligible, loaded mains that have both consented
-to the connection. The receiving session uses the authenticated sender to look
+Connected messages also require both loaded mains to consent. The receiving session uses the authenticated sender to look
 up a local worker assignment. With no assignment, it selects canonical main.
 Tau accepts but ignores the obsolete `inter_session.review_direct_messages`
 setting. Remove obsolete

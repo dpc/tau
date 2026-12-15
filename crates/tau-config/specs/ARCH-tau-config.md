@@ -34,13 +34,17 @@ rest of Tau. Config mistakes must fail explicitly with path/key context; do not
 silently ignore unreadable files, invalid names, duplicate aliases, or malformed
 overrides.
 
-`inter_session.allow_project_roots` and `deny_project_roots` are optional
-absolute globset path patterns matched against a target session's immutable
-canonical startup project root. A configured allowlist runs first and an empty
-allowlist admits nothing; deny matches then veto. Omitted or null lists preserve
-the unrestricted default. The accepted policy is part of the immutable harness
-settings snapshot rather than a hot-reloaded runtime input.
-`inter_session.outgoing_notice` and `incoming_notice` are independent optional
+`inter_session.permissions` and `agent_trace_export.permissions` use
+`outgoing` and `incoming` rule arrays anchored at the initiator and target
+respectively. For messaging those are sender and recipient; for traces,
+reader and writer. Each applicable `project_root` rule checks the opposite
+canonical startup root against absolute globset patterns. A deny match or
+explicit allowlist miss vetoes all grants. Missing or null lists abstain;
+at least one allow must match. Unscoped messaging lists check the remote
+project in either direction. Unscoped trace grants always check the writer.
+The loader resolves old `by_reader`/`by_writer` and `outgoing_notice`/
+`incoming_notice` names per layer, rejecting duplicate spellings.
+`inter_session.notices.outgoing` and `inter_session.notices.incoming` are optional
 startup-only strings. Each preserves an explicitly configured empty string and
 is limited to 64 KiB UTF-8. The outgoing value accompanies ordinary
 cross-session messages as sender-configured advisory content; the incoming
@@ -312,7 +316,7 @@ nothing. The loader bypasses generic array replacement for this field; other
 top-level tool-policy layering remains unchanged.
 Inter-session fields keep their ordinary layered semantics: omission inherits,
 notice nulls clear advisory
-text, and project-root list nulls restore their unrestricted/no-veto defaults.
+text, and project-root list nulls remove that grant or constraint.
 Extension config objects merge recursively; arrays, scalars, nested nulls, and
 type mismatches replace lower precedence values, and no deletion sentinel
 exists. A top-level extension `config: null` retains its existing absent/no-op

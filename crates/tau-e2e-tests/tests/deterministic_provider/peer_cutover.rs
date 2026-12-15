@@ -679,11 +679,17 @@ fn fixture(name: &str, scenario: ScenarioV2) -> Result<DeterministicFixture, Err
     let fixture = DeterministicFixture::new_session_message(name, &scenario, FAKE_PROVIDER)?;
     let config_path = fixture.config_dir().join("harness.yaml");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+    config["inter_session"] = json!({"allow_project_roots":["/**"]});
     config["create_main_on_serve"] = json!(true);
     let roles = &mut config["agents"]["role_groups"]["e2e"]["roles"];
     roles["deterministic-main"]["main_priority"] = json!(10);
-    roles["deterministic-main"]["tools"] =
-        json!(["session_connect", "message", "message_release", "route"]);
+    roles["deterministic-main"]["tools"] = json!([
+        "session_list",
+        "session_connect",
+        "message",
+        "message_release",
+        "route"
+    ]);
     roles["deterministic-worker"]["tools"] = json!(["message"]);
     std::fs::write(config_path, serde_json::to_vec_pretty(&config)?)?;
     Ok(fixture)
@@ -803,6 +809,34 @@ fn old_rpc_rejected(runtime: &Path, sender: &AgentId, recipient: &AgentId) -> Re
         SocketReceive::Message { message: HarnessOutputMessage::SessionAccepted(accepted) }
             if accepted.session_id.as_str() == SESSION_B
     ));
+    // A live, allowed caller claim alone cannot disclose metadata. Neither
+    // request corresponds to an operation registered on the caller harness.
+    use tau_proto::peer_consent::{PeerConsentProbe, PeerDirections, PeerEndpoint};
+    let discovery = HarnessInputMessage::PeerSessionProbe(tau_proto::PeerSessionProbe {
+        origin: Some(tau_proto::PeerProbeOrigin::Discover(SESSION_A.parse()?)),
+        request_id: "unregistered".into(),
+        session_id: SESSION_B.parse()?,
+    });
+    let consent = HarnessInputMessage::PeerConsentProbe(Box::new(PeerConsentProbe {
+        directions: Some(PeerDirections::Outgoing),
+        counterparty: PeerEndpoint {
+            session: SESSION_A.parse()?,
+            main: tau_proto::channel_route::RouteMember {
+                agent: sender.clone(),
+                creation: tau_proto::ObservationId::random(),
+            },
+        },
+        request: tau_proto::ObservationId::random(),
+        worker: None,
+        lane: None,
+    }));
+    for probe in [discovery, consent] {
+        socket.send(&probe)?;
+        assert!(matches!(
+            socket.recv_timeout(Duration::from_secs(5))?,
+            SocketReceive::Message{message:HarnessOutputMessage::PeerSessionProbeResult(result)} if !result.available
+        ));
+    }
     socket.send(&HarnessInputMessage::ExternalAgentMessage(
         ExternalAgentMessageRequest {
             delivery_delay: Some(PULL_ONLY),
@@ -1662,6 +1696,103 @@ fn deterministic_peer_cutover_nested_message_receipts() -> Result<(), Error> {
             result.contains(receives(snap, body)[0].message_id.as_str()),
             "{result}"
         );
+    }
+    Ok(())
+}
+
+/// Each daemon independently approves the same logical direction. A callback
+/// travels the other way but grants no reverse visibility or delivery.
+#[test]
+fn deterministic_directional_peer_policy() -> Result<(), Error> {
+    for agree in [true, false] {
+        let make = |session, remote, rejected, send| {
+            let mut actions = Vec::new();
+            peer(&mut actions, "list", "session_list", json!({}), false);
+            peer(
+                &mut actions,
+                "inspect",
+                "session_connect",
+                json!({"operation":"inspect","peer":format!("&{remote}")}),
+                !agree,
+            );
+            peer(
+                &mut actions,
+                send,
+                "message",
+                send_args(format!("&{remote}"), send),
+                rejected,
+            );
+            fixture(
+                session,
+                ScenarioV2::new(
+                    "directional",
+                    vec![ScenarioLaneV2 {
+                        ctx_id: "main".into(),
+                        actions,
+                    }],
+                ),
+            )
+        };
+        let a = make(SESSION_A, SESSION_B, !agree, "forward")?;
+        let b = make(SESSION_B, SESSION_A, true, "reply")?;
+        let left = a.root().canonicalize()?;
+        let right = b.root().canonicalize()?;
+        for (f, permissions) in [
+            (
+                &a,
+                json!({"outgoing":[{"project_root":left,"allow_project_roots":[right]}]}),
+            ),
+            (
+                &b,
+                json!({"incoming":[{"project_root":if agree{&right}else{&left},"allow_project_roots":[if agree{&left}else{&right}]}]}),
+            ),
+        ] {
+            defer_message_wakes(f)?;
+            let path = f.config_dir().join("harness.yaml");
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            config["inter_session"] = json!({"permissions":permissions});
+            std::fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+        }
+        seed(
+            &a,
+            SESSION_A,
+            MAIN_A,
+            &[],
+            legacy_outbound(OTHER_B, OUTBOUND)?,
+        )?;
+        seed(&b, SESSION_B, MAIN_B, &[], legacy_inbound()?)?;
+        let mut left = launch(&a, a.runtime_dir(), SESSION_A)?;
+        let mut right = launch(&b, a.runtime_dir(), SESSION_B)?;
+        for label in ["list", "inspect"] {
+            drive(&mut left, MAIN_A, label)?;
+            drive(&mut right, MAIN_B, label)?;
+        }
+        drive(&mut left, MAIN_A, "forward")?;
+        drive(&mut right, MAIN_B, "reply")?;
+        left.stop()?;
+        right.stop()?;
+        a.assert_consumed()?;
+        b.assert_consumed()?;
+        let a = snapshot(&a, SESSION_A)?;
+        let b = snapshot(&b, SESSION_B)?;
+        assert_eq!(receives(&b, "forward").len(), usize::from(agree));
+        assert!(receives(&a, "reply").is_empty());
+        for (history, main, current, remote, visible) in [
+            (&a, MAIN_A, SESSION_A, SESSION_B, agree),
+            (&b, MAIN_B, SESSION_B, SESSION_A, false),
+        ] {
+            let list = tool_result(history, main, "list")?;
+            let Some(CborValue::Array(entries)) = tau_proto::cbor_field(list, "sessions") else {
+                panic!("bad session list: {list:?}")
+            };
+            let has = |id: &str| {
+                entries
+                    .iter()
+                    .any(|v| tau_proto::cbor_text_field(v, "session_id").as_deref() == Some(id))
+            };
+            assert!(has(current), "{list:?}");
+            assert_eq!(has(remote), visible, "{list:?}");
+        }
     }
     Ok(())
 }

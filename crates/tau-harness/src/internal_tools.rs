@@ -824,10 +824,7 @@ impl<'a> InternalToolHost<'a> {
         let current_session_id = self.harness.session_runtime.current_session_id.clone();
         let inter_session_policy = self
             .harness
-            .config
-            .accepted_harness_settings
-            .inter_session
-            .clone();
+            .peer_access(tau_proto::peer_consent::PeerDirections::Outgoing);
         let command = crate::event::SessionDiscoveryCompletedCommand {
             conversation_id: conversation_id.clone(),
             session_generation: self.harness.session_runtime.current_session_generation,

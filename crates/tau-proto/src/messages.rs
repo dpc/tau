@@ -627,9 +627,27 @@ pub enum ExternalAgentMessageFailure {
     Rejected,
 }
 
+/// Protocol 29.53 request or callback for a single live content-free probe.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PeerProbeOrigin {
+    /// Authenticate this caller before reporting discovery availability.
+    Discover(SessionId),
+    /// Echo the complete operation to its caller for one-shot confirmation.
+    Confirm {
+        /// Session queried in the original request.
+        target: SessionId,
+        /// Exact consent or selection query, absent for discovery.
+        probe: Option<Box<crate::peer_consent::PeerConsentProbe>>,
+    },
+}
+
 /// Narrow live-harness probe used by bounded session discovery.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PeerSessionProbe {
+    /// Missing on legacy probes, which fail closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PeerProbeOrigin>,
+
     /// Caller-generated correlation id.
     pub request_id: String,
     /// Exact session id being probed.
@@ -639,6 +657,9 @@ pub struct PeerSessionProbe {
 /// Harness-authored answer to a peer-session discovery probe.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PeerSessionProbeResult {
+    /// A transient callback failure left the discovery scan incomplete.
+    #[serde(default)]
+    pub incomplete: bool,
     /// Correlation id copied from the request.
     pub request_id: String,
     /// Discovery candidacy on the requested live session, not availability of

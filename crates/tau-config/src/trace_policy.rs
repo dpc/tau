@@ -61,28 +61,41 @@ pub struct TraceReader<'a> {
 impl TraceReader<'_> {
     /// Require an applicable grant and no veto for this occurrence's writer.
     pub fn allows(self, writer: &Path) -> bool {
-        let outgoing = self
-            .policy
-            .by_reader
-            .iter()
-            .filter_map(|r| r.decision(self.root, writer));
-        let incoming = self
-            .policy
-            .by_writer
-            .iter()
-            .filter_map(|r| r.decision(writer, self.root));
         let legacy = self
             .policy
             .allow_project_roots
             .as_ref()
             .map(|roots| roots.iter().any(|r| r.matches(writer)));
-        let mut granted = false;
-        for decision in legacy.into_iter().chain(outgoing).chain(incoming) {
-            if !decision {
-                return false;
-            }
-            granted = true;
-        }
-        granted
+        permits_pair(
+            self.root,
+            writer,
+            &self.policy.by_reader,
+            &self.policy.by_writer,
+            legacy,
+        )
     }
+}
+
+/// Require a positive grant from either end, subject to every applicable veto.
+pub(crate) fn permits_pair(
+    sender: &Path,
+    recipient: &Path,
+    outgoing: &[ProjectPairRule],
+    incoming: &[ProjectPairRule],
+    legacy: Option<bool>,
+) -> bool {
+    let outgoing = outgoing
+        .iter()
+        .filter_map(|rule| rule.decision(sender, recipient));
+    let incoming = incoming
+        .iter()
+        .filter_map(|rule| rule.decision(recipient, sender));
+    let mut granted = false;
+    for decision in legacy.into_iter().chain(outgoing).chain(incoming) {
+        if !decision {
+            return false;
+        }
+        granted = true;
+    }
+    granted
 }

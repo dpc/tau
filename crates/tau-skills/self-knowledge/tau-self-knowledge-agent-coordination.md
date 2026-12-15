@@ -30,9 +30,14 @@ survive shutdown/unload; rewatch after reload.
 
 ## Address another session
 
-- On protocol 29.20, send from A's main to `&B` to reach B's loaded main if
-  both sessions' configured policies allow the send and no connection policy
-  exists between them. This saves no connection consent.
+Both harnesses must run protocol 29.53 or later for direct or connected peer
+messaging, remote discovery, connection consent, and peer assignments. Upgrade
+both harnesses before using these operations.
+
+- From A's main, send to `&B` to reach B's loaded main. Both configured peer
+  policies must allow the send, and neither session can have a connection
+  decision for the other.
+  This send saves no connection consent.
 - For session-wide consent, use
   `session_connect {"operation":"offer","peer":"&B"}` on A and
   `session_connect {"operation":"accept","peer":"&A"}` on B.
@@ -44,7 +49,7 @@ survive shutdown/unload; rewatch after reload.
   bob; a stale or mismatching
   assignment fails without fallback. The `&` and `@` are independently optional.
 - On A, `route {"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}` delegates A's main's capability on the B/bob lane to Alice.
-  With protocol 29.22 on both sides, B's main can assign `&A/@alice` to `bob`
+  B's main can assign `&A/@alice` to `bob`
   before or after A's assignment. While both routes are live, Alice and Bob can
   message each other without `session_connect`.
   Supply a `purpose` for every assignment. The main can see it in `route list`.
@@ -63,7 +68,7 @@ survive shutdown/unload; rewatch after reload.
   adds, removes, or changes a route directed to you. After a grant, send again.
   As main, use `forward` or `deny` with the same source, target, and purpose.
   A targeted denial stands until cleared.
-- With 29.36 or later on both hosts, if an authorized worker-to-worker send
+- If an authorized worker-to-worker send
   falls back to the peer main, the tool confirms the committed delivery to main
   and reports failed worker delivery. Do not resend automatically. As receiving
   main, you can reply as yourself, take no action, or forward future messages
@@ -84,16 +89,18 @@ survive shutdown/unload; rewatch after reload.
 - A plain agent ID addresses an agent in the current session.
 
 Cross-session delivery is best-effort at-least-once: a crash between receive
-commit and acknowledgement can duplicate messages or work. `session_list`
-is a bounded, racy list of live session candidates, not proof of protocol
-compatibility or permission to send. `agent_list` lists local agents. Both
-require opt-in.
-Enable the `session_discovery` or `agent_discovery` tool group on the role as
-needed. Outbound `inter_session.allow_project_roots` /
-`deny_project_roots` policies filter both session discovery and exact
-cross-session addresses by target startup project root. A known hidden ID
-does not bypass policy. Consult `docs/agent-messaging.md` for routing policy,
-limits, and failure cases.
+commit and acknowledgement can duplicate messages or work. Enable the
+`session_discovery` tool group to use `session_list` for a bounded, racy list
+of live session candidates. `session_list` verifies protocol compatibility and
+directional policy at probe time. A listing does not guarantee a later send.
+Enable `agent_discovery` to use `agent_list` for local agents.
+
+Tau denies remote discovery and messaging by default. Configure
+`inter_session.permissions` so both harnesses allow the same direction.
+Both harnesses must allow the reverse direction for replies.
+Remote consent and assignment queries need at least one direction that both
+harnesses allow. Tau checks policy even if you know a hidden session's ID. See
+`docs/agent-messaging.md` for routing policy, limits, and failure cases.
 
 Tau no longer creates review holds. Only canonical main may use
 `message_release` and `message_reject` to resolve a retained hold, using its

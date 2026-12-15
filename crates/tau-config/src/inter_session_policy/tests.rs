@@ -41,12 +41,12 @@ fn review_defaults_on_and_can_be_disabled() {
     assert!(!configured.review_direct_messages);
 }
 
-/// Ensures an absent allowlist remains unrestricted while deny matches veto
+/// Ensures an absent grant denies while deny matches veto
 /// access after the allow decision.
 #[test]
 fn allow_then_deny_precedence_is_explicit() {
-    let unrestricted = InterSessionPolicy::default();
-    assert!(unrestricted.allows(Path::new("/srv/work/private")));
+    let unconfigured = InterSessionPolicy::default();
+    assert!(!unconfigured.outgoing(Path::new("/local"), Path::new("/srv/work/private")));
 
     let policy: InterSessionPolicy = serde_yaml_ng::from_str(
         r#"
@@ -55,18 +55,18 @@ deny_project_roots: [/srv/**/private]
 "#,
     )
     .expect("valid inter-session policy");
-    assert!(policy.allows(Path::new("/srv/work/public")));
-    assert!(!policy.allows(Path::new("/srv/work/private")));
-    assert!(!policy.allows(Path::new("/home/work/public")));
+    assert!(policy.outgoing(Path::new("/local"), Path::new("/srv/work/public")));
+    assert!(!policy.outgoing(Path::new("/local"), Path::new("/srv/work/private")));
+    assert!(!policy.outgoing(Path::new("/local"), Path::new("/home/work/public")));
 }
 
 /// Ensures an explicitly empty allowlist denies every remote project rather
-/// than behaving like an omitted unrestricted allowlist.
+/// than behaving like an omitted list with other grants.
 #[test]
 fn explicit_empty_allowlist_denies_all() {
     let policy: InterSessionPolicy =
-        serde_yaml_ng::from_str("allow_project_roots: []\n").expect("empty allowlist");
-    assert!(!policy.allows(Path::new("/srv/work")));
+        serde_yaml_ng::from_str("allow_project_roots: []\npermissions: {outgoing: [{project_root: /local, allow_project_roots: [/srv/work]}]}\n").expect("empty allowlist");
+    assert!(!policy.outgoing(Path::new("/local"), Path::new("/srv/work")));
 }
 
 /// Ensures project-root patterns are absolute, separator-aware path globs so
@@ -79,6 +79,48 @@ fn project_root_globs_are_absolute_and_separator_aware() {
     );
     let policy: InterSessionPolicy =
         serde_yaml_ng::from_str("allow_project_roots: [/srv/*]\n").expect("absolute glob");
-    assert!(policy.allows(Path::new("/srv/work")));
-    assert!(!policy.allows(Path::new("/srv/team/work")));
+    assert!(policy.outgoing(Path::new("/local"), Path::new("/srv/work")));
+    assert!(!policy.outgoing(Path::new("/local"), Path::new("/srv/team/work")));
+}
+
+/// No implicit same-root grant; every matching constraint applies at both ends.
+#[test]
+fn inter_session_ordered_pair_requires_a_grant_without_any_veto() {
+    let (a, b) = (Path::new("/a"), Path::new("/b"));
+    assert!(!InterSessionPolicy::default().incoming(a, a));
+    for (outgoing, incoming, expected) in [
+        (
+            "[]",
+            "[{project_root: /b, allow_project_roots: [/a]}]",
+            true,
+        ),
+        (
+            "[{project_root: /a, deny_project_roots: [/c]}]",
+            "[]",
+            false,
+        ),
+        (
+            "[{project_root: /a, deny_project_roots: [/c]}]",
+            "[{project_root: /b, allow_project_roots: [/a]}]",
+            true,
+        ),
+        (
+            "[{project_root: /a, allow_project_roots: [/b]}]",
+            "[{project_root: /b, deny_project_roots: [/a]}]",
+            false,
+        ),
+        (
+            "[{project_root: /a, allow_project_roots: [/b]}, {project_root: /**, allow_project_roots: [/c]}]",
+            "[]",
+            false,
+        ),
+    ] {
+        let policy: InterSessionPolicy = serde_yaml_ng::from_str(&format!(
+            "permissions:\n  incoming: {incoming}\n  outgoing: {outgoing}"
+        ))
+        .expect("ordered pair policy");
+        assert_eq!(policy.outgoing(a, b), expected);
+        assert_eq!(policy.incoming(b, a), expected);
+        assert!(!policy.outgoing(b, a));
+    }
 }

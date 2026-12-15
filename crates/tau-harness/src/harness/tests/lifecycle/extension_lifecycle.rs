@@ -2345,6 +2345,7 @@ fn external_message_client_major_protocol_mismatch_reaches_rpc_surface() {
     )
     .expect("major-skew external-message admission");
     let probe = HarnessInputMessage::PeerSessionProbe(tau_proto::PeerSessionProbe {
+        origin: None,
         request_id: "major-skew-probe".to_owned(),
         session_id: session_id.clone(),
     });
@@ -2370,7 +2371,7 @@ fn external_message_client_major_protocol_mismatch_reaches_rpc_surface() {
     assert!(matches!(
         output.read_message().expect("read probe result"),
         Some(HarnessOutputMessage::PeerSessionProbeResult(result))
-            if result.request_id == "major-skew-probe"
+            if result.request_id == "major-skew-probe" && !result.available
     ));
     h.shutdown().expect("shutdown");
 }

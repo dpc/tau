@@ -69,35 +69,36 @@ Pass the returned `blob` key to `import` to read the JSONL without shell access
 to the journal. Trace scope controls who can create the blob. Anyone with the
 key and read access to the same store can read it.
 
-The tool reads the durable journal of one named agent, even after that agent
-finishes. Cross-session reads are denied by default. To allow them, configure
-`agent_trace_export` in the **calling harness's** `harness.yaml`:
+The tool reads one named agent's durable journal, even after the agent
+finishes. Tau denies cross-session reads by default. To grant access, set
+`agent_trace_export.permissions` in the **calling harness's** `harness.yaml`:
 
 ```yaml
 agent_trace_export:
-  by_reader:
-    - project_root: /srv/projects/audit
-      allow_project_roots: ["/home/me/work/team-*", "/srv/projects/research/**"]
-  by_writer:
-    - project_root: /srv/projects/research/private
-      deny_project_roots: ["/**"]
+  permissions:
+    outgoing:
+      - project_root: /srv/projects/audit
+        allow_project_roots: ["/home/me/work/team-*", "/srv/projects/research/**"]
+    incoming:
+      - project_root: /srv/projects/research/private
+        deny_project_roots: ["/**"]
 ```
 
-Rules use absolute globs to match canonical startup project roots. A
-`by_reader` rule matches `project_root` against the reader's root and checks
-its lists against the occurrence's writer root. A `by_writer` rule matches
-`project_root` against the writer's root and checks its lists against the
-reader's root. The calling harness applies both sets of rules at read time,
-including to existing journal occurrences.
+Direction follows the read request. For `outgoing` rules (formerly
+`by_reader`), `project_root` identifies the reader and the lists check the
+occurrence's writer. For `incoming` rules (formerly `by_writer`),
+`project_root` identifies the writer and the lists check the reader. Tau
+accepts either spelling; use one per direction in each layer. Use absolute
+globs against canonical startup project roots. Only the calling harness
+applies these rules, at read time, including to existing entries.
 
-A matching deny or a miss on any applicable allowlist vetoes access. An empty
-allowlist misses every root; an omitted or `null` allowlist abstains. Without a
-veto, access still requires at least one matching allow, so a deny-only rule
-grants nothing. The legacy `agent_trace_export.allow_project_roots` allowlist
-applies to all readers. If a lower configuration layer sets it to `[]`, set it
-to `null` when switching to pair rules so it no longer vetoes all foreign reads.
-These rules have no effect on same-session reads,
-messaging, or saved-agent loading.
+Access requires at least one matching allow. A matching deny or a miss on any
+applicable allowlist vetoes access. An empty allowlist (`[]`) misses every
+root; an omitted or `null` allowlist abstains. The legacy
+`agent_trace_export.allow_project_roots` allowlist applies to all readers. If
+a lower configuration layer sets it to `[]`, set it to `null` when switching
+to directional rules to clear the veto on all cross-session reads. These rules
+leave same-session reads, messaging, and saved-agent loading unchanged.
 
 The harness records the session and project root when it appends an occurrence;
 resuming under another root or moving an agent cannot relabel previous work.

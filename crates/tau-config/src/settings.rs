@@ -1244,7 +1244,7 @@ pub struct HarnessSettings {
     pub blob_retention: Option<RetentionDuration>,
     /// Stored and expanded blob byte limits, independently configurable.
     pub blob_limits: tau_proto::BlobLimits,
-    /// Session-level bare-message receiver and outbound remote-session access
+    /// Session-level advisory notices and directional remote-session access
     /// policy.
     pub inter_session: InterSessionPolicy,
     /// Independent policies for full histories and derived trace projections.
@@ -1376,7 +1376,7 @@ struct HarnessSettingsWire {
     /// Bounded startup policy propagated to blob consumers.
     #[serde(default)]
     blob_limits: tau_proto::BlobLimits,
-    /// Outbound remote-session project-root policy.
+    /// Directional remote-session project-root policy.
     #[serde(default)]
     inter_session: InterSessionPolicy,
     #[serde(default)]
@@ -1828,6 +1828,9 @@ struct HarnessProfileToolPolicy {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct HarnessProfileInterSessionPolicy {
+    /// Patch each direction independently; omitted keys inherit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<ProfilePermissions>,
     /// Exact-worker peer review policy patch.
     #[serde(skip_serializing_if = "Option::is_none")]
     review_direct_messages: Option<bool>,
@@ -1843,18 +1846,34 @@ struct HarnessProfileInterSessionPolicy {
         skip_serializing_if = "Option::is_none"
     )]
     incoming_notice: Option<Option<tau_proto::InterSessionNotice>>,
-    /// Outbound project-root allowlist patch, or an unrestricted reset.
+    /// Remote project-root allowlist patch, or a reset.
     #[serde(
         deserialize_with = "present_option",
         skip_serializing_if = "Option::is_none"
     )]
     allow_project_roots: Option<Option<Vec<crate::inter_session_policy::ProjectRootGlob>>>,
-    /// Outbound project-root denylist patch, or a no-veto reset.
+    /// Remote project-root denylist patch, or a no-veto reset.
     #[serde(
         deserialize_with = "present_option",
         skip_serializing_if = "Option::is_none"
     )]
     deny_project_roots: Option<Option<Vec<crate::inter_session_policy::ProjectRootGlob>>>,
+}
+
+/// Retain explicit clears through selected profile replay.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProfilePermissions {
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    outgoing: Option<Option<Vec<crate::trace_policy::ProjectPairRule>>>,
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    incoming: Option<Option<Vec<crate::trace_policy::ProjectPairRule>>>,
 }
 
 /// The supported agent portion of one configuration profile.
@@ -4852,6 +4871,57 @@ where
     current.clone()
 }
 
+/// Lower directional groups to the original wire fields before merging layers.
+/// This keeps old files, selected profiles and dotted overrides interoperable.
+fn normalize_directional_groups(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    source: &str,
+) -> Result<(), SettingsError> {
+    for (section, group, incoming, outgoing) in [
+        (
+            "inter_session",
+            "notices",
+            "incoming_notice",
+            "outgoing_notice",
+        ),
+        (
+            "agent_trace_export",
+            "permissions",
+            "by_writer",
+            "by_reader",
+        ),
+    ] {
+        let Some(fields) = map
+            .get_mut(section)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(value) = fields.remove(group) else {
+            continue;
+        };
+        let invalid = || {
+            SettingsError::Config(config::ConfigError::Message(format!(
+                "{source}: expected incoming/outgoing keys in {section}.{group} without duplicate legacy fields"
+            )))
+        };
+        let serde_json::Value::Object(values) = value else {
+            return Err(invalid());
+        };
+        for (key, value) in values {
+            let name = match key.as_str() {
+                "incoming" => incoming,
+                "outgoing" => outgoing,
+                _ => return Err(invalid()),
+            };
+            if fields.insert(name.into(), value).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn normalize_harness_config_value(
     value: &mut serde_json::Value,
     source: &str,
@@ -4860,6 +4930,14 @@ fn normalize_harness_config_value(
     let serde_json::Value::Object(map) = value else {
         return Ok(());
     };
+    normalize_directional_groups(map, source)?;
+    if let Some(serde_json::Value::Object(profiles)) = map.get_mut("profiles") {
+        for (name, value) in profiles {
+            if let Some(fields) = value.as_object_mut() {
+                normalize_directional_groups(fields, &format!("{source} profiles.{name}"))?;
+            }
+        }
+    }
     validate_retention_config_values(map, source)?;
     if let Some(value) = map.get("blob_limits") {
         serde_json::from_value::<tau_proto::BlobLimits>(value.clone()).map_err(|error| {
@@ -5270,6 +5348,9 @@ fn load_harness_profile_layer_for_name(
         return Ok(None);
     };
     let mut profile = profile;
+    if let Some(map) = profile.as_object_mut() {
+        normalize_directional_groups(map, description)?;
+    }
     if let Some(agents) = profile
         .as_object_mut()
         .and_then(|profile| profile.get_mut("agents"))

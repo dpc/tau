@@ -188,6 +188,7 @@ impl Harness {
             ),
         };
         let probe = PeerConsentProbe {
+            directions: None,
             worker: match &sender {
                 Author::Workers(w, _) => Some(PeerLaneOperation::Select(w.worker.target.clone())),
                 _ => None,
@@ -210,7 +211,7 @@ impl Harness {
             },
         );
         let tx = self.runtime_io.tx.clone();
-        let policy = self.config.accepted_harness_settings.inter_session.clone();
+        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Outgoing);
         std::thread::spawn(move || {
             let result = observe(&peer, probe, &policy, &canceled);
             let _ = tx.send(HarnessEvent::Command(HarnessCommand::PeerSendSelected(
@@ -300,7 +301,7 @@ impl Harness {
                 message: r.message.clone(),
             },
         );
-        let policy = self.config.accepted_harness_settings.inter_session.clone();
+        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Outgoing);
         let tx = self.runtime_io.tx.clone();
         std::thread::spawn(move || {
             let result = transmit(socket, &s.request, pin, &policy, &s.canceled);
@@ -337,7 +338,7 @@ fn transmit(
     mut socket: AdmittedSocket,
     request: &ExternalAgentMessageRequest,
     pin: super::Submission,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &super::peer_access::Access,
     canceled: &AtomicBool,
 ) -> Result<ExternalMessageAcceptance, ExternalMessageDeliveryError> {
     use std::sync::atomic::Ordering;

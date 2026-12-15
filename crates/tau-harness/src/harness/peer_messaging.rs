@@ -20,6 +20,8 @@ use super::*;
 /// coordinator, and this state has no independent drop side effects.
 #[derive(Default)]
 pub(super) struct PeerMessagingState {
+    /// Live content-free discovery and consent callbacks.
+    pub(super) probes: super::peer_access::PendingProbes,
     /// Throttle process-local operator notices when selected assignments are
     /// inactive.
     pub(super) last_inactive_notice: Option<std::time::Instant>,

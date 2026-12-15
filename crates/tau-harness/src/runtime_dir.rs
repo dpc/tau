@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use tau_config::inter_session_policy::InterSessionPolicy;
 use tau_config::paths::Directory;
 
+use crate::harness::peer_access::Access;
+
 #[cfg(test)]
 mod tests;
 
@@ -331,6 +333,8 @@ struct FileIdentity {
 /// after runtime admission.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PermittedMessageTarget {
+    /// Canonical project from the pinned claim.
+    pub(crate) project_root: PathBuf,
     /// Exact immutable session identity.
     session_id: tau_proto::SessionId,
     /// Deterministic socket stem.
@@ -347,8 +351,6 @@ pub(crate) struct PermittedMessageTarget {
 pub(crate) enum MessageTargetLookup {
     /// A live target admitted by the caller's policy.
     Found(PermittedMessageTarget),
-    /// No live target was found, and no outbound filter could have hidden it.
-    NotFound,
     /// A filter may have hidden the target, or it changed after the live probe.
     Unavailable,
 }
@@ -948,7 +950,7 @@ pub(crate) fn find_permitted_message_target_until(
     session_id: &str,
     deadline: Instant,
     cancelled: &AtomicBool,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &Access,
 ) -> Result<MessageTargetLookup, FindHarnessForSessionError> {
     #[cfg(test)]
     if let Some(target) = test_permitted_message_target(session_id, policy) {
@@ -962,15 +964,7 @@ pub(crate) fn find_permitted_message_target_until(
         Some(policy),
     )?
     else {
-        return Ok(
-            if policy.allow_project_roots.is_none()
-                && policy.deny_project_roots.as_ref().is_none_or(Vec::is_empty)
-            {
-                MessageTargetLookup::NotFound
-            } else {
-                MessageTargetLookup::Unavailable
-            },
-        );
+        return Ok(MessageTargetLookup::Unavailable);
     };
     let claim_path =
         claim_path(&tau_proto::SessionId::parse(session_id).map_err(|_| incomplete(session_id))?);
@@ -991,7 +985,7 @@ pub(crate) fn find_permitted_message_target_until(
 /// admission and before message bytes are submitted.
 pub(crate) fn message_target_still_permitted(
     target: &PermittedMessageTarget,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &Access,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> bool {
@@ -1014,7 +1008,7 @@ fn permitted_message_target(
     session_id: &str,
     harness_path: PathBuf,
     claim_path: PathBuf,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &Access,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Result<Option<PermittedMessageTarget>, FindHarnessForSessionError> {
@@ -1028,6 +1022,7 @@ fn permitted_message_target(
         return Ok(None);
     }
     Ok(Some(PermittedMessageTarget {
+        project_root: record.project_root,
         session_id,
         harness_path,
         claim_path,
@@ -1145,7 +1140,7 @@ fn find_harness_for_session_with_timing(
     deadline: Instant,
     cancelled: &AtomicBool,
     probe_timing: ExactProbeTiming,
-    policy: Option<&tau_config::inter_session_policy::InterSessionPolicy>,
+    policy: Option<&Access>,
 ) -> Result<Option<PathBuf>, FindHarnessForSessionError> {
     let parsed = tau_proto::SessionId::parse(session_id).map_err(|_| incomplete(session_id))?;
     let path = claim_path(&parsed);
@@ -1506,9 +1501,13 @@ pub(crate) fn discover_peer_sessions(
     discover_peer_sessions_with_policy(
         query,
         limit,
-        current_session_id,
+        if current_session_id.is_empty() {
+            "fixture-caller"
+        } else {
+            current_session_id
+        },
         permit,
-        &InterSessionPolicy::default(),
+        &test_access(),
     )
 }
 
@@ -1518,7 +1517,7 @@ pub(crate) fn discover_peer_sessions_with_policy(
     limit: usize,
     current_session_id: &str,
     permit: DiscoveryCallPermit,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &Access,
 ) -> PeerSessionSnapshot {
     let deadline = Instant::now() + DISCOVERY_TIMEOUT;
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -1609,8 +1608,13 @@ pub(crate) fn discover_peer_sessions_with_policy(
                                 claim_path,
                                 socket_identity,
                             };
-                            let outcome =
-                                probe_peer_entrypoint(&target, probe_deadline, &cancelled);
+                            let outcome = probe_peer_entrypoint(
+                                &target,
+                                current_session_id,
+                                policy,
+                                probe_deadline,
+                                &cancelled,
+                            );
                             (target.record, outcome)
                         }
                         Ok(Some((record, _))) => (record, PeerProbeOutcome::Unavailable),
@@ -1705,8 +1709,10 @@ enum PeerProbeOutcome {
 
 fn probe_peer_entrypoint(
     target: &PeerDiscoveryTarget,
+    caller: &str,
+    policy: &Access,
     deadline: Instant,
-    cancelled: &AtomicBool,
+    cancelled: &Arc<AtomicBool>,
 ) -> PeerProbeOutcome {
     if cancelled.load(Ordering::Acquire) {
         return PeerProbeOutcome::Incomplete;
@@ -1756,7 +1762,7 @@ fn probe_peer_entrypoint(
         peer.recv_timeout(receive_timeout),
         Ok(tau_socket::SocketReceive::Message {
             message: tau_proto::HarnessOutputMessage::SessionAccepted(accepted),
-        }) if accepted.session_id == target.record.session_id
+        }) if accepted.session_id == target.record.session_id && accepted.harness_protocol_version.is_some_and(|v|v.supports_directional_peers())
     ) || cancelled.load(Ordering::Acquire)
     {
         return PeerProbeOutcome::Incomplete;
@@ -1766,7 +1772,17 @@ fn probe_peer_entrypoint(
         Ok(false) => return PeerProbeOutcome::Unavailable,
         Err(_) => return PeerProbeOutcome::Incomplete,
     }
-    let request_id = format!("peer-probe-{}", std::process::id());
+    let Ok(caller) = tau_proto::SessionId::parse(caller) else {
+        return PeerProbeOutcome::Incomplete;
+    };
+    let request_id = tau_proto::ObservationId::random().to_string();
+    let _guard = policy.register(
+        request_id.clone(),
+        target.record.session_id.clone(),
+        None,
+        deadline,
+        cancelled,
+    );
     let Some(write_timeout) = probe_remaining(deadline, cancelled) else {
         return PeerProbeOutcome::Incomplete;
     };
@@ -1776,6 +1792,7 @@ fn probe_peer_entrypoint(
     if peer
         .send(&tau_proto::HarnessInputMessage::PeerSessionProbe(
             tau_proto::PeerSessionProbe {
+                origin: Some(tau_proto::PeerProbeOrigin::Discover(caller)),
                 request_id: request_id.clone(),
                 session_id: target.record.session_id.clone(),
             },
@@ -1791,10 +1808,18 @@ fn probe_peer_entrypoint(
     match peer.recv_timeout(receive_timeout) {
         Ok(tau_socket::SocketReceive::Message {
             message: tau_proto::HarnessOutputMessage::PeerSessionProbeResult(result),
-        }) if result.request_id == request_id && result.available => PeerProbeOutcome::Available,
+        }) if !result.incomplete && result.request_id == request_id && result.available => {
+            match peer_discovery_target_still_current(target, deadline, cancelled) {
+                Ok(true) => PeerProbeOutcome::Available,
+                Ok(false) => PeerProbeOutcome::Unavailable,
+                Err(_) => PeerProbeOutcome::Incomplete,
+            }
+        }
         Ok(tau_socket::SocketReceive::Message {
             message: tau_proto::HarnessOutputMessage::PeerSessionProbeResult(result),
-        }) if result.request_id == request_id => PeerProbeOutcome::Unavailable,
+        }) if !result.incomplete && result.request_id == request_id => {
+            PeerProbeOutcome::Unavailable
+        }
         _ => PeerProbeOutcome::Incomplete,
     }
 }
@@ -2027,7 +2052,7 @@ static TEST_PERMITTED_SESSION_HARNESSES: LazyLock<Mutex<HashMap<String, (PathBuf
 #[cfg(test)]
 fn test_permitted_message_target(
     session_id: &str,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &Access,
 ) -> Option<PermittedMessageTarget> {
     let (harness_path, project_root) = TEST_PERMITTED_SESSION_HARNESSES
         .lock()
@@ -2039,6 +2064,7 @@ fn test_permitted_message_target(
     }
     let metadata = std::fs::symlink_metadata(socket_path(&harness_path)).ok()?;
     Some(PermittedMessageTarget {
+        project_root,
         session_id: tau_proto::SessionId::parse(session_id).ok()?,
         claim_path: PathBuf::new(),
         harness_path,
@@ -2102,4 +2128,15 @@ fn current_euid() -> u32 {
     // SAFETY: `geteuid` has no preconditions and reads process credentials
     // only.
     unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+fn test_access() -> Access {
+    Access::fixture(InterSessionPolicy {
+        allow_project_roots: Some(vec![
+            tau_config::inter_session_policy::ProjectRootGlob::new("/**".into())
+                .expect("all fixture projects"),
+        ]),
+        ..Default::default()
+    })
 }

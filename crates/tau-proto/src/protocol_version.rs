@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Both inter-harness peers must authenticate probes and enforce ordered
+    /// grants.
+    pub const fn supports_directional_peers(self) -> bool {
+        self.major == 29 && self.minor >= 53
+    }
+
     /// Whether the UI renders assistant text attached to a tool result.
     pub const fn supports_conversation_text(self) -> bool {
         self.major == 29 && self.minor >= 50

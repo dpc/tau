@@ -1,10 +1,20 @@
-//! Session-level peer review, advisory notices, and outbound access policy.
+//! Session-level peer review, advisory notices, and directional access policy.
 
 use std::path::Path;
 
 use globset::{GlobBuilder, GlobMatcher};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Rules anchored at either endpoint of the logical send.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Permissions {
+    /// Anchor on the sender.
+    pub outgoing: Option<Vec<crate::trace_policy::ProjectPairRule>>,
+    /// Anchor on the recipient.
+    pub incoming: Option<Vec<crate::trace_policy::ProjectPairRule>>,
+}
 
 /// Session-wide policy for bare-message receiving and remote-session access.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -17,10 +27,9 @@ pub struct InterSessionPolicy {
     /// Optional recipient-local advisory text attached to every incoming
     /// cross-session message.
     pub incoming_notice: Option<tau_proto::InterSessionNotice>,
-    /// Optional allowlist evaluated before the denylist.
-    ///
-    /// `None` permits every project root, while an explicit empty list permits
-    /// none.
+    /// Directional grants and constraints.
+    pub permissions: Permissions,
+    /// Symmetric grant and constraint on the remote project.
     pub allow_project_roots: Option<Vec<ProjectRootGlob>>,
     /// Optional denylist whose matches always veto access.
     pub deny_project_roots: Option<Vec<ProjectRootGlob>>,
@@ -30,6 +39,7 @@ impl Default for InterSessionPolicy {
     fn default() -> Self {
         Self {
             review_direct_messages: true,
+            permissions: Default::default(),
             outgoing_notice: None,
             incoming_notice: None,
             allow_project_roots: None,
@@ -39,17 +49,28 @@ impl Default for InterSessionPolicy {
 }
 
 impl InterSessionPolicy {
-    /// Returns whether one canonical absolute project root is accessible.
-    #[must_use]
-    pub fn allows(&self, project_root: &Path) -> bool {
-        let allowed = self
-            .allow_project_roots
-            .as_ref()
-            .is_none_or(|patterns| patterns.iter().any(|pattern| pattern.matches(project_root)));
-        allowed
-            && !self.deny_project_roots.as_ref().is_some_and(|patterns| {
-                patterns.iter().any(|pattern| pattern.matches(project_root))
-            })
+    /// Evaluate a logical send from this harness.
+    pub fn outgoing(&self, local: &Path, remote: &Path) -> bool {
+        self.allows(local, remote, remote)
+    }
+    /// Evaluate a logical send to this harness.
+    pub fn incoming(&self, local: &Path, remote: &Path) -> bool {
+        self.allows(remote, local, remote)
+    }
+    fn allows(&self, sender: &Path, recipient: &Path, remote: &Path) -> bool {
+        let matches = |patterns: &Vec<ProjectRootGlob>| {
+            patterns.iter().any(|pattern| pattern.matches(remote))
+        };
+        if self.deny_project_roots.as_ref().is_some_and(matches) {
+            return false;
+        }
+        crate::trace_policy::permits_pair(
+            sender,
+            recipient,
+            self.permissions.outgoing.as_deref().unwrap_or_default(),
+            self.permissions.incoming.as_deref().unwrap_or_default(),
+            self.allow_project_roots.as_ref().map(matches),
+        )
     }
 }
 

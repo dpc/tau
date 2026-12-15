@@ -1742,6 +1742,7 @@ mod operator_agent_unload;
 mod output_length_continuation_reducer;
 mod oversized_delivery;
 mod passive_context;
+pub(crate) mod peer_access;
 mod peer_consent_control;
 mod peer_consent_io;
 mod peer_direct;
@@ -3803,72 +3804,11 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerConsentProbe(probe) => {
-                use tau_proto::peer_lane::PeerLaneOperation;
-                if self
-                    .peer_messaging
-                    .external_message_peers
-                    .contains(client_id)
-                    && self
-                        .peer_messaging
-                        .external_message_peer_versions
-                        .get(client_id)
-                        .is_some_and(|v| {
-                            v.supports_peer_consent()
-                                && (!matches!(
-                                    probe.worker,
-                                    Some(PeerLaneOperation::RequestMember { .. })
-                                ) || v.supports_route_requests())
-                                && (probe.lane.is_none() || v.supports_connected_messages())
-                                && (probe.worker.is_none()
-                                    || (v.supports_worker_routes()
-                                        && probe.has_consistent_selectors()))
-                        })
-                {
-                    let mut snapshot = self.peer_consent_snapshot(&probe);
-                    if probe.lane.is_none()
-                        && self
-                            .peer_messaging
-                            .external_message_peer_versions
-                            .get(client_id)
-                            .is_some_and(|v| v.supports_direct_peer_messages())
-                    {
-                        let origin = &probe.counterparty;
-                        snapshot.selection = match &probe.worker {
-                            None => self.direct_landing(origin, &origin.main),
-                            Some(PeerLaneOperation::Select(actor))
-                                if actor.agent != origin.main.agent =>
-                            {
-                                self.direct_landing(origin, actor)
-                            }
-                            _ => None,
-                        };
-                    }
-                    let _ = self.runtime_io.bus.send_to(
-                        client_id,
-                        None,
-                        HarnessOutputMessage::PeerConsentSnapshot(Box::new(snapshot)),
-                    );
-                }
+                self.handle_consent_probe(client_id, probe);
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerSessionProbe(request) => {
-                if !self
-                    .peer_messaging
-                    .external_message_peers
-                    .contains(&client_id.clone())
-                {
-                    return Ok(ClientMessageDisposition::Continue);
-                }
-                let result = tau_proto::PeerSessionProbeResult {
-                    request_id: request.request_id,
-                    available: request.session_id == self.session_runtime.current_session_id
-                        && self.has_peer_entrypoint(),
-                };
-                let _ = self.runtime_io.bus.send_to(
-                    client_id,
-                    None,
-                    HarnessOutputMessage::PeerSessionProbeResult(result),
-                );
+                self.handle_session_probe(client_id, request);
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::Emit(emit) => {

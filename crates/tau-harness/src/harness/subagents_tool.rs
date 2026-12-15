@@ -2832,7 +2832,7 @@ impl Harness {
             .peer_messaging
             .external_message_peer_versions
             .get(client)
-            .is_some_and(|v| direct.pin.supported_by(*v))
+            .is_some_and(|v| v.supports_directional_peers() && direct.pin.supported_by(*v))
             && self
                 .peer_messaging
                 .pending_external_message_auth
@@ -2892,7 +2892,7 @@ impl Harness {
             .external_message_peer_versions
             .get(client)
             .is_some_and(|v| {
-                v.supports_connected_messages()
+                v.supports_directional_peers()
                     && (pin.intended_worker.is_none() || v.supports_worker_fallback())
             })
             && self
@@ -2969,7 +2969,9 @@ impl Harness {
                 .peer_messaging
                 .external_message_peer_versions
                 .get(&client_id)
-                .is_some_and(|v| pin.supported_by(*v, &request.recipient))
+                .is_some_and(|v| {
+                    v.supports_directional_peers() && pin.supported_by(*v, &request.recipient)
+                })
             || !self.accepts_submission(&pin, &request)
         {
             return Some(external_agent_message_failure_result(
@@ -2997,15 +2999,8 @@ impl Harness {
         };
         let tx = self.runtime_io.tx.clone();
         let session_generation = self.session_runtime.current_session_generation;
-        let cancellation = Arc::new(path_std_sync_atomic::AtomicBool::new(false));
-        let cancellations = self
-            .peer_messaging
-            .inbound_peer_io_cancellations
-            .entry(client_id.clone())
-            .or_default();
-        cancellations.retain(|pending| pending.strong_count() > 0);
-        cancellations.push(Arc::downgrade(&cancellation));
-        let policy = self.config.accepted_harness_settings.inter_session.clone();
+        let cancellation = self.inbound_cancellation(&client_id);
+        let policy = self.peer_access(tau_proto::peer_consent::PeerDirections::Incoming);
         thread::spawn(move || {
             let result =
                 authenticate_external_agent_message_sender(&request, &pin, &policy, &cancellation)
@@ -4246,7 +4241,7 @@ fn random_external_message_capability(rng: &mut rand::rngs::StdRng) -> String {
 fn authenticate_external_agent_message_sender(
     request: &tau_proto::ExternalAgentMessageRequest,
     pin: &super::Submission,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &super::peer_access::Access,
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
     let deadline = Instant::now() + EXTERNAL_AGENT_MESSAGE_AUTH_TIMEOUT;
@@ -4286,7 +4281,7 @@ fn authenticate_external_agent_message_sender(
     .map_err(|err| format!("failed to send external auth hello: {err}"))?;
     let revision =
         await_exact_session_acceptance(&mut peer, &request.sender_session_id, deadline, cancelled)?;
-    if !revision.is_some_and(tau_proto::ProtocolVersion::supports_connected_messages)
+    if !revision.is_some_and(tau_proto::ProtocolVersion::supports_directional_peers)
         || !crate::runtime_dir::message_target_still_permitted(
             &binding, policy, deadline, cancelled,
         )
@@ -4346,7 +4341,11 @@ fn authenticate_external_agent_message_sender(
             tau_socket::SocketReceive::Message {
                 message: tau_proto::HarnessOutputMessage::ExternalAgentMessageAuthResult(result),
             } if result.request_id == auth_request_id => {
-                if result.authorized {
+                if result.authorized
+                    && crate::runtime_dir::message_target_still_permitted(
+                        &binding, policy, deadline, cancelled,
+                    )
+                {
                     return Ok(());
                 }
                 return Err(result
@@ -4409,7 +4408,7 @@ pub(super) fn bounded_permitted_message_target(
     session_id: &str,
     deadline: Instant,
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &super::peer_access::Access,
 ) -> Result<crate::runtime_dir::MessageTargetLookup, crate::runtime_dir::FindHarnessForSessionError>
 {
     let Some(permit) = RuntimeLookupPermit::try_acquire() else {

@@ -75,10 +75,25 @@ pub enum PeerDecision {
     Revoke,
 }
 
+/// Logical directions offered by a probe's caller, never TCP/socket direction.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum PeerDirections {
+    /// From the caller to the queried session.
+    Outgoing,
+    /// From the queried session to the caller.
+    Incoming,
+    /// Both directions are acceptable for a control-plane operation.
+    Either,
+}
+
 /// Content-free read over an exact-session peer socket. The selector filters
 /// the response; it neither authenticates the caller nor modifies any grant.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PeerConsentProbe {
+    /// Directions authorized locally, authenticated by exact callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directions: Option<PeerDirections>,
+
     /// Fresh correlation bound to one socket exchange.
     pub request: ObservationId,
     /// Only return a local grant that names this exact counterparty.

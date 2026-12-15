@@ -12,20 +12,33 @@ The harness-owned `message` tool accepts bare `&<session-id>` and the exact-agen
 form `[&]<session-id>/[@]<agent-id>`, where `&` and `@` are independently optional.
 A plain agent id remains local.
 
-Starting with protocol 29.20, an eligible loaded main can send directly to an
+Both harnesses require protocol 29.53 or later for remote discovery, consent,
+selection, submission and callback. Each applies startup policy to the same
+ordered sender and recipient roots. No grant means no access, even between
+different sessions in one project. Listing the current session is local.
+Replies need an independent reverse grant. Remote connection and assignment
+queries require at least one commonly permitted direction. Local revoke and
+clear work offline.
+
+Before disclosing availability, consent, membership or selection, the target
+checks the caller's claim and confirms the fresh request with its live owner.
+The callback binds both sessions and the exact operation, including selectors
+and offered directions, and consumes the pending request once. It does not
+require a reverse grant. Denied peers look unavailable.
+
+An eligible loaded main can send directly to an
 unconnected session's eligible loaded canonical main using a bare session
-address or an exact address naming that main. Fallback to main for an exact
-worker address requires protocol 29.30 or later on both hosts. If the send is
+address or an exact address naming that main. If the send is
 authorized and no receive assignment exists, Tau
 commits one receive to the target session's eligible loaded canonical main.
-The receive records the named worker as `intended_recipient`; main is the
-actual recipient. Both sessions' operator policies must allow the send, and
+When an authorized exact-worker send falls back to main, the receive
+records that worker as `intended_recipient`; main is the actual recipient. Both sessions' operator policies must allow the send, and
 neither session may have a connection decision for the other. Tau pins both
 mains for each send and binds callback authentication to the original recipient
 address and message body. The send itself neither saves connection consent nor
 grants worker authority.
 
-On protocol 29.35, either main can independently assign messages from that exact
+Either main can independently assign messages from that exact
 peer main to one loaded local worker. The assignment binds the same creation
 identities and generation as a worker lane. For direct and connected sends,
 Tau follows the assignment for both bare session addresses and exact main
@@ -56,8 +69,7 @@ Each exact worker assignment binds the creation identities of both mains and
 both workers.
 It grants the local worker permission to send to that exact peer worker.
 A bare session address does not use this grant.
-Reciprocal live assignments deliver directly on protocol 29.22 or later. On
-29.36 or later on both hosts, if the receiver has no matching rule, the receiver
+Reciprocal live assignments deliver directly. If the receiver has no matching rule, the receiver
 can commit the message to its main instead. The tool reports failed worker
 delivery after main acknowledges receipt. Both the sender's grant and the intended
 worker creation remain pinned. An inbound denial blocks delivery. Targeted
@@ -65,7 +77,7 @@ outbound denials do not select or redirect incoming messages.
 
 Connected cross-session input requires two matching
 affirmative decisions bound to both canonical main creation identities and
-grant generations. Session discovery is separate from connection consent. Both peers must support protocol 29.18. The harness rejects
+grant generations. Session discovery is separate from connection consent. The harness rejects
 raw ordinary requests even if they name a valid session.
 
 Each receiver uses the authenticated sending session and agent to choose its
@@ -77,7 +89,7 @@ delegate its entire messaging capability for one exact remote actor lane to one
 loaded local worker. A matching assignment delivers directly to the worker;
 a stale or mismatching assignment fails without main fallback.
 
-With protocol 29.40, the receiver can use `&A` to forward or deny messages
+The receiver can use `&A` to forward or deny messages
 from authenticated senders in session A by default. An exact actor rule takes
 precedence even if it is stale. A session forward binds both mains and the
 local worker. It grants the same send access as an exact main assignment only

@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.53 gates remote inter-harness operations on authenticated probes
+and directional project policy at both endpoints. Older peer harnesses can
+complete Hello but cannot exchange discovery results, consent snapshots or
+messages. See [SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).
+Configured extension and UI admission are unchanged.
+
 Protocol 29.52 adds `Audio` and `AudioReference` tool output. The utility
 declares `read_audio` only to 29.52+ harnesses. The model tag
 `tools:audio-results` covers native and background audio without changing
@@ -881,9 +887,8 @@ configuration:
 - UI connections continue across any revision skew and receive a directed visible
   warning after exact-session admission when applicable;
 - dedicated cross-harness connections may complete diagnostic Hello admission
-  across major skew. Ordinary peer sends require both peers to support connected
-  messages in protocol 29.18 of the same major; incompatible sends fail before
-  message submission.
+  across major skew. Both peers need protocol 29.53 or later in major 29
+  before exchanging discovery, consent, selection or message requests.
 
 The configured-extension diagnostic concisely identifies the peer and both
 revisions. A major-skew diagnostic also says that the peer was rejected;

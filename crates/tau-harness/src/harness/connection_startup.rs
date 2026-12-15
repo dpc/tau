@@ -819,6 +819,7 @@ impl Harness {
                     }
                 }
             }
+            HarnessCommand::PeerProbeVerified(v) => self.finish_peer_probe(*v),
             HarnessCommand::ExternalMessageAuthCompleted(command) => {
                 let client_id = command.client_id.clone();
                 if command.session_generation != self.session_runtime.current_session_generation

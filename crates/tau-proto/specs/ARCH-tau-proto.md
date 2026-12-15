@@ -647,8 +647,10 @@ target that is no longer current.
 Secret request and result debug projections expose lengths and operation metadata,
 never payload bytes.
 
-Ordinary inter-session messages require protocol 29.18 at both ends and matching
-live connection decisions. The dedicated submission and callback carry the
+Remote discovery, consent, assignment and ordinary inter-session messages
+require protocol 29.53 or later at both ends. Both harnesses check the same
+direction, independently of direct or connected routing. Connected sends
+also need matching live connection decisions. The dedicated submission and callback carry the
 original message or authentication request and its pin. Sender and recipient
 session IDs stay separate from agent IDs. The receiving session selects its own
 recipient under its current routing policy. Tau rejects raw ordinary
@@ -657,7 +659,9 @@ A historical review disposition means main retained the message for review; it
 does not report delivery to the original worker. A failure reports a bounded
 classification.
 
-`peer_session_probe` reports discovery candidacy for a session. It does not prove connected-message support, a live grant, or a selected recipient.
+`peer_session_probe` carries discovery requests and exact one-shot callbacks
+for discovery and selection. The result distinguishes incomplete probes from
+a negative answer. Discovery alone grants no permission to send.
 
 `get_current_session` is a local-control, requester-directed RPC that returns the
 harness's in-memory current session id and immutable canonical startup project

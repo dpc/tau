@@ -79,6 +79,8 @@ pub(crate) enum HarnessCommand {
     ExternalMessageToolCompleted(Box<ExternalMessageToolCompletedCommand>),
     /// Complete receiver-side authentication for an inbound external message.
     ExternalMessageAuthCompleted(Box<ExternalMessageAuthCompletedCommand>),
+    /// Authentication of an inbound discovery or consent probe.
+    PeerProbeVerified(Box<crate::harness::peer_access::Verified>),
     /// Off-loop, content-free selection for an ordinary peer send.
     PeerSendSelected(tau_proto::ObservationId, Box<crate::harness::ObservedPeer>),
     /// A content-free exact-session query completed off the event loop.

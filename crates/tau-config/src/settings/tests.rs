@@ -1463,11 +1463,15 @@ inter_session:
 
     let settings =
         load_harness_settings_in(&dirs_with_config(td.path())).expect("load inter-session policy");
-    assert!(!settings.inter_session.allows(Path::new("/srv/public")));
     assert!(
         !settings
             .inter_session
-            .allows(Path::new("/srv/private/repository"))
+            .outgoing(Path::new("/local"), Path::new("/srv/public"))
+    );
+    assert!(
+        !settings
+            .inter_session
+            .outgoing(Path::new("/local"), Path::new("/srv/private/repository"))
     );
 }
 
@@ -6482,13 +6486,21 @@ profiles:
         settings.inter_session.incoming_notice.as_deref(),
         Some("peer requests are advisory")
     );
-    assert!(settings.inter_session.allows(Path::new("/srv/tau/public")));
+    assert!(
+        settings
+            .inter_session
+            .outgoing(Path::new("/local"), Path::new("/srv/tau/public"))
+    );
     assert!(
         !settings
             .inter_session
-            .allows(Path::new("/srv/tau/private/repo"))
+            .outgoing(Path::new("/local"), Path::new("/srv/tau/private/repo"))
     );
-    assert!(!settings.inter_session.allows(Path::new("/srv/other")));
+    assert!(
+        !settings
+            .inter_session
+            .outgoing(Path::new("/local"), Path::new("/srv/other"))
+    );
     assert_eq!(settings.extensions["std-zulip"].enable, Some(true));
 
     let base = load_harness_settings_with_profile_and_cli_overrides_in(
@@ -6594,11 +6606,15 @@ profiles:
         settings.inter_session.incoming_notice.as_deref(),
         Some("first incoming")
     );
-    assert!(settings.inter_session.allows(Path::new("/srv/other")));
     assert!(
-        settings
+        !settings
             .inter_session
-            .allows(Path::new("/srv/allowed/private/repo"))
+            .outgoing(Path::new("/local"), Path::new("/srv/other"))
+    );
+    assert!(
+        !settings
+            .inter_session
+            .outgoing(Path::new("/local"), Path::new("/srv/allowed/private/repo"))
     );
 }
 
@@ -6642,11 +6658,15 @@ profiles:
         settings.inter_session.incoming_notice.as_deref(),
         Some("CLI notice")
     );
-    assert!(settings.inter_session.allows(Path::new("/srv/cli/repo")));
+    assert!(
+        settings
+            .inter_session
+            .outgoing(Path::new("/local"), Path::new("/srv/cli/repo"))
+    );
     assert!(
         !settings
             .inter_session
-            .allows(Path::new("/srv/profile/repo"))
+            .outgoing(Path::new("/local"), Path::new("/srv/profile/repo"))
     );
 }
 
@@ -7816,5 +7836,73 @@ profiles:
         std::fs::write(&path, format!("codemode: {rules}\n")).expect("write invalid policy");
         let err = load_harness_settings_in(&dirs).expect_err("reject invalid rule");
         assert!(err.to_string().contains("codemode"), "{err}");
+    }
+}
+
+/// Legacy and directional spellings merge by source layer. The trace
+/// permission follows the read request and grants no reverse messaging.
+#[test]
+fn inter_session_directional_aliases_and_permissions_layer_before_cli() {
+    let td = TempDir::new().expect("directional config fixture");
+    let path = td.path().join("harness.yaml");
+    std::fs::write(
+        &path,
+        r#"
+agent_trace_export:
+  by_reader: [{project_root: /a, allow_project_roots: [/b]}]
+  permissions:
+    incoming: [{project_root: /b, deny_project_roots: [/c]}]
+inter_session:
+  allow_project_roots: []
+  incoming_notice: first
+  permissions:
+    outgoing: [{project_root: /a, allow_project_roots: [/b]}]
+    incoming: [{project_root: /b, allow_project_roots: []}]
+profiles:
+  reset:
+    inter_session:
+      allow_project_roots: null
+      notices: {incoming: null, outgoing: ''}
+      permissions:
+        incoming: null
+"#,
+    )
+    .expect("directional config fixture");
+    let dirs = dirs_with_config(td.path());
+    let (a, b) = (Path::new("/a"), Path::new("/b"));
+    let base = load_harness_settings_in(&dirs).expect("directional config fixture");
+    assert!(!base.inter_session.outgoing(a, b));
+    assert!(base.agent_history.trace_export.for_reader(a).allows(b));
+    let selection = profile_selection("reset");
+    let load = |args: &[HarnessConfigCliOverride]| {
+        load_harness_settings_with_profile_and_cli_overrides_in(&dirs, Some(&selection), &[], args)
+            .expect("directional config fixture")
+    };
+    let s = load(&[]);
+    assert_eq!(s.inter_session.incoming_notice, None);
+    assert_eq!(s.inter_session.outgoing_notice.as_deref(), Some(""));
+    assert!(s.inter_session.outgoing(a, b) && s.inter_session.incoming(b, a));
+    assert!(!s.inter_session.outgoing(b, a) && !s.inter_session.incoming(a, b));
+    let s = load(&[
+        HarnessConfigCliOverride::from_str(
+            "inter_session.permissions.incoming=[{project_root: /b, allow_project_roots: []}]",
+        )
+        .expect("directional config fixture"),
+        HarnessConfigCliOverride::from_str("inter_session.notices.incoming=last")
+            .expect("directional config fixture"),
+        HarnessConfigCliOverride::from_str("agent_trace_export.permissions.outgoing=[]")
+            .expect("directional config fixture"),
+    ]);
+    assert!(!s.inter_session.outgoing(a, b));
+    assert!(!s.agent_history.trace_export.for_reader(a).allows(b));
+    assert_eq!(s.inter_session.incoming_notice.as_deref(), Some("last"));
+    for text in [
+        "inter_session: {notices: {incoming: sample}, incoming_notice: other}",
+        "agent_trace_export: {permissions: {outgoing: []}, by_reader: []}",
+        "inter_session: {permissions: {unknown: []}}",
+        "inter_session: {permissions: {incoming: [{project_root: relative}]}}",
+    ] {
+        std::fs::write(&path, text).expect("directional config fixture");
+        assert!(load_harness_settings_in(&dirs).is_err(), "{text}");
     }
 }

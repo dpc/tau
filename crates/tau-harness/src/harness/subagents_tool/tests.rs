@@ -55,6 +55,7 @@ fn probe_failure(
     peer_consent_io::query(
         session,
         PeerConsentProbe {
+            directions: None,
             worker: None,
             request: tau_proto::ObservationId::random(),
             lane: None,
@@ -66,7 +67,7 @@ fn probe_failure(
                 },
             },
         },
-        policy,
+        &crate::harness::peer_access::Access::fixture(policy.clone()),
         &Arc::new(path_std_sync_atomic::AtomicBool::new(canceled)),
     )
     .expect_err("target must be unavailable")
@@ -117,7 +118,10 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
 
     let failed_message =
         |policy: &InterSessionPolicy, canceled| probe_failure(&session_id, policy, canceled);
-    let unrestricted = InterSessionPolicy::default();
+    let unrestricted = InterSessionPolicy {
+        allow_project_roots: Some(vec![ProjectRootGlob::new("/**".into()).expect("all roots")]),
+        ..Default::default()
+    };
     for policy in [
         unrestricted.clone(),
         InterSessionPolicy {
@@ -128,6 +132,7 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
         assert_eq!(failed_message(&policy, false), "peer unavailable");
     }
     let policies = [
+        InterSessionPolicy::default(),
         InterSessionPolicy {
             allow_project_roots: Some(vec![]),
             ..Default::default()
@@ -224,6 +229,7 @@ fn external_message_rechecks_live_project_root_after_lookup() {
         );
     });
     let policy = tau_config::inter_session_policy::InterSessionPolicy {
+        permissions: Default::default(),
         review_direct_messages: true,
         outgoing_notice: None,
         incoming_notice: None,

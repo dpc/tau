@@ -618,8 +618,9 @@ project root before connection. The caller binds that local decision to stable
 claim contents and the socket pathname's device/inode identity, then rechecks
 both after exact-session admission and before discovery projection or message
 submission so a same-id restart cannot reuse an earlier allowed snapshot. The
-current session bypasses that remote policy; inbound peer authentication and
-local-agent messaging remain separate.
+current session bypasses that remote policy. The target checks the same
+logical direction against the caller claim and authenticates the live probe
+before returning metadata. Local-agent messaging remains separate.
 For ordinary cross-session messages, the same startup snapshot supplies the
 optional outgoing sender notice. Sender callback authentication binds it to the
 body and other request fields. After authentication, the target snapshots its

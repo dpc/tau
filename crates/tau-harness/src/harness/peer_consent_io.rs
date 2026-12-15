@@ -15,7 +15,7 @@ use crate::runtime_dir::{MessageTargetLookup, message_target_still_permitted, so
 pub(super) fn query(
     target: &SessionId,
     probe: PeerConsentProbe,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &super::peer_access::Access,
     canceled: &Arc<AtomicBool>,
 ) -> Result<PeerConsentSnapshot, &'static str> {
     exchange(target, probe, policy, canceled, false).map(|(snapshot, _)| snapshot)
@@ -35,7 +35,7 @@ pub(crate) struct AdmittedSocket {
 pub(super) fn observe(
     target: &SessionId,
     probe: PeerConsentProbe,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &super::peer_access::Access,
     canceled: &Arc<AtomicBool>,
 ) -> Result<(PeerConsentSnapshot, AdmittedSocket), &'static str> {
     exchange(target, probe, policy, canceled, true)
@@ -44,7 +44,7 @@ pub(super) fn observe(
 fn exchange(
     target: &SessionId,
     mut probe: PeerConsentProbe,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    policy: &super::peer_access::Access,
     canceled: &Arc<AtomicBool>,
     is_send: bool,
 ) -> Result<(PeerConsentSnapshot, AdmittedSocket), &'static str> {
@@ -54,16 +54,42 @@ fn exchange(
         } else {
             Duration::from_secs(5)
         };
-    let remaining = || {
-        deadline
-            .checked_duration_since(Instant::now())
-            .filter(|_| !canceled.load(Ordering::Acquire))
-            .ok_or("peer consent query expired")
-    };
+    let mut socket = connect(target, policy, canceled, deadline)?.ok_or("peer unavailable")?;
+    probe.directions = policy.directions(&socket.target.project_root);
+    let _guard = policy.register(
+        probe.request.to_string(),
+        target.clone(),
+        Some(Box::new(probe.clone())),
+        deadline,
+        canceled,
+    );
+    let snapshot = confirm_peer_identity(&mut socket.peer, target, probe, || {
+        remaining(deadline, canceled)
+    })?;
+    if !message_target_still_permitted(&socket.target, policy, deadline, canceled) {
+        return Err("peer unavailable");
+    }
+    Ok((snapshot, socket))
+}
+
+fn remaining(deadline: Instant, canceled: &AtomicBool) -> Result<Duration, &'static str> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|_| !canceled.load(Ordering::Acquire))
+        .ok_or("peer unavailable")
+}
+
+fn connect(
+    target: &SessionId,
+    policy: &super::peer_access::Access,
+    canceled: &Arc<AtomicBool>,
+    deadline: Instant,
+) -> Result<Option<AdmittedSocket>, &'static str> {
+    let remaining = || remaining(deadline, canceled);
     let lookup = bounded_permitted_message_target(target.as_str(), deadline, canceled, policy)
         .map_err(|_| "peer unavailable")?;
     let MessageTargetLookup::Found(binding) = lookup else {
-        return Err("peer unavailable");
+        return Ok(None);
     };
     let mut peer = tau_socket::SocketPeer::connect_with_io_timeout(
         socket_path(binding.harness_path()),
@@ -84,50 +110,56 @@ fn exchange(
     }))
     .map_err(|_| "peer unavailable")?;
     let revision = await_exact_session_acceptance(&mut peer, target, deadline, canceled)
-        .map_err(|_| "peer admission failed")?;
-    if is_send && probe.lane.is_some() && !revision.is_some_and(|v| v.supports_worker_routes()) {
-        probe.worker = None;
-    }
-    if !revision.is_some_and(|v| {
-        v.supports_peer_consent()
-            && (probe.lane.is_none() || v.supports_connected_messages())
-            && (probe.worker.is_none() || v.supports_worker_routes())
-    }) {
-        return Err("peer does not support connected lanes");
-    }
-    if is_send
-        && probe.lane.is_none()
-        && probe.worker.is_none()
-        && !revision.is_some_and(|v| v.supports_direct_peer_messages())
+        .map_err(|_| "peer unavailable")?;
+    if !revision.is_some_and(|v| v.supports_directional_peers())
+        || !message_target_still_permitted(&binding, policy, deadline, canceled)
     {
-        return Err("peer requires explicit session_connect before messaging");
-    }
-    if !message_target_still_permitted(&binding, policy, deadline, canceled) {
         return Err("peer unavailable");
     }
-    let independent_lookup = matches!(
-        probe.worker,
-        Some(tau_proto::peer_lane::PeerLaneOperation::Member(_))
-    );
-    let snapshot = confirm_peer_identity(&mut peer, target, probe, remaining)?;
-    if independent_lookup
-        && snapshot
-            .endpoint
-            .as_ref()
-            .is_some_and(|e| snapshot.member.as_ref() == Some(&e.main))
-        && !revision.is_some_and(|v| v.supports_peer_main_delegation())
-    {
-        return Err("upgrade peer to support direct main delegation");
+    Ok(Some(AdmittedSocket {
+        revision,
+        peer,
+        target: binding,
+        deadline,
+    }))
+}
+
+/// Ask the live owner of the caller claim to confirm this exact operation.
+pub(super) fn confirm(
+    request: &tau_proto::PeerSessionProbe,
+    policy: &super::peer_access::Access,
+    canceled: &Arc<AtomicBool>,
+    deadline: Instant,
+) -> Result<bool, &'static str> {
+    let Some(mut socket) = connect(&request.session_id, policy, canceled, deadline)? else {
+        return Ok(false);
+    };
+    socket
+        .peer
+        .set_write_timeout(remaining(deadline, canceled)?)
+        .map_err(|_| "peer unavailable")?;
+    socket
+        .peer
+        .send(&HarnessInputMessage::PeerSessionProbe(request.clone()))
+        .map_err(|_| "peer unavailable")?;
+    loop {
+        match socket
+            .peer
+            .recv_timeout(remaining(deadline, canceled)?.min(Duration::from_millis(100)))
+            .map_err(|_| "peer unavailable")?
+        {
+            tau_socket::SocketReceive::Timeout => {}
+            tau_socket::SocketReceive::Message {
+                message: HarnessOutputMessage::PeerSessionProbeResult(result),
+            } if result.request_id == request.request_id
+                && !result.incomplete
+                && message_target_still_permitted(&socket.target, policy, deadline, canceled) =>
+            {
+                return Ok(result.available);
+            }
+            _ => return Err("peer unavailable"),
+        }
     }
-    Ok((
-        snapshot,
-        AdmittedSocket {
-            revision,
-            peer,
-            target: binding,
-            deadline,
-        },
-    ))
 }
 
 fn confirm_peer_identity(
@@ -157,7 +189,7 @@ fn confirm_peer_identity(
             {
                 return Ok(*snapshot);
             }
-            _ => return Err("peer did not confirm its identity"),
+            _ => return Err("peer unavailable"),
         }
     }
 }
