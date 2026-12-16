@@ -348,8 +348,14 @@ Every supervised extension crosses the fail-closed launch isolation boundary in
 By default, the harness installs user and mount namespaces for the complete
 configured argv and masks secrets before selecting cwd. With the global
 `external` policy, the operator supplies the filesystem view for launches and
-respawns. Protocol grants stay the same. Test-only in-process connections lack
-Secret authority.
+respawns. A nonempty global `extension_outer_prefix` requires `external`
+isolation; any mode accepts an empty list. After config layering and command
+validation, the harness prepends those literal arguments once to the final
+instance `prefix + command + suffix` argv. Neither instance nor profile
+overrides can remove the outer prefix. The harness uses the resolved argv for
+initial launches, respawns, and both runtime and declaration previews, with no
+fallback to an unwrapped launch. Protocol grants stay the
+same. Test-only in-process connections lack Secret authority.
 
 ## Ambient runtime indicators
 

@@ -5168,6 +5168,48 @@ profiles:
     assert!(error.to_string().contains("unknown field"), "{error}");
 }
 
+/// A malformed outer launcher fails configuration rather than allowing a
+/// launch without the intended isolation policy.
+#[test]
+fn extension_outer_prefix_requires_valid_external_configuration() {
+    let td = TempDir::new().expect("tempdir");
+    let path = td.path().join("harness.yaml");
+    let dirs = dirs_with_config(td.path());
+
+    for (yaml, diagnostic) in [
+        ("extension_outer_prefix: []\n", None),
+        (
+            "extension_outer_prefix: [launcher]\n",
+            Some("requires `extension_filesystem_isolation: external`"),
+        ),
+        (
+            "extension_filesystem_isolation: external\nextension_outer_prefix: [\"\"]\n",
+            Some("requires a nonempty executable"),
+        ),
+        (
+            "extension_filesystem_isolation: external\nextension_outer_prefix: [launcher, \"bad\\0arg\"]\n",
+            Some("NUL-free arguments"),
+        ),
+    ] {
+        std::fs::write(&path, yaml).expect("write harness config");
+        let actual = load_harness_settings_in(&dirs);
+        if let Some(expected) = diagnostic {
+            let error = actual.expect_err("invalid launcher").to_string();
+            assert!(
+                error.contains("extension_outer_prefix") && error.contains(expected),
+                "{error}"
+            );
+        } else {
+            assert!(
+                actual
+                    .expect("empty prefix is valid")
+                    .extension_outer_prefix
+                    .is_empty()
+            );
+        }
+    }
+}
+
 /// An extension profile can replace or clear the wrapper independently of
 /// extension-owned configuration and the underlying command.
 #[test]

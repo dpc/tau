@@ -578,6 +578,54 @@ fn environment_free_config_ignores_ambient_state_access_force_child() {
     }));
 }
 
+/// Profile target lookup uses the base names, but launcher policy validation
+/// uses the final layered settings.
+#[test]
+fn profile_target_lookup_allows_cli_to_complete_outer_launcher_policy() {
+    let tempdir = TempDir::new().expect("tempdir");
+    let dirs = tau_config::settings::TauDirs {
+        config_dir: Some(tempdir.path().to_path_buf()),
+        state_dir: None,
+    };
+    std::fs::write(
+        tempdir.path().join("harness.yaml"),
+        r#"
+extension_outer_prefix: [host-launcher]
+extensions:
+  custom:
+    prefix: [base-wrapper]
+    command: [custom-extension]
+profiles:
+  focused:
+    extensions:
+      custom:
+        prefix: []
+"#,
+    )
+    .expect("write configured profile");
+    let profile = ProfileSelection::parse("focused").expect("profile selection");
+    let source = HarnessConfigSource::Discovered(Some(&profile));
+    let error = load_harness_settings_with_overrides(&dirs, source, &[], &[], false)
+        .expect_err("a nonempty launcher requires external mode");
+    assert!(
+        error.to_string().contains("extension_outer_prefix"),
+        "{error}"
+    );
+
+    let overrides = [
+        HarnessConfigCliOverride::from_str("extension_filesystem_isolation=external")
+            .expect("CLI override"),
+    ];
+    let settings = load_harness_settings_with_overrides(&dirs, source, &[], &overrides, false)
+        .expect("validate the final settings");
+    let extensions = resolve_extensions(&settings, vec![]).expect("resolve custom extension");
+    let [custom] = extensions.as_slice() else {
+        panic!("expected only the custom extension");
+    };
+    assert_eq!(custom.command, "host-launcher");
+    assert_eq!(custom.args, ["custom-extension"]);
+}
+
 /// Ensures profile extension toggles name real built-ins or base-configured
 /// extensions, so a disabled typo cannot leave the actual built-in enabled.
 #[test]
@@ -617,8 +665,18 @@ profiles:
 "#,
     )
     .expect("write typo profile");
-    let error =
-        validate_profile_extension_targets(&dirs, &profile).expect_err("unknown extension target");
+    let cli_only = [
+        HarnessConfigCliOverride::from_str("extensions.std-pmi.command=[cli-tool]")
+            .expect("CLI-only extension"),
+    ];
+    let error = load_harness_settings_with_overrides(
+        &dirs,
+        HarnessConfigSource::Discovered(Some(&profile)),
+        &[],
+        &cli_only,
+        false,
+    )
+    .expect_err("a CLI-only extension is still an unknown profile target");
     assert!(
         error
             .to_string()

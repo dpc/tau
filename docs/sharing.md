@@ -27,6 +27,15 @@ symlink targets**, including rotated generations, from shell and extension
 namespaces; default Tau state masks don't cover `/run/agenix` or
 `/run/agenix.d`. Same-user file permissions alone cannot isolate those processes.
 
+With [external extension isolation](extensions.md#who-supplies-filesystem-isolation),
+set `extension_outer_prefix` in the participating host's harness configuration
+to run every supervised extension through your masking launcher. Have the
+launcher mask the sharing credential files, their symlink targets (including
+rotated generations), and the harness runtime directory. It can delegate to a
+vetted inner sandbox that provides equivalent masks. If it cannot apply the
+required protections, it should fail closed. Keep sharing keys separate from
+unrelated credentials you grant to specific extensions.
+
 Before enabling sharing, run this on each host to obtain only its public ID:
 
 ```sh

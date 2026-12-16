@@ -1601,11 +1601,39 @@ fn crashing_supervised_tool_backs_off_six_times_before_disabling() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let extension_name = "x".repeat(tau_proto::EXTENSION_NAME_MAX_BYTES);
-    connect_supervised_test_process(
-        &mut h,
-        supervised_test_config(&extension_name, "exit 1"),
-        tau_proto::ClientKind::Tool,
-    );
+    #[cfg(not(target_os = "linux"))]
+    let config = supervised_test_config(&extension_name, "exit 1");
+    #[cfg(target_os = "linux")]
+    let (config, launch_log) = {
+        let launch_log = td.path().join("outer launch log");
+        let mut settings = HarnessSettings::built_in();
+        settings.extension_filesystem_isolation =
+            tau_config::settings::ExtensionFilesystemIsolation::External;
+        settings.extension_outer_prefix = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            r#"printf 'launched\n' >> "$1"; shift; exec "$@""#.to_owned(),
+            "outer".to_owned(),
+            launch_log
+                .to_str()
+                .expect("UTF-8 launch log path")
+                .to_owned(),
+        ];
+        settings.extensions.insert(
+            extension_name.clone(),
+            tau_config::settings::ExtensionEntry {
+                command: Some(vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()]),
+                prefix: Some(Vec::new()),
+                ..Default::default()
+            },
+        );
+        let config = crate::settings::resolve_extensions(&settings, Vec::new())
+            .expect("resolve supervised test process")
+            .pop()
+            .expect("one extension");
+        (config, launch_log)
+    };
+    connect_supervised_test_process(&mut h, config, tau_proto::ClientKind::Tool);
     let mut now = Instant::now();
 
     for delay_seconds in [1, 2, 4, 8, 16, 32] {
@@ -1618,6 +1646,12 @@ fn crashing_supervised_tool_backs_off_six_times_before_disabling() {
         now = restart_at;
     }
     let exhausted = drive_crashed_extension_cleanup(&mut h, &extension_name, now);
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        std::fs::read_to_string(&launch_log).expect("read outer launch log"),
+        "launched\n".repeat(7),
+        "initial spawn and each respawn must run the outer launcher once",
+    );
     assert!(!h.extensions.entries[&exhausted].respawn_allowed);
     assert!(!h.extensions.restart_deadlines.contains_key(&exhausted));
 

@@ -1267,6 +1267,8 @@ pub struct HarnessSettings {
     pub provider_cache_refresh: ProviderCacheRefresh,
     /// Owner of the filesystem isolation policy for all supervised launches.
     pub extension_filesystem_isolation: ExtensionFilesystemIsolation,
+    /// Global outer argv prefix for supervised extensions in external mode.
+    pub extension_outer_prefix: Vec<String>,
     /// Default Tau-state presentation for supervised extension instances.
     pub tau_state_access: TauStateAccess,
 
@@ -1408,6 +1410,9 @@ struct HarnessSettingsWire {
     /// Owner of supervised extension filesystem isolation.
     #[serde(default)]
     extension_filesystem_isolation: ExtensionFilesystemIsolation,
+    /// External isolation launcher argv, prepended once to each extension.
+    #[serde(default)]
+    extension_outer_prefix: Vec<String>,
     /// Default extension Tau-state presentation.
     #[serde(default)]
     tau_state_access: TauStateAccess,
@@ -1501,6 +1506,23 @@ impl<'de> Deserialize<'de> for HarnessSettings {
         D: serde::Deserializer<'de>,
     {
         let wire = HarnessSettingsWire::deserialize(deserializer)?;
+        if let Some(program) = wire.extension_outer_prefix.first() {
+            if wire.extension_filesystem_isolation != ExtensionFilesystemIsolation::External {
+                return Err(D::Error::custom(
+                    "nonempty `extension_outer_prefix` requires `extension_filesystem_isolation: external`",
+                ));
+            }
+            if program.is_empty()
+                || wire
+                    .extension_outer_prefix
+                    .iter()
+                    .any(|arg| arg.contains('\0'))
+            {
+                return Err(D::Error::custom(
+                    "`extension_outer_prefix` requires a nonempty executable and NUL-free arguments",
+                ));
+            }
+        }
         for extension_name in wire.extensions.keys() {
             validate_extension_name(extension_name).map_err(D::Error::custom)?;
         }
@@ -1543,6 +1565,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             notification_delivery: wire.notification_delivery,
             provider_cache_refresh: wire.provider_cache_refresh,
             extension_filesystem_isolation: wire.extension_filesystem_isolation,
+            extension_outer_prefix: wire.extension_outer_prefix,
             tau_state_access: wire.tau_state_access,
             extensions: wire.extensions,
             startup_role: None,
@@ -4684,8 +4707,8 @@ fn parse_default_profile_name(value: String) -> Result<ProfileName, SettingsErro
 /// Callers that select profiles through process environment should resolve that
 /// selection with [`selected_profile_in`] for the same directory layout and
 /// pass the result here. This explicit boundary keeps deterministic callers
-/// independent from ambient environment; `None` deliberately loads only base
-/// layers for profile validation.
+/// independent from ambient environment; `None` deliberately skips profile
+/// layers.
 pub fn load_harness_settings_with_profile_and_cli_overrides_in(
     dirs: &TauDirs,
     profile_selection: Option<&ProfileSelection>,
@@ -5320,6 +5343,25 @@ fn load_harness_profile_layers_for_name(
         return Err(SettingsError::UnknownProfile(name.clone()));
     }
     Ok(profiles)
+}
+
+/// Lists base-layer extension names without validating a partial harness
+/// configuration before profiles and CLI overrides have been applied.
+pub fn base_harness_extension_names_in(dirs: &TauDirs) -> Result<BTreeSet<String>, SettingsError> {
+    #[derive(Deserialize)]
+    struct ExtensionNames {
+        /// Keys are sufficient for validating selected profile targets.
+        extensions: BTreeMap<String, serde::de::IgnoredAny>,
+    }
+
+    let base: ExtensionNames = load_yaml_layered_with_builtin_and_harness_overrides(
+        BUILT_IN_HARNESS_YAML,
+        dirs.config_dir.as_deref(),
+        &yaml_layer_paths(dirs.config_dir.as_deref(), "harness")?,
+        &[],
+        &[],
+    )?;
+    Ok(base.extensions.into_keys().collect())
 }
 
 /// Returns every extension override target from the selected raw profile.

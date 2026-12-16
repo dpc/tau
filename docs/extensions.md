@@ -100,11 +100,30 @@ same user can reach operator RPC through any operator socket it can access.
 Providers receive `Configure.settings_files` as before, without a Tau-mounted
 copy.
 
-Before exec, Tau clears effective, permitted, inheritable, and ambient
-capabilities and sets `no_new_privs`. In `external` mode, Tau leaves the
-capability bounding set unchanged. The wrapper must work without gaining
-privileges from exec. Both modes require Linux. Omit the option or set it to
-`harness` to use the protections below.
+To run every configured extension through a deployment launcher, set the
+top-level `extension_outer_prefix`:
+
+```yaml
+extension_filesystem_isolation: external
+extension_outer_prefix: ["/path/to/extension-launcher", "--"]
+```
+
+Tau prepends the literal arguments once to the resolved instance argv
+(`prefix + command + suffix`), with no shell parsing. This applies to initial
+launches, respawns, diagnostic harnesses, and `tau dev preview-declarations`.
+Instance and profile overrides can clear the instance `prefix`, but cannot
+remove the outer prefix.
+A nonempty list requires `external` mode. In any mode, omit the setting or use
+`[]` to leave the argv unwrapped by an outer launcher.
+
+Before supervised runtime exec (including diagnostic harnesses), Tau clears
+effective, permitted, inheritable, and ambient capabilities and sets
+`no_new_privs`. In `external` mode, Tau leaves the capability bounding set
+unchanged. The wrapper must work without gaining privileges from exec. Both
+runtime isolation modes require Linux. Omit `extension_filesystem_isolation`
+or set it to `harness` to use the protections below.
+The declaration-only collector uses the same resolved argv without these
+runtime pre-exec protections; the deployment launcher still runs.
 
 ## Tau-state access
 

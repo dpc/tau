@@ -67,7 +67,8 @@ pub enum ExtensionStartupDiagnosticKind {
 }
 
 /// One configured extension process, after merging built-in defaults
-/// and user overrides. Ready to spawn.
+/// and user overrides. Ready to spawn, with any global outer prefix already
+/// part of the executable and arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtensionConfig {
     pub name: String,
@@ -214,7 +215,8 @@ struct ResolvedExtension {
 /// - A nonempty explicit command is preserved. An omitted command with a
 ///   nonempty suffix uses the current Tau executable; an explicit empty command
 ///   or omitted command with an empty suffix is invalid. `prefix` wraps a valid
-///   command but cannot replace it.
+///   command but cannot replace it. In external mode the global outer prefix
+///   wraps the entire argv, including the per-extension prefix.
 /// - Enabled required entries with invalid command slots are fatal. Enabled
 ///   optional entries with invalid command slots are omitted and reported
 ///   through diagnostics by
@@ -276,7 +278,7 @@ pub fn resolve_extensions_with_environment_and_cli_overrides(
 ) -> Result<ResolvedExtensions, ResolveExtensionsError> {
     let (order, entries) =
         prepare_extension_entries(settings, builtins, environment_names, cli_overrides)?;
-    resolved_extension_entries(order, entries, settings.extension_filesystem_isolation)
+    resolved_extension_entries(order, entries, settings)
 }
 
 /// One discoverable origin whose declaration launch could not be resolved.
@@ -345,9 +347,7 @@ pub fn resolve_inspection_extensions(
             continue;
         }
         let role = entry.role.clone();
-        match entry
-            .into_enabled_extension_config(name.clone(), settings.extension_filesystem_isolation)
-        {
+        match entry.into_enabled_extension_config(name.clone(), settings) {
             Ok(Some(extension)) => result.extensions.push(extension),
             Ok(None) | Err(_) => result
                 .unavailable
@@ -529,7 +529,7 @@ impl ResolvedExtension {
     fn into_enabled_extension_config(
         self,
         name: String,
-        extension_filesystem_isolation: path_tau_config_settings::ExtensionFilesystemIsolation,
+        settings: &HarnessSettings,
     ) -> Result<Option<ExtensionConfig>, ResolveExtensionsError> {
         let timeout_seconds = self.startup_timeout.as_secs();
         if timeout_seconds == 0 || 3_600 < timeout_seconds {
@@ -548,7 +548,8 @@ impl ResolvedExtension {
                 return Ok(None);
             }
         };
-        let mut argv = self.prefix;
+        let mut argv = settings.extension_outer_prefix.clone();
+        argv.extend(self.prefix);
         argv.extend(command);
         argv.extend(self.suffix);
         let (program, args) =
@@ -566,7 +567,7 @@ impl ResolvedExtension {
             cwd: self.cwd,
             config: self.config,
             secrets: self.secrets,
-            extension_filesystem_isolation,
+            extension_filesystem_isolation: settings.extension_filesystem_isolation,
             tau_state_access: self.tau_state_access,
             tau_runtime_socket_access: self.tau_runtime_socket_access,
         }))
@@ -636,7 +637,7 @@ fn apply_extension_cli_overrides(
 fn resolved_extension_entries(
     order: Vec<String>,
     mut entries: HashMap<String, ResolvedExtension>,
-    extension_filesystem_isolation: path_tau_config_settings::ExtensionFilesystemIsolation,
+    settings: &HarnessSettings,
 ) -> Result<ResolvedExtensions, ResolveExtensionsError> {
     let mut extensions = Vec::new();
     let mut diagnostics = Vec::new();
@@ -645,7 +646,7 @@ fn resolved_extension_entries(
         if !entry.enable {
             continue;
         }
-        match entry.into_enabled_extension_config(name.clone(), extension_filesystem_isolation)? {
+        match entry.into_enabled_extension_config(name.clone(), settings)? {
             Some(extension) => extensions.push(extension),
             None => push_optional_empty_command_diagnostic(name, &mut diagnostics),
         }
@@ -789,16 +790,7 @@ fn validate_profile_extension_targets(
     dirs: &tau_config::settings::TauDirs,
     selection: &tau_config::settings::ProfileSelection,
 ) -> Result<(), tau_config::settings::SettingsError> {
-    let base = tau_config::settings::load_harness_settings_with_profile_and_cli_overrides_in(
-        dirs,
-        None,
-        &[],
-        &[],
-    )?;
-    let mut known_names = base
-        .extensions
-        .into_keys()
-        .collect::<std::collections::HashSet<_>>();
+    let mut known_names = tau_config::settings::base_harness_extension_names_in(dirs)?;
     known_names.extend(
         builtin_extensions()
             .into_iter()

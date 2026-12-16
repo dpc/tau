@@ -5,6 +5,14 @@ use std::process::{Command, Output};
 
 /// Launch without ambient Tau settings, credentials or daemon discovery inputs.
 fn inspect(root: &Path, extension: &str) -> Output {
+    inspect_with_args(
+        root,
+        &["--disable-extensions-all", "--enable-extension", extension],
+    )
+}
+
+/// Run declaration inspection using explicit ordered config options.
+fn inspect_with_args(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tau"))
         .env_clear()
         .envs(tau_test_support::llvm_profile_environment())
@@ -13,15 +21,102 @@ fn inspect(root: &Path, extension: &str) -> Output {
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
         .current_dir(root)
-        .args([
-            "--disable-extensions-all",
-            "--enable-extension",
-            extension,
-            "dev",
-            "preview-declarations",
-        ])
+        .args(args)
+        .args(["dev", "preview-declarations"])
         .output()
         .expect("run declaration CLI")
+}
+
+/// The deployment launcher sees the complete inner argv after a profile clears
+/// one instance's prefix and leaves another in place.
+#[cfg(unix)]
+#[test]
+fn declaration_cli_keeps_outer_prefix_across_instance_prefix_overrides() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = root.path().join("config/tau");
+    std::fs::create_dir_all(&config).expect("config root");
+    let marker = root.path().join("launch log");
+    let prefix = serde_json::json!([
+        "/bin/sh",
+        "-c",
+        r#"printf '%s|%s\n' "$2" "$3" >> "$1"; shift; exec "$@""#,
+        "outer",
+        marker,
+    ]);
+    std::fs::write(
+        config.join("harness.yaml"),
+        format!(
+            r#"
+extension_filesystem_isolation: external
+extension_outer_prefix: {prefix}
+extensions:
+  std-utils:
+    prefix: ["/bin/sh", "-c", "exit 97"]
+  wrapped:
+    suffix: ["component", "ext-utils"]
+    tool_prefix: wrapped
+    prefix: ["/bin/sh", "-c", '[ "$0" = "inner argv with spaces" ] && exec "$@"', "inner argv with spaces"]
+profiles:
+  clear-inner:
+    extensions:
+      std-utils:
+        prefix: []
+"#
+        ),
+    )
+    .expect("write harness configuration");
+    let output = inspect_with_args(
+        root.path(),
+        &[
+            "--profile",
+            "clear-inner",
+            "--disable-extensions-all",
+            "--enable-extension",
+            "std-utils",
+            "--enable-extension",
+            "wrapped",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON inventory");
+    let extensions = value["extensions"].as_array().expect("extensions");
+    assert_eq!(extensions.len(), 2);
+    assert!(
+        extensions
+            .iter()
+            .all(|extension| extension["outcome"] == "complete_declarations")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("one log entry per launch"),
+        format!("{}|component\n/bin/sh|-c\n", env!("CARGO_BIN_EXE_tau")),
+    );
+
+    std::fs::remove_file(&marker).expect("clear launch log");
+    let missing = format!(
+        "--harness-config=extension_outer_prefix={}",
+        serde_json::json!([root.path().join("missing launcher")]),
+    );
+    let output = inspect_with_args(
+        root.path(),
+        &[
+            "--profile",
+            "clear-inner",
+            &missing,
+            "--disable-extensions-all",
+            "--enable-extension",
+            "std-utils",
+        ],
+    );
+    assert!(!output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON inventory");
+    assert_eq!(value["extensions"][0]["outcome"], "unavailable");
+    assert!(!marker.exists());
+    assert!(!root.path().join("state").exists());
 }
 
 /// The representative configured tool branch emits groups/fragments without
