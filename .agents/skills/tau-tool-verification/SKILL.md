@@ -31,6 +31,7 @@ legacy line-coordinate implementation as `edit`; ChatGPT/Codex uses
 `exec_command` and `apply_patch` where possible, and explicitly report any
 tool-specific checks that cannot be run because the corresponding tool is not
 available.
+Check example names and arguments against the registered tool schema; a shared execution grant/tag doesn’t imply a shared argument name.
 
 When `export` and `import` are exposed, verify a small original round trip:
 export a local regular file and confirm only `kind` and `blob` output headers,
