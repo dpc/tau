@@ -3988,17 +3988,17 @@
         "nixpkgs": "nixpkgs_5"
       },
       "locked": {
-        "lastModified": 1797379226,
-        "narHash": "sha256-wsgsGcmcc9NDDPAeajR9A5WoEonWOggggGR7TwCrqew=",
+        "lastModified": 1797380153,
+        "narHash": "sha256-L9dGrKOOVtBEO1yUn3SUmmxjApR+8oKP6pceKc0TqIo=",
         "ref": "master",
-        "rev": "071e03138bdd6c0622e8b8a4111b68b503c11147",
-        "revCount": 37,
+        "rev": "14b17bded50c47c489775b35194d6e234be62203",
+        "revCount": 40,
         "type": "git",
         "url": "https://radicle.dpc.pw/zwf4UgifFChk7DEJ1s8m6ZVKcZKK.git"
       },
       "original": {
         "ref": "master",
-        "rev": "071e03138bdd6c0622e8b8a4111b68b503c11147",
+        "rev": "14b17bded50c47c489775b35194d6e234be62203",
         "type": "git",
         "url": "https://radicle.dpc.pw/zwf4UgifFChk7DEJ1s8m6ZVKcZKK.git"
       }
