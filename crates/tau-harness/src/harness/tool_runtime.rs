@@ -499,7 +499,7 @@ impl Harness {
         };
         let mut output = tau_proto::ToolOutput::new()
             .status("running-in-background")
-            .custom_header("call_id", call_id.to_string());
+            .custom_header("tool_call_id", call_id.to_string());
         if let Some((_self_agent_id, sub_agent_id)) = agent_ids {
             output = output.custom_header("sub_agent_id", sub_agent_id);
         }

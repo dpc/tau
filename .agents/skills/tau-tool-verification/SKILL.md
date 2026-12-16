@@ -216,7 +216,7 @@ an ordinary completion. It uses `interrupted` with the typed activating input
 (`completion`, `partial_tool_output`, `user`, and so on) and `cause` with the actual
 source call or activation observation. It does not consume the target result.
 Mode remains UI metadata only. Background placeholders use
-`status: running-in-background` and `call_id: <canonical-id>` for exact wait or cancel. Terminal source appears once, without a redundant
+`status: running-in-background` and `tool_call_id: <canonical-id>` for exact wait or cancel. Terminal source appears once, without a redundant
 completion notice or envelope status attribute. Canceled source retains its
 `status: canceled` header, available tail, and unavailable-capture diagnostics.
 Model shell schemas have no `timeout` argument or implicit execution budget.

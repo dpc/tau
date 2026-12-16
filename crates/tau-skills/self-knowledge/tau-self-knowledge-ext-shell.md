@@ -118,7 +118,7 @@ receipts. Pending output flushes after 15 seconds of inactivity or 30 seconds
 from its first pending bytes, whichever comes first; silence sends no update and size
 limits never cause an early flush. Actual completion flushes the final tail.
 Background placeholders expose `status: running-in-background` and the canonical
-`call_id` so you can wait for or cancel that call before source arrives. A
+`tool_call_id` so you can wait for or cancel that call before source arrives. A
 successful cancellation request returns empty text; completion remains separate.
 Use `cancel` with the returned call ID and optional `timeout` seconds to set or
 replace a harness-owned cancellation delay, measured from harness acceptance.

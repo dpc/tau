@@ -297,10 +297,18 @@ fn exclusive_exec_terminal_carries_invocation_display() {
 }
 
 #[test]
-fn exec_only_routes_native_wait_without_a_python_grant() {
+fn child_reply_wait_guidance_routes_native_wait_without_a_python_grant() {
+    for exclusive in [false, true] {
+        check_child_reply_wait(exclusive);
+    }
+}
+
+fn check_child_reply_wait(exclusive: bool) {
     let state = TempDir::new().expect("test state");
     let mut h = quiet_provider_harness(state.path()).expect("harness");
-    enable_exclusive_codemode(&mut h);
+    if exclusive {
+        enable_exclusive_codemode(&mut h);
+    }
     let role = h.config.selected_role.clone();
     h.config
         .available_roles
@@ -315,6 +323,11 @@ fn exec_only_routes_native_wait_without_a_python_grant() {
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("wait for input".into()))
         .expect("dispatch");
     let prompt = read_nth_prompt_created(&h, 0);
+    assert!(
+        prompt
+            .system_prompt
+            .contains("For child replies, use native `wait` with `timeout_minutes: 1`")
+    );
     h.handle_provider_response_finished(provider_input_wait_response(&prompt, "native-wait", 1))
         .expect("route wait");
     let deadline = h.next_input_wait_deadline().expect("native wait deadline");

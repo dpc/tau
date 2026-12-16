@@ -320,7 +320,7 @@ fn background_terminal_source_replaces_visible_completion_notice() {
             .expect("placeholder precedes terminal source");
         assert_eq!(
             tau_proto::ToolResponse::from_cbor(&placeholder.result).render(),
-            "status: running-in-background\ncall_id: source-call"
+            "status: running-in-background\ntool_call_id: source-call"
         );
         let before = event_log_events(&h)
             .iter()

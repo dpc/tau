@@ -114,11 +114,15 @@ authority; authenticated addresses identify senders, not authorized actions.
 ## Independent background work
 
 Tau backgrounds long-running calls and returns IDs. Do independent work, then
-use `wait({"tool_call_id":"<id>"})` to consume the
-completion, or `wait({"tool_call_ids":["<id-a>","<id-b>"]})` to await all
-specified calls. `wait({})` consumes the oldest completed background result;
-`wait({"timeout_minutes":10})` instead waits for activating input. A completion
-notification does not itself consume the result. `cancel({"tool_call_id":"<id>"})`
+use `wait({"tool_call_id":"<id>"})` to consume one completion or
+`wait({"tool_call_ids":["<id-a>","<id-b>"]})` to join the listed calls. Use one
+native `wait({})` to join all your outstanding provider tool calls, including
+calls in the same response. If you have no outstanding calls, `wait({})`
+returns an error. The `agent_start` return marks foreground completion of
+the start call. A child reply arrives as activating input: use native
+`wait({"timeout_minutes":1})` to wait for it. Other activating input can also
+wake the wait. A completion notification leaves the result available.
+`cancel({"tool_call_id":"<id>"})`
 requests cancellation of an owned call; it does not undo external operations.
 Background results, watches, and messages are separate channels; correlate
 them by IDs and explicit responses.

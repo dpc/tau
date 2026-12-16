@@ -97,8 +97,10 @@ without a daemon socket, socket activation, or attach discovery.
 
 Completion notices leave results queued:
 
-- `wait({})` consumes the oldest completed unconsumed result. If none exists,
-  it waits only when an owned call is running; otherwise it errors.
+- Use native `wait({})` to join all your outstanding provider tool calls,
+  including calls in the same response. If you have no outstanding calls,
+  `wait({})` returns an error. Only direct extension wait requests use the
+  background completion FIFO.
 - `wait({"tool_call_id":"..."})` targets one call.
 - `wait({"timeout_minutes":N})` waits for activating input without consuming
   input or background results. `N` must be positive; configuration clamps it

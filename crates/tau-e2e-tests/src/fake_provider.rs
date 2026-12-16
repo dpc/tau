@@ -3969,7 +3969,7 @@ fn validate_shell_stream_prompt(
                 .output
                 .headers
                 .iter()
-                .any(|header| header.key == "call_id" && header.value == "stream-child")
+                .any(|header| header.key == "tool_call_id" && header.value == "stream-child")
         {
             return Err("stream child must background before incremental wake");
         }

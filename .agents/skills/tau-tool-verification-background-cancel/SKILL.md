@@ -16,7 +16,7 @@ This skill supplies the focused verification guidance for this tool group.
 
 ### Background tools and `wait`
 
-The placeholder carries `status: running-in-background` and `call_id: <canonical-id>`. Use that ID for exact wait or cancel; do not invent an ID or assume native correlation is model-readable. Successful `cancel` returns empty text and accepts cancellation without promising completion. Final cancellation source carries `status: canceled` in its body, along with available output or an unavailable-capture diagnostic.
+The placeholder carries `status: running-in-background` and `tool_call_id: <canonical-id>`. Use that ID for exact wait or cancel; do not invent an ID or assume native correlation is model-readable. Successful `cancel` returns empty text and accepts cancellation without promising completion. Final cancellation source carries `status: canceled` in its body, along with available output or an unavailable-capture diagnostic.
 
 Accepted incremental updates and final source appear once in the registered `tool_output` envelope with `call_id`, `terminal`, and nonzero `omitted_bytes` attributes. Tool name and sequence remain canonical metadata, not envelope attributes. `wait` returns a synchronization receipt with `cause` and `outcome` (`completed`, `error`, or `canceled`); the original call's receipt contains only `outcome`. Receipts do not copy source, and there is no separate completion/source-copy notice or retrieval instruction. `tool_output` pages retained accepted output; it cannot recover omitted raw source or expired files.
 
@@ -39,7 +39,12 @@ For every wait mode, `complete_only: true` must mask already queued and newly
 arriving nonterminal tool wakeups for that agent while retaining source context.
 Unrelated input and actual completion must still wake it.
 
-Use `wait({"tool_call_id": "..."})` for a specific completion. `wait({})` consumes the oldest unconsumed background completion in the current conversation; if none is complete and an owned call is running, it waits for the next completion. Otherwise it returns an error. It must not consume parent, child, or sibling completions. Exact waits may target running calls. Source and synchronization remain separate.
+Use `wait({"tool_call_id": "..."})` to wait for a specific completion, even
+while the call is running. Use native `wait({})` to join all your outstanding
+provider tool calls, including calls in the same response. If you have no
+outstanding calls, `wait({})` returns an error. Verify that both forms leave
+parent, child, and sibling completions untouched. Only direct extension wait
+requests use the background completion FIFO.
 
 `wait({"timeout_minutes": N})` is the separate activating-input form. `N` must
 be a positive integer and is silently clamped to the configured bounds (one
