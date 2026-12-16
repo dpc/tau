@@ -5062,7 +5062,21 @@ fn queued_prompt_renders_after_first_completes() {
     sync(&handle);
     assert!(vt.screen_contains(80, "response one"));
 
-    // Second dispatched — "(queued)" should be removed.
+    // The harness accepts the queued input before materializing inference.
+    renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
+        delayed: true,
+        inference_activation: true,
+        agent_id: agent_id("main"),
+        text: "second".into(),
+        trusted_internal_spans: Vec::new(),
+        message_class: tau_proto::PromptMessageClass::User,
+        internal_kind: None,
+        originator: tau_proto::PromptOriginator::User,
+        submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+        display_name: None,
+        ctx_id: None,
+    }));
     renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
         "sp-1", "s1",
     )));

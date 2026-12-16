@@ -2949,6 +2949,7 @@ fn human_steer_behind_internal_queue_promotes_one_visible_prompt() {
         })
     };
     let hidden = queued(text, PromptMessageClass::Internal);
+    let pending_internal = queued("other internal input", PromptMessageClass::Internal);
     let user = queued(text, PromptMessageClass::User);
     let later = queued("later pending prompt", PromptMessageClass::User);
     let human_steer = AgentPromptSteered {
@@ -2977,7 +2978,8 @@ fn human_steer_behind_internal_queue_promotes_one_visible_prompt() {
         renderer.switch_agent(agent_id("main"));
         if replay {
             // A new client gets durable prompt facts, then the active queue.
-            for (index, event) in [&internal_steer, &steer, &user, &later]
+            // Its hidden entry need not have a corresponding steer.
+            for (index, event) in [&internal_steer, &steer, &pending_internal, &user, &later]
                 .into_iter()
                 .enumerate()
             {
@@ -3013,15 +3015,51 @@ fn human_steer_behind_internal_queue_promotes_one_visible_prompt() {
         assert!(!screen.contains(&format!("{text} (queued)")), "{screen}");
         assert!(screen.contains("later pending prompt (queued)"), "{screen}");
 
-        renderer.handle(&Event::UiCancelPrompt(UiCancelPrompt {
-            session_id: test_session_id("s1"),
-            target_agent_id: Some(agent_id("main")),
-            agent_prompt_id: Some(test_agent_prompt_id("main-active")),
-        }));
+        renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+            "after-steers",
+            "s1",
+        )));
+        let submitted = AgentPromptSubmitted {
+            internal_content: None,
+            delayed: true,
+            inference_activation: true,
+            agent_id: agent_id("main"),
+            text: if replay {
+                "later pending prompt"
+            } else {
+                // An accepted rewrite still promotes the queue front, so
+                // the previous hidden entry must actually have retired.
+                "rewritten later prompt"
+            }
+            .into(),
+            trusted_internal_spans: Vec::new(),
+            message_class: PromptMessageClass::User,
+            internal_kind: None,
+            originator: tau_proto::PromptOriginator::User,
+            submission_source: PromptSubmissionSource::HumanUi,
+            display_name: None,
+            ctx_id: None,
+        };
+        if replay {
+            renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+                text: "unrelated accepted prompt".into(),
+                ..submitted.clone()
+            }));
+            sync(&handle);
+            assert!(vt.screen_contains(80, "◯ later pending prompt (queued)"));
+            assert!(vt.screen_contains(80, "⬤ unrelated accepted prompt"));
+        }
+        renderer.handle(&Event::AgentPromptSubmitted(submitted));
         sync(&handle);
         let screen = visible_lines(&vt, 80).join("\n");
         assert_eq!(screen.matches(&format!("⬤ {text}")).count(), 2, "{screen}");
-        assert!(!screen.contains("later pending prompt"), "{screen}");
+        assert!(screen.contains("⬤ later pending prompt"), "{screen}");
+        assert_eq!(
+            screen.matches("later pending prompt").count(),
+            1,
+            "{screen}"
+        );
+        assert!(!screen.contains(" (queued)"), "{screen}");
     }
 }
 
@@ -3106,54 +3144,85 @@ fn extension_steering_does_not_promote_matching_queued_user_prompt() {
     );
 }
 
-/// Neither a human steer nor an extension message may consume a later
-/// matching row while a different visible prompt is at the front.
+/// Dispatch can select the older prompt, fold the younger one as a steer,
+/// then publish the older submission before starting inference.
 #[test]
-fn steer_matching_later_queue_text_leaves_both_pending_rows() {
-    use tau_proto::PromptSubmissionSource;
+fn coalesced_human_steer_and_submission_each_render_once() {
+    use tau_proto::{PromptMessageClass, PromptOriginator, PromptSubmissionSource};
 
-    for (submission_source, accepted) in [
-        (
-            PromptSubmissionSource::Extension {
-                timer_fired: false,
-                name: tau_proto::ExtensionName::parse("fixture").expect("valid extension name"),
-            },
-            "■ External `fixture` message:",
-        ),
-        (
-            PromptSubmissionSource::HumanUi,
-            "⬤ second queued user prompt",
-        ),
-    ] {
+    let older = "older queued prompt";
+    for younger in ["younger queued prompt", older] {
         let (_term, handle, vt) = setup(80, 24);
         let mut renderer = marker_test_renderer(handle.clone());
-        for text in ["first queued user prompt", "second queued user prompt"] {
+        for text in [older, younger] {
             renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
                 text: text.to_owned(),
                 agent_id: agent_id("main"),
-                message_class: tau_proto::PromptMessageClass::User,
+                message_class: PromptMessageClass::User,
                 retain_on_user_cancel: false,
             }));
         }
         renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
             internal_content: None,
-            delayed: false,
+            delayed: true,
             self_compaction_terminal: None,
-            inference_activation: false,
-            submission_source,
-            text: "second queued user prompt".to_owned(),
+            inference_activation: true,
+            submission_source: PromptSubmissionSource::HumanUi,
+            text: younger.to_owned(),
             trusted_internal_spans: Vec::new(),
             agent_id: agent_id("main"),
-            message_class: tau_proto::PromptMessageClass::User,
+            message_class: PromptMessageClass::User,
             internal_kind: None,
             ctx_id: None,
         }));
         sync(&handle);
 
-        assert!(vt.screen_contains(80, "◯ first queued user prompt (queued)"));
-        assert!(vt.screen_contains(80, "◯ second queued user prompt (queued)"));
-        assert!(!vt.screen_contains(80, "⬤ first queued user prompt"));
-        assert!(vt.screen_contains(80, accepted));
+        let screen = visible_lines(&vt, 80).join("\n");
+        assert_eq!(screen.matches(" (queued)").count(), 1, "{screen}");
+        assert!(screen.contains(&format!("◯ {older} (queued)")), "{screen}");
+        assert!(screen.contains(&format!("⬤ {younger}")), "{screen}");
+
+        renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            internal_content: None,
+            delayed: true,
+            inference_activation: true,
+            agent_id: agent_id("main"),
+            text: older.to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: PromptMessageClass::User,
+            internal_kind: None,
+            originator: PromptOriginator::User,
+            submission_source: PromptSubmissionSource::HumanUi,
+            display_name: None,
+            ctx_id: None,
+        }));
+        for id in ["dispatch", "continuation"] {
+            let created = AgentPromptCreated {
+                originator: PromptOriginator::Extension {
+                    name: tau_proto::ExtensionName::parse("__harness__").expect("valid name"),
+                    query_id: id.to_owned(),
+                },
+                ..agent_prompt_created(id, "s1")
+            };
+            renderer.handle(&Event::AgentPromptStarted((&created).into()));
+            renderer.handle(&Event::AgentPromptCreated(created));
+        }
+        sync(&handle);
+
+        let screen = visible_lines(&vt, 80).join("\n");
+        assert!(!screen.contains(" (queued)"), "{screen}");
+        assert_eq!(
+            screen.matches(&format!("⬤ {older}")).count(),
+            if older == younger { 2 } else { 1 },
+            "{screen}"
+        );
+        if older != younger {
+            assert_eq!(
+                screen.matches(&format!("⬤ {younger}")).count(),
+                1,
+                "{screen}"
+            );
+        }
     }
 }
 
@@ -3193,6 +3262,12 @@ fn submitted_human_prompt_promotes_matching_front_queue_before_start() {
     assert!(vt.screen_contains(80, "⬤ accepted queued prompt"));
     assert!(!vt.screen_contains(80, "accepted queued prompt (queued)"));
 
+    renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
+        text: "still pending".to_owned(),
+        agent_id: agent_id("main"),
+        message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
+    }));
     renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
         "accepted-queued",
         "s1",
@@ -3202,6 +3277,8 @@ fn submitted_human_prompt_promotes_matching_front_queue_before_start() {
     assert!(vt.screen_contains(80, "⬤ accepted queued prompt"));
     assert!(!vt.screen_contains(80, "■ accepted queued prompt"));
     assert!(!vt.screen_contains(80, "accepted queued prompt (queued)"));
+    assert!(vt.screen_contains(80, "◯ still pending (queued)"));
+    assert!(!vt.screen_contains(80, "⬤ still pending"));
     assert_eq!(
         vt.screen_text(80)
             .iter()

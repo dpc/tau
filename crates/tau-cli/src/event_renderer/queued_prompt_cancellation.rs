@@ -1,4 +1,4 @@
-//! Renderer-local queued-prompt reconciliation for cancellation broadcasts.
+//! Renderer-local queued-prompt reconciliation for acceptance and cancellation.
 
 use std::collections::VecDeque;
 
@@ -19,11 +19,55 @@ pub(super) fn user_front_matches(
     })
 }
 
-/// Removes the earliest visible queue entry if it matches a human steer.
+/// Retires one matching hidden slot when an internal steer is accepted.
+pub(super) fn retire_steered_internal_prompt(
+    queue: &mut VecDeque<QueuedUserBlock>,
+    steered: &tau_proto::AgentPromptSteered,
+) {
+    if steered.message_class.is_internal()
+        && let Some(index) = queue.iter().position(|entry| {
+            entry.message_class == steered.message_class && entry.text == steered.text
+        })
+    {
+        queue.remove(index);
+    }
+}
+
+/// Takes the queued projection for an accepted submission.
 ///
-/// Hidden slots are tracked for other lifecycle events and may outlive an
-/// internal steer. Leave them in place, and never search past a different
-/// visible prompt. Match expanded skill commands by trusted name and arguments.
+/// The scheduler can withdraw a hidden slot without publishing its text.
+/// When such a slot obscures a human submission, require a content match on
+/// the first visible row instead of treating it as a FIFO rewrite.
+pub(super) fn take_submitted_prompt(
+    queue: &mut VecDeque<QueuedUserBlock>,
+    submitted: &tau_proto::AgentPromptSubmitted,
+) -> Option<QueuedUserBlock> {
+    if queue.front()?.message_class == submitted.message_class {
+        return queue.pop_front();
+    }
+    if submitted.message_class.is_internal()
+        || submitted.submission_source != tau_proto::PromptSubmissionSource::HumanUi
+    {
+        return None;
+    }
+    let index = queue.iter().position(|entry| entry.id.is_some())?;
+    if matches_accepted_text(
+        &queue[index],
+        &submitted.text,
+        &submitted.trusted_internal_spans,
+    ) {
+        queue.remove(index)
+    } else {
+        None
+    }
+}
+
+/// Removes one matching visible queue entry for a human steer.
+///
+/// Dispatch can steer younger queued prompts before publishing the older
+/// selected submission. Take the earliest matching row, leaving hidden slots
+/// and unrelated rows in place. Match skill expansions by trusted name and
+/// arguments.
 pub(super) fn take_steered_user_prompt(
     queue: &mut VecDeque<QueuedUserBlock>,
     steered: &tau_proto::AgentPromptSteered,
@@ -36,18 +80,19 @@ pub(super) fn take_steered_user_prompt(
     {
         return None;
     }
-    let index = queue.iter().position(|entry| entry.id.is_some())?;
-    let entry = &queue[index];
-    if entry.text == steered.text
-        || tau_proto::skill_invocation::matches_expansion(
-            &entry.text,
-            &steered.text,
-            &steered.trusted_internal_spans,
-        )
-    {
-        return queue.remove(index);
-    }
-    None
+    let index = queue.iter().position(|entry| {
+        entry.id.is_some()
+            && matches_accepted_text(entry, &steered.text, &steered.trusted_internal_spans)
+    })?;
+    queue.remove(index)
+}
+
+fn matches_accepted_text(
+    entry: &QueuedUserBlock,
+    text: &str,
+    spans: &[tau_proto::TrustedInternalSpan],
+) -> bool {
+    entry.text == text || tau_proto::skill_invocation::matches_expansion(&entry.text, text, spans)
 }
 
 /// Reconciles queued projections with the cancellation path for the exact

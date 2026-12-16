@@ -6837,17 +6837,10 @@ impl EventRenderer {
                 self.transcript.runtime.submitted_prompt_ctx_ids.pop_front();
             }
         }
-        let queued = if self
-            .transcript
-            .runtime
-            .queued_user_blocks
-            .front()
-            .is_some_and(|queued| queued.message_class == prompt.message_class)
-        {
-            self.transcript.runtime.queued_user_blocks.pop_front()
-        } else {
-            None
-        };
+        let queued = queued_prompt_cancellation::take_submitted_prompt(
+            &mut self.transcript.runtime.queued_user_blocks,
+            prompt,
+        );
         if !prompt.message_class.is_internal()
             && matches!(
                 prompt.submission_source,
@@ -7172,6 +7165,10 @@ impl EventRenderer {
     }
 
     fn handle_agent_prompt_steered(&mut self, steered: &tau_proto::AgentPromptSteered) {
+        queued_prompt_cancellation::retire_steered_internal_prompt(
+            &mut self.transcript.runtime.queued_user_blocks,
+            steered,
+        );
         if self.handle_typed_internal_prompt_projection(
             steered.message_class,
             steered.internal_kind,
@@ -7451,7 +7448,6 @@ impl EventRenderer {
             .started_at = Some(Instant::now());
         self.clear_editor_current_response_for_user_prompt(prompt.originator.is_user());
         self.transcript.runtime.last_user_block = None;
-        self.promote_next_queued_prompt("user-prompt-created");
     }
 
     fn clear_editor_current_response_for_user_prompt(&mut self, is_user_prompt: bool) {
@@ -7603,20 +7599,6 @@ impl EventRenderer {
             .finish_prompt(prompt_id, &[]);
         if !self.transcript.status.agent_activity.has_active_prompts() {
             self.set_main_agent_turn_active(false);
-        }
-    }
-
-    fn promote_next_queued_prompt(&mut self, label: &'static str) {
-        use tau_themes::names;
-
-        if let Some(queued) = self.transcript.runtime.queued_user_blocks.pop_front()
-            && let Some(queued_id) = queued.id
-        {
-            self.resources.handle.remove_block(queued_id);
-            self.resources.handle.print_output(
-                label,
-                self.submitted_prompt_block(names::USER_PROMPT, &queued.text),
-            );
         }
     }
 

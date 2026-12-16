@@ -110,10 +110,11 @@ command/completion feedback are notices. Tool rendering and provider content
 retain their own semantic renderers and do not acquire these markers.
 
 The generic source-aware projection uses `■` for extension and harness-internal prompts.
-A queued human prompt uses the submitted-prompt marker when promoted. A
-human steer may promote only the first visible queued prompt, and only when
-its text or authenticated skill expansion matches. Hidden internal slots do
-not block this match, and extension steers cannot claim a queued human row.
+A queued human prompt uses the submitted-prompt marker when accepted. An
+inference start alone leaves queued rows pending. A human steer promotes
+the earliest visible row with matching text or an authenticated skill
+expansion, even when a different prompt is ahead of it. Extension steers
+cannot claim a queued human row.
 
 Queued prompt presentation occupies at most two display rows when its ordinary
 layout would exceed that bound. The first row keeps the beginning of the first
