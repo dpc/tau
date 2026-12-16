@@ -1801,8 +1801,9 @@ struct RuntimeHarnessLaunch<'a> {
     extra_agents_dirs: Vec<PathBuf>,
     /// Whether foreground startup emits its identity on stdout after readiness.
     ready_json: bool,
-    /// Whether fixed-session serve requests a promptless main at startup.
-    create_main_on_serve: bool,
+    /// Whether this entrypoint prepares a bound or configured main before
+    /// readiness.
+    prepare_configured_main: bool,
     /// Initial UI accepted directly over inherited stdio when present.
     initial_client: Option<InitialClient>,
     /// Best-effort startup error transport for the initial UI.
@@ -1837,7 +1838,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     let RuntimeHarnessLaunch {
         extra_agents_dirs,
         ready_json,
-        create_main_on_serve,
+        prepare_configured_main,
         initial_client,
         mut initial_client_error_stream,
         introduction_notice_eligible,
@@ -1893,18 +1894,11 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     if let Some(signals) = termination_signals {
         spawn_termination_signal_forwarder(signals, Some(harness.runtime_io.tx.clone()))?;
     }
-    if create_main_on_serve {
-        let result = match harness.ensure_main_agent() {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err("set `main_priority` on an enabled role".to_owned()),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            let _ = harness.shutdown();
-            return Err(HarnessError::Participant(format!(
-                "`create_main_on_serve`: {error}"
-            )));
-        }
+    if prepare_configured_main && let Err(error) = harness.prepare_serve_main() {
+        let _ = harness.shutdown();
+        return Err(HarnessError::Participant(format!(
+            "preparing session main: {error}"
+        )));
     }
     tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "harness constructed");
 
@@ -2202,7 +2196,7 @@ fn run_fixed_session_component_with_internal_tools(
         RuntimeHarnessLaunch {
             extra_agents_dirs,
             ready_json,
-            create_main_on_serve: config.harness_settings.startup.create_main_on_serve,
+            prepare_configured_main: true,
             initial_client: None,
             initial_client_error_stream: None,
             introduction_notice_eligible: false,
@@ -2334,7 +2328,7 @@ fn run_component_with_internal_tools_and_initial_client(
             RuntimeHarnessLaunch {
                 extra_agents_dirs,
                 ready_json: false,
-                create_main_on_serve: false,
+                prepare_configured_main: false,
                 initial_client,
                 initial_client_error_stream: initial_client_error_output.take(),
                 introduction_notice_eligible: std::env::var_os(INITIAL_UI_INTRODUCTION_NOTICE_ENV)

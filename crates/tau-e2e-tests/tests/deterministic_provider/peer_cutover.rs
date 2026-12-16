@@ -36,6 +36,96 @@ const PULL_ONLY: Duration = Duration::MAX;
 
 type Error = Box<dyn std::error::Error>;
 
+/// First authenticated contact succeeds immediately at a fresh headless
+/// receiver, with no receiver UI, retries or pre-existing membership.
+#[test]
+fn deterministic_serve_main_accepts_authenticated_peer_at_ready() -> Result<(), Error> {
+    const BODY: &str = "first authenticated message after serve readiness";
+    let mut actions = Vec::new();
+    peer(
+        &mut actions,
+        "send",
+        "message",
+        send_args(format!("&{SESSION_B}"), BODY),
+        false,
+    );
+    let left = fixture(
+        SESSION_A,
+        ScenarioV2::new(
+            "serve-main-sender",
+            vec![ScenarioLaneV2 {
+                ctx_id: "main".to_owned(),
+                actions,
+            }],
+        ),
+    )?;
+    seed(
+        &left,
+        SESSION_A,
+        MAIN_A,
+        &[],
+        legacy_outbound(MAIN_B, OUTBOUND)?,
+    )?;
+    let right = fixture(
+        SESSION_B,
+        ScenarioV2::new(
+            "serve-main-receiver",
+            vec![ScenarioLaneV2 {
+                ctx_id: "unexpected".to_owned(),
+                actions: vec![ScenarioActionV2::Text {
+                    user_text: "no prompt should arrive".to_owned(),
+                    response: "unexpected inference".to_owned(),
+                }],
+            }],
+        ),
+    )?;
+    let config_path = right.config_dir().join("harness.yaml");
+    defer_message_wakes(&right)?;
+
+    let mut sender = launch(&left, left.runtime_dir(), SESSION_A)?;
+    let mut command = cli(&right);
+    command
+        .env("XDG_RUNTIME_DIR", left.runtime_dir())
+        .env("TAU_HARNESS_STATE_DIR", right.harness_state_dir())
+        .env("TAU_HARNESS_CONFIG_FILE", &config_path);
+    let receiver = spawn_serve(
+        &right,
+        &socket_path(left.runtime_dir(), SESSION_B),
+        SESSION_B,
+        command,
+    )?;
+    assert_eq!(
+        right.trace()?.trim(),
+        "scenario=serve-main-receiver configured"
+    );
+    drive(&mut sender, MAIN_A, "send")?;
+    kill(Pid::from_raw(receiver.pid().try_into()?), Signal::SIGTERM)?;
+    receiver.finish()?;
+    sender.stop()?;
+    left.assert_consumed()?;
+
+    let received = snapshot(&right, SESSION_B)?;
+    let main = received
+        .session_events
+        .iter()
+        .find_map(|record| match &record.event {
+            Event::SessionAgentLoaded(loaded) if loaded.main => Some(&loaded.agent_id),
+            _ => None,
+        })
+        .expect("fresh receiver bound a main");
+    assert_receipts(&received, BODY, MAIN_A, main.as_str(), None)?;
+    let [receipt] = receives(&received, BODY)
+        .try_into()
+        .expect("exactly one receipt");
+    assert_peer_address(&snapshot(&left, SESSION_A)?, receipt, None)?;
+    assert_eq!(
+        right.trace()?.trim(),
+        "scenario=serve-main-receiver configured"
+    );
+    right.acknowledge_expected_failure();
+    Ok(())
+}
+
 /// A single local rule delegates the existing conversation in both directions.
 #[test]
 fn deterministic_direct_main_delegates_and_replaces_without_connecting() -> Result<(), Error> {
@@ -680,7 +770,6 @@ fn fixture(name: &str, scenario: ScenarioV2) -> Result<DeterministicFixture, Err
     let config_path = fixture.config_dir().join("harness.yaml");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
     config["inter_session"] = json!({"allow_project_roots":["/**"]});
-    config["create_main_on_serve"] = json!(true);
     let roles = &mut config["agents"]["role_groups"]["e2e"]["roles"];
     roles["deterministic-main"]["main_priority"] = json!(10);
     roles["deterministic-main"]["tools"] = json!([

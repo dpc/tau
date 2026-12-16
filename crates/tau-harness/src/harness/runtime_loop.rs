@@ -18,6 +18,82 @@ pub(super) enum RuntimeEventWait {
 }
 
 impl Harness {
+    /// Requests main without a prompt and dispatches ordinary lifecycle
+    /// events until its committed membership can receive authenticated peers.
+    /// This runs before serve publishes its claim or starts socket admission.
+    pub(crate) fn prepare_serve_main(&mut self) -> Result<(), HarnessError> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let Some(main) = self
+            .ensure_main_agent()
+            .map_err(HarnessError::Participant)?
+        else {
+            return Ok(());
+        };
+        self.wait_for_serve_main(&main, deadline)
+    }
+
+    /// Drive main membership publication to a terminal startup outcome.
+    pub(super) fn wait_for_serve_main(
+        &mut self,
+        main: &AgentId,
+        deadline: Instant,
+    ) -> Result<(), HarnessError> {
+        let mut served_clients = 0;
+        loop {
+            // Deadline work can synchronously resolve an intercepted
+            // membership. Recheck readiness before receiving again or declaring
+            // timeout.
+            self.process_runtime_deadlines();
+            self.take_pending_publish_error()?;
+            if self.ui_runtime.shutdown_requested || self.session_runtime.shutdown_published {
+                break;
+            }
+            if self.live_consent_owner(main).is_some() {
+                return Ok(());
+            }
+            if !self.agent_runtime.agent_registry.roster_valid
+                || !self.main_agent_is_eligible(main)
+                || (self.main_agent_id() == Some(main) && !self.history_load_is_pending(main))
+            {
+                return Err(HarnessError::Participant(format!(
+                    "session main agent {main} is unavailable"
+                )));
+            }
+            let now = Instant::now();
+            if deadline <= now {
+                return Err(HarnessError::Participant(format!(
+                    "timed out waiting for session main agent {main}"
+                )));
+            }
+            let next_deadline = self
+                .next_runtime_deadline()
+                .unwrap_or(deadline)
+                .min(deadline);
+            let event = match self
+                .runtime_io
+                .rx
+                .recv_timeout(next_deadline.saturating_duration_since(now))
+            {
+                Ok(event) => self.expand_component_ingress_wake(event),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(HarnessError::Participant(format!(
+                        "runtime disconnected before session main agent {main} became ready"
+                    )));
+                }
+            };
+            if let HarnessEvent::Command(HarnessCommand::Shutdown(cause)) = event {
+                self.ui_runtime.shutdown_cause = Some(cause);
+                break;
+            }
+            self.log_event(&event);
+            self.handle_runtime_event(event, &mut served_clients)?;
+        }
+        Err(HarnessError::Participant(
+            "shutdown before session main became ready".to_owned(),
+        ))
+    }
+
     /// Drives the event loop until the in-flight session initialization
     /// completes (turn state returns to `Idle`).
     ///

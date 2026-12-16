@@ -7,7 +7,7 @@ use tau_core::{AgentStore, SessionStore};
 use super::*;
 
 #[test]
-fn deterministic_serve_main_is_promptless_opt_in_and_retained()
+fn deterministic_serve_main_default_is_promptless_and_retains_identity()
 -> Result<(), Box<dyn std::error::Error>> {
     const SESSION: &str = "deterministic-e2e-session";
     let scenario = ScenarioV2::new(
@@ -44,72 +44,77 @@ fn deterministic_serve_main_is_promptless_opt_in_and_retained()
         Ok(())
     };
 
-    // The passive peer only observes; it never sends UI ensure/create or peer
-    // work. Missing config must leave a fresh service mainless.
+    // The passive observer never sends UI ensure/create or peer work.
     let daemon = serve()?;
-    assert_eq!(observe_main(&socket, SESSION, false)?, None);
+    let main = observe_main(&socket, SESSION)?.expect("serve should establish canonical main");
     stop(daemon)?;
-    let sessions = SessionStore::open_lazy(state_dir.join("sessions"))?;
-    assert!(
-        sessions
-            .session_events(SESSION)?
-            .iter()
-            .all(|record| { !matches!(record.event, Event::SessionAgentLoaded(_)) })
-    );
-    drop(sessions);
 
-    config["create_main_on_serve"] = serde_json::json!(true);
+    // A retained binding starts even after removing the role designation.
+    config["agents"]["role_groups"]["e2e"]["roles"]["deterministic-main"]
+        .as_object_mut()
+        .expect("deterministic main role mapping")
+        .remove("main_priority");
     std::fs::write(&config_path, serde_json::to_vec_pretty(&config)?)?;
     let daemon = serve()?;
-    let main =
-        observe_main(&socket, SESSION, true)?.expect("serve should establish canonical main");
+    assert_eq!(observe_main(&socket, SESSION)?.as_ref(), Some(&main));
     stop(daemon)?;
 
-    // Change which role would win for an unbound session.
-    config["agents"]["role_groups"]["e2e"]["roles"]["deterministic-worker"]["main_priority"] =
-        serde_json::json!(0);
-    std::fs::write(&config_path, serde_json::to_vec_pretty(&config)?)?;
-    let daemon = serve()?;
-    assert_eq!(observe_main(&socket, SESSION, true)?.as_ref(), Some(&main));
-    stop(daemon)?;
-
-    // Creating on fresh serve also works without a pre-existing journal.
     let fresh = "serve-main-fresh";
     let fresh_socket = socket.with_file_name(format!("{}.sock", blake3::hash(fresh.as_bytes())));
     let daemon = spawn_serve(&fixture, &fresh_socket, fresh, cli(&fixture))?;
-    let fresh_main =
-        observe_main(&fresh_socket, fresh, true)?.expect("fresh service should establish main");
+    assert_eq!(observe_main(&fresh_socket, fresh)?, None);
     stop(daemon)?;
+
+    // A retained main must not be silently replaced when its role is
+    // unavailable.
+    let failure = cli(&fixture)
+        .current_dir(fixture.root())
+        .args([
+            "--disable-role",
+            "deterministic-main",
+            "serve",
+            "--session",
+            SESSION,
+            "--existing",
+            "--ready-json",
+        ])
+        .output()?;
+    assert!(!failure.status.success());
+    assert!(failure.stdout.is_empty());
+    let diagnostic = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        diagnostic.contains(main.as_str()) && diagnostic.contains("unavailable"),
+        "{diagnostic}"
+    );
+    assert!(!socket.exists());
 
     let sessions = SessionStore::open_lazy(state_dir.join("sessions"))?;
     let agents = AgentStore::open_lazy(state_dir.join("agents"))?;
-    for (session, main, role) in [
-        (SESSION, main, "deterministic-main"),
-        (fresh, fresh_main, "deterministic-worker"),
-    ] {
-        let membership: Vec<_> = sessions
+    let membership = |session| -> Result<Vec<_>, Box<dyn std::error::Error>> {
+        Ok(sessions
             .session_events(session)?
             .into_iter()
             .filter_map(|record| match record.event {
                 Event::SessionAgentLoaded(loaded) => Some((loaded.agent_id, loaded.main)),
                 _ => None,
             })
-            .collect();
-        assert_eq!(membership, [(main.clone(), true)]);
-        let events = agents.agent_events(main.as_str())?;
-        assert!(events.iter().any(|record| matches!(
-            &record.event,
-            Event::AgentStarted(started) if started.role == role
-        )));
-        assert!(events.iter().all(|record| !matches!(
-            record.event,
-            Event::AgentPromptCreated(_)
-                | Event::AgentPromptSubmitted(_)
-                | Event::AgentOuterTurnStarted(_)
-                | Event::AgentInferenceDispatchStarted(_)
-                | Event::ProviderPromptSubmitted(_)
-        )));
-    }
+            .collect())
+    };
+    assert!(membership(fresh)?.is_empty());
+    assert_eq!(membership(SESSION)?, [(main.clone(), true)]);
+    let events = agents.agent_events(main.as_str())?;
+    assert!(events.iter().any(|record| matches!(
+        &record.event,
+        Event::AgentStarted(started) if started.role == "deterministic-main"
+    )));
+    assert!(events.iter().all(|record| !matches!(
+        record.event,
+        Event::AgentPromptCreated(_)
+            | Event::AgentPromptSubmitted(_)
+            | Event::AgentOuterTurnStarted(_)
+            | Event::AgentInferenceDispatchStarted(_)
+            | Event::ProviderPromptSubmitted(_)
+    )));
     let trace = fixture.trace()?;
     assert!(
         trace
@@ -151,7 +156,6 @@ fn deterministic_explicit_harness_config_file() -> Result<(), Box<dyn std::error
     roles["deterministic-main"]["main_priority"] = serde_json::json!(10);
     roles["deterministic-worker"]["main_priority"] = serde_json::json!(10);
     config["default_profile"] = serde_json::json!("unavailable-file-default");
-    config["create_main_on_serve"] = serde_json::json!(false);
     std::fs::write(
         fixture.root().join("miko/harness.yaml"),
         serde_json::to_vec_pretty(&config)?,
@@ -200,7 +204,6 @@ fn deterministic_explicit_harness_config_file() -> Result<(), Box<dyn std::error
                 "miko/harness.yaml",
                 "--disable-role",
                 "deterministic-worker",
-                "--harness-config=create_main_on_serve=true",
             ]);
         command
     };
@@ -209,7 +212,7 @@ fn deterministic_explicit_harness_config_file() -> Result<(), Box<dyn std::error
         .join("tau/harnesses/sockets")
         .join(format!("{}.sock", blake3::hash(SESSION.as_bytes())));
     let daemon = spawn_serve(&fixture, &socket, SESSION, explicit_cli())?;
-    let main = observe_main(&socket, SESSION, true)?.expect("explicit config should create main");
+    let main = observe_main(&socket, SESSION)?.expect("explicit config should create main");
     kill(Pid::from_raw(daemon.pid().try_into()?), Signal::SIGTERM)?;
     daemon.finish()?;
     let agents = AgentStore::open_lazy(fixture.root().join("xdg-state/tau/agents"))?;
@@ -244,25 +247,19 @@ fn deterministic_explicit_harness_config_file() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-/// Reports canonical main from passive live/replay observation, without
-/// issuing demand. Membership publication can follow daemon readiness.
+/// Reports canonical main at the first passive replay boundary after startup.
 fn observe_main(
     socket: &std::path::Path,
     session: &str,
-    expected: bool,
 ) -> Result<Option<AgentId>, Box<dyn std::error::Error>> {
     let mut peer = connect_session_ui(socket, &[], Some(session.parse()?))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        match recv_observed_before(&mut peer, deadline)?.event {
-            Event::SessionReplayComplete(complete) => {
-                assert_eq!(complete.error, None);
-                if complete.main_agent_id.is_some() || !expected {
-                    return Ok(complete.main_agent_id);
-                }
-            }
-            Event::SessionAgentLoaded(loaded) if loaded.main => return Ok(Some(loaded.agent_id)),
-            _ => {}
+        if let Event::SessionReplayComplete(complete) =
+            recv_observed_before(&mut peer, deadline)?.event
+        {
+            assert_eq!(complete.error, None);
+            return Ok(complete.main_agent_id);
         }
     }
 }

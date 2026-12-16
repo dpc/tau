@@ -17,6 +17,72 @@ use super::*;
 use crate::event::HarnessCommand;
 use crate::harness::subagents_tool::ExternalMessageToolCompletion;
 
+/// A serialized candidate is not a receiving endpoint until membership
+/// commits. Shutdown while membership is parked must fail startup.
+#[test]
+fn serve_main_waits_for_membership_or_shutdown() {
+    use crate::event::ShutdownCause;
+
+    for commit in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        configure_main_role(&mut h, "engineer");
+        connect_test_tool(&mut h, "serve-gate");
+        h.handle_extension_event(
+            "serve-gate",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::SESSION_AGENT_LOADED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept membership");
+        let main = h
+            .ensure_main_agent()
+            .expect("request main")
+            .expect("candidate");
+        assert!(h.main_agent_id().is_none());
+        assert!(h.live_consent_owner(&main).is_none());
+
+        let error = h
+            .wait_for_serve_main(&main, Instant::now())
+            .expect_err("a pending candidate cannot satisfy the startup deadline");
+        assert!(error.to_string().contains("timed out"));
+        assert!(h.main_agent_id().is_none());
+
+        let event = if commit {
+            HarnessEvent::from_connection_for_test(
+                crate::test_connection_id("serve-gate"),
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(None),
+                }))
+                .into_input_message(),
+            )
+        } else {
+            HarnessEvent::Command(HarnessCommand::Shutdown(ShutdownCause::ExternalSignal))
+        };
+        h.runtime_io.tx.send(event).expect("queue startup outcome");
+
+        let result = h.prepare_serve_main();
+        if commit {
+            result.expect("serve ready after membership publishes");
+            assert_eq!(h.main_agent_id(), Some(&main));
+            assert!(h.live_consent_owner(&main).is_some());
+        } else {
+            assert!(
+                result
+                    .expect_err("shutdown is not readiness")
+                    .to_string()
+                    .contains("shutdown")
+            );
+            assert!(h.main_agent_id().is_none());
+            assert!(h.live_consent_owner(&main).is_none());
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Seed local authority without starting or contacting a remote endpoint.
 pub(super) fn seed_test_peer(
     h: &mut Harness,

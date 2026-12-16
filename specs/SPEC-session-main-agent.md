@@ -22,7 +22,7 @@ identity. Runtime unavailability of the winning role fails explicitly without
 falling back to another priority. Priorities select a role only for an unbound
 session; they do not change an existing canonical binding.
 
-UI create/attach, local entrypoint demand, opt-in `tau serve` startup, and explicit serve
+UI create/attach, local entrypoint demand, `tau serve` startup, and explicit serve
 bootstrap share the main resolver when they request canonical main. The resolver
 uses ordinary agent construction without a prompt. Creating a session or
 designating a role must not start inference. Creation and session binding are
@@ -60,13 +60,16 @@ An explicit startup role starts ordinary work separately. Without one, the harne
 selects the effective main role for ordinary startup and developer previews.
 Mainless configurations retain ordered role fallback.
 
-The top-level `create_main_on_serve` setting in the standard `harness.yaml`
-defaults to `false` and applies only to `tau serve`. With the setting enabled,
-`tau serve` requests main through the shared prompt-free resolver after normal
-session discovery and restore. A persisted main binding takes precedence.
-Without one, the resolver requires an enabled role with `main_priority` and
-does not fall back to an ordinary role. The ready record keeps its existing
-meaning and may appear before the asynchronous main membership commit.
+After session discovery and restore, \`tau serve\` uses the session's bound main
+identity if one exists. Otherwise, it elects the enabled role with the winning
+\`main_priority\` and creates main without starting inference. With no binding
+and no eligible role, serve starts without main.
+
+When serve requests main, it waits for main to become eligible to receive
+authenticated peer input before publishing the session claim or emitting the
+optional ready JSON record. If main is unavailable, startup fails. The wait
+checks in-memory membership and requires neither a UI nor a journal flush.
+Peer authorization is unchanged.
 
 Serve bootstrap targets canonical main when one is bound or configured, sharing
 the same lazy resolver as UI and local entrypoint demand. A conflicting explicit startup role

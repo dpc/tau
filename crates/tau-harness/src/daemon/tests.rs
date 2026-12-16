@@ -832,7 +832,7 @@ fn claim_publication_failure_precedes_initial_ui_introduction() {
                 RuntimeHarnessLaunch {
                     extra_agents_dirs: Vec::new(),
                     ready_json: false,
-                    create_main_on_serve: false,
+                    prepare_configured_main: false,
                     initial_client: Some(InitialClient::Stream(server_end)),
                     initial_client_error_stream: Some(InitialClientStartupErrorOutput::Stream(
                         startup_error_end,

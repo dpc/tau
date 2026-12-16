@@ -544,12 +544,19 @@ is required; old mainless sessions remain valid and resumable.
 
 Creating or attaching to a session in the UI can request one main without a
 prompt. Peer connections require an eligible, loaded main in each session.
-To request main at headless startup, set `create_main_on_serve: true` at the top
-level of the standard `harness.yaml`. The setting defaults to `false` and applies
-only to `tau serve`. After normal session discovery and restore, `tau serve`
-uses the same prompt-free resolver as UI attach. The resolver
-honors an existing main binding. Without one, it requires an enabled role with
-`main_priority` and does not fall back to an ordinary role.
+
+Headless \`tau serve\` uses the session's bound main if one exists. Otherwise, it
+creates main from the enabled role with the winning \`main_priority\`, without
+starting inference. With no binding and no eligible role, serve starts without
+main.
+
+When serve requests main, it waits until main can receive authenticated
+peer input before publishing the session claim or emitting the optional ready
+JSON record. This requires no UI or journal flush. If main is unavailable,
+startup fails. Peer authorization is unchanged.
+
+When upgrading, delete the former \`create_main_on_serve\` key from
+\`harness.yaml\` and any \`--harness-config\` overrides.
 
 The harness binds its ID in session membership, preserving it across restart and
 configuration changes. Creation alone does not start inference. Ordinary unload

@@ -235,17 +235,29 @@ pub(super) fn spawn_serve(
     session: &str,
     mut command: Command,
 ) -> Result<DaemonGuard, IoError> {
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::os::unix::net::UnixStream;
+
     fixture.mark_daemon_started();
     let stderr_path = fixture.root().join("serve.stderr");
+    let (read, write) = UnixStream::pair()?;
+    read.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let write: OwnedFd = write.into();
     let child = command
         .current_dir(fixture.root())
-        .args(["serve", "--session", session, "--create-or-existing"])
+        .args([
+            "serve",
+            "--session",
+            session,
+            "--create-or-existing",
+            "--ready-json",
+        ])
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(write))
         .stderr(path_std_fs::File::create(&stderr_path)?)
         .spawn()?;
-    Ok(DaemonGuard {
+    let daemon = DaemonGuard {
         pidfd: open_pidfd(child.id())?,
         pgid: path_nix_unistd::Pid::from_raw(
             i32::try_from(child.id()).expect("child pid fits i32"),
@@ -254,7 +266,22 @@ pub(super) fn spawn_serve(
         completed: false,
         stderr_path,
         socket_path: socket.to_path_buf(),
-    })
+    };
+    // The configured Command owns the remaining writer in the test process.
+    drop(command);
+    let mut record = String::new();
+    BufReader::new(read.take(64 * 1024))
+        .read_line(&mut record)
+        .map_err(|error| IoError::other(format!("serve {session} readiness: {error}")))?;
+    if !record.ends_with('\n') {
+        let stderr = path_std_fs::read_to_string(&daemon.stderr_path)?;
+        return Err(IoError::other(format!(
+            "serve {session} did not emit a complete ready record: {stderr}"
+        )));
+    }
+    let ready: serde_json::Value = serde_json::from_str(&record)?;
+    assert_eq!(ready["session_id"].as_str(), Some(session));
+    Ok(daemon)
 }
 
 /// Spawns a deterministic daemon with an exact session id and client budget.

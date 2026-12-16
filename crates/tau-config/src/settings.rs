@@ -1204,8 +1204,6 @@ pub struct NotificationDeliveryPolicies {
 pub struct HarnessStartup {
     /// Optional fleet settings, without secret material.
     pub sharing: Option<Sharing>,
-    /// Whether `tau serve` requests a canonical main during startup.
-    pub create_main_on_serve: bool,
     /// Reserve the optional harness `exec` tool before ordinary role policy.
     pub codemode: CodemodePolicy,
     /// Use only the parent shell's projected blob socket for this harness.
@@ -1360,9 +1358,6 @@ struct HarnessSettingsWire {
     timers: BTreeMap<String, tau_proto::timer_preset::TimerPreset>,
     /// Handlebars template for automatically generated session identifiers.
     session_id_template: String,
-    /// Opt-in promptless canonical main for foreground serve.
-    #[serde(default)]
-    create_main_on_serve: bool,
     /// Opt-in harness registration; other tools may use `exec` by default.
     #[serde(default)]
     codemode: CodemodePolicy,
@@ -1516,7 +1511,6 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             session_id_template: wire.session_id_template,
             startup: HarnessStartup {
                 sharing: wire.sharing,
-                create_main_on_serve: wire.create_main_on_serve,
                 codemode: wire.codemode,
                 use_forwarded_blobs: wire.use_forwarded_blobs,
             },

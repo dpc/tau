@@ -181,7 +181,6 @@ fn deterministic_native_draft_requires_explicit_retry() -> Result<(), Error> {
 fn configure(fixture: &DeterministicFixture, ready: &Path, trace: &Path) -> Result<(), Error> {
     let path = fixture.config_dir().join("harness.yaml");
     let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-    config["create_main_on_serve"] = json!(true);
     let roles = &mut config["agents"]["role_groups"]["e2e"]["roles"];
     roles["deterministic-main"]["main_priority"] = json!(10);
     roles["deterministic-main"]["tools"] = json!(["message", "route", "fixture_native_send"]);
