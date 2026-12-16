@@ -63,6 +63,14 @@ routes. Tau deliberately does not guess those semantics: the current standard
 Tavily REST and Firecrawl v2 REST contracts require bearer credentials, so
 these adapters remain credentialed-only.
 
+Only the two composite tools accept the optional `provider` string. For
+example, `web_search(query="release notes", provider="parallel")` pins the call
+to Parallel. Each tool lists its configured providers after excluding those
+that lack required credentials. The search tool also identifies which of those
+providers support domain filtering. For restricted search, the runtime checks
+the pin against the harness policy and accepts only a provider that can enforce
+the restriction.
+
 Hybrid search retains Exa's `query` and optional `num_results` input. Tau maps
 that query to Parallel's required `objective` and one-element `search_queries`;
 Parallel uses its own fixed result budget. Hybrid fetch accepts one `url`; both
@@ -233,11 +241,14 @@ do not follow redirects.
 
 ## Scheduling and failures
 
-An accepted hybrid call advances its operation's cursor once, then tries at most
-three configured providers in circular order. Attempts are sequential and stop
-at the first non-empty success. Provider failures, malformed or oversize
-responses, and trimmed-empty text fail over. Local validation, busy rejection,
-and replay do not advance a cursor or contact a provider.
+When you omit `provider`, an accepted composite call advances its operation's
+cursor once and tries up to three configured providers in circular order. Tau
+tries them one at a time and stops at the first nonempty success. Provider
+failures, malformed or oversize responses, and trimmed-empty text trigger
+failover. With an eligible pin, Tau tries only the named provider, even if it
+falls outside the next three in rotation. The pin does not advance the cursor
+or allow fallback. Local validation, busy rejection, and replay do not advance
+a cursor or contact a provider.
 
 All attempts share one 45-second deadline. Each attempt receives the remaining
 time divided by the remaining attempts, so unused time carries forward. At most
@@ -259,9 +270,11 @@ redaction before local diagnostics.
 
 Every successful result uses the shared
 [`ToolResponse` header/payload format](../tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text).
-Locally selected `adapter`, `operation`, and `content_trust: external` headers
-precede the readable body. Line breaks remain actual LF. New typed results do
-not use XML-like envelopes; stored historical text stays unchanged.
+The `adapter` and `operation` headers precede the body in both direct results
+and text returned to Python or Scheme snippets. The `adapter` names the adapter
+that returned the result, including after failover. Line breaks remain literal
+LF. New typed results use no XML-like envelope; stored historical text stays
+unchanged.
 Tau returns only the first
 successful provider's text; it does not merge or rank provider outputs.
 Provider content and metadata remain untrusted external claims.

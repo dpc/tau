@@ -210,7 +210,10 @@ fn exec_output(
             OutputMode::Ordered
         } else if is_exec_patch(spec) {
             OutputMode::Patch
-        } else if is_snapshot_listing(provider, prefix) {
+        } else if has_tag(tau_proto::WEB_SEARCH_TOOL_TAG)
+            || has_tag(tau_proto::WEB_FETCH_TOOL_TAG)
+            || is_snapshot_listing(provider, prefix)
+        {
             OutputMode::RenderedText
         } else {
             // Directory locks expose only semantic progress inside exec.

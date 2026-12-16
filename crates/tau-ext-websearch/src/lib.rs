@@ -845,15 +845,15 @@ impl TauExtension for WebsearchExtension {
                 cx.state.hosted_client.configure(cfg.hosted);
                 cx.state.search_pool = cfg.search_pool;
                 cx.state.fetch_pool = cfg.fetch_pool;
-                if cx.state.search_pool.supports_search_domain_enforcement() {
-                    let tool = hybrid_search_tool_spec_for_pool(&cx.state.search_pool);
-                    cx.handle.register_local_tool(
-                        tau_proto::ToolRegistrationDeclared {
-                            tool,
-                            tool_group: None,
-                            prompt_fragment: None,
-                        },
-                    )?;
+                for tool in [
+                    hybrid_search_tool_spec_for_pool(&cx.state.search_pool),
+                    hybrid_fetch_tool_spec_for_pool(&cx.state.fetch_pool),
+                ] {
+                    cx.handle.register_local_tool(tau_proto::ToolRegistrationDeclared {
+                        tool,
+                        tool_group: None,
+                        prompt_fragment: None,
+                    })?;
                 }
                 tracing::info!(
                     target: LOG_TARGET,
@@ -863,8 +863,8 @@ impl TauExtension for WebsearchExtension {
                 );
                 Ok(())
             })
-            .tool(hybrid_search_tool_spec(), handle_tool_invocation)
-            .tool(hybrid_fetch_tool_spec(), handle_tool_invocation)
+            .on_tool_start(ToolName::new(HYBRID_SEARCH_TOOL_NAME), handle_tool_invocation)
+            .on_tool_start(ToolName::new(HYBRID_FETCH_TOOL_NAME), handle_tool_invocation)
             .tool(exa_tool_spec(), handle_tool_invocation)
             .tool(exa_fetch_tool_spec(), handle_tool_invocation)
             .tool(parallel_search_tool_spec(), handle_tool_invocation)
@@ -1008,11 +1008,53 @@ fn hybrid_search_tool_spec() -> ToolSpec {
 
 fn hybrid_search_tool_spec_for_pool(pool: &ProviderPool) -> ToolSpec {
     let mut spec = hybrid_search_tool_spec();
-    if pool.supports_search_domain_enforcement() {
+    let restricted = pool
+        .iter()
+        .filter(|adapter| adapter.enforces_search_domains())
+        .map(WebAdapter::as_str)
+        .collect::<Vec<_>>();
+    if !restricted.is_empty() {
         spec.tags.push(tau_proto::ToolTag::new(
             tau_proto::WEB_PROVIDER_FILTER_DOMAIN_ENFORCEMENT_TAG,
         ));
     }
+    declare_provider_argument(
+        &mut spec,
+        pool,
+        "query: str, num_results: int = 5",
+        (!restricted.is_empty())
+            .then(|| restricted.join(", "))
+            .as_deref(),
+    );
+    spec
+}
+
+fn declare_provider_argument(
+    spec: &mut ToolSpec,
+    pool: &ProviderPool,
+    arguments: &str,
+    restricted: Option<&str>,
+) {
+    let providers = pool.iter().map(WebAdapter::as_str).collect::<Vec<_>>();
+    let restriction = restricted.map_or_else(String::new, |names| {
+        format!(" With a domain allowlist, only {names} qualify.")
+    });
+    spec.parameters.as_mut().expect("composite tool parameters")["properties"]["provider"] = serde_json::json!({
+        "type": "string",
+        "enum": providers,
+        "description": format!(
+            "Use this external provider only. Omit to rotate with failover.{restriction}"
+        ),
+    });
+    spec.exec_signature = Some(format!(
+        "(*, {arguments}, provider: str = ...) -> str; providers: {}. Pin for one attempt; omit for rotation/failover.{restriction}",
+        providers.join(", "),
+    ));
+}
+
+fn hybrid_fetch_tool_spec_for_pool(pool: &ProviderPool) -> ToolSpec {
+    let mut spec = hybrid_fetch_tool_spec();
+    declare_provider_argument(&mut spec, pool, "url: str", None);
     spec
 }
 
@@ -1160,6 +1202,38 @@ fn handle_tool_invocation(cx: tau_client::ToolContext<'_, WebsearchState>) -> Cl
         return Ok(());
     }
 
+    let domains = invoke.invocation_policy.allowed_web_domains.as_deref();
+    let eligible = |provider: WebAdapter| {
+        operation != Some(WebOperation::Search)
+            || domains
+                .is_none_or(|domains| !domains.is_empty() && provider.enforces_search_domains())
+    };
+    let pool = match local_tool_name.as_str() {
+        HYBRID_SEARCH_TOOL_NAME => Some(&mut cx.state.search_pool),
+        HYBRID_FETCH_TOOL_NAME => Some(&mut cx.state.fetch_pool),
+        _ => None,
+    };
+    let selected = match pool
+        .as_deref()
+        .map(|pool| pool.select(&invoke.arguments, eligible))
+        .transpose()
+    {
+        Ok(selected) => selected.flatten(),
+        Err(message) => {
+            cx.handle.report_tool_terminal(
+                tau_client::ToolTerminalOutcome::try_from(tool_error(
+                    invoke,
+                    message,
+                    display_args,
+                ))
+                .map_err(|_| {
+                    ClientError::handler("provider validation returned a non-terminal event")
+                })?,
+            )?;
+            return Ok(());
+        }
+    };
+
     let completed_tx = cx.state.completed_tx.clone();
     let waker = cx
         .state
@@ -1169,24 +1243,13 @@ fn handle_tool_invocation(cx: tau_client::ToolContext<'_, WebsearchState>) -> Cl
     let searcher = Arc::clone(&cx.state.searcher);
     let parallel_client = Arc::clone(&cx.state.parallel_client);
     let hosted_client = Arc::clone(&cx.state.hosted_client);
-    let handle = cx.handle();
+    let handle = cx.handle.clone();
     if let Some(permit) = cx.state.sem.try_acquire() {
         let deadline = Instant::now() + REQUEST_TIMEOUT;
-        let composite_providers = match local_tool_name.as_str() {
-            HYBRID_SEARCH_TOOL_NAME => {
-                if invoke.invocation_policy.allowed_web_domains.is_some() {
-                    Some(
-                        cx.state
-                            .search_pool
-                            .reserve_where(WebAdapter::enforces_search_domains),
-                    )
-                } else {
-                    Some(cx.state.search_pool.reserve())
-                }
-            }
-            HYBRID_FETCH_TOOL_NAME => Some(cx.state.fetch_pool.reserve()),
-            _ => None,
-        };
+        let composite_providers = pool.map(|pool| match selected {
+            Some(provider) => Box::from([provider]) as Box<[_]>,
+            None => pool.reserve_where(eligible),
+        });
         if composite_providers
             .as_ref()
             .is_some_and(|providers| providers.is_empty())

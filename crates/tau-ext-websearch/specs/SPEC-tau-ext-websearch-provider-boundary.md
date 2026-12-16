@@ -21,8 +21,9 @@ redirects or load subresources outside the allowlist.
 
 Restricted search is eligible only for adapters whose declaration promises
 provider-side per-call filtering. Filtering returned results is not an egress
-control. When no configured adapter declares enforcement, the logical search
-candidate is unavailable and performs zero network activity.
+control. A model can use `provider` to narrow adapter selection within the harness
+policy, which the runtime enforces. If no configured adapter declares enforcement, the
+logical search candidate is unavailable and makes no network requests.
 Configured excluded domains are soft provider preferences, not authority. When
 an adapter cannot combine them with a harness-authored allowlist, it omits the
 exclusions and sends the allowlist unchanged; it never subtracts sets, rewrites
@@ -36,12 +37,13 @@ credential.
 
 Every successful result uses the shared `ToolResponse` serializer under
 [SPEC-context-output-formatting](../../tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text),
-not an XML-like wrapper. Extension-owned headers identify the closed adapter,
-operation, and `content_trust: external` classification.
+not an XML-like wrapper. The extension supplies the `adapter` and `operation`
+headers in both direct results and nested codemode text. The `adapter` names
+the adapter that returned the result, including after failover.
 Exa, Parallel, Tavily, and Firecrawl support search and fetch. You.com and
-Brave support search only. Header order is
-`adapter`, `operation`, `content_trust`; no query, requested URL, tool-call id,
-endpoint, MCP id, remote tool name, or extension identifier is repeated.
+Brave support search only. The headers list `adapter` first and `operation`
+second. They do not repeat the query, requested URL, tool-call id, endpoint,
+MCP id, remote tool name, or extension identifier.
 Provider-returned titles, URLs, sources, ranks, and similar metadata remain
 untrusted claims in the body.
 

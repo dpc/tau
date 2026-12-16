@@ -18,10 +18,13 @@ budgets, and cache age. Omitted preferences preserve existing provider requests.
 Each adapter applies only supported controls; the component README owns the
 current support matrix and operational cost caveats.
 
-Each operation's cursor belongs to the extension process, advances once for
-each admitted composite call, and is not persisted. Argument validation, busy
-rejection, and replay do not advance it. The serial protocol loop reserves
-starts before workers launch, so concurrent completion cannot change order.
+The extension process keeps an in-memory cursor for each operation and
+advances it once per admitted composite call that omits `provider`. Provider
+pins, argument validation, busy rejection, and replay leave it unchanged.
+The schema and codemode catalog list choices from the configured operation
+pool after the extension removes providers that lack required credentials.
+The serial protocol loop reserves starts before workers launch, so concurrent
+completion cannot change order.
 
 Every successful provider path serializes typed external web content under the
 shared `ToolResponse` header/payload contract in

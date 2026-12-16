@@ -193,6 +193,141 @@ assert await other == 'plain'
 }
 
 #[test]
+fn nested_web_results_keep_adapter_attribution_in_python_and_scheme() {
+    let search_name = "websearch_hybrid_search";
+    let fetch_name = "websearch_hybrid_fetch";
+    for interpreter in [Interpreter::Python, Interpreter::Scheme] {
+        let td = TempDir::new().expect("directory");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        enable_worker(&mut h, Codemode::ExecOnly);
+        if interpreter == Interpreter::Scheme {
+            scheme::add_scheme(&mut h, false, false);
+            let cid = ensure_test_user_agent(&mut h);
+            scheme::select(&mut h, &cid, "test/scheme");
+        }
+        connect_ready_configured_extension(&mut h, "web", "web", tau_proto::ClientKind::Tool);
+        let owner = crate::test_connection_id("web");
+        for (name, alias, tag, arg) in [
+            (
+                search_name,
+                "web_search",
+                tau_proto::WEB_SEARCH_TOOL_TAG,
+                "query",
+            ),
+            (
+                fetch_name,
+                "web_fetch",
+                tau_proto::WEB_FETCH_TOOL_TAG,
+                "url",
+            ),
+        ] {
+            let mut tool = shared_test_tool_spec(name);
+            tool.model_visible_name = Some(ToolName::new(alias));
+            tool.tags.push(tau_proto::ToolTag::new(tag));
+            tool.tags
+                .push(tau_proto::ToolTag::new(tau_proto::TURN_DATA_FETCH_TOOL_TAG));
+            h.config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role")
+                .enable_tools
+                .push(ToolName::new(alias));
+            tool.parameters = Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    (arg): {"type": "string"},
+                    "provider": {"type": "string", "enum": ["exa", "parallel"]},
+                },
+                "required": [arg],
+                "additionalProperties": false,
+            }));
+            tool.exec_signature = Some(format!(
+                "(*, {arg}: str, provider: str = ...) -> str; providers: exa, parallel."
+            ));
+            h.tool_routing.registry.register(&owner, tool);
+        }
+        let prompt = start_exec_prompt(&mut h, true);
+        assert_exclusive_tools(&prompt, ["exec", "wait"]);
+        for alias in ["web_search", "web_fetch"] {
+            assert!(
+                prompt
+                    .system_prompt
+                    .lines()
+                    .any(|line| line.starts_with(alias)
+                        && line.contains("providers: exa, parallel.")),
+                "{alias} absent in {interpreter:?} catalog"
+            );
+        }
+        let code = match interpreter {
+            Interpreter::Python => {
+                r#"
+search = tools.web_search(query="retention policy")
+fetch = tools.web_fetch(url="https://example.com/article?a=b", provider="exa")
+assert await search == 'adapter: parallel\noperation: search\n\nsearch body'
+assert await fetch == 'adapter: exa\noperation: fetch\n\npage body'
+'web-attributed'
+"#
+            }
+            Interpreter::Scheme => {
+                r#"
+(define search ((import-tool "functions" "web_search") 'query "retention policy"))
+(define fetch ((import-tool "functions" "web_fetch") 'url "https://example.com/article?a=b" 'provider "exa"))
+(string-append (wait search) "\n" (wait fetch))
+"#
+            }
+        };
+        batch(&mut h, &prompt, &[("outer", "main", code)]);
+        // Scheme resolves each imported procedure through a separate callback.
+        let callbacks = if interpreter == Interpreter::Scheme {
+            4
+        } else {
+            3
+        };
+        for _ in 0..callbacks {
+            callback(&mut h);
+        }
+        for (tool, adapter, operation, body) in [
+            (search_name, "parallel", "search", "search body"),
+            (fetch_name, "exa", "fetch", "page body"),
+        ] {
+            let [id]: [_; 1] = nested_calls(&h, "outer", tool)
+                .try_into()
+                .unwrap_or_else(|calls| {
+                    let events = event_log_events(&h)
+                        .into_iter()
+                        .filter(|event| {
+                            matches!(
+                                event,
+                                Event::ToolStarted(_)
+                                    | Event::ProviderToolError(_)
+                                    | Event::ToolRequest(_)
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    panic!("{interpreter:?} {tool} calls: {calls:?}; events: {events:?}");
+                });
+            let mut result = final_tool_result(id.as_str(), tool, "");
+            result.result = tau_proto::ToolOutput::new()
+                .custom_header("adapter", adapter)
+                .custom_header("operation", operation)
+                .body(body)
+                .into_cbor()
+                .expect("web result");
+            h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+                .expect("complete tool");
+        }
+        let expected = match interpreter {
+            Interpreter::Python => "web-attributed",
+            Interpreter::Scheme => {
+                "adapter: parallel\noperation: search\n\nsearch body\nadapter: exa\noperation: fetch\n\npage body"
+            }
+        };
+        assert_snippet_result(&mut h, expected);
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn nested_workdir_returns_the_shell_instances_path() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);

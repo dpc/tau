@@ -600,7 +600,7 @@ fn spawn_extension_with_prefix(
 /// A configured namespace retains safe query labels through progress and
 /// terminal display while dispatching by the logical first-party tool name.
 #[test]
-fn prefixed_exa_invocation_dispatches_by_logical_name() {
+fn prefixed_composite_invocation_dispatches_by_logical_name() {
     let searcher = StubSearcher::ok("prefixed result");
     let (mut reader, mut writer) = spawn_extension_with_prefix(
         searcher.clone(),
@@ -608,13 +608,17 @@ fn prefixed_exa_invocation_dispatches_by_logical_name() {
         Some(tau_proto::ToolNamePrefix::parse("work").expect("prefix")),
     );
     let tools = drain_startup(&mut reader);
-    assert_eq!(tools[0].name.as_str(), "work_websearch_hybrid_search");
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool.name.as_str() == "work_websearch_hybrid_search")
+    );
 
-    let mut started = exa_started("prefixed-call", "namespaced query");
+    let mut started = hybrid_search_started("prefixed-call", "namespaced query");
     let Event::ToolStarted(invoke) = &mut started else {
         unreachable!();
     };
-    invoke.tool_name = tau_proto::ToolName::new("work_websearch_exa");
+    invoke.tool_name = tau_proto::ToolName::new("work_websearch_hybrid_search");
     writer.write_event(&started).expect("write");
     writer.flush().expect("flush");
 
@@ -630,14 +634,11 @@ fn prefixed_exa_invocation_dispatches_by_logical_name() {
         "query: namespaced query"
     );
 
-    let event = reader
-        .read_event_including_display_progress()
-        .expect("read")
-        .expect("result");
+    let event = read_terminal_including_progress(&mut reader);
     let Event::ToolResultReported(result) = event else {
         panic!("expected ToolResult, got {event:?}");
     };
-    assert_eq!(result.tool_name.as_str(), "work_websearch_exa");
+    assert_eq!(result.tool_name.as_str(), "work_websearch_hybrid_search");
     assert_eq!(
         result.display.expect("display").args,
         "query: namespaced query"
@@ -1016,7 +1017,6 @@ fn restricted_search_reservation_filters_before_attempt_cap() {
         ],
     )
     .expect("pool");
-    assert!(pool.supports_search_domain_enforcement());
     assert_eq!(
         pool.reserve_where(WebAdapter::enforces_search_domains)
             .as_ref(),
@@ -1039,7 +1039,6 @@ fn restricted_search_reservation_filters_before_attempt_cap() {
         vec![WebAdapter::Exa, WebAdapter::Parallel, WebAdapter::You],
     )
     .expect("pool");
-    assert!(!unsupported.supports_search_domain_enforcement());
     assert!(
         !hybrid_search_tool_spec_for_pool(&unsupported)
             .tags
@@ -1750,46 +1749,220 @@ fn optional_credentials_keep_empty_pool_and_invalid_reference_errors() {
     }
 }
 
-/// Initial Configure must carry optional-absence metadata through the SDK
-/// before Ready; an anonymous hybrid request then uses the surviving configured
-/// pool.
+/// Configured choices reflect operation membership and optional credentials;
+/// a pin changes neither the failover contract nor either rotation cursor.
 #[test]
-fn initial_optional_credentials_configure_reaches_ready_and_dispatches() {
-    let searcher = StubSearcher::ok("anonymous result");
+fn configured_pins_are_single_attempt_and_do_not_rotate() {
+    let searcher = StubSearcher::err("rate-limit");
+    let parallel = StubParallelClient::ok("parallel result");
     let (extension, harness) = UnixStream::pair().expect("pair");
+    harness
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
     let input = extension.try_clone().expect("clone");
     let worker_searcher = searcher.clone();
+    let worker_parallel = parallel.clone();
     let runner = thread::spawn(move || {
-        run_with_clients(
-            input,
-            extension,
-            worker_searcher,
-            StubParallelClient::ok("unused"),
-        )
-        .map_err(|error| error.to_string())
+        run_with_clients(input, extension, worker_searcher, worker_parallel)
+            .map_err(|error| error.to_string())
     });
     let mut reader = EventReader::new(BufReader::new(harness.try_clone().expect("clone")));
     let mut writer = EventWriter::new(BufWriter::new(harness));
     let mut configure = configure_message(serde_json::json!({
         "exa_api_key_secret": "exa",
         "brave_api_key_secret": "brave",
-        "search_providers": ["brave", "exa"],
-        "fetch_providers": ["exa"],
+        "tavily_api_key_secret": "tavily",
+        "search_providers": ["brave", "exa", "parallel", "you", "tavily"],
+        "fetch_providers": ["parallel", "exa"],
     }));
     let HarnessOutputMessage::Configure(frame) = &mut configure else {
         unreachable!()
     };
     frame.absent_optional_secrets = ["exa", "brave"].map(str::to_owned).into();
+    frame.secrets.insert(
+        "tavily".into(),
+        tau_proto::SecretValue::new("test-credential"),
+    );
     writer.write_message(&configure).expect("configure");
     writer.flush().expect("flush");
-    drain_startup(&mut reader);
-    writer
-        .write_event(&hybrid_search_started("optional-call", "query"))
-        .expect("invoke");
-    writer.flush().expect("flush");
-    let event = reader.read_event().expect("read").expect("result");
-    assert!(matches!(event, Event::ToolResultReported(_)), "{event:?}");
+    let tools = drain_startup(&mut reader);
+    for (tool, providers, names) in [
+        (
+            HYBRID_SEARCH_TOOL_NAME,
+            serde_json::json!(["exa", "parallel", "you", "tavily"]),
+            "exa, parallel, you, tavily",
+        ),
+        (
+            HYBRID_FETCH_TOOL_NAME,
+            serde_json::json!(["parallel", "exa"]),
+            "parallel, exa",
+        ),
+    ] {
+        let registration = tools
+            .iter()
+            .find(|spec| spec.name.as_str() == tool)
+            .expect("registered tool");
+        let schema = registration.parameters.as_ref().expect("schema");
+        assert_eq!(schema["properties"]["provider"]["enum"], providers);
+        assert!(
+            !schema["required"]
+                .as_array()
+                .expect("required fields")
+                .contains(&serde_json::json!("provider"))
+        );
+        let signature = registration
+            .exec_signature
+            .as_deref()
+            .expect("catalog entry");
+        assert!(
+            signature.contains(&format!("providers: {names}.")),
+            "{signature}"
+        );
+        if tool == HYBRID_SEARCH_TOOL_NAME {
+            assert!(signature.contains("only tavily qualify"), "{signature}");
+        }
+    }
+
+    let mut invoke = |mut event: Event, provider: Option<CborValue>, restricted: bool| {
+        let Event::ToolStarted(started) = &mut event else {
+            panic!("tool start")
+        };
+        if let Some(provider) = provider {
+            let CborValue::Map(entries) = &mut started.arguments else {
+                panic!("argument object")
+            };
+            entries.push(("provider".into(), provider));
+        }
+        if restricted {
+            started.invocation_policy.allowed_web_domains = Some(vec!["example.com".into()]);
+        }
+        writer.write_event(&event).expect("invoke");
+        writer.flush().expect("flush");
+        read_terminal_including_progress(&mut reader)
+    };
+
+    // Credential-pruned, wrong operation, malformed, and policy-ineligible pins
+    // must all stop before any attempt, including on an available adapter.
+    for (event, provider, restricted, expected) in [
+        (
+            hybrid_search_started("pruned", "query"),
+            "brave".into(),
+            false,
+            "choose exa, parallel, you, tavily",
+        ),
+        (
+            hybrid_fetch_started("wrong-operation", "https://example.com/page"),
+            "you".into(),
+            false,
+            "choose parallel, exa",
+        ),
+        (
+            hybrid_search_started("malformed", "query"),
+            CborValue::Null,
+            false,
+            "must be a string",
+        ),
+        (
+            hybrid_search_started("disallowed", "query"),
+            "parallel".into(),
+            true,
+            "choose tavily",
+        ),
+        (
+            hybrid_fetch_started("wrong-domain", "https://other.example/page"),
+            "parallel".into(),
+            true,
+            "outside the configured allowed domains",
+        ),
+    ] {
+        let Event::ToolErrorReported(error) = invoke(event, Some(provider), restricted) else {
+            panic!("expected pre-contact rejection")
+        };
+        assert!(error_body(&error).contains(expected), "{error:?}");
+    }
+    assert!(searcher.calls.lock().expect("calls").is_empty());
+    assert!(parallel.calls.lock().expect("calls").is_empty());
+
+    // Tavily is fourth in the effective pool, beyond the rotation cap. It must
+    // still be dispatched on a pin (our stub returns a provider failure).
+    for (id, provider, expected) in [
+        ("fourth", "tavily", "tavily=provider"),
+        ("limited", "exa", "exa=rate_limited"),
+    ] {
+        let Event::ToolErrorReported(error) = invoke(
+            hybrid_search_started(id, "query"),
+            Some(provider.into()),
+            false,
+        ) else {
+            panic!("a failed pin must not fall back to Parallel")
+        };
+        assert!(error_body(&error).contains(expected), "{error:?}");
+        assert_eq!(error.display.expect("attempts").info_chips.len(), 1);
+    }
     assert_eq!(searcher.calls.lock().expect("calls").len(), 1);
+    assert!(parallel.calls.lock().expect("calls").is_empty());
+
+    let result_text = |event: Event| {
+        let Event::ToolResultReported(result) = event else {
+            panic!("expected result, got {event:?}")
+        };
+        let mut text = String::new();
+        tau_proto::write_provider_tool_result_text(
+            &result.result,
+            tau_proto::ProviderToolResultStatus::Success,
+            &mut text,
+        )
+        .expect("canonical output");
+        text
+    };
+    assert_eq!(
+        result_text(invoke(
+            hybrid_fetch_started("fetch-pin", "https://example.com/page?a=b"),
+            Some("parallel".into()),
+            true
+        )),
+        "adapter: parallel\noperation: fetch\n\nparallel result"
+    );
+    let auto_fetch = invoke(
+        hybrid_fetch_started("fetch-auto", "https://example.com/another"),
+        None,
+        false,
+    );
+    let Event::ToolResultReported(result) = &auto_fetch else {
+        panic!("expected fetch result")
+    };
+    let chips = &result.display.as_ref().expect("fetch display").info_chips;
+    assert!(
+        chips[0].starts_with("✓ Parallel"),
+        "automatic fetch still starts with Parallel: {chips:?}"
+    );
+    assert_eq!(
+        result_text(auto_fetch),
+        "adapter: parallel\noperation: fetch\n\nparallel result"
+    );
+    assert_eq!(
+        result_text(invoke(
+            hybrid_search_started("search-auto", "automatic query"),
+            None,
+            false
+        )),
+        "adapter: parallel\noperation: search\n\nparallel result"
+    );
+    assert_eq!(
+        searcher.calls.lock().expect("calls").len(),
+        2,
+        "automatic search still starts with Exa"
+    );
+    let calls = parallel.calls.lock().expect("calls");
+    assert_eq!(
+        calls[0],
+        (
+            PARALLEL_REMOTE_FETCH_TOOL.into(),
+            serde_json::json!({"urls":["https://example.com/page?a=b"]})
+        )
+    );
+    assert_eq!(calls.len(), 3);
+
     writer
         .write_message(&HarnessOutputMessage::Disconnect(tau_proto::Disconnect {
             reason: None,
@@ -2320,7 +2493,9 @@ fn registers_hybrid_tools_by_default_and_provider_tools_disabled() {
     let parallel = StubParallelClient::ok("unused");
     let (mut reader, _writer) = spawn_extension(searcher, parallel);
 
-    let tools = drain_startup(&mut reader);
+    let mut tools = drain_startup(&mut reader);
+    // Static declarations precede Configure-derived ones on the wire.
+    tools.rotate_right(2);
     assert_eq!(tools[0].name.as_str(), HYBRID_SEARCH_TOOL_NAME);
     assert_eq!(
         tools[0]

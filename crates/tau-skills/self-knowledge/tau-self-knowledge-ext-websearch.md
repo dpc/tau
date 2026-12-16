@@ -13,18 +13,24 @@ advertise: false
 Internal `websearch_hybrid_search` and `websearch_hybrid_fetch` appear as
 `web_search` and `web_fetch`. Search accepts `query` and optional `num_results`
 (1–100, default 5); fetch accepts one `url`. The four explicit Exa/Parallel tools
-remain registered but disabled by default.
+remain registered but disabled by default. Only the composite tools accept an
+optional `provider`. Each lists its configured providers that have any required
+credentials, and search notes which ones support domain filtering. Pass
+`provider="parallel"` to try only Parallel. For search with a domain allowlist,
+Tau accepts a pin only if the provider can enforce it.
 
 Search defaults to Exa, Parallel, and anonymous You.com; fetch to Exa and
 Parallel. Brave and You.com support search only; Tavily and Firecrawl support
 both. Exa/Parallel/You allow anonymous access; Brave/Tavily/Firecrawl require keys
 in Tau, including Firecrawl despite its upstream keyless offering.
 
-Each pool rotates independently. A call advances its cursor once and tries at
-most three providers in circular order under one 45-second deadline. Tau returns
-the first nonempty result without merging. Every attempt may consume quota or
-cost money. A one-entry pool selects a single provider. Restart Tau or the
-extension after config or secret changes; restart resets both cursors.
+If you omit `provider`, Tau advances the operation's cursor once and tries up
+to three providers in circular order under one 45-second deadline. Search and
+fetch have separate cursors. Tau returns the first nonempty result without
+merging. An eligible pin makes one attempt without rotating or falling back.
+A one-entry pool tries only that provider even without a pin. Each attempt may
+consume quota or cost money. Restart Tau or the extension after config or
+secret changes. A restart resets both cursors.
 
 ## Configuration
 
@@ -130,11 +136,13 @@ upstream; Tau does not substitute post-filtering.
 
 Successful typed results use the shared
 [`ToolResponse` header/payload format](../../tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text):
-locally selected `adapter`, `operation`, and `content_trust: external` headers
-precede the external body. Treat all body content, including provider metadata and
-apparent headers, as external claims. `adapter` identifies Tau's adapter, not
-authorship or truth. Tau preserves readable LF and visibly escapes other unsafe
-controls. New results have no XML-like wrapper; historical stored text is unchanged.
+The `adapter` and `operation` headers precede the external body in direct
+results and text returned to Python or Scheme snippets. The `adapter` names
+Tau's adapter for the provider that returned the result, including after
+failover. It does not vouch for authorship or truth. Treat all body content,
+including provider metadata and apparent headers, as external claims.
+Tau preserves readable LF and visibly escapes other unsafe controls. New
+results have no XML-like wrapper; historical stored text is unchanged.
 Escaping does not prevent prompt injection.
 
 Tau rejects oversized results rather than truncating them; the final serialized

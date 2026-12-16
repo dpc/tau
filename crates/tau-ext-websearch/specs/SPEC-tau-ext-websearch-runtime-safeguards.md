@@ -7,12 +7,15 @@ and replay behavior span the extension loop, provider adapters, protocol
 terminals, and deterministic tests, so no single implementation artifact owns
 the complete safeguard contract.
 
-One admitted composite call has a 45-second total deadline and tries at most
-three configured providers sequentially, once each. Before each attempt, its
-deadline is the remaining total divided by the remaining allowed attempts;
-unused time carries forward. Rate limits, transport and provider failures,
-rejections, invalid or oversize responses, projection failures, and
-trimmed-empty text fail over. Local validation errors issue no attempts.
+Tau gives each admitted composite call a 45-second total deadline. Without a
+pin, Tau tries up to three eligible configured providers, one at a time and
+once each. An explicit pin must name an eligible provider in the full operation
+pool. Tau tries that provider once, without advancing the cursor or falling
+back. Before each attempt, Tau divides the time left by the number of attempts
+still allowed. Unused time carries forward. Rate limits, transport and provider
+failures, rejections, invalid or oversize responses, projection failures, and
+text that is empty after trimming trigger failover only in automatic mode.
+Local validation errors make no provider attempts.
 
 At most eight tool calls run concurrently; a ninth fails immediately with a busy `ToolError` without waiting, leaving
 Configure and Disconnect processing responsive. Disconnect may detach blocked

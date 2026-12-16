@@ -73,6 +73,7 @@ impl ProviderPool {
     }
 
     /// Reserve one circular, bounded attempt order and advance exactly once.
+    #[cfg(test)]
     pub(super) fn reserve(&mut self) -> Box<[WebAdapter]> {
         self.reserve_where(|_| true)
     }
@@ -97,13 +98,53 @@ impl ProviderPool {
         self.providers.contains(&provider)
     }
 
-    /// Whether some configured search adapter can enforce a per-call domain
-    /// policy upstream.
-    pub(super) fn supports_search_domain_enforcement(&self) -> bool {
-        self.providers
+    /// Iterate over effective membership, in configured order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = WebAdapter> + '_ {
+        self.providers.iter().copied()
+    }
+
+    /// Validate a pin without spending capacity or touching the cursor.
+    pub(super) fn select(
+        &self,
+        arguments: &tau_proto::CborValue,
+        eligible: impl Fn(WebAdapter) -> bool,
+    ) -> Result<Option<WebAdapter>, String> {
+        use tau_proto::CborValue;
+        let CborValue::Map(entries) = arguments else {
+            return Err("arguments must be an object".to_owned());
+        };
+        let mut values = entries
             .iter()
-            .copied()
-            .any(WebAdapter::enforces_search_domains)
+            .filter(|(key, _)| key.as_text() == Some("provider"))
+            .map(|(_, value)| value);
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() {
+            return Err("supply `provider` only once".to_owned());
+        }
+        let requested = value
+            .as_text()
+            .ok_or_else(|| "`provider` must be a string".to_owned())?;
+        if let Some(provider) = self
+            .iter()
+            .find(|provider| provider.as_str() == requested && eligible(*provider))
+        {
+            return Ok(Some(provider));
+        }
+        let choices = self
+            .iter()
+            .filter(|provider| eligible(*provider))
+            .map(WebAdapter::as_str)
+            .collect::<Vec<_>>();
+        if choices.is_empty() {
+            Err("no configured provider is eligible for this call".to_owned())
+        } else {
+            Err(format!(
+                "unavailable `provider`; choose {}",
+                choices.join(", ")
+            ))
+        }
     }
 }
 

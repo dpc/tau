@@ -378,8 +378,11 @@ In `exec`, use `shell(command=...)` or `exec_command(cmd=...)`, according to you
 The harness applies the invocation policy to every tool call. For an explicit
 tool output other than shell, the harness selects the producer's machine data
 for the nested result, or the complete bounded text if the producer supplies
-no machine data. Ordinary JSON values retain their shape. Awaiting a tool
-returns the full bounded result even after you read updates.
+no machine data. The hosted web search and fetch tools return
+text with the `adapter` and `operation` headers intact. The `adapter` names the
+adapter that returned the result, including after failover. Ordinary JSON
+values retain their shape. Awaiting a tool returns the full bounded result even
+after you read updates.
 Inner results do not become model tool responses or wait receipts. Print or
 return only the data the model needs.
 

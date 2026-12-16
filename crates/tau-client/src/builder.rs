@@ -486,9 +486,7 @@ impl<State> ExtensionBuilder<State> {
         prompt_fragment: Option<tau_proto::PromptFragment>,
         handler: impl for<'a> FnMut(ToolContext<'a, State>) -> ClientResult<()> + 'static,
     ) -> &mut Self {
-        self.subscribe([tau_proto::EventName::TOOL_STARTED]);
-        self.tool_handlers
-            .push(Box::new(NamedToolHandler::new(tool.name.clone(), handler)));
+        self.on_tool_start(tool.name.clone(), handler);
         self.startup_transient_event(tau_proto::Event::ToolRegistrationDeclared(
             tau_proto::ToolRegistrationDeclared {
                 tool,
@@ -496,6 +494,22 @@ impl<State> ExtensionBuilder<State> {
                 prompt_fragment,
             },
         ))
+    }
+
+    /// Registers a scoped live handler without publishing a declaration.
+    ///
+    /// Pair this with `ClientHandle::register_local_tool` when the tool
+    /// declaration depends on accepted configuration. The handler matches
+    /// only the configured wire name and does not receive replay.
+    pub fn on_tool_start(
+        &mut self,
+        local_tool_name: tau_proto::ToolName,
+        handler: impl for<'a> FnMut(ToolContext<'a, State>) -> ClientResult<()> + 'static,
+    ) -> &mut Self {
+        self.subscribe([tau_proto::EventName::TOOL_STARTED]);
+        self.tool_handlers
+            .push(Box::new(NamedToolHandler::new(local_tool_name, handler)));
+        self
     }
 
     /// Declares a tool whose arbitrary metadata needs explicit access to the
@@ -512,11 +526,7 @@ impl<State> ExtensionBuilder<State> {
         + 'static,
         handler: impl for<'a> FnMut(ToolContext<'a, State>) -> ClientResult<()> + 'static,
     ) -> &mut Self {
-        self.subscribe([tau_proto::EventName::TOOL_STARTED]);
-        self.tool_handlers.push(Box::new(NamedToolHandler::new(
-            local_tool_name.clone(),
-            handler,
-        )));
+        self.on_tool_start(local_tool_name.clone(), handler);
         self.startup_events
             .push(StartupDeclaration::ScopedTool(ScopedToolDeclaration {
                 local_tool_name,
