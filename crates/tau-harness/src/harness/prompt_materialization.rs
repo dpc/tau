@@ -2870,7 +2870,10 @@ impl Harness {
             let mut shell_example: Option<(&ToolName, &str)> = None;
             let mut catalog: Vec<_> = tool_specs
                 .iter()
-                .filter(|spec| !self.is_model_hidden_tool(spec) || self.is_status_capability(spec))
+                .filter(|spec| {
+                    !self.is_model_hidden_tool(spec)
+                        || matches!(spec.name.as_str(), "status" | "request_attention")
+                })
                 .filter_map(|spec| {
                     let provider = self
                         .tool_routing
@@ -2888,6 +2891,8 @@ impl Harness {
                         capabilities.tools.exec_bare_tools.push(alias.to_string());
                     }
                     capabilities.tools.exec_status |= self.is_status_capability(spec);
+                    capabilities.tools.exec_attention |= spec.name.as_str() == "request_attention"
+                        && self.has_internal_capability("request_attention");
                     capabilities.tools.exec_cancel |= spec.name.as_str() == "cancel";
                     capabilities.tools.exec_dir_lock |=
                         spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");

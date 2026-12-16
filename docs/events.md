@@ -434,9 +434,17 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   agents watched by one watcher agent. Empty watched sets are valid after a
   disable; late subscribers receive only current non-empty snapshots.
 - **`agent.attention_requested`** — The harness emits this transient event
-  after committing a role-authorized `tau-request-attention` trailer. It carries
-  `session_id`, `agent_id`, and `reason`. UIs display the request regardless of focus.
-  Notification hooks run on live delivery.
+  for an authorized `tau-request-attention` trailer or `request_attention` call.
+  It carries `session_id`, `agent_id`, and `reason`. Notification hooks run on
+  live delivery. The CLI shows the reason only in the requesting agent's
+  transcript when it is visible. Across all views, an active row shows only the
+  requester's identity. A new request from the same session and agent replaces
+  the row. The next `agent.user_interaction_recorded` for that agent clears it,
+  including when Tau accepts queued input or an explicit empty Enter. Other
+  sessions receive best-effort identity-only notices and clears, and their rows
+  expire one hour after the latest request arrives. Same-session rows have no
+  timeout.
+  Requests do not replay on attach.
 - **`agent.stats_updated`** — Transient, content-free operational snapshot for
   one loaded agent: binary runtime state, required detailed turn activity,
   current/cumulative tool counters, and latest

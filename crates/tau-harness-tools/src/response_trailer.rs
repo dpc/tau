@@ -44,8 +44,10 @@ pub(crate) fn tool_spec(status: bool) -> ToolSpec {
         )
     };
     ToolSpec {
-        exec_signature: status.then(|| {
+        exec_signature: Some(if status {
             "(*, state: 'working' | 'waiting' | 'blocked' | 'done', description: str) -> str; report your working state with a short, standalone description (up to 160 UTF-8 bytes)".into()
+        } else {
+            "(*, reason: str) -> str; ask the user to act or decide in one short sentence (up to 256 UTF-8 bytes)".into()
         }),
         cancellable: false,
         provider_scope: None,

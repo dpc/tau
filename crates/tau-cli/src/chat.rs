@@ -2079,6 +2079,9 @@ fn spawn_renderer_thread(
             };
             // Reuse the UI's one-second idle wake; draining a bounded batch
             // leaves room for input and ordinary transcript rendering.
+            if sampled {
+                renderer.expire_attention(Instant::now());
+            }
             if sampled && let Some(listener) = &ui_alerts {
                 for alert in std::iter::from_fn(|| listener.try_recv()).take(32) {
                     renderer.show_live_ui_alert(&local_session, alert);

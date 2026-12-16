@@ -21,6 +21,10 @@ Status reporting is on by default. Report meaningful changes with a
 `tau-status: working - Inspecting CLI behavior`. Tool activity does not set
 status. If your role opts in to `request_attention`, use a
 `tau-request-attention: <reason>` trailer when you need the user to act or decide.
+In code mode, call `request_attention` in place of the trailer. A new request
+replaces your previous one. Your session keeps the row active without a timeout
+until Tau accepts user input for you. In other sessions, the row expires one
+hour after the latest request arrives.
 
 `agent_watch({"agent_id":"<agent_id>","enable":true})` subscribes to another
 live same-session agent's final responses and status changes. Direct user input

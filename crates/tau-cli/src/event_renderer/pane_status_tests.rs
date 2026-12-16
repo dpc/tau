@@ -202,6 +202,21 @@ fn pane_tracks_only_the_live_selected_agent_across_catch_up_and_turns() {
     renderer.handle(&completed(&main, "answer with question"));
     wire.assert_reports(&handle, &["blocked"]);
 
+    // Another turn is not an answer. Only local interaction reveals Done.
+    renderer.handle(&current(&main, Working, "resumed", Running));
+    wire.assert_reports(&handle, &["working"]);
+    renderer.handle(&completed(&main, "second answer"));
+    wire.assert_reports(&handle, &["blocked"]);
+    let answered = Event::AgentUserInteractionRecorded(tau_proto::AgentUserInteractionRecorded {
+        agent_id: main.clone(),
+    });
+    renderer.handle(&answered);
+    wire.assert_reports(&handle, &["done"]);
+    renderer.handle(&current(&main, Blocked, "still blocked", Idle));
+    renderer.handle(&attention(&main));
+    renderer.handle(&answered);
+    wire.assert_reports(&handle, &["blocked"]);
+
     // An in-flight cancel clears even a fresh Done report in that turn.
     renderer.handle(&started("prompt-cancel-first"));
     renderer.handle(&current(&main, Blocked, "stale blocker", Running));

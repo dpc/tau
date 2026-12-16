@@ -245,7 +245,11 @@ The Python catalog in the `exec` prompt pairs each tool's visible name with its 
 
 For a bound tool, `signature(lookup)` returns its catalog line, including any alias. The harness checks the current grant against the original prompt when you bind, inspect, or call a tool. The old binding stops working if the grant is revoked or the backing provider changes.
 
-The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `cancel`, `skill`, `message`, `channel_action`, `route`, `session_connect`, `agent_list`, `agent_watch`, `agent_start`, `session_list`, `status`, `self_info`, `agent_trace_summary`, and `agent_trace_export` tools, subject to your grants. In both hybrid and exclusive code mode, Tau lists `status` only if you have a grant for it. The catalog omits `request_attention`. In addition to shell, ordinary extension functions tagged `tool:output-stream` support ordered text updates in `exec` when both sides support protocol 29.44, even if the function has no explicit signature. Tools can also report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
+The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `cancel`, `skill`, `message`, `channel_action`, `route`, `session_connect`, `agent_list`, `agent_watch`, `agent_start`, `session_list`, `status`, `request_attention`, `self_info`, `agent_trace_summary`, and `agent_trace_export` tools, subject to your grants.
+
+In both hybrid and exclusive code mode, Tau exposes `status` and `request_attention` in Python and Scheme according to each tool's role grant. In Python, use `await tools.request_attention(reason="Approve the release?")` in place of the trailer.
+
+Besides shell, ordinary extension functions tagged `tool:output-stream` support ordered text updates in `exec` when both sides support protocol 29.44, even if the function has no explicit signature. Tools can also report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
 
 If you have an `apply_patch` grant, pass the Codex patch text as the `patch`
 keyword argument: `await tools.apply_patch(patch=patch_text)`. For direct

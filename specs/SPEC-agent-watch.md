@@ -106,8 +106,8 @@ Tau enables the internal `status` tool by default. It accepts `state` and
 `description`. The internal `request_attention` tool is opt-in and accepts
 `reason`. Tau omits both tools from direct model tool lists, direct-call
 suggestions, and required-tool selection. In both hybrid and exclusive code
-mode, Tau lists `status` in the Python catalog and accepts sandbox calls to it
-only when the agent has a grant for it. The catalog omits `request_attention`.
+mode, Tau lists each tool in the Python and Scheme catalogs and accepts sandbox
+calls to it only if the agent has that tool's grant.
 When enabled, each tool accepts agent-owned calls and authorizes its trailer
 on the frozen prompt. Calls and trailers share validation and have the same
 live effect.
@@ -172,7 +172,13 @@ Roles opt in to `request_attention` separately from status. An authorized
 agent can put `tau-request-attention: <reason>` in the same trailer block.
 If both trailers are present, either order works. When Tau accepts an attention
 request, it emits a live `agent.attention_requested` event and leaves work status
-unchanged.
+unchanged. Each attached CLI keeps one active row per session and agent and
+replaces it on a new request from that agent. The CLI clears the row when Tau
+accepts the next user interaction with that agent, including empty Enter.
+Selection and turn changes leave the row in place. Same-session rows have no
+timeout; rows for other sessions expire one hour after the latest request
+arrives. An active request for the selected local agent contributes to OSC 7501
+blocked status, subject to running and cancellation precedence.
 
 Rejected `status` calls emit human-readable diagnostics without
 `ToolError.details`. Diagnostics do not echo rejected state or description

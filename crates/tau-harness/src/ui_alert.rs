@@ -11,6 +11,9 @@ use std::{io, thread};
 use serde::{Deserialize, Serialize};
 use tau_proto::{AgentId, AgentPromptId, SessionId};
 
+/// Foreign sessions age out unanswered requests after one hour.
+pub const FOREIGN_ATTENTION_TTL: Duration = Duration::from_secs(3600);
+
 /// Content-free projection of one canonical event for human operators.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiAlert {
@@ -27,6 +30,8 @@ pub struct UiAlert {
 pub enum UiAlertKind {
     /// The reason remains private to the source session.
     Attention,
+    /// A user responded to a previously announced request.
+    AttentionCleared,
     /// A large estimated reusable prefix yielded few cache reads.
     CacheMiss {
         /// Canonical prompt identity shared with the agent performance trace.
@@ -89,6 +94,8 @@ impl Drop for UiAlertListener {
 /// Bound filesystem fanout away from both canonical publication and rendering.
 pub(crate) struct UiAlertPublisher {
     tx: mpsc::SyncSender<UiAlert>,
+    /// Recently announced requests in this source session.
+    attention: HashMap<AgentId, Instant>,
     last_cache_warning: HashMap<AgentId, Instant>,
 }
 
@@ -111,6 +118,7 @@ impl UiAlertPublisher {
             })?;
         Ok(Self {
             tx,
+            attention: HashMap::new(),
             last_cache_warning: HashMap::new(),
         })
     }
@@ -118,6 +126,14 @@ impl UiAlertPublisher {
     /// Enqueue a live alert, suppressing repeated cache warnings per source.
     pub(crate) fn publish(&mut self, alert: UiAlert, now: Instant) {
         let cache = matches!(alert.kind, UiAlertKind::CacheMiss { .. });
+        self.attention
+            .retain(|_, last| now.duration_since(*last) < FOREIGN_ATTENTION_TTL);
+        let request = matches!(alert.kind, UiAlertKind::Attention);
+        if matches!(alert.kind, UiAlertKind::AttentionCleared)
+            && self.attention.remove(&alert.agent).is_none()
+        {
+            return;
+        }
         if cache {
             self.last_cache_warning
                 .retain(|_, last| now.duration_since(*last) < Duration::from_secs(300));
@@ -126,7 +142,12 @@ impl UiAlertPublisher {
             }
         }
         let agent = alert.agent.clone();
-        if self.tx.try_send(alert).is_ok() && cache {
+        if self.tx.try_send(alert).is_err() {
+            return;
+        }
+        if request {
+            self.attention.insert(agent, now);
+        } else if cache {
             self.last_cache_warning.insert(agent, now);
         }
     }

@@ -11,6 +11,9 @@ impl Harness {
             Event::AgentAttentionRequested(request) => {
                 (request.agent_id.clone(), UiAlertKind::Attention)
             }
+            Event::AgentUserInteractionRecorded(input) if self.runtime_io.ui_alerts.is_some() => {
+                (input.agent_id.clone(), UiAlertKind::AttentionCleared)
+            }
             Event::ProviderCacheMissDiagnostic(diagnostic)
                 if UiAlertKind::severe_miss(
                     diagnostic.cacheable_input_tokens,

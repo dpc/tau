@@ -47,6 +47,8 @@ pub(crate) struct EventRenderer {
     pub(super) hidden_finalization_in_progress: bool,
     /// Attachment-local pane state, separate from transcript snapshots.
     pub(super) pane_status: super::pane_status::PaneStatus,
+    /// Pending requests in first receipt order, shared across transcript swaps.
+    pub(super) attention: Vec<super::live_ui_alert::Attention>,
     /// Cold-attach redraw scope retained through the replay boundary.
     pub(super) cold_attach_redraw: Option<tau_cli_term::RedrawSuppressionGuard>,
     /// Historical prompt starts project archive metadata, never old activity.

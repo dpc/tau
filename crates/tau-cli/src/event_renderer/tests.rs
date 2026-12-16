@@ -199,6 +199,100 @@ fn request_attention_shows_only_source_in_other_views() {
     );
 }
 
+/// Attention belongs to the attachment, not a turn or transcript snapshot.
+#[test]
+fn attention_survives_switches_and_renews_only_the_foreign_deadline() {
+    use std::time::{Duration, Instant};
+
+    use tau_harness::ui_alert::{UiAlert, UiAlertKind};
+    use tau_proto::{AgentAttentionRequested, AgentUserInteractionRecorded, Event, SessionId};
+
+    let (_term, handle, vt) = crate::tests::setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        tau_themes::Theme::new(),
+    );
+    let local: SessionId = "local".parse().expect("session");
+    renderer.session.current_session_id = Some(local.clone());
+    let worker = agent_id("worker");
+    let ask = Event::AgentAttentionRequested(AgentAttentionRequested {
+        session_id: local.clone(),
+        agent_id: worker.clone(),
+        reason: "Private".into(),
+    });
+    let reply = Event::AgentUserInteractionRecorded(AgentUserInteractionRecorded {
+        agent_id: worker.clone(),
+    });
+    let alert = |session: &str, kind| UiAlert {
+        session: session.parse().expect("session"),
+        agent: worker.clone(),
+        kind,
+    };
+    let check = |expected: &[&str]| {
+        handle.redraw_sync();
+        let mut rows = vt
+            .screen_text(80)
+            .into_iter()
+            .filter(|line| line.contains("requests your attention"))
+            .map(|line| line.trim_end().to_owned())
+            .collect::<Vec<_>>();
+        rows.sort();
+        assert_eq!(
+            rows,
+            expected
+                .iter()
+                .map(|id| format!("□ {id}/worker requests your attention"))
+                .collect::<Vec<_>>()
+        );
+    };
+    let start = Instant::now();
+    let later = |secs| start + Duration::from_secs(secs);
+    renderer.handle(&ask);
+    renderer.handle(&ask);
+    renderer.show_live_ui_alert_at(&local, alert("other", UiAlertKind::Attention), start);
+    renderer.switch_agent(worker.clone());
+    renderer.switch_agent(agent_id("main"));
+    renderer.clear_selected_agent();
+    renderer.apply_theme(crate::tests::cli_test_theme());
+    renderer.show_live_ui_alert(&local, alert("local", UiAlertKind::AttentionCleared));
+    renderer.handle_replay_socket_delivery(
+        &reply,
+        tau_proto::UnixMicros::new(1),
+        RendererDeliveryId::new(1),
+    );
+    renderer.show_live_ui_alert_at(&local, alert("other", UiAlertKind::Attention), later(60));
+    renderer.expire_attention(later(3659));
+    check(&["local", "other"]);
+    renderer.expire_attention(later(3660));
+    check(&["local"]);
+    renderer.show_live_ui_alert(&local, alert("other", UiAlertKind::Attention));
+    renderer.handle(&reply);
+    renderer.switch_agent(worker.clone());
+    check(&["other"]);
+    renderer.show_live_ui_alert(&local, alert("other", UiAlertKind::AttentionCleared));
+    renderer.switch_agent(agent_id("main"));
+    check(&[]);
+    renderer.handle(&ask);
+    renderer.handle(&Event::AgentPromptSubmitted(
+        tau_proto::AgentPromptSubmitted {
+            internal_content: None,
+            delayed: true,
+            inference_activation: false,
+            agent_id: worker,
+            text: "previously accepted".to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: tau_proto::PromptMessageClass::User,
+            internal_kind: None,
+            originator: tau_proto::PromptOriginator::User,
+            submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+            display_name: None,
+            ctx_id: None,
+        },
+    ));
+    check(&["local"]);
+}
+
 /// Only a live delivery in the requesting transcript shows the question.
 #[test]
 fn request_attention_shows_warning_response_in_own_view() {
@@ -246,7 +340,7 @@ fn request_attention_shows_warning_response_in_own_view() {
     let (row, line) = matches.next().expect("the question is visible");
     assert_eq!(line.trim_end(), "◆ Pick the target.");
     assert_eq!(matches.next(), None, "{rows:?}");
-    assert!(!vt.screen_contains(80, "requests your attention"));
+    assert!(vt.screen_contains(80, "requests your attention"));
     let expected = if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         vt100::Color::Default
     } else {

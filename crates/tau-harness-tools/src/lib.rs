@@ -259,7 +259,7 @@ impl InternalToolHandler for BuiltinTools {
                 "agent.attention",
                 tau_proto::PromptPriority::new(0),
                 "### Requesting user attention\n\n\
-                 When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.",
+                 When you need the user to act or decide, {{#if capabilities.tools.exec_attention}}call `request_attention` in `exec` or {{/if}}append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.",
             ));
         }
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(

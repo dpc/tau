@@ -509,6 +509,27 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
                     )
                 }));
             }
+            let reply = |h: &mut Harness| {
+                h.handle_authenticated_ui_prompt_submitted(
+                    &crate::test_connection_id("reply-ui"),
+                    tau_proto::UiPromptSubmitted {
+                        response_schema: None,
+                        delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(
+                            Duration::from_secs(60),
+                        )),
+                        literal: true,
+                        session_id: session.clone(),
+                        text: "PRIVATE_REPLY".into(),
+                        agent_id: agent.clone(),
+                        message_class: tau_proto::PromptMessageClass::User,
+                        originator: tau_proto::PromptOriginator::User,
+                        ctx_id: None,
+                    },
+                )
+                .expect("delayed reply");
+            };
+            // Only the second accepted input answers an outstanding request.
+            reply(&mut harness);
             harness.publish_event(
                 Some(crate::harness::harness_connection_id()),
                 Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
@@ -517,6 +538,7 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
                     reason: "PRIVATE_REASON".into(),
                 }),
             );
+            reply(&mut harness);
         });
         let log = std::fs::read_to_string(log_path).expect("read harness log");
         assert_eq!(
@@ -528,6 +550,7 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
         );
         for listener in listeners {
             let mut incidents = Vec::new();
+            let mut requested = false;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 assert!(
@@ -539,13 +562,16 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
                     continue;
                 };
                 assert_eq!(alert.session, session);
-                assert!(
-                    !serde_json::to_string(&alert)
-                        .expect("encode alert")
-                        .contains("PRIVATE_REASON")
-                );
+                let payload = serde_json::to_string(&alert).expect("encode alert");
+                assert!(!payload.contains("PRIVATE_REASON") && !payload.contains("PRIVATE_REPLY"));
                 match alert.kind {
                     UiAlertKind::Attention => {
+                        assert_eq!(alert.agent, agent);
+                        assert!(!requested);
+                        requested = true;
+                    }
+                    UiAlertKind::AttentionCleared => {
+                        assert!(requested);
                         assert_eq!(alert.agent, agent);
                         break;
                     }

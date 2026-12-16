@@ -32,8 +32,9 @@ struct PaneAgentStatus {
     prompt: Option<PanePrompt>,
     /// Whether this prompt's turn has returned to idle.
     settled: bool,
-    /// Live signal associated with the current or most recently settled turn.
-    signal: TurnSignal,
+    /// Prompt cancellation associated with the current or most recently settled
+    /// turn.
+    canceled: bool,
     /// A foreground tool was canceled and has not led to another inference.
     tool_canceled: bool,
 }
@@ -45,7 +46,7 @@ impl Default for PaneAgentStatus {
             phase: AgentWorkStatusPhase::Unreported,
             prompt: None,
             settled: false,
-            signal: TurnSignal::None,
+            canceled: false,
             tool_canceled: false,
         }
     }
@@ -57,18 +58,6 @@ struct PanePrompt {
     id: AgentPromptId,
     /// Standalone compaction transaction, when this is a compaction prompt.
     compaction: Option<CompactionTransactionId>,
-}
-
-/// Live turn signals not represented in stats snapshots.
-#[derive(Clone, Copy, Default)]
-enum TurnSignal {
-    /// No overriding signal.
-    #[default]
-    None,
-    /// The agent explicitly asked for the user's attention.
-    Attention,
-    /// The harness canceled or preempted the turn.
-    Canceled,
 }
 
 impl EventRenderer {
@@ -83,7 +72,7 @@ impl EventRenderer {
         let new_turn = agent.runtime == AgentRuntimeState::Idle
             && updated.runtime_state == AgentRuntimeState::Running;
         if new_turn {
-            agent.signal = TurnSignal::None;
+            agent.canceled = false;
             agent.tool_canceled = false;
             if agent.settled {
                 agent.prompt = None;
@@ -121,7 +110,7 @@ impl EventRenderer {
         }
     }
 
-    /// Folds prompt ownership and live attention/cancellation controls.
+    /// Folds prompt ownership and live cancellation controls.
     pub(super) fn observe_pane_event(&mut self, event: &Event, replay: bool) {
         if !replay || !self.pane_status.ready {
             match event {
@@ -158,11 +147,6 @@ impl EventRenderer {
             return;
         }
         match event {
-            Event::AgentAttentionRequested(request)
-                if self.session.current_session_id.as_ref() == Some(&request.session_id) =>
-            {
-                self.mark_pane_signal(&request.agent_id, TurnSignal::Attention);
-            }
             Event::UiCancelPrompt(cancel)
                 if self.session.current_session_id.as_ref() == Some(&cancel.session_id) =>
             {
@@ -239,34 +223,20 @@ impl EventRenderer {
         });
         agent.settled = false;
         agent.tool_canceled = false;
-        if matches!(agent.signal, TurnSignal::Canceled) {
-            agent.signal = TurnSignal::None;
-        }
+        agent.canceled = false;
     }
 
     /// Accepts cancellation for the current or exact just-settled prompt.
     fn cancel_pane_prompt(&mut self, id: &AgentId, matches: impl FnOnce(&PanePrompt) -> bool) {
-        if self
-            .pane_status
-            .agents
-            .get(id)
-            .and_then(|agent| agent.prompt.as_ref())
-            .is_some_and(matches)
-        {
-            self.mark_pane_signal(id, TurnSignal::Canceled);
+        let Some(agent) = self.pane_status.agents.get_mut(id) else {
+            return;
+        };
+        if !agent.prompt.as_ref().is_some_and(matches) {
+            return;
         }
-    }
-
-    /// Records a live turn signal and refreshes only its owning view.
-    fn mark_pane_signal(&mut self, id: &AgentId, signal: TurnSignal) {
-        let agent = self.pane_status.agents.entry(id.clone()).or_default();
-        if !matches!(agent.signal, TurnSignal::Canceled) {
-            agent.signal = signal;
-        }
+        agent.canceled = true;
         if self.selection.current_agent_id.as_ref() == Some(id) {
-            if matches!(signal, TurnSignal::Canceled) {
-                self.pane_status.fresh_done = false;
-            }
+            self.pane_status.fresh_done = false;
             self.refresh_pane_status();
         }
     }
@@ -289,18 +259,17 @@ impl EventRenderer {
             .selection
             .current_agent_id
             .as_ref()
-            .and_then(|id| self.pane_status.agents.get(id))
-            .map_or(ProgramStatus::Idle, |agent| {
+            .map_or(ProgramStatus::Idle, |id| {
+                let default_agent = PaneAgentStatus::default();
+                let agent = self.pane_status.agents.get(id).unwrap_or(&default_agent);
                 if agent.runtime == AgentRuntimeState::Running {
                     return ProgramStatus::Working;
                 }
-                if matches!(agent.signal, TurnSignal::Canceled) || agent.tool_canceled {
+                if agent.canceled || agent.tool_canceled {
                     return ProgramStatus::Idle;
                 }
-                match (agent.signal, agent.phase) {
-                    (TurnSignal::Attention, _) | (_, AgentWorkStatusPhase::Blocked) => {
-                        ProgramStatus::Blocked
-                    }
+                match (self.has_local_attention(id), agent.phase) {
+                    (true, _) | (_, AgentWorkStatusPhase::Blocked) => ProgramStatus::Blocked,
                     (_, AgentWorkStatusPhase::Working | AgentWorkStatusPhase::Waiting) => {
                         ProgramStatus::Working
                     }

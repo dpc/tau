@@ -49,8 +49,12 @@ extensions:
 
 The agent adds `tau-request-attention: Approve the release target?` on its own
 line in the trailer block at the end of a response. If it also adds
-`tau-status`, either trailer can come first. The CLI displays the requesting
-agent and reason even when you select another agent. The hook runs only for
+`tau-status`, either trailer can come first. In code mode, the agent can call
+`request_attention` in place of the trailer. The CLI shows the reason only in the
+requesting agent's visible transcript. An active row identifies the requester
+across views. In the requester's session, the row stays active without a timeout
+until Tau accepts input for that agent. In other sessions, it expires one hour
+after the latest request arrives. The hook runs only for
 explicit live requests, regardless of idle state or turn completion.
 
 With a WezTerm handler for `user-text-notification`, the desktop notification

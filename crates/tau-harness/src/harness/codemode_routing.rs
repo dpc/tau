@@ -274,6 +274,7 @@ fn supports_internal_exec(name: &ToolName) -> bool {
             | "agent_watch"
             | "session_list"
             | "status"
+            | "request_attention"
             | SELF_INFO_TOOL_NAME
             | TRACE_EXPORT
             | TRACE_SUMMARY
@@ -444,7 +445,7 @@ impl Harness {
     ) -> Option<&tau_proto::AgentPromptId> {
         if !matches!(
             name.as_str(),
-            "status" | SELF_INFO_TOOL_NAME | TRACE_EXPORT | TRACE_SUMMARY
+            "status" | "request_attention" | SELF_INFO_TOOL_NAME | TRACE_EXPORT | TRACE_SUMMARY
         ) || self.live_exec_internal_owner(call, name.as_str()) != Some(cid)
         {
             return None;

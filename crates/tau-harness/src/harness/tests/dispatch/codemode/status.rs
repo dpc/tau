@@ -1,6 +1,99 @@
 use super::*;
 
 #[test]
+fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
+    for (mode, scheme) in [
+        (Codemode::Hybrid, false),
+        (Codemode::ExecOnly, false),
+        (Codemode::ExecOnly, true),
+    ] {
+        for enabled in [true, false] {
+            let td = TempDir::new().expect("state");
+            let mut h = quiet_provider_harness(td.path()).expect("harness");
+            enable_worker(&mut h, mode);
+            h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
+            let role = h
+                .config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role");
+            if enabled {
+                role.enable_tools.push(ToolName::new("request_attention"));
+                role.disable_tools.push(ToolName::new("status"));
+            }
+            let (signature, code) = if scheme {
+                scheme::add_scheme(&mut h, false, false);
+                let cid = ensure_test_user_agent(&mut h);
+                scheme::select(&mut h, &cid, "test/scheme");
+                (
+                    "request_attention: (",
+                    r#"(wait ((import-tool "functions" "request_attention") 'reason "Approve?"))"#,
+                )
+            } else {
+                (
+                    "request_attention(*, reason:",
+                    "await tools.request_attention(reason='Approve?')",
+                )
+            };
+            let prompt = start_exec_prompt(&mut h, true);
+            assert_eq!(prompt.system_prompt.contains(signature), enabled);
+            assert_eq!(
+                prompt
+                    .system_prompt
+                    .contains("call `request_attention` in `exec`"),
+                enabled
+            );
+            assert!(
+                !prompt
+                    .tools
+                    .iter()
+                    .any(|spec| spec.name.as_str() == "request_attention")
+            );
+            let live = connect_test_tool(&mut h, "attention-observer");
+            let observer = crate::test_connection_id("attention-observer");
+            h.runtime_io
+                .bus
+                .set_protocol_version(&observer, tau_proto::PROTOCOL_VERSION);
+            h.complete_subscription(
+                &observer,
+                Vec::new(),
+                vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_ATTENTION_REQUESTED,
+                )],
+            )
+            .expect("subscribe");
+            batch(&mut h, &prompt, &[("ask", "main", code)]);
+            if enabled {
+                assert_eq!(
+                    snippet_result_for(&mut h, "ask").as_text(),
+                    Some("Attention requested.")
+                );
+            } else {
+                drive(&mut h, 1);
+                assert!(event_log_contains_any_source(
+                    &h,
+                    |event| matches!(event, Event::ProviderToolError(error) if error.call_id.as_str() == "ask")
+                ));
+            }
+            let requests = live
+                .lock()
+                .expect("events")
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        peel_inner_event(&frame.frame),
+                        Some(Event::AgentAttentionRequested(r))
+                            if r.agent_id == prompt.agent_id && r.reason == "Approve?"
+                    )
+                })
+                .count();
+            assert_eq!(requests, usize::from(enabled));
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+#[test]
 fn exec_status_is_advertised_and_reports_only_when_granted() {
     for mode in [Codemode::Hybrid, Codemode::ExecOnly] {
         for enabled in [true, false] {

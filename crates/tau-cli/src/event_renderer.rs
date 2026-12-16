@@ -1545,6 +1545,7 @@ impl EventRenderer {
             hidden_finalization_in_progress: false,
             cold_attach_redraw: None,
             pane_status: Default::default(),
+            attention: Vec::new(),
             replaying_prompt_start: false,
             #[cfg(test)]
             finished_staging_hook: None,
@@ -2458,6 +2459,7 @@ impl EventRenderer {
     }
 
     fn take_visible_agent_state(&mut self) -> AgentUiState {
+        self.hide_attention();
         self.hide_interactive_shell_queue();
         let output = self.resources.handle.take_output_snapshot();
         self.take_visible_agent_state_with_output(output)
@@ -2487,6 +2489,7 @@ impl EventRenderer {
         if matches!(mode, AgentUiRestoreMode::Visible) {
             self.resources.handle.replace_output_snapshot(state.output);
             self.show_interactive_shell_queue();
+            self.show_attention();
         }
         let mut transcript = state.transcript;
         transcript.status.main_agent_turn_active = transcript.status.main_agent_turn_active
@@ -2807,8 +2810,10 @@ impl EventRenderer {
     /// Applies a runtime `:theme` change to this renderer-only UI process.
     pub(crate) fn apply_theme(&mut self, theme: tau_themes::Theme) {
         self.resources.theme = theme;
+        self.hide_attention();
         self.hide_interactive_shell_queue();
         self.show_interactive_shell_queue();
+        self.show_attention();
         self.resources
             .handle
             .set_left_prompt(crate::theme::active_prompt_marker(
@@ -5035,6 +5040,12 @@ impl EventRenderer {
             return;
         }
         self.record_session_token_usage(event);
+        if let Event::AgentUserInteractionRecorded(input) = event {
+            if !replay && let Some(session) = self.session.current_session_id.clone() {
+                self.clear_attention(&session, &input.agent_id);
+            }
+            return;
+        }
         if let Event::AgentAttentionRequested(request) = event {
             if !replay {
                 self.show_local_attention_request(request);

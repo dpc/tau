@@ -210,12 +210,7 @@ fn exec_inventory_matches_granted_direct_backings() {
         h.prompt_coordination
             .prompt_runtime
             .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
-        for name in [
-            "exec",
-            "request_attention",
-            "message_release",
-            "message_reject",
-        ] {
+        for name in ["exec", "message_release", "message_reject"] {
             assert!(
                 h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
                 "{name}"
@@ -239,7 +234,14 @@ fn exec_inventory_matches_granted_direct_backings() {
         }
         let status = ToolName::new("status");
         let status_target = h.exec_target(&cid, &outer, &status).expect("nested status");
-        let mut expected = vec![status_target.signature(&h, &status)];
+        let attention = ToolName::new("request_attention");
+        let attention_target = h
+            .exec_target(&cid, &outer, &attention)
+            .expect("nested attention");
+        let mut expected = vec![
+            status_target.signature(&h, &status),
+            attention_target.signature(&h, &attention),
+        ];
         for (visible, backing) in direct {
             let supported = !DIRECT_ONLY.contains(&backing.as_str());
             h.config
@@ -314,6 +316,7 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
         );
         assert!(text.contains(&format!("(run '{argument} ")));
         assert!(text.contains(r#"(import-tool "functions" "status")"#));
+        assert!(text.contains("request_attention: ("));
         assert!(text.contains("dir_lock: ("));
         assert!(!text.contains("Python") && !text.contains("tools.status("));
         assert!(!text.contains("asyncio.gather("));
