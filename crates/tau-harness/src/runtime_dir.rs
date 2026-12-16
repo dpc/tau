@@ -922,13 +922,16 @@ fn read_contended_claim_until(
 pub fn find_harness_for_session(
     session_id: &str,
 ) -> Result<Option<PathBuf>, FindHarnessForSessionError> {
-    let session_id = tau_proto::SessionId::parse(session_id).map_err(|_| {
-        FindHarnessForSessionError::Incomplete {
-            session_id: session_id.to_owned(),
-        }
-    })?;
+    find_running_harness_for_session(session_id).map(|found| found.map(|(stem, _)| stem))
+}
+
+/// Resolves one exact running session to its socket stem and daemon-reported
+/// metadata.
+pub fn find_running_harness_for_session(
+    session_id: &str,
+) -> Result<Option<(PathBuf, RunningSession)>, FindHarnessForSessionError> {
     find_harness_for_session_until(
-        session_id.as_str(),
+        session_id,
         Instant::now() + DISCOVERY_TIMEOUT,
         &AtomicBool::new(false),
     )
@@ -939,7 +942,7 @@ pub(crate) fn find_harness_for_session_until(
     session_id: &str,
     deadline: Instant,
     cancelled: &AtomicBool,
-) -> Result<Option<PathBuf>, FindHarnessForSessionError> {
+) -> Result<Option<(PathBuf, RunningSession)>, FindHarnessForSessionError> {
     find_harness_for_session_with_timing(
         session_id,
         deadline,
@@ -964,6 +967,7 @@ pub(crate) fn find_harness_for_message_delivery_until(
         ExactProbeTiming::MessageDelivery,
         None,
     )
+    .map(|found| found.map(|(stem, _)| stem))
 }
 
 /// Resolves one targeted outbound message only when its canonical project root
@@ -978,7 +982,7 @@ pub(crate) fn find_permitted_message_target_until(
     if let Some(target) = test_permitted_message_target(session_id, policy) {
         return Ok(MessageTargetLookup::Found(target));
     }
-    let Some(harness_path) = find_harness_for_session_with_timing(
+    let Some((harness_path, _)) = find_harness_for_session_with_timing(
         session_id,
         deadline,
         cancelled,
@@ -1163,7 +1167,7 @@ fn find_harness_for_session_with_timing(
     cancelled: &AtomicBool,
     probe_timing: ExactProbeTiming,
     policy: Option<&Access>,
-) -> Result<Option<PathBuf>, FindHarnessForSessionError> {
+) -> Result<Option<(PathBuf, RunningSession)>, FindHarnessForSessionError> {
     let parsed = tau_proto::SessionId::parse(session_id).map_err(|_| incomplete(session_id))?;
     let path = claim_path(&parsed);
     if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -1222,9 +1226,9 @@ fn find_harness_for_session_with_timing(
                 return Ok(None);
             }
             let stem = harness_path_for_session(&parsed);
-            probe_exact_session(&stem, &parsed, deadline, cancelled, probe_timing)
+            let session = probe_exact_session(&stem, &parsed, deadline, cancelled, probe_timing)
                 .ok_or_else(|| incomplete(session_id))?;
-            Ok(Some(stem))
+            Ok(Some((stem, session)))
         }
         Err(_) => Err(incomplete(session_id)),
     }

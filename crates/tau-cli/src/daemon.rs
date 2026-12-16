@@ -48,7 +48,10 @@ pub(crate) enum DaemonHandle {
         initial_ui: Option<InitialUiStdio>,
     },
     Attached {
+        /// Deterministic socket stem of the selected harness.
         harness_path: PathBuf,
+        /// Canonical startup project root reported by the selected harness.
+        project_root: PathBuf,
     },
 }
 
@@ -71,7 +74,7 @@ impl DaemonHandle {
 
     fn harness_path(&self) -> &Path {
         match self {
-            Self::Owned { harness_path, .. } | Self::Attached { harness_path } => harness_path,
+            Self::Owned { harness_path, .. } | Self::Attached { harness_path, .. } => harness_path,
         }
     }
 
@@ -539,13 +542,16 @@ pub(crate) fn resolve_daemon(
     tracing::debug!(target: "tau_cli::startup", attach, session_id, "resolving harness daemon");
     if attach {
         tracing::debug!(target: "tau_cli::startup", session_id, "looking for existing harness daemon");
-        let harness_path = runtime_dir::find_harness_for_session(session_id)
+        let (harness_path, session) = runtime_dir::find_running_harness_for_session(session_id)
             .map_err(|error| CliError::Participant(format!("cannot select attach target: {error}")))?
             .ok_or_else(|| CliError::Participant(format!(
                 "session `{session_id}` is not running; use `tau resume {session_id}` to start it"
             )))?;
         tracing::debug!(target: "tau_cli::startup", harness_path = %harness_path.display(), "attached harness daemon resolved");
-        return Ok(DaemonHandle::Attached { harness_path });
+        return Ok(DaemonHandle::Attached {
+            harness_path,
+            project_root: session.project_root,
+        });
     }
     start_daemon(
         session_id,

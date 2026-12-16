@@ -1783,6 +1783,7 @@ fn failed_owned_daemon_exit_is_not_successful_termination() {
 fn attached_exit_without_observer_is_unconfirmed() {
     let daemon = DaemonHandle::Attached {
         harness_path: PathBuf::from("unused-test-harness"),
+        project_root: PathBuf::from("/unused-test-project"),
     };
     assert!(
         finish_daemon_for_exit(

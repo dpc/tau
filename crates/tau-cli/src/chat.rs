@@ -1425,10 +1425,17 @@ fn run_chat_session(
         .collect();
     let action_state = builtin_action_state();
     let prompt = crate::theme::active_prompt_marker(&theme, &settings.prompt_symbol, None);
-    let cwd = std::env::current_dir()?;
+    let project_root = match &daemon {
+        DaemonHandle::Attached { project_root, .. } => project_root.clone(),
+        DaemonHandle::Owned { .. } => std::env::current_dir()?,
+    };
     let home_dir = dirs::home_dir();
-    let right_prompt =
-        crate::theme::right_prompt_context(&theme, &cwd, home_dir.as_deref(), session_id.as_str());
+    let right_prompt = crate::theme::right_prompt_context(
+        &theme,
+        &project_root,
+        home_dir.as_deref(),
+        session_id.as_str(),
+    );
     let completions = settings
         .completions
         .iter()
@@ -1514,7 +1521,7 @@ fn run_chat_session(
     renderer.set_startup_profile_selection(startup_profile);
     renderer.set_osc8_links(settings.osc8_links);
     renderer.set_draft_retargeter(draft_handle.clone(), active_session_state.clone());
-    renderer.set_right_prompt_paths(cwd.clone(), home_dir.clone());
+    renderer.set_right_prompt_paths(project_root, home_dir);
     renderer.set_action_state(action_state.clone());
     completion_data.set_arg_completer(
         tau_cli_term::CommandName::new(":skill"),

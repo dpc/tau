@@ -2159,7 +2159,20 @@ impl PtyChild {
 #[test]
 fn owned_cli_detaches_and_repeatedly_reattaches_to_same_daemon() {
     let environment = TestEnvironment::new();
-    let mut owner = PtyChild::spawn(environment.command());
+    let home = environment.temp.path().join("home");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).expect("create session project directory");
+    let themes = environment.config_home.join("tau/themes");
+    std::fs::create_dir(&themes).expect("create test theme directory");
+    std::fs::write(
+        themes.join("attach-context.json5"),
+        r##"{ styles: { "prompt.cwd": { fg: "#123456" } } }"##,
+    )
+    .expect("write attach context theme");
+
+    let mut owner_command = environment.command();
+    owner_command.current_dir(&project);
+    let mut owner = PtyChild::spawn(owner_command);
     let metadata = environment.wait_for_metadata();
     environment.wait_for_ready_uis(1);
     let metadata_value: serde_json::Value =
@@ -2169,6 +2182,8 @@ fn owned_cli_detaches_and_repeatedly_reattaches_to_same_daemon() {
         .as_str()
         .expect("metadata session id")
         .to_owned();
+    let prompt_context = format!("~/project &{session_id}");
+    owner.wait_for_text(&prompt_context);
     let socket = environment.socket_for_claim(&metadata);
     let (stop_reader_tx, stop_reader_rx) = mpsc::channel();
     let (reader_ready_tx, reader_ready_rx) = mpsc::sync_channel(0);
@@ -2219,9 +2234,16 @@ fn owned_cli_detaches_and_repeatedly_reattaches_to_same_daemon() {
         );
 
         let mut attached = environment.command();
-        attached.args(["attach", &session_id]);
+        attached.current_dir(&home).args(["attach", &session_id]);
         let mut attached = PtyChild::spawn(attached);
         environment.wait_for_ready_uis(cycle + 2);
+        attached.wait_for_text(&prompt_context);
+        if cycle == 0 {
+            attached.line(":theme attach-context");
+            // The custom foreground appears only when the renderer rebuilds the
+            // right prompt for the new theme.
+            attached.wait_for_text(&format!("\x1b[38;2;18;52;86m{prompt_context}"));
+        }
         attached.line([":quit", ":q", ":detach"][cycle]);
         attached.wait_success(&environment.state_home);
         attached.assert_final_session_status("Session detached", &session_id);
