@@ -1,0 +1,7 @@
+model,task,pairs,median_d_wall_s,d_wall_s_negative,median_d_usd,d_usd_negative,median_d_requests,d_requests_negative,median_d_turns,median_d_sent,median_d_fresh,median_d_cached,median_d_output,median_d_tools,median_d_actions,median_d_errors,median_d_provider_s,median_d_provider_union_s,median_d_cold_suite_s,median_d_children_usd,median_d_children_requests,median_d_messages
+bench/gpt-6.1-terra,bat,3,21.53,1,0.0070007,0,4,1,1,93036,657,85268,685,2,4,0,24.0009,27.5589,0.46,0.00828325,4,3
+bench/gpt-6.1-terra,clap,3,18.15,0,0.0100195,0,-1,2,-1,64956,2829,63798,351,-1,2,0,22.8914,14.5577,-0.15,0.00363425,-1,1
+bench/gpt-6.2-sol,bat,3,-34.04,3,-0.0549719,3,-1,2,0,-48152,-10493,-37659,-3022,-9,-5,0,-86.9739,-38.17,-0.23,-0.0234746,-1,0
+bench/gpt-6.2-sol,clap,3,24.78,1,-0.0086512,2,3,1,-1,10190,-3458,13648,-310,-2,3,0,7.2879,19.2499,-0.02,0.0039659,6,-3
+bench/gpt-6.3-astra,bat,2,-14.715,1,-0.024666,1,-2.0,1,0.0,16741.5,136.5,16605.0,-810.0,-7.0,5.0,0.0,11.28255,-9.3612,-0.72,-0.0819876,-4.5,0.0
+bench/gpt-6.3-astra,clap,3,-1.84,3,0.0128224,1,0,1,1,43953,2237,41716,-426,-5,12,0,3.4725,-2.5285,0.35,-0.0257532,-2,4

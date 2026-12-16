@@ -1,0 +1,4 @@
+slot,role,tool,reason
+Terra01,tester,shell_command,shell_wrong_field
+Terra01,lead,wait,wait_no_candidate
+Terra02,lead,wait,wait_no_candidate
