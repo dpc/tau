@@ -12,6 +12,7 @@ apply to the workloads in each report.
 | 2026-12-15 | [Python prompt screens and interrupted stdout pilot](2026-12-15-codemode-prompt-screens/README.md) | `d4f33f2e`, `77da2dae` |
 | 2026-12-15 | [Matched Python prompt minimization](2026-12-15-codemode-prompt-minimization/README.md) | `6c5f8d09` |
 | 2026-12-16 | [Historical Rust debugging teams](2026-12-16-rust-debugging-teams/README.md) | `94d837c4` |
+| 2026-12-16 | [Codex-inspired same-exec handoff prompt screen](2026-12-16-codemode-same-exec/README.md) | `cb364728` |
 
 For future runs, add a dated directory and an entry in this index. Record the
 exact Tau revision, model routes and effort, tool policies, tasks and scoring,
