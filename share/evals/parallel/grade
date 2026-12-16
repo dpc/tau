@@ -53,7 +53,7 @@ grades=$(jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
     def widths:
         group_by(.call.declaration) | sort_by(map(.journal_seq) | min) | map(length);
     [$calls[] | select(.call_id as $id | $evidence.direct | index($id) != null)] as $skills |
-    [$calls[] | select(.tool == "shell_command" or .tool == "shell")] as $shell |
+    [$calls[] | select(.tool == "exec_command" or .tool == "shell_command" or .tool == "shell")] as $shell |
     [$trace[] | select(.record_type == "agent_summary" and .agent_id == $result[0].agent_id)] |
     (if length == 1 then .[0] else error("expected one trial accounting summary") end) as $summary |
     {

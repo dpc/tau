@@ -65,7 +65,7 @@ See
 Every tool invocation snapshots the committed workdir at admission. Relative
 resolution, command execution, and directory-lock setup retain that snapshot
 through queueing and lock waits. Generic call-level `shell.cwd` and
-ChatGPT-facing `shell_command.workdir` remain invocation-only overrides and
+ChatGPT-facing `exec_command.workdir` remain invocation-only overrides and
 never emit metadata. The latter is distinct from the persistent top-level
 `workdir(path)` read/set transaction governed by
 [SPEC-per-agent-extension-workdirs](../../../specs/SPEC-per-agent-extension-workdirs.md).
@@ -104,7 +104,7 @@ arguments, so an already-applied effect remains truthfully reportable.
 
 ## User-shell execution and completion
 
-Model `shell` and `shell_command` opt into
+Model `shell` and `exec_command` opt into
 [SPEC-streamed-tool-output](../../../specs/SPEC-streamed-tool-output.md).
 Streaming defaults on; per-call `stream: false` suppresses intermediate source
 and its deadlines, while retaining bounded capture, final output, and spooling.
@@ -161,7 +161,7 @@ On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
 Direct `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
-use a 10 KiB visible bound. Model `shell` / `shell_command` uses a 15 KiB
+use a 10 KiB visible bound. Model `shell` / `exec_command` uses a 15 KiB
 native `output` body bound. Small result metadata is deliberately outside that
 budget, which does not cap fully rendered provider text. Each preserves its
 native rendering and metadata. For `exec` command children, the shell also collects
@@ -199,7 +199,7 @@ protection. `MANPAGER`, `BAT_PAGER`, and arbitrary application-specific pagers
 remain ordinary.
 
 An optional `shell.allowlist` provides a best-effort command/cwd guardrail for
-model `shell`, ChatGPT-facing `shell_command`, and user `!`/`!!`. It is not a
+model `shell`, ChatGPT-facing `exec_command`, and user `!`/`!!`. It is not a
 sandbox or security boundary. Absence preserves unrestricted execution; an
 explicit empty list denies all. Each rule conjunctively binds an absolute
 canonical-workdir glob to exactly one raw submitted shell-language command matcher:

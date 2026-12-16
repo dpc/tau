@@ -2206,14 +2206,24 @@ fn shell_command(tool: &tau_proto::ToolName, args: &CborValue) -> Option<String>
     if !is_shell_tool(tool) {
         return None;
     }
-    let CborValue::Text(v) = tau_proto::cbor_field(args, "command")? else {
+    let field = match tool.as_str() {
+        "exec_command" => "cmd",
+        // The internal name can appear in older traces and extension-facing
+        // calls.
+        "gpt_shell" if tau_proto::cbor_field(args, "cmd").is_some() => "cmd",
+        _ => "command",
+    };
+    let CborValue::Text(v) = tau_proto::cbor_field(args, field)? else {
         return None;
     };
     Some(v.clone())
 }
 
 fn is_shell_tool(tool: &tau_proto::ToolName) -> bool {
-    matches!(tool.as_str(), "shell" | "shell_command" | "gpt_shell")
+    matches!(
+        tool.as_str(),
+        "shell" | "exec_command" | "shell_command" | "gpt_shell"
+    )
 }
 
 fn render_error(message: &str, details: Option<&CborValue>) -> String {

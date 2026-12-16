@@ -1284,7 +1284,7 @@ fn print_tools_requires_usable_exact_route_metadata() {
     };
     let codex_default = names("codex-default");
     assert!(!codex_default.contains(&"apply_patch".to_owned()));
-    assert!(!codex_default.contains(&"shell_command".to_owned()));
+    assert!(!codex_default.contains(&"exec_command".to_owned()));
     assert!(codex_default.contains(&"edit".to_owned()));
     assert!(codex_default.contains(&"read".to_owned()));
     assert_eq!(names("codex-explicit"), ["grep", "ls", "read"]);
@@ -1295,7 +1295,7 @@ fn print_tools_requires_usable_exact_route_metadata() {
     assert!(ordinary_default.contains(&"grep".to_owned()));
     assert!(ordinary_default.contains(&"ls".to_owned()));
     assert!(!ordinary_default.contains(&"apply_patch".to_owned()));
-    assert!(!ordinary_default.contains(&"shell_command".to_owned()));
+    assert!(!ordinary_default.contains(&"exec_command".to_owned()));
 }
 
 /// Returns whether one successful tool preview exposes the test-dummy tool.

@@ -21,7 +21,7 @@ environment "$trial"
 
 jq -n --arg route "$route" --argjson mode "$mode" '
     def role($extra):
-        {model:$route, effort:0.5, tools:(["shell_command","apply_patch","message","wait"]
+        {model:$route, effort:0.5, tools:(["exec_command","apply_patch","message","wait"]
             + (if $mode then ["exec"] else [] end) + $extra)};
     {codemode:$mode, agents:{enable:false,model:$route, effort:0.5, role_groups:{bench:{enable:true,roles:{
         lead:(role(["agent_start"]) + {visible:false}), fixer:role([]), tester:role([])

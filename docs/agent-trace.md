@@ -357,9 +357,10 @@ Wait relationships report registration as `immediate`, `active`, or `unresolved`
 
 A canonical terminal owns normalized output exactly once. Lite mode emits bounded output and exact `output_bytes` and `output_lines` for the retained rendering before clipping. Full mode emits the retained rendering as `output` (or TOON `output_base64` where required), without byte or line counts. A completion-delivering wait emits only `output_ref` and `envelope`, never copied payload or counts. JSONL and TOON preserve the same identities, lifecycle, wait outcomes, relationships, and ownership; only payload representation differs.
 
-Resolved calls declared as `shell`, `shell_command`, or `gpt_shell` include an
-optional `shell_outcome` only when their selected canonical terminal contains a
-coherent raw structured result. This object is identical in lite/full and
+Resolved calls declared as `shell`, `exec_command`, `gpt_shell`, or the historical
+`shell_command` include `shell_outcome` only when their selected canonical
+terminal contains a coherent raw structured result. This object is identical in
+lite/full and
 JSONL/TOON:
 
 ```json

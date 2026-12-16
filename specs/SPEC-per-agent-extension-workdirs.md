@@ -38,7 +38,7 @@ last committed workdir at admission. Queueing, lock waiting, and later execution
 use that same path. Sibling calls in one provider batch have no causal ordering;
 a call depending on a successful workdir change must be made in a later turn.
 The generic shell's call-level `cwd` and the ChatGPT-facing
-`shell_command.workdir` remain invocation-local overrides and must never mutate
+`exec_command.workdir` remain invocation-local overrides and must never mutate
 workdir metadata. The latter is distinct from the top-level persistent
 `workdir(path)` tool, as required by
 [REQ-model-trained-tool-compatibility](REQ-model-trained-tool-compatibility.md).
@@ -46,8 +46,9 @@ workdir metadata. The latter is distinct from the top-level persistent
 The verified Codex CLI interface at revision `2f7d89b141` uses an
 invocation-local argument named `workdir` for both legacy `shell_command` and
 unified `exec_command`; `write_stdin` has no directory argument. Tau's
-ChatGPT-facing `shell_command` therefore advertises and accepts only `workdir`,
-never a runtime-only legacy `cwd` alias. Omitting `workdir` uses the shell
+ChatGPT-facing `exec_command` therefore advertises and accepts `workdir` as
+its sole directory argument, with no runtime-only legacy `cwd` alias. Omitting
+`workdir` uses the shell
 instance's remembered persistent path. Sibling calls in one provider batch have
 no causal ordering, so a persistent setter must complete before a dependent
 call in a later turn.

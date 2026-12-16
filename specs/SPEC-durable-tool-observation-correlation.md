@@ -104,9 +104,9 @@ marks it incomplete if the export clips the retained rendering. The family rank 
 `assistant_message`, `assistant_reasoning`, `message_sent`, `message_received`,
 `activation`, then `relationship`.
 
-Resolved `shell`, `shell_command`, and `gpt_shell` calls may additionally carry
-bounded `shell_outcome` metadata read only from the canonical terminal's raw
-structured result or error details. Its process success is independent of the
+Resolved `shell`, `exec_command`, `gpt_shell`, and historical `shell_command`
+calls may carry bounded `shell_outcome` metadata read only from the canonical
+terminal's raw structured result or error details. Its process success is independent of the
 call lifecycle `status`; malformed, unavailable, cancelled, or unresolved
 outcomes remain absent. Foreground and background terminals, JSON Lines and
 TOON, and lite and full modes use the same outcome semantics.

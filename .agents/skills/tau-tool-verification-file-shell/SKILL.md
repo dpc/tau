@@ -1,7 +1,7 @@
 ---
 name: tau-tool-verification-file-shell
 description: >
-  Use this skill when verifying Tau file and command tools: read, edit, replace, apply_patch, shell, or shell_command, including ranges, UTF-8, truncation, diffs, timeouts, mutation safety, and shell lock coverage.
+  Use this skill when verifying Tau file and command tools: read, edit, replace, apply_patch, shell, or exec_command, including ranges, UTF-8, truncation, diffs, timeouts, mutation safety, and shell lock coverage.
 advertise: false
 ---
 
@@ -14,11 +14,11 @@ This skill supplies the focused verification guidance for this tool group.
 ### Tool-specific guidelines
 
 When verifying generic `shell`, test an explicit call-level `cwd` followed by an
-omitted-`cwd` call. For model-visible `shell_command`, use `workdir` and then
+omitted-`cwd` call. For model-visible `exec_command`, use `workdir` and then
 omit `workdir`; its schema must not advertise or accept legacy `cwd`. The first
 call must execute in its override, while the second must use the unchanged
 per-instance persistent workdir. No agent metadata mutation or persistent
-workdir notice may be emitted. Do not confuse `shell_command.workdir` with the
+workdir notice may be emitted. Do not confuse `exec_command.workdir` with the
 separate top-level persistent `workdir(path)` tool, and do not assume sibling
 calls in one batch are causally ordered.
 
@@ -27,7 +27,7 @@ rule behavior rather than testing command patterns in isolation. One rule must
 match both the canonical absolute effective cwd and raw submitted command. Each
 rule requires exactly one matcher: `command` retains the globset glob grammar,
 while `command_regex` uses a case-sensitive Rust regex with implicit absolute
-whole-string anchors. Confirm that denial through `shell`, `shell_command`, `!`,
+whole-string anchors. Confirm that denial through `shell`, `exec_command`, `!`,
 and `!!` shows the typed configured matcher (`command_glob` or `command_regex`)
 with its paired workdir and does not execute the command. If a rule has an optional
 `description`, verify the prompt and all four denial surfaces show its exact
@@ -67,20 +67,18 @@ latencies of internal components.
 
 Mutating ext-shell tools that wait more than 5s to acquire an automatic directory update lock should add `lock_wait_duration_seconds: {number}` to the final result or error details. Use the same approximate whole-second semantics as `duration_seconds`. Omit this header for waits of 5s or less, for tools that did not wait, and for canceled or abandoned waiters that never acquired the lock.
 
-`shell` tool should return non-zero exits and timeouts as structured command
-results with output details, not as tool invocation errors. It should reliably
-timeout operations that take longer than timeout argument, but currently 100%
-reliable child process termination is not implemented and will require advanced
-techniques to implement in the future (e.g. cgroups).
-When the model omits `timeout`, both `shell` and `shell_command` use a
-300-second timeout; an explicit non-negative timeout remains call-local.
+Verify that `shell` and `exec_command` report nonzero exits as structured
+command results with output details. Neither tool has an implicit execution
+timeout or accepts a `timeout` argument. Test execution timeouts on user `!`
+and `!!` with `user_command_timeout_secs`. A timeout does not guarantee
+termination of every descendant process.
 
 On Linux, Android, and macOS, ext-shell shell commands use independent PTYs for stdout
 and stderr while stdin remains closed. Verify `[ ! -t 0 ]`, `[ -t 1 ]`, and
 `[ -t 2 ]`; verify stdout and stderr remain separately prefixed in captured
 output; and verify a poll/select-driven input consumer sees persistent readiness
 rather than hanging.
-Also re-check timeout,
+Also re-check user-command timeouts, plus
 cancellation, signal, background-descendant, invalid-UTF-8, line-ending, and
 output-bound behavior through the PTY path. Terminal output newline translation
 must not rewrite the command's original bytes. Other implementations retain
@@ -101,7 +99,7 @@ cargo nextest run -p dpc-tau-ext-shell -E 'test(non_interactive_pager_overlay_ha
 Then verify the live surfaces. Configure every listed variable to a distinct
 hostile value under `extensions.core-shell.config.shell.extra_env`, configure
 `TERM: tau-verification-term`, restart Tau, and run this exact command once
-through an exposed model `shell` / `shell_command` and once as user
+through an exposed model `shell` / `exec_command` and once as user
 `!instance <command>` (replace `instance` with the explicitly selected configured
 shell instance; no default executor is inferred):
 
@@ -131,9 +129,9 @@ acquisition or context result.
 To verify the explicit opt-out, copy
 `crates/tau-ext-shell/tests/fixtures/hostile-pager.sh` to an executable temporary
 path, set `non_interactive_pager: false`, set `PAGER` to that path, and set
-`user_command_timeout_secs: 2`. After restart, `printf payload | "$PAGER"` must
-reach the fixture and time out through both a two-second model call and user
-`!`; with protection enabled it must instead complete through `cat`. The
+`user_command_timeout_secs: 2`. After restart, run `printf payload | "$PAGER"`
+through user `!` and verify that it reaches the fixture and times out. With
+protection enabled, it must instead complete through `cat`. The
 fixture consumes EOF and then stalls, so this procedure does not rely on host
 pager configuration.
 
@@ -153,7 +151,7 @@ When verifying ext-shell `shell`, check both sides of that rule: shell commands
 without same-owner manual-lock coverage bypass conflicting update locks (and use
 read-only bind enforcement when available), while shell commands run by the
 owner under a matching manual `dir_lock` are covered by that lock and keep it
-active. When only provider/native `shell_command` is available, report that
+active. When only provider/native `exec_command` is available, report that
 ext-shell directory-lock and historical `mode: ro` checks are not applicable to
 that tool schema.
 
@@ -198,9 +196,9 @@ any partial-change fields/UI diffs from earlier successful hunks.
 
 #### Streaming segments and saved output
 
-Both `shell` and `shell_command` accept optional `stream: bool` (default true).
+Both `shell` and `exec_command` accept optional `stream: bool` (default true).
 With false, check that no intermediate output arrives after the normal update
-deadlines and that exit, timeout, and cancellation retain available final
+deadlines and that exit and cancellation retain available final
 diagnostics. Oversized completed output must still expose its saved file.
 Reject malformed values before command execution. Compare record and replay.
 UI lifecycle progress remains enabled.
@@ -235,7 +233,7 @@ native line/byte truncation and the saved-output cap.
 
 After any published batches, check that the terminal shell body contains only
 the unsent tail, without repeating earlier source. Check terminal tails on normal
-exit, nonzero exit, timeout, and cancellation; cancellation does not promise a saved
+exit, nonzero exit, and cancellation; cancellation does not promise a saved
 file. For completed streamed commands, inspect the reported saved-output file
 separately: within its cap it preserves the complete line-rendered output,
 even when incremental updates omitted bytes. Apply the index's partial-file and

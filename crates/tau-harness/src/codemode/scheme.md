@@ -32,8 +32,8 @@ Process shell `stdout` and `stderr` (1 MiB combined); check `truncated`, `valid_
 
 ```scheme
 (define run (import-tool "functions" "{{capabilities.tools.exec_shell}}"))
-(define a (run 'command "echo one" 'stream #f))
-(define b (run 'command "echo two" 'stream #f))
+(define a (run '{{capabilities.tools.exec_shell_command_arg}} "echo one" 'stream #f))
+(define b (run '{{capabilities.tools.exec_shell_command_arg}} "echo two" 'stream #f))
 (define results (wait (list a b)))
 (map (lambda (r) (if (tool-error? r) (get r "message")
                      (list (get r "shell_process_facts") (get r "body"))))

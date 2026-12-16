@@ -314,6 +314,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) audio: bool,
     /// Model-visible alias of a nested shell command tool, if available.
     pub(crate) exec_shell: Option<String>,
+    /// Command argument for the chosen nested shell example.
+    pub(crate) exec_shell_command_arg: Option<&'static str>,
     /// Whether the chosen shell alias is a Python global.
     pub(crate) exec_shell_bare: bool,
 }
@@ -333,6 +335,7 @@ impl Default for PromptToolCapabilities {
             print_image: false,
             audio: false,
             exec_shell: None,
+            exec_shell_command_arg: None,
             exec_shell_bare: false,
         }
     }

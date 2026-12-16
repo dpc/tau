@@ -389,7 +389,7 @@ fn real_shell_harness(state: &std::path::Path, mode: Codemode) -> Harness {
         .get_mut(&h.config.selected_role)
         .expect("configured role")
         .enable_tools
-        .extend(["workdir", "shell", "shell_command"].map(ToolName::new));
+        .extend(["workdir", "shell", "exec_command"].map(ToolName::new));
     h
 }
 
@@ -400,7 +400,7 @@ fn nested_shell_aliases_return_buffered_output_and_process_status() {
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
 import asyncio
-first_handle = shell_command(command='echo hello; exit 7')
+first_handle = exec_command(cmd='echo hello; exit 7')
 second_handle = shell(command='echo world >&2', stream=False)
 first, second = await asyncio.gather(first_handle, second_handle)
 assert isinstance(first, dict)
@@ -412,20 +412,26 @@ assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
 streaming_enabled = await tools.shell(command='echo captured', stream=True)
 assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
-assert (await shell_command(command='echo direct')).stdout == 'direct\n'
+assert (await tools.exec_command(cmd='echo direct')).stdout == 'direct\n'
+try:
+    exec_command(command='echo old')
+except RuntimeError as exc:
+    assert 'invalid tool arguments' in str(exc), exc
+else:
+    assert False, 'the old command keyword must be rejected'
 first['body'].strip() + '; ' + second['body'].strip()
 "#;
     assert_snippet(&mut h, &prompt, code, "out hello; err world");
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ToolStarted(s) if s.parent_call_id.is_some() && s.tool_name.as_str() == "gpt_shell" &&
-        s.model_visible_name.as_ref().is_some_and(|name| name.as_str() == "shell_command")
+        s.model_visible_name.as_ref().is_some_and(|name| name.as_str() == "exec_command")
     )));
     h.shutdown().expect("shutdown");
 }
 
 #[test]
 fn bare_shell_binding_and_call_follow_the_role_grant() {
-    for (granted, denied) in [("shell", "shell_command"), ("shell_command", "shell")] {
+    for (granted, denied) in [("shell", "exec_command"), ("exec_command", "shell")] {
         let state = TempDir::new().expect("test state");
         let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
         let role = h
@@ -442,6 +448,15 @@ fn bare_shell_binding_and_call_follow_the_role_grant() {
         for name in [denied, "read", "edit", "workdir"] {
             assert!(!advertises_bare_alias(text, name), "{name}");
         }
+        let arg = |name| {
+            if name == "exec_command" {
+                "cmd"
+            } else {
+                "command"
+            }
+        };
+        let granted_arg = arg(granted);
+        let denied_arg = arg(denied);
         let code = format!(
             r#"
 try:
@@ -450,11 +465,11 @@ try:
 except RuntimeError as exc:
     assert 'tool not enabled' in str(exc), exc
 try:
-    {denied}(command='echo denied', stream=False)
+    {denied}({denied_arg}='echo denied', stream=False)
     assert False, 'call should be denied'
 except RuntimeError as exc:
     assert 'tool not enabled' in str(exc), exc
-(await {granted}(command='echo granted', stream=False))['stdout'].strip()
+(await {granted}({granted_arg}='echo granted', stream=False))['stdout'].strip()
 "#
         );
         assert_snippet(&mut h, &prompt, &code, "granted");
@@ -478,7 +493,7 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
             .as_ref()
             .unwrap_or(&tool.name)
             .as_str()
-            == "shell_command"
+            == "exec_command"
     }));
     let catalog = prompt
         .system_prompt
@@ -487,10 +502,12 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
         .1;
     let line = catalog
         .lines()
-        .find(|line| line.starts_with("shell_command("))
+        .find(|line| line.starts_with("exec_command("))
         .expect("shell catalog entry");
     assert!(line.contains("shell_process_facts:") && line.contains("; update:"));
     for field in [
+        "cmd: str",
+        "workdir: str",
         "stdout: str",
         "stderr: str",
         "valid_utf8: bool",
@@ -499,7 +516,7 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
         assert!(line.contains(field), "{line}");
     }
     assert!(!catalog.lines().any(|l| l.starts_with("gpt_shell(")));
-    let code = "f = shell_command\nassert signature(import_tool('functions', 'shell_command')) == signature(f) == signature(tools.shell_command)\nsignature(f)";
+    let code = "f = exec_command\nassert signature(import_tool('functions', 'exec_command')) == signature(f) == signature(tools.exec_command)\nsignature(f)";
     assert_snippet(&mut h, &prompt, code, line);
     assert!(nested_calls(&h, "outer", "gpt_shell").is_empty());
     h.shutdown().expect("shutdown");
@@ -507,9 +524,9 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
 
 #[test]
 fn shell_example_in_the_rendered_fragment_runs_as_written() {
-    for (mode, shell_alias) in [
-        (Codemode::Hybrid, "shell"),
-        (Codemode::ExecOnly, "shell_command"),
+    for (mode, shell_alias, command_arg) in [
+        (Codemode::Hybrid, "shell", "command"),
+        (Codemode::ExecOnly, "exec_command", "cmd"),
     ] {
         let state = TempDir::new().expect("test state");
         let mut h = real_shell_harness(state.path(), mode);
@@ -542,7 +559,7 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
         };
         assert!(
             group.contains("await asyncio.gather(")
-                && group.contains(&format!("{shell_alias}(command=")),
+                && group.contains(&format!("{shell_alias}({command_arg}=")),
             "{group}"
         );
         batch(&mut h, &prompt, &[("outer", "main", group)]);
@@ -708,7 +725,7 @@ fn only_split_capture_overflow_saves_the_ordered_shell_rendering() {
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
 cmd = 'seq -f "%063g" 16384'
-exact = await tools.shell_command(command=cmd, stream=False)
+exact = await tools.exec_command(cmd=cmd, stream=False)
 assert len(exact['stdout']) == 1048576 and not exact['stderr']
 assert exact['valid_utf8'] and not exact['truncated']
 assert len(exact['body']) < len(exact['stdout'])

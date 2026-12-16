@@ -21,7 +21,9 @@ verified Codex CLI revision, both legacy `shell_command` and unified
 `exec_command` name their invocation-local directory argument `workdir`;
 `write_stdin` has no directory argument. Tau's corresponding advertised
 call-local argument must therefore be `workdir`, and using it must not
-persistently change the agent's remembered workdir.
+persistently change the agent's remembered workdir. Tau uses the unified name
+`exec_command` and requires `cmd`, matching the
+[Codex tool definition at `3c1609f94a68`](https://github.com/openai/codex/blob/3c1609f94a681e26bc3b88b866b41344f4f5784b/codex-rs/core/src/tools/spec.rs#L139-L187).
 
 Exact Codex compatibility findings are tracked in `tau-agent-80v9`; the
 workdir refinement is related to `tau-agent-k5tn`.

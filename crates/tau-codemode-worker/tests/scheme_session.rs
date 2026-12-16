@@ -60,13 +60,13 @@ fn persistent_definitions_and_closed_reader() {
 #[test]
 fn bound_calls_and_grouped_wait_preserve_types() {
     let mut w = Session::start();
-    w.explicit(r#"(define run (import-tool "functions" "shell_command")) (signature run)"#);
+    w.explicit(r#"(define run (import-tool "functions" "exec_command")) (signature run)"#);
     w.exchange(
-        json!({"op":"import","namespace":"functions","name":"shell_command"}),
+        json!({"op":"import","namespace":"functions","name":"exec_command"}),
         json!({"ok":null}),
     );
     w.exchange(
-        json!({"op":"signature","namespace":"functions","name":"shell_command"}),
+        json!({"op":"signature","namespace":"functions","name":"exec_command"}),
         json!({"ok":"sig"}),
     );
     assert_eq!(w.recv()["result"]["Ok"], "sig");
@@ -78,8 +78,8 @@ fn bound_calls_and_grouped_wait_preserve_types() {
     ] {
         assert!(feed(&mut w, source)["result"]["Err"].is_string());
     }
-    w.explicit(r#"(define a (run 'command "echo \"🌱\"\n" 'more (object 'v (list null #f 18446744073709551615)))) (print a) (select (list a))"#);
-    w.exchange(json!({"op":"call","namespace":"functions","name":"shell_command","arguments":{"command":"echo \"🌱\"\n","more":{"v":[null,false,u64::MAX]}}}),json!({"ok":17}));
+    w.explicit(r#"(define a (run 'cmd "echo \"🌱\"\n" 'more (object 'v (list null #f 18446744073709551615)))) (print a) (select (list a))"#);
+    w.exchange(json!({"op":"call","namespace":"functions","name":"exec_command","arguments":{"cmd":"echo \"🌱\"\n","more":{"v":[null,false,u64::MAX]}}}),json!({"ok":17}));
     w.exchange(
         json!({"op":"select","handles":[17]}),
         json!({"ok":[17,{"update":"status"}]}),

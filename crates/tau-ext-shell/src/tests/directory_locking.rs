@@ -387,7 +387,7 @@ fn two_shell_instance_workdirs_are_independent_and_prefix_associated() {
 fn gpt_shell_does_not_accept_legacy_cwd_as_call_local_workdir() {
     let legacy_override = TempDir::new().expect("legacy override");
     let args = cbor_text_map(vec![
-        ("command", "pwd"),
+        ("cmd", "pwd"),
         ("cwd", &legacy_override.path().display().to_string()),
     ]);
 
@@ -402,7 +402,7 @@ fn gpt_shell_does_not_accept_legacy_cwd_as_call_local_workdir() {
     .expect_err("legacy cwd must be rejected");
     assert_eq!(
         error.explanation(),
-        "argument `cwd` is not supported by `shell_command`; use call-local `workdir`"
+        "argument `cwd` is not supported by `exec_command`; use call-local `workdir`"
     );
 }
 
@@ -431,7 +431,7 @@ fn malformed_gpt_workdir_fails_without_side_effects_through_full_dispatch() {
             GPT_SHELL_TOOL_NAME,
             CborValue::Map(vec![
                 (
-                    CborValue::Text("command".to_owned()),
+                    CborValue::Text("cmd".to_owned()),
                     CborValue::Text("pwd".to_owned()),
                 ),
                 (
@@ -519,7 +519,7 @@ fn relative_gpt_workdir_freezes_canonical_lock_path_at_admission() {
     let Event::ToolStarted(invoke) = tool_started(
         "call-relative-gpt-workdir",
         GPT_SHELL_TOOL_NAME,
-        cbor_text_map(vec![("command", "pwd"), ("workdir", "child")]),
+        cbor_text_map(vec![("cmd", "pwd"), ("workdir", "child")]),
         "agent-relative-gpt-workdir",
     ) else {
         unreachable!();
@@ -3232,17 +3232,22 @@ fn startup_registers_surface_specific_shell_workdir_schemas() {
             assert!(properties["mode"].is_null());
             assert!(properties["timeout"].is_null());
             assert!(register.tool.cancellable);
-            if register.tool.name == SHELL_TOOL_NAME {
+            let command_arg = if register.tool.name == SHELL_TOOL_NAME {
+                assert!(properties.get("cmd").is_none());
                 assert_eq!(properties["cwd"]["type"], serde_json::json!("string"));
                 assert!(properties["workdir"].is_null());
+                "command"
             } else {
+                assert!(properties.get("command").is_none());
                 assert_eq!(
                     register.tool.model_visible_name.as_deref(),
-                    Some("shell_command")
+                    Some("exec_command")
                 );
                 assert_eq!(properties["workdir"]["type"], serde_json::json!("string"));
                 assert!(properties["cwd"].is_null());
-            }
+                "cmd"
+            };
+            assert_eq!(properties[command_arg]["type"], "string");
 
             assert!(matches!(
                 register.tool.examples.as_slice(),
@@ -3250,9 +3255,9 @@ fn startup_registers_surface_specific_shell_workdir_schemas() {
                     arguments: CborValue::Map(arguments),
                     ..
                 }]
-                    if !arguments.iter().any(|(key, _)| key == &CborValue::Text("timeout".to_owned()))
+                    if matches!(arguments.as_slice(), [(CborValue::Text(key), CborValue::Text(_))] if key == command_arg)
             ));
-            assert_eq!(parameters["required"], serde_json::json!(["command"]));
+            assert_eq!(parameters["required"], serde_json::json!([command_arg]));
             found_shell |= register.tool.name == SHELL_TOOL_NAME;
             found_gpt_shell |= register.tool.name == GPT_SHELL_TOOL_NAME;
         }

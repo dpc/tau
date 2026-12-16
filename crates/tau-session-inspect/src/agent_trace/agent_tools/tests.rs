@@ -465,7 +465,11 @@ fn shell_outcome_preserves_lifecycle_and_encoding_parity() {
         let ContextItem::ToolCall(declared_call) = &mut response.output_items[0] else {
             panic!("declaration helper must create a tool call");
         };
-        declared_call.name = tau_proto::ToolName::new("shell_command");
+        declared_call.name = tau_proto::ToolName::new("exec_command");
+        declared_call.arguments = CborValue::Map(vec![(
+            CborValue::Text("cmd".to_owned()),
+            CborValue::Text("printf hi; exit 100".to_owned()),
+        )]);
         let facts = vec![
             declared,
             fact(
@@ -514,6 +518,7 @@ fn shell_outcome_preserves_lifecycle_and_encoding_parity() {
         let records = project_facts(facts, mode).expect("projection");
         let json = serde_json::to_value(&records[0]).expect("JSON record");
         assert_eq!(json["status"], "ok");
+        assert_eq!(json["command"], "printf hi; exit 100");
         assert_eq!(json["shell_outcome"]["source"], "tool_result");
         assert_eq!(json["shell_outcome"]["success"], false);
         assert_eq!(json["shell_outcome"]["termination_reason"], "exit");

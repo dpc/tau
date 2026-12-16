@@ -33,7 +33,7 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                 ),
             };
             let arguments = CborValue::Map(vec![
-                ("command".into(), command.into()),
+                (surface.command_argument().into(), command.into()),
                 ("stream".into(), CborValue::Bool(false)),
             ]);
             for mode in [
@@ -151,7 +151,7 @@ fn malformed_stream_control_prevents_shell_execution() {
         for value in [CborValue::Null, CborValue::Text("false".into()), 0.into()] {
             let arguments = CborValue::Map(vec![
                 (
-                    "command".into(),
+                    surface.command_argument().into(),
                     format!("printf ran > '{}'", marker.display()).into(),
                 ),
                 ("stream".into(), value),

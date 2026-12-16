@@ -169,7 +169,7 @@ fn exec_inventory_matches_granted_direct_backings() {
                 )
             })
             .collect();
-        assert_eq!(direct.contains_key("shell_command"), main, "{direct:?}");
+        assert_eq!(direct.contains_key("exec_command"), main, "{direct:?}");
         assert_eq!(direct.contains_key("skill"), main, "{direct:?}");
         assert_eq!(direct.contains_key("dir_lock"), main);
         assert_eq!(direct.contains_key("agent_start"), main);
@@ -226,7 +226,7 @@ fn exec_inventory_matches_granted_direct_backings() {
                 "skill",
                 "agent_start",
                 "dir_lock",
-                "shell_command",
+                "exec_command",
                 "gpt_shell",
                 "agent_trace_export",
                 "agent_trace_summary",
@@ -284,25 +284,41 @@ fn exec_inventory_matches_granted_direct_backings() {
 /// the nested aliases on a Scheme-only function route.
 #[test]
 fn scheme_prompt_uses_granted_shell_alias_and_status() {
-    let state = TempDir::new().expect("test state");
-    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
-    install_inventory(&mut h, Codemode::ExecOnly);
-    h.config.accepted_harness_settings.startup.codemode =
-        serde_json::from_value(serde_json::json!([
-            {"mode":"exclusive","interpreter":"scheme"}
-        ]))
-        .expect("policy");
-    let cid = inventory_agent(&mut h, ShellToolStyle::Replace, true);
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
-        .expect("dispatch");
-    let prompt = read_nth_prompt_created(&h, 0);
-    let text = &prompt.system_prompt;
-    assert!(text.contains(r#"(import-tool "functions" "shell")"#));
-    assert!(text.contains(r#"(import-tool "functions" "status")"#));
-    assert!(text.contains("dir_lock: ("));
-    assert!(!text.contains("Python") && !text.contains("tools.status("));
-    assert!(!text.contains("asyncio.gather("));
-    h.shutdown().expect("shutdown");
+    for (alias, argument) in [("shell", "command"), ("exec_command", "cmd")] {
+        let state = TempDir::new().expect("test state");
+        let mut h =
+            lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+        install_inventory(&mut h, Codemode::ExecOnly);
+        h.config.accepted_harness_settings.startup.codemode =
+            serde_json::from_value(serde_json::json!([
+                {"mode":"exclusive","interpreter":"scheme"}
+            ]))
+            .expect("policy");
+        let cid = inventory_agent(&mut h, ShellToolStyle::Replace, true);
+        if alias == "exec_command" {
+            let role = h
+                .config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role");
+            role.enable_tools.retain(|name| name.as_str() != "shell");
+            role.disable_tools.push(ToolName::new("shell"));
+        }
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let text = &prompt.system_prompt;
+        assert!(
+            text.contains(&format!(r#"(import-tool "functions" "{alias}")"#)),
+            "missing Scheme example for {alias}"
+        );
+        assert!(text.contains(&format!("(run '{argument} ")));
+        assert!(text.contains(r#"(import-tool "functions" "status")"#));
+        assert!(text.contains("dir_lock: ("));
+        assert!(!text.contains("Python") && !text.contains("tools.status("));
+        assert!(!text.contains("asyncio.gather("));
+        h.shutdown().expect("shutdown");
+    }
 }
 
 /// Function-only routes (including small local models) see one coherent set
@@ -316,16 +332,16 @@ fn function_prompt_matches_mode_and_grants() {
             Disabled,
             &["cancel", "read", "grep", "find", "workdir", "dir_lock"],
         ),
-        (Disabled, &["status", "dir_lock", "shell", "shell_command"]),
+        (Disabled, &["status", "dir_lock", "shell", "exec_command"]),
         (Hybrid, &[]),
         (ExecOnly, &[]),
         (Hybrid, &["exec"]),
         (ExecOnly, &["exec"]),
         (Hybrid, &["status"]),
-        (Hybrid, &["dir_lock", "shell", "shell_command"]),
+        (Hybrid, &["dir_lock", "shell", "exec_command"]),
         (ExecOnly, &["dir_lock", "cancel"]),
         (ExecOnly, &["shell", "edit"]),
-        (ExecOnly, &["status", "shell", "shell_command"]),
+        (ExecOnly, &["status", "shell", "exec_command"]),
     ] {
         let state = TempDir::new().expect("test state");
         let mut h =
@@ -372,6 +388,7 @@ fn function_prompt_matches_mode_and_grants() {
                 serde_json::json!(["code"])
             );
         }
+        assert!(direct("shell_command").is_none() && !nested("shell_command"));
         for name in [
             "cancel",
             "grep",
@@ -380,7 +397,7 @@ fn function_prompt_matches_mode_and_grants() {
             "workdir",
             "edit",
             "shell",
-            "shell_command",
+            "exec_command",
             "dir_lock",
             "agent_start",
             "skill",
@@ -392,14 +409,14 @@ fn function_prompt_matches_mode_and_grants() {
                 "{case}: direct {name}"
             );
             assert_eq!(nested(name), python && granted, "{case}: nested {name}");
-            let bare = matches!(name, "read" | "edit" | "shell" | "shell_command");
+            let bare = matches!(name, "read" | "edit" | "shell" | "exec_command");
             assert_eq!(
                 advertises_bare_alias(text, name),
                 bare && python && granted,
                 "{case}: bare {name}"
             );
         }
-        for name in ["shell", "shell_command"] {
+        for name in ["shell", "exec_command"] {
             if let Some(shell) = direct(name) {
                 // Shell definitions also reach agents with no companion tools.
                 // Check the argument descriptions as well as the top-level
@@ -457,20 +474,20 @@ fn function_prompt_matches_mode_and_grants() {
                 python && !denied.contains(&"shell"),
             ),
             (
-                "Use separate `shell_command` calls, not `;` or `&&`.",
-                python && denied.contains(&"shell") && !denied.contains(&"shell_command"),
+                "Use separate `exec_command` calls, not `;` or `&&`.",
+                python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
             ),
             (
                 "```python",
-                python && (!denied.contains(&"shell") || !denied.contains(&"shell_command")),
+                python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
                 "shell(command=cmd, stream=False)",
                 python && !denied.contains(&"shell"),
             ),
             (
-                "shell_command(command=cmd, stream=False)",
-                python && denied.contains(&"shell") && !denied.contains(&"shell_command"),
+                "exec_command(cmd=cmd, stream=False)",
+                python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
             ),
             ("print_image", false),
         ] {

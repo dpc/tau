@@ -100,10 +100,11 @@ impl ShellCommandMode {
 /// Build the provider-owned display descriptor published as the first progress
 /// event after `tool.started`.
 pub(crate) fn initial_display(
+    surface: crate::tools::ShellSurface,
     arguments: &CborValue,
     command_mode: ShellCommandMode,
 ) -> ToolUseState {
-    let command = argument_text(arguments, "command").unwrap_or_default();
+    let command = argument_text(arguments, surface.command_argument()).unwrap_or_default();
     let (args, payload) = command_display(&command);
     ToolUseState {
         args,
@@ -117,11 +118,12 @@ pub(crate) fn initial_display(
 
 /// Build a lock-wait display without copying an unbounded command.
 pub(crate) fn bounded_lock_wait_display(
+    surface: crate::tools::ShellSurface,
     arguments: &CborValue,
     command_mode: ShellCommandMode,
     max_bytes: usize,
 ) -> ToolUseState {
-    let command = borrowed_text_field(arguments, "command").unwrap_or_default();
+    let command = borrowed_text_field(arguments, surface.command_argument()).unwrap_or_default();
     let first_line = command.lines().next().unwrap_or_default();
     const EDGE_CHARS: usize = 20;
     let head = first_line.chars().take(EDGE_CHARS).collect::<String>();
@@ -393,7 +395,8 @@ fn run_command_live_for_surface_with_authorized_cwd(
     authorized_cwd: Option<&std::path::Path>,
     control: ShellRunControl,
 ) -> Result<CommandOutcome, ToolFailure> {
-    let command = argument_text(arguments, "command").map_err(ToolFailure::from)?;
+    let command =
+        argument_text(arguments, surface.command_argument()).map_err(ToolFailure::from)?;
     validate_surface_arguments(surface, arguments)?;
     let cwd = optional_argument_text(arguments, surface.directory_argument())
         .map_err(ToolFailure::from)?;
@@ -592,7 +595,8 @@ pub(crate) fn prepare_tool_invocation(
     arguments: &CborValue,
     shell_config: &ShellConfig,
 ) -> Result<Option<PathBuf>, ToolFailure> {
-    let command = argument_text(arguments, "command").map_err(ToolFailure::from)?;
+    let command =
+        argument_text(arguments, surface.command_argument()).map_err(ToolFailure::from)?;
     validate_surface_arguments(surface, arguments)?;
     let cwd = optional_argument_text(arguments, surface.directory_argument())
         .map_err(ToolFailure::from)?
@@ -616,7 +620,7 @@ fn validate_surface_arguments(
             .is_some()
     {
         return Err(ToolFailure::new(
-            "argument `cwd` is not supported by `shell_command`; use call-local `workdir`"
+            "argument `cwd` is not supported by `exec_command`; use call-local `workdir`"
                 .to_owned(),
         ));
     }

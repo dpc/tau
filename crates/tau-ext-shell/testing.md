@@ -126,7 +126,8 @@ agent-scoped debug suppression, and passive append commit/failure and replay.
 The production endpoint E2E test submits duplicate intent with two UIs observing.
 It checks for one durable activating append and one provider response to the
 resulting `ToolData`.
-Schema coverage keeps `shell_command` limited to its current `workdir` spelling;
+Schema tests check that `exec_command` requires `cmd` and accepts `workdir`,
+while `shell` requires `command` and accepts `cwd`.
 Blob coverage drives fake correlated export and import RPC responses, proves
 original-byte equality and private imported-file permissions, asserts
 minimal `kind`/`blob` export and `path`/`size`/recorded-MIME import header
@@ -155,7 +156,7 @@ cross-rule mixing. It locks the `jj (?:log|show [a-z]{6,32})` regex at the 5/6/3
 boundaries plus bad characters, whitespace, newlines, options, arguments, and shell
 operators. Configuration coverage rejects invalid, both, neither, case-insensitive,
 and resource-bounded matchers. Integration tests cover generic `shell`, ChatGPT
-`shell_command`, and both user context modes, including typed-pair disclosure and
+`exec_command`, and both user context modes, including typed-pair disclosure and
 proof that denial does not spawn. Description coverage locks the 1,024-byte UTF-8
 boundary, exact omission, JSON/control/Unicode and prompt-brace escaping, complete-entry
 prompt de-duplication, authored denial ordering, prompt republication, and generated
@@ -290,7 +291,7 @@ successful patches to name the first changed path, append `,…` for multiple
 distinct paths, and report the distinct count as `NF`; failures before any
 filesystem effect leave both fields absent.
 
-The `shell` and model-visible `shell_command` accounting tests construct exact
+The `shell` and model-visible `exec_command` accounting tests construct exact
 rendered stdout/stderr records, including stream prefixes, line-ending/UTF-8
 flags, and separators. They require `total_bytes` and saved artifacts to equal
 that rendered UTF-8 form and to differ deliberately from raw process-byte

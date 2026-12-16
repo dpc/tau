@@ -226,7 +226,7 @@ fn chatgpt_chain(lite_grant: bool) {
         let lite = leaf_client && lite_grant;
         if leaf_client {
             config["codemode"] = if lite { json!(true) } else { json!("hybrid") };
-            config["agents"]["enable_tools"] = json!(["exec", "shell_command"]);
+            config["agents"]["enable_tools"] = json!(["exec", "exec_command"]);
         } else {
             config["extensions"] = json!({
                 "core-shell":{"config":{"forwarded_providers":[format!("provider-builtin/{export}")],"shell":{"command":"/bin/sh"}}},
@@ -270,6 +270,22 @@ fn chatgpt_chain(lite_grant: bool) {
                     .any(|tool| tool["type"] == "custom" && tool["name"] == "exec")
             );
         }
+        if !lite {
+            let tools = tools.as_array().expect("tools");
+            let shell = tools
+                .iter()
+                .find(|tool| tool["name"] == "exec_command")
+                .expect("Codex shell function");
+            assert_eq!(shell["type"], "function");
+            assert_eq!(shell["parameters"]["required"], json!(["cmd"]));
+            assert_eq!(shell["parameters"]["properties"]["cmd"]["type"], "string");
+            assert_eq!(
+                shell["parameters"]["properties"]["workdir"]["type"],
+                "string"
+            );
+            assert!(shell["parameters"]["properties"].get("command").is_none());
+            assert!(tools.iter().all(|tool| tool["name"] != "shell_command"));
+        }
         let item = if lite {
             // An invalid VM name gives Lite a real custom-tool continuation
             // without requiring the optional Python worker in this fixture.
@@ -283,7 +299,7 @@ fn chatgpt_chain(lite_grant: bool) {
                     home.display()
                 )
             };
-            json!({"type":"function_call","name":"shell_command","call_id":"call_test","arguments":json!({"command":command}).to_string()})
+            json!({"type":"function_call","name":"exec_command","call_id":"call_test","arguments":json!({"cmd":command}).to_string()})
         };
         event(
             &mut ws,

@@ -41,7 +41,7 @@ pub const LS_TOOL_NAME: &str = "ls";
 pub(crate) enum ShellSurface {
     /// Tau's generic `shell` surface.
     Generic,
-    /// ChatGPT/Codex-facing `shell_command` surface.
+    /// ChatGPT/Codex-facing `exec_command` surface.
     ChatGpt,
 }
 
@@ -52,6 +52,14 @@ impl ShellSurface {
             SHELL_TOOL_NAME => Some(Self::Generic),
             GPT_SHELL_TOOL_NAME => Some(Self::ChatGpt),
             _ => None,
+        }
+    }
+
+    /// Return this surface's required command argument.
+    pub(crate) const fn command_argument(self) -> &'static str {
+        match self {
+            Self::Generic => "command",
+            Self::ChatGpt => "cmd",
         }
     }
 
@@ -256,8 +264,9 @@ fn push_failure(events: &mut Vec<Event>, invoke: tau_proto::ToolStarted, failure
 }
 
 pub(crate) fn initial_display(invoke: &tau_proto::ToolStarted) -> Option<ToolUseState> {
-    if invoke.tool_name == SHELL_TOOL_NAME || invoke.tool_name == GPT_SHELL_TOOL_NAME {
+    if let Some(surface) = ShellSurface::for_tool_name(invoke.tool_name.as_str()) {
         return Some(shell::initial_display(
+            surface,
             &invoke.arguments,
             shell::ShellCommandMode::READ_WRITE_HIDDEN,
         ));

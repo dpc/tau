@@ -31,7 +31,7 @@ fn is_bare_tool(name: &str) -> bool {
     // Same public names as the Python prompt's exec_bare_tools capability.
     matches!(
         name,
-        "read" | "edit" | "apply_patch" | "shell" | "shell_command"
+        "read" | "edit" | "apply_patch" | "shell" | "exec_command"
     )
 }
 

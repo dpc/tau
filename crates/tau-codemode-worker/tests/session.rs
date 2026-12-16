@@ -243,12 +243,12 @@ fn gather_expands_shell_generator_before_waiting_for_results() {
     let mut worker = Session::start();
     worker.send(
         r#"import asyncio
-results = await asyncio.gather(*(shell_command(command=cmd) for cmd in ["echo a", "echo b"]))
+results = await asyncio.gather(*(exec_command(cmd=cmd) for cmd in ["echo a", "echo b"]))
 [r.stdout for r in results]"#,
     );
     for (cmd, handle) in [("echo a", 1), ("echo b", 2)] {
         worker.exchange(
-            json!({"op":"async_call","namespace":"functions","name":"shell_command","arguments":{"command":cmd}}),
+            json!({"op":"async_call","namespace":"functions","name":"exec_command","arguments":{"cmd":cmd}}),
             json!({"ok":handle}),
         );
     }

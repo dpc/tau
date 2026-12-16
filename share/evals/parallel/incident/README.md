@@ -22,7 +22,7 @@ For these historical runs, we used the original prompt and graded JSON from the 
 
 Use the revisions, routes, and [variants A and B](../README.md) from the first fixture. Y keeps B and prepends this paragraph followed by a blank line to `crates/tau-harness/src/codemode/prompt.md`:
 
-> For two or more independent commands, use one `exec` call. Start a separate shell handle for each command before waiting on any of them. Use `hs = [run(command=c) for c in commands]; results = wait(hs)` where `run` is the shell callable listed below (`tools.shell` or `tools.shell_command`). Never combine independent commands into one shell string with `;` or `&&`. Keep dependent steps ordered.
+> For two or more independent commands, use one `exec` call. Start a separate shell handle for each command before waiting on any of them. Use `hs = [tools.exec_command(cmd=c) for c in commands]; results = wait(hs)` if `exec_command` is available, or `hs = [tools.shell(command=c) for c in commands]; results = wait(hs)` for `shell`. Never combine independent commands into one shell string with `;` or `&&`. Keep dependent steps ordered.
 
 We finished the stock runs before testing the variants. The table shows passing handoffs out of all attempts, overlapping pairs out of eligible pairs summed across attempts, and median provider prompt count and invocation time in seconds across all attempts. The samples illustrate how the models grouped queries. They're too small to rank the models by speed.
 

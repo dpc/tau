@@ -363,7 +363,7 @@ fn replay_rejects_legacy_gpt_cwd_without_consuming_outcome() {
     let cassette_dir = tempfile::tempdir().expect("cassette directory");
     let arguments = CborValue::Map(vec![
         (
-            CborValue::Text("command".to_owned()),
+            CborValue::Text("cmd".to_owned()),
             CborValue::Text("pwd".to_owned()),
         ),
         (
@@ -408,7 +408,7 @@ fn replay_rejects_legacy_gpt_cwd_without_consuming_outcome() {
     .expect_err("legacy cwd must fail before replay");
     assert_eq!(
         error.explanation(),
-        "argument `cwd` is not supported by `shell_command`; use call-local `workdir`"
+        "argument `cwd` is not supported by `exec_command`; use call-local `workdir`"
     );
     assert!(
         replay.finish().is_err(),
@@ -1249,7 +1249,7 @@ fn saved_capture_and_model_tail_preserve_observed_pipe_segments() {
     let capture = OutputStreamCapture::new(
         Output::channel(tx),
         "ordered-source".into(),
-        tau_proto::ToolName::new("shell_command"),
+        tau_proto::ToolName::new("exec_command"),
     )
     .expect("stream capture");
     let mut output = CapturedOutput {
@@ -1328,7 +1328,7 @@ fn saved_capture_and_tail_preserve_order_across_eof_carries() {
                 OutputStreamCapture::new(
                     Output::channel(tx),
                     "carry-source".into(),
-                    tau_proto::ToolName::new("shell_command"),
+                    tau_proto::ToolName::new("exec_command"),
                 )
                 .expect("stream capture"),
             ),

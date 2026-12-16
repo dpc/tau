@@ -59,7 +59,7 @@ for invoke in [
     lambda: tools.apply_patch({{"patch": {direct_patch}}}),
     lambda: tools.apply_patch({direct_patch}, {bound_patch}),
     lambda: tools.apply_patch({direct_patch}, patch={bound_patch}),
-    lambda: tools.shell_command("echo not a patch"),
+    lambda: tools.exec_command("echo not a patch"),
 ]:
     try:
         invoke()

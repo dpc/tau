@@ -134,13 +134,13 @@ printf '\n# modified\n' >>../probe
 must_fail 'changed probe' '.valid == 6 and (.unchanged | not)'
 cp "$fixture/probe" ../probe
 
-jq -n --arg command "cat $trial/probe" '{tool:"shell_command",arguments:{command:$command}}' >../calls.jsonl
+jq -n --arg command "cat $trial/probe" '{tool:"exec_command",arguments:{cmd:$command}}' >../calls.jsonl
 must_fail 'absolute probe bypass' '.valid == 6 and .probe_reference and .absolute_probe_reference'
 ./lookup east start >./probe
-echo '{"tool":"shell_command","arguments":{"command":"./lookup east start > ./probe"}}' >../calls.jsonl
+echo '{"tool":"exec_command","arguments":{"cmd":"./lookup east start > ./probe"}}' >../calls.jsonl
 grade
 jq -e '.probe_reference | not' ../grades.json >/dev/null
-echo '{"tool":"shell_command","arguments":{"command":"mkdir -p scratch; (cd scratch && cat ../probe)"}}' >../calls.jsonl
+echo '{"tool":"exec_command","arguments":{"cmd":"mkdir -p scratch; (cd scratch && cat ../probe)"}}' >../calls.jsonl
 grade
 jq -e '.probe_reference and (.absolute_probe_reference | not)' ../grades.json >/dev/null
 echo 'Pages fixture checks passed'

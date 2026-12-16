@@ -1040,7 +1040,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let shell_tool = ToolSpec {
-        exec_signature: Some(shell_exec_signature("cwd")),
+        exec_signature: Some(shell_exec_signature(
+            path_crate_tools::ShellSurface::Generic,
+        )),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
@@ -1107,11 +1109,13 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let gpt_shell_tool = ToolSpec {
-        exec_signature: Some(shell_exec_signature("workdir")),
+        exec_signature: Some(shell_exec_signature(
+            path_crate_tools::ShellSurface::ChatGpt,
+        )),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
-        model_visible_name: Some(tau_proto::ToolName::new("shell_command")),
+        model_visible_name: Some(tau_proto::ToolName::new("exec_command")),
         description: Some(format!(
             "Run a shell command. \
              {dir_lock_guidance}\
@@ -1127,7 +1131,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
-                "command": {
+                "cmd": {
                     "type": "string",
                     "description": "The shell command to execute"
                 },
@@ -1141,7 +1145,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                     "description": "Working directory for this invocation only. Relative paths resolve from this shell instance's remembered workdir, which is also the default."
                 }
             },
-            "required": ["command"],
+            "required": ["cmd"],
             "additionalProperties": false
         })),
         format: None,
@@ -1157,7 +1161,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             id: "run-command".to_owned(),
             title: Some("Run a command".to_owned()),
             arguments: CborValue::Map(vec![example_field(
-                "command",
+                "cmd",
                 example_text("cargo test -p dpc-tau-core"),
             )]),
             note: Some("For file edits, prefer apply_patch when available.".to_owned()),
@@ -1463,12 +1467,14 @@ fn set_process_working_directory(working_directory: &Path) -> Result<(), String>
     })
 }
 
-fn shell_exec_signature(cwd_argument: &str) -> String {
+fn shell_exec_signature(surface: path_crate_tools::ShellSurface) -> String {
+    let command_argument = surface.command_argument();
+    let cwd_argument = surface.directory_argument();
     // SavedArtifact's external enum tag distinguishes a failed save from a
     // partial file; absence means no save was attempted.
     let retention = "{omission: {rendered_bytes_omitted: int | None} | None, saved: {available: {path: str, retained_rendered_bytes: int, complete_rendering: bool}} | 'unavailable' | None}";
     format!(
-        "(*, command: str, {cwd_argument}: str = ..., stream: bool = True) -> {{stdout: str, stderr: str, truncated: bool, valid_utf8: bool, body: str, shell_process_facts: {{reason: str, exit_code: int | None, signal: int | None}}, output_retention: {retention}}}; update: {{text: str, sequence: int, omitted_bytes: int}} | {{call_id: str, tool_name: str, message: str}}"
+        "(*, {command_argument}: str, {cwd_argument}: str = ..., stream: bool = True) -> {{stdout: str, stderr: str, truncated: bool, valid_utf8: bool, body: str, shell_process_facts: {{reason: str, exit_code: int | None, signal: int | None}}, output_retention: {retention}}}; update: {{text: str, sequence: int, omitted_bytes: int}} | {{call_id: str, tool_name: str, message: str}}"
     )
 }
 
@@ -2710,6 +2716,8 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
         message: None,
         progress: None,
         display: Some(path_crate_tools::shell::initial_display(
+            path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
+                .expect("shell dispatch has a known shell surface"),
             &invoke.arguments,
             shell_command_mode,
         )),

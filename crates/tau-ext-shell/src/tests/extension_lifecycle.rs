@@ -2280,7 +2280,7 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
         if register.tool.name == GPT_SHELL_TOOL_NAME {
             assert_eq!(
                 register.tool.model_visible_name,
-                Some(tau_proto::ToolName::new("shell_command"))
+                Some(tau_proto::ToolName::new("exec_command"))
             );
             found_gpt_shell_visible_name = true;
         }

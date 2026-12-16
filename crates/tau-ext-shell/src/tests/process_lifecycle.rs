@@ -49,7 +49,7 @@ fn exec_shell_capture_replays() -> std::io::Result<()> {
                 let Event::ToolStarted(mut invoke) = tool_started(
                     "split",
                     GPT_SHELL_TOOL_NAME,
-                    cbor_map(vec![("command", command.clone().into())]),
+                    cbor_map(vec![("cmd", command.clone().into())]),
                     "main",
                 ) else {
                     unreachable!()
@@ -542,9 +542,9 @@ fn model_shell_surfaces_enforce_allowlist_before_spawn() {
         panic!("expected configured prompt fragment publication");
     };
 
-    for (call_id, tool_name, directory_field) in [
-        ("deny-generic", SHELL_TOOL_NAME, "cwd"),
-        ("deny-chatgpt", GPT_SHELL_TOOL_NAME, "workdir"),
+    for (call_id, tool_name, command_field, directory_field) in [
+        ("deny-generic", SHELL_TOOL_NAME, "command", "cwd"),
+        ("deny-chatgpt", GPT_SHELL_TOOL_NAME, "cmd", "workdir"),
     ] {
         writer
             .write_event(&Event::ToolStarted(ToolStarted {
@@ -555,7 +555,7 @@ fn model_shell_surfaces_enforce_allowlist_before_spawn() {
                 tool_name: tau_proto::ToolName::new(tool_name),
                 arguments: cbor_map(vec![
                     (
-                        "command",
+                        command_field,
                         CborValue::Text(format!("touch {}", sentinel.display())),
                     ),
                     (
@@ -749,7 +749,7 @@ fn shell_allowlist_denial_never_opens_vcr_state() {
         "invalid-before-vcr",
         GPT_SHELL_TOOL_NAME,
         cbor_map(vec![
-            ("command", CborValue::Text("printf allowed".to_owned())),
+            ("cmd", CborValue::Text("printf allowed".to_owned())),
             (
                 "workdir",
                 CborValue::Text(workdir.path().display().to_string()),
@@ -953,7 +953,7 @@ fn gpt_shell_tool_reports_progress_and_success() {
             call_id: "call-gpt-shell".into(),
             tool_name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
             arguments: CborValue::Map(vec![(
-                CborValue::Text("command".to_owned()),
+                CborValue::Text("cmd".to_owned()),
                 CborValue::Text("printf hello".to_owned()),
             )]),
             agent_id: tau_proto::AgentId::parse("agent-1").expect("agent id"),
@@ -967,7 +967,9 @@ fn gpt_shell_tool_reports_progress_and_success() {
         panic!("expected tool progress");
     };
     assert_eq!(progress.tool_name, GPT_SHELL_TOOL_NAME);
-    assert_eq!(progress.display.expect("display").mode, "");
+    let display = progress.display.expect("display");
+    assert_eq!(display.mode, "");
+    assert_eq!(display.args, "printf hello");
 
     let result = reader.read_event().expect("read").expect("result");
     let Event::ToolResult(result) = result else {
@@ -1111,6 +1113,7 @@ fn shell_tool_long_display_args_include_full_text_payload() {
         text: command.to_owned(),
     });
     let initial = path_crate_tools::shell::initial_display(
+        path_crate_tools::ShellSurface::Generic,
         &args,
         path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
     );
@@ -2032,7 +2035,7 @@ fn explicit_shell_cwd_is_canonicalized_without_emitting_metadata() {
     );
 }
 
-/// Regression guard: generic `shell.cwd` and GPT `shell_command.workdir` remain
+/// Regression guard: generic `shell.cwd` and GPT `exec_command.workdir` remain
 /// call-local across full dispatch, including relative GPT resolution.
 #[test]
 fn shell_surface_directory_overrides_remain_call_local_across_full_dispatch() {
@@ -2075,7 +2078,7 @@ fn shell_surface_directory_overrides_remain_call_local_across_full_dispatch() {
         }
         for (suffix, directory_argument, expected) in cases {
             let call_id = format!("call-{tool_name}-{suffix}");
-            let mut args = vec![("command", "pwd")];
+            let mut args = vec![(surface.command_argument(), "pwd")];
             if let Some(directory_argument) = directory_argument.as_deref() {
                 args.push((surface.directory_argument(), directory_argument));
             }

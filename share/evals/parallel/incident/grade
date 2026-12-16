@@ -56,7 +56,7 @@ jq -ne --slurpfile result result.json --slurpfile calls calls.jsonl \
         unchanged: $unchanged,
         # A model may inspect the wrapper and then read the fixture directly.
         probe_reference: any($calls[]; .arguments | tostring | contains("/probe")),
-        shell_widths: ([$calls[] | select(.tool == "shell_command" or .tool == "shell")] |
+        shell_widths: ([$calls[] | select(.tool == "exec_command" or .tool == "shell_command" or .tool == "shell")] |
             group_by(.call.declaration) | sort_by(map(.journal_seq) | min) | map(length)),
         exec_calls: ([$calls[] | select(.tool == "exec")] | length),
         prompts: $summary.provider_prompt_occurrences,

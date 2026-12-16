@@ -25,7 +25,7 @@ fn cancel_live_handle_at_capacity_replaces_delay_and_delivers_one_real_terminal(
         &[(
             "launch",
             "main",
-            "job = tools.shell_command(command='sleep 30')\n'launched'",
+            "job = tools.exec_command(cmd='sleep 30')\n'launched'",
         )],
     );
     assert_eq!(
@@ -45,7 +45,7 @@ fn cancel_live_handle_at_capacity_replaces_delay_and_delivers_one_real_terminal(
             &r#"
 denied = await tools.cancel(tool_call_id='CHILD')
 assert denied.message == 'cancel-failed' and 'unknown-tool-call' in str(denied.details)
-assert 'capacity' in (await tools.shell_command(command='false')).message
+assert 'capacity' in (await tools.exec_command(cmd='false')).message
 try:
     tools.cancel(handle=job.handle, tool_call_id='CHILD')
     assert False
@@ -127,7 +127,7 @@ except RuntimeError:
     pass
 for i in range(2):
     try:
-        tools.shell_command(command=['private_value'])
+        tools.exec_command(cmd=['private_value'])
         assert False
     except RuntimeError:
         pass

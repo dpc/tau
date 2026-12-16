@@ -2,7 +2,7 @@
 name: tau-tool-verification
 description: >
   Use this skill when asked to verify Tau harness tools or tool output behavior,
-  especially read, edit, shell/shell_command, line-oriented output, truncation, metadata
+  especially read, edit, shell/exec_command, line-oriented output, truncation, metadata
   headers, UTF-8 handling, diffs, timeouts, or skill/tool conformance.
 advertise: true
 ---
@@ -18,7 +18,7 @@ capabilities, and extension setup. Common sets include:
   tools such as `dir_lock`, and std-utils' blob-backed `view_image`;
   `view_image` appears only on explicitly
   image-capable provider routes;
-* provider/native tools such as `apply_patch` and `shell_command`.
+* provider/native tools such as `apply_patch` and `exec_command`.
 
 If not explicitly stated, start from the tools that are actually exposed in the
 current session. For older/full ext-shell sessions, the default core set is
@@ -28,7 +28,7 @@ canonical results remain `edit`, while ext-shell started/result lifecycle
 events use `replace`. The `shell:tool-style:edit` selector instead exposes the
 legacy line-coordinate implementation as `edit`; ChatGPT/Codex uses
 `apply_patch`. For provider/native sessions, map the same checks to
-`shell_command` and `apply_patch` where possible, and explicitly report any
+`exec_command` and `apply_patch` where possible, and explicitly report any
 tool-specific checks that cannot be run because the corresponding tool is not
 available.
 
@@ -91,7 +91,7 @@ and conform to our standards and guidelines.
 ### Persistent workdir and project discovery
 
 When `workdir` is exposed, distinguish the top-level persistent setter from
-`shell_command.workdir`, which applies only to one invocation. In disposable
+`exec_command.workdir`, which applies only to one invocation. In disposable
 project directories, verify that a successful persistent setter makes the new
 project AGENTS/skill catalog available before a dependent turn; a getter and
 call-local override must not change discovery. A same-path setter must rescan
@@ -302,7 +302,7 @@ When output is truncated due to line number limit, first and last 1000 lines
 should be shown with `...` line separating them, instead of usual line prefix.
 If a single line would exceed the native byte budget for ext-shell `read`,
 search/list/edit recovery, or user shell output (10 KiB), or model `shell` /
-`shell_command` native `output` body (15 KiB), show only the native prefix plus
+`exec_command` native `output` body (15 KiB), show only the native prefix plus
 `(truncated)` rather than partial content. Small model-shell result metadata and
 provider rendering are outside the 15 KiB body budget.
 
@@ -379,7 +379,7 @@ output rules; the focused skills contain the detailed tool-specific plans.
 
 * `tau-tool-verification-file-shell` — `read`, `view_image`, both `edit` implementations
   (including the internal exact-text `replace` lifecycle name), `apply_patch`,
-  `shell`, and `shell_command`, including ranges, UTF-8, truncation, diffs,
+  `shell`, and `exec_command`, including ranges, UTF-8, truncation, diffs,
   timeouts, mutation safety, and shell lock coverage.
 * `tau-tool-verification-background-cancel` — background tool completion,
   `wait`, `cancel`, and the required background/active-wait `agent_start`
@@ -421,8 +421,8 @@ Call `exec` directly with the snippet below. Use `tools.shell` if that is the en
 ```python
 import asyncio
 
-a = tools.shell_command(command="echo first; echo second >&2; exit 7")
-b = tools.shell_command(command="echo sibling", stream=False)
+a = tools.exec_command(cmd="echo first; echo second >&2; exit 7")
+b = tools.exec_command(cmd="echo sibling", stream=False)
 x, y = await asyncio.gather(a, b)
 assert x["shell_process_facts"]["exit_code"] == 7
 assert x["stdout"] == "first\n" and x["stderr"] == "second\n"
@@ -451,7 +451,7 @@ for worker and harness fixtures, including
 
 Test parallel tool calling through the actual provider and harness, rather than
 inferring support from a capability flag. In **one assistant message**, emit
-four sibling calls to the available shell tool (`shell` or `shell_command`).
+four sibling calls to the available shell tool (`shell` or `exec_command`).
 Do not use a batching/parallel-wrapper tool, and do not launch any of the four
 calls from a later assistant turn: either would bypass the provider behavior
 this probe is intended to test.

@@ -2675,7 +2675,7 @@ impl Harness {
         capabilities.tools.exec_only = mode == Codemode::ExecOnly;
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             capabilities.tools.exec_scheme = selection.interpreter == Interpreter::Scheme;
-            let mut shell_alias: Option<&ToolName> = None;
+            let mut shell_example: Option<(&ToolName, &str)> = None;
             let mut catalog: Vec<_> = tool_specs
                 .iter()
                 .filter(|spec| !self.is_model_hidden_tool(spec) || self.is_status_capability(spec))
@@ -2690,7 +2690,7 @@ impl Harness {
                     if selection.interpreter == Interpreter::Python
                         && matches!(
                             alias.as_str(),
-                            "read" | "edit" | "apply_patch" | "shell" | "shell_command"
+                            "read" | "edit" | "apply_patch" | "shell" | "exec_command"
                         )
                     {
                         capabilities.tools.exec_bare_tools.push(alias.to_string());
@@ -2701,9 +2701,26 @@ impl Harness {
                         spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
                     if projection.output == OutputMode::Shell
                         && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
-                        && shell_alias.is_none_or(|current| alias.as_str() < current.as_str())
                     {
-                        shell_alias = Some(alias);
+                        let command_arg = if spec
+                            .parameters
+                            .as_ref()
+                            .and_then(|schema| schema.get("required"))
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|required| required.iter().any(|name| name == "cmd"))
+                        {
+                            "cmd"
+                        } else {
+                            "command"
+                        };
+                        // Keep the generic shell example when both dialects are
+                        // granted.
+                        let key = (command_arg == "cmd", alias.as_str());
+                        if shell_example
+                            .is_none_or(|(current, arg)| key < (arg == "cmd", current.as_str()))
+                        {
+                            shell_example = Some((alias, command_arg));
+                        }
                     }
                     Some(self.exec_signature(alias, spec, projection.suffix, selection.interpreter))
                 })
@@ -2711,7 +2728,7 @@ impl Harness {
             catalog.sort_unstable();
             capabilities.tools.exec_catalog = catalog.join("\n");
             capabilities.tools.exec_bare_tools.sort_unstable();
-            capabilities.tools.exec_shell_bare = shell_alias.is_some_and(|alias| {
+            capabilities.tools.exec_shell_bare = shell_example.is_some_and(|(alias, _)| {
                 capabilities
                     .tools
                     .exec_bare_tools
@@ -2724,7 +2741,10 @@ impl Harness {
             capabilities.tools.audio = model
                 .and_then(|model| self.print_grant(model, tool_specs, tau_proto::ToolMedia::Audio))
                 .is_some();
-            capabilities.tools.exec_shell = shell_alias.map(ToString::to_string);
+            if let Some((alias, command_arg)) = shell_example {
+                capabilities.tools.exec_shell = Some(alias.to_string());
+                capabilities.tools.exec_shell_command_arg = Some(command_arg);
+            }
         }
         if let Some(timing) = timing {
             timing.record(

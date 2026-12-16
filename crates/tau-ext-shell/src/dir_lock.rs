@@ -1799,6 +1799,8 @@ pub(crate) fn waiting_progress(
     let dirs_display = bounded_dirs_display(dirs, MAX_WAIT_DISPLAY_BYTES);
     let mut display = match shell_command_mode {
         Some(mode) => path_crate_tools::shell::bounded_lock_wait_display(
+            path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
+                .expect("shell lock waits have a known shell surface"),
             &invoke.arguments,
             mode,
             MAX_WAIT_DISPLAY_BYTES,

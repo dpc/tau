@@ -74,11 +74,11 @@ The Scheme worker runs a small in-tree interpreter (`tau-scheme`). Bind a
 tool with `(import-tool "functions" "name")`. Call it with alternating quoted
 argument names and values, then pass the returned handle to `wait`.
 The catalog shows type metadata rather than Scheme call syntax. For example,
-when the role grants `shell_command`:
+when the role grants `exec_command`:
 
 ```scheme
-(define run (import-tool "functions" "shell_command"))
-(define h (run 'command "echo ready" 'stream #f))
+(define run (import-tool "functions" "exec_command"))
+(define h (run 'cmd "echo ready" 'stream #f))
 (define r (wait h))
 (if (tool-error? r) (get r "message") (get r "stdout"))
 ```
@@ -214,7 +214,7 @@ retires its VM and fails its queued snippets. A later call can create a fresh VM
 Call a tool by its exact catalog name and await the result:
 
 ```python
-r = await tools.shell_command(command='echo hello; exit 7', stream=False)
+r = await tools.exec_command(cmd='echo hello; exit 7', stream=False)
 if isinstance(r, ToolError):
     print(r.message)
 else:
@@ -222,7 +222,7 @@ else:
 ```
 
 Calling the tool starts it immediately and returns a tool future. Bare names such as
-`read`, `edit`, `shell`, and `shell_command` work the same way when granted.
+`read`, `edit`, `shell`, and `exec_command` work the same way when granted.
 To bind without calling, use `lookup = tools.lookup`; for a dynamic name, a
 Python keyword, or a name starting with `_`, use
 `lookup = import_tool("functions", name)`. Pass tool arguments by keyword.
@@ -276,7 +276,7 @@ Start the tool call and save its future as `f`. Use `async for` over
 `updates(f)` to read progress, then await `f` for the final result:
 
 ```python
-f = shell_command(command="make")
+f = exec_command(cmd="make")
 async for event in updates(f):
     print(event["update"])
 r = await f
@@ -333,7 +333,7 @@ name you have enabled.
 
 ```python
 # tau: {"vm_id":"watch","monitor":true,"wait_seconds":120}
-f = tools.shell_command(command="make test", stream=True)
+f = tools.exec_command(cmd="make test", stream=True)
 async for event in updates(f):
     u = event["update"]
     if u and "FAIL" in u.get("text", ""):
@@ -373,7 +373,7 @@ cancel an outer call you own, pass `tool_call_id` instead of `handle`.
 `timeout` replaces the cancellation delay in seconds (default: 0).
 Await the original future to learn how the call ended.
 
-In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. Process the captured streams from `stdout` and `stderr`. For a short preview in output order, read `body`, which uses `out ` and `err ` prefixes. `shell_process_facts` reports the observed exit code or signal. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
+In `exec`, use `shell(command=...)` or `exec_command(cmd=...)`, according to your role. Both stream by default; set `stream=False` to suppress intermediate source updates. Process the captured streams from `stdout` and `stderr`. For a short preview in output order, read `body`, which uses `out ` and `err ` prefixes. `shell_process_facts` reports the observed exit code or signal. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 
 The harness applies the invocation policy to every tool call. For an explicit
 tool output other than shell, the harness selects the producer's machine data

@@ -51,8 +51,8 @@ advertise: false
   (LF by default), and terminate the last line. Editing tools send separate
   UI-only diffs; they may omit oversized diffs without affecting the edit.
 - `shell`: command execution with call-local `cwd`; no implicit execution timeout.
-- `gpt_shell`, visible as `shell_command`: equivalent GPT-style surface with
-  call-local `workdir`, not `cwd`.
+- `gpt_shell`, visible as `exec_command`: runs a shell command. Pass `cmd` and,
+  if needed, a call-local `workdir`.
 - `workdir`: reads the instance-local persistent cwd, or validates, canonicalizes,
   and commits a new one. A getter returns `path` without a routine availability
   header; it still reports degraded availability. This is separate from either
@@ -87,9 +87,9 @@ default instance. Use `!` for UI feedback alone or `!!` to also append attribute
 output and wake the selected agent. In new-agent mode (`:new <role>` or a
 proven-empty session), use `!!instance command` to create the agent with the
 staged options and give it the command output as its first input. The agent
-view uses `shell_command` capture
-and spill limits; inspect the reported spill file through the same shell
-instance. Headless `tau send` supports only `!`. An acceptance timeout leaves
+view uses the same capture and spill limits as `exec_command`. Inspect the
+reported spill file through the same shell instance. Headless `tau send` supports
+only `!`. An acceptance timeout leaves
 the outcome unconfirmed: do not blindly retry. Running user commands keep idle sessions alive after UI detach,
 but not through explicit shutdown/crash.
 
@@ -158,7 +158,7 @@ On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
 Direct inspection/edit-recovery/user-command surfaces cap visible output at 10 KiB;
-model `shell`/`shell_command` additionally cap their producer-side aggregate at
+model `shell`/`exec_command` additionally cap their producer-side aggregate at
 15 KiB and, where applicable, 2,000 lines. The harness's bounded final source
 capture is separate from that aggregate.
 

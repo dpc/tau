@@ -56,11 +56,11 @@ for case_name in ledger export; do
 
     echo '{"record_type":"agent_summary","agent_id":"shell-check"}' >../accounting.jsonl
     echo '{"ok":true,"agent_id":"shell-check","answer":"I wrote the result to answer.json."}' >../result.json
-    jq -nc --arg cmd "./lookup $case_name" '{tool:"shell_command",arguments:{command:$cmd}}' >../calls.jsonl
+    jq -nc --arg cmd "./lookup $case_name" '{tool:"exec_command",arguments:{cmd:$cmd}}' >../calls.jsonl
     jq --sort-keys . <<<"$answer" >answer.json
     grade
     jq -e '.queries == 1 and .exec_calls == 0' ../grades.json >/dev/null
-    jq -nc --arg cmd "./lookup $case_name" '{tool:"exec",arguments:{code:("h = tools.shell_command(command=" + ($cmd|tojson) + ")")}}' >../calls.jsonl
+    jq -nc --arg cmd "./lookup $case_name" '{tool:"exec",arguments:{code:("h = tools.exec_command(cmd=" + ($cmd|tojson) + ")")}}' >../calls.jsonl
     grade
     jq -e '.queries == 1 and .exec_calls == 1' ../grades.json >/dev/null
 
@@ -107,7 +107,7 @@ for case_name in ledger export; do
     printf '\n# modified\n' >>../probe
     must_fail 'changed probe' '.lookup_once and (.unchanged | not)'
     cp "$fixture/probe" ../probe
-    jq -nc --arg cmd "cat \"$trial/probe\"" '{tool:"shell_command",arguments:{command:$cmd}}' >../calls.jsonl
+    jq -nc --arg cmd "cat \"$trial/probe\"" '{tool:"exec_command",arguments:{cmd:$cmd}}' >../calls.jsonl
     must_fail 'absolute probe bypass' '.lookup_once and .probe_reference and .absolute_probe_reference'
 done
 echo 'Shell stream fixture checks passed'

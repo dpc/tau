@@ -361,7 +361,7 @@ fn exec_finish_skips_regeneration_of_checked_shell_output() {
         let prompt = user_prompt(&mut h);
         let code = format!(
             r#"
-r = await tools.shell_command(command='cat {}', stream=False)
+r = await tools.exec_command(cmd='cat {}', stream=False)
 assert not isinstance(r, ToolError)
 assert r['shell_process_facts']['exit_code'] == 0 and not r['truncated'] and r['valid_utf8']
 {}(r['stdout'])

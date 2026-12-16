@@ -273,20 +273,20 @@ fn web_content_is_preserved_in_responses_tool_result() {
 /// Golden compatibility guard for the exact ChatGPT Responses function
 /// envelope carrying Codex's call-local `workdir` spelling.
 #[test]
-fn shell_command_wire_definition_uses_only_call_local_workdir() {
+fn exec_command_wire_definition_uses_cmd_and_call_local_workdir() {
     let tool = tau_proto::ToolDefinition {
         name: tau_proto::ToolName::new("gpt_shell"),
-        model_visible_name: Some(tau_proto::ToolName::new("shell_command")),
+        model_visible_name: Some(tau_proto::ToolName::new("exec_command")),
         description: Some("Run a shell command.".to_owned()),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
-                "command": {"type": "string"},
-                "timeout": {"type": "integer"},
+                "cmd": {"type": "string"},
+                "stream": {"type": "boolean"},
                 "workdir": {"type": "string"}
             },
-            "required": ["command"],
+            "required": ["cmd"],
             "additionalProperties": false
         })),
         format: None,
@@ -296,17 +296,17 @@ fn shell_command_wire_definition_uses_only_call_local_workdir() {
         convert_tool_definition(&tool),
         serde_json::json!({
             "type": "function",
-            "name": "shell_command",
+            "name": "exec_command",
             "description": "Run a shell command.",
             "strict": null,
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string"},
-                    "timeout": {"type": "integer"},
+                    "cmd": {"type": "string"},
+                    "stream": {"type": "boolean"},
                     "workdir": {"type": "string"}
                 },
-                "required": ["command"],
+                "required": ["cmd"],
                 "additionalProperties": false
             }
         })
@@ -776,11 +776,11 @@ fn build_request_lowers_new_model_ids_verbatim() {
 fn released_gpt_6_2_and_6_3_preserve_tools_and_reasoning_in_both_modes() {
     let parameters = serde_json::json!({
         "type": "object",
-        "properties": {"command": {"type": "string"}},
-        "required": ["command"]
+        "properties": {"cmd": {"type": "string"}},
+        "required": ["cmd"]
     });
     let tools = [tau_proto::ToolDefinition {
-        name: tau_proto::ToolName::new("shell_command"),
+        name: tau_proto::ToolName::new("exec_command"),
         model_visible_name: None,
         description: Some("Run a shell command.".to_owned()),
         tool_type: tau_proto::ToolType::Function,
@@ -819,7 +819,7 @@ fn released_gpt_6_2_and_6_3_preserve_tools_and_reasoning_in_both_modes() {
                 *wire_tools,
                 serde_json::json!([{
                     "type": "function",
-                    "name": "shell_command",
+                    "name": "exec_command",
                     "description": "Run a shell command.",
                     "parameters": parameters,
                     "strict": null,

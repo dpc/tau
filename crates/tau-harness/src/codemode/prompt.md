@@ -47,7 +47,7 @@ run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
 {{/unless}}
 cmds = ["echo ok", "exit 7"]
 results = await asyncio.gather(*[
-    {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}(command=cmd, stream=False)
+    {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}({{capabilities.tools.exec_shell_command_arg}}=cmd, stream=False)
     for cmd in cmds
 ])
 for cmd, r in zip(cmds, results):

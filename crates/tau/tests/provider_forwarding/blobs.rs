@@ -60,7 +60,10 @@ impl Node {
             ws,
             key,
         };
-        let output = node.tool("shell_command", json!({"command":r#"printf %s "$TAU_FORWARDED_BLOB_SOCKET" > socket-path; printf ready"#}));
+        let output = node.tool(
+            "exec_command",
+            json!({"cmd":r#"printf %s "$TAU_FORWARDED_BLOB_SOCKET" > socket-path; printf ready"#}),
+        );
         assert!(output.contains("ready"), "{output}");
         node.path = fs::read_to_string(node.home.path().join("work/socket-path"))
             .expect("path")

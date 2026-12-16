@@ -233,7 +233,7 @@ background-terminal-before-completion-notice crash gap or add fsync guarantees.
 
 ## Shell cadence
 
-`shell` and `shell_command` enable streaming by default. Per-call `stream: false`
+`shell` and `exec_command` enable streaming by default. Per-call `stream: false`
 suppresses intermediate source and its cadence deadlines while preserving
 bounded capture, terminal source, and available cancellation diagnostics.
 This suppresses source in both model context and UI output; separate UI
