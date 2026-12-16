@@ -12,7 +12,7 @@ into one BLAKE3 identity. By default, the selected persistent state root defines
 the namespace shared across sessions. Identical bytes and metadata share one
 original and age; different metadata produces a different identity rather than
 overwriting first- or last-writer hints. Metadata remains a declaration, not media validation.
-There is no public overwrite, delete, reference-pin, or implicit remote-fetch API.
+There is no public overwrite, delete or reference-pin API. Reads are local by default.
 Model-facing text names a blob with the canonical Markdown autolink
 `<tau-blob:0123456789abcdef01234567>`: exactly 24 lowercase hexadecimal
 digits, the first 96 bits of BLAKE3, with no algorithm label. For tool arguments,
@@ -46,7 +46,22 @@ adversarial-content security claim and adds no algorithm-negotiation mechanism.
 Treat a blob key as confidential. If you share it with someone who can use an
 authorized reader for the same store, they can read that one original while it
 is available. The key does not authorize a tool call, expand the recipient's
-role, or grant access to a remote store.
+role, or enroll a host in a sharing group.
+
+[Optional machine sharing](../docs/sharing.md) applies to admitted known-key
+Open and Stat requests in live sessions at the standard persistent local root,
+including requests through shell projections. Tau consults authenticated peers
+only after a complete local miss. Tau can confirm group absence only if every
+peer returns a complete negative response. The first verified positive response
+can supply the entire original. Each peer resolves inbound requests locally,
+including protected aliases. Those requests grant no discovery, mutation or
+retention authority.
+
+Each side enforces its own storage policy. Tau preserves the identity scheme
+when it publishes a verified copy. The copy enters ordinary local retention and
+listing with a fresh local age. Concurrent existing objects must match; Tau
+leaves their age unchanged. Cancellation may race with publication. Replay,
+internal verification and offline helpers do not depend on peer availability.
 
 Ordinary agent tools and the Blob RPC for configured extensions require a known
 key to read a blob and provide no way to list or iterate over the store.

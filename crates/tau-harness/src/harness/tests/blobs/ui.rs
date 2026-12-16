@@ -199,3 +199,90 @@ fn ui_rpc(
     assert_eq!(result.request_id.as_str(), "blob-test");
     result.result
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sharing_blob_two_roots() -> std::io::Result<()> {
+    use tau_proto::{BlobDescriptor, BlobIdentity};
+
+    use crate::blob_store::BlobStore;
+    use crate::sharing::{eventually, loopback_pair};
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("b");
+    let source = BlobStore::new(&a);
+    let data = vec![0xff; 1_200_000];
+    let original = BlobDescriptor::from_bytes(
+        &data,
+        BlobIdentity::metadata(Some("ä.txt".into()), None).expect("valid sharing fixture"),
+    )
+    .expect("valid sharing fixture");
+    source
+        .ingest(&original, &data, || true)
+        .expect("valid sharing fixture");
+    let (producer, consumer) = loopback_pair(&a, &b)?;
+    let receiver_socket = consumer.socket.clone();
+    let mut h = quiet_provider_harness(&b).expect("receiver");
+    h.runtime_io.sharing = Some(consumer);
+    let (connection, mut reader) = admitted_ui(&mut h, false);
+    let mut run = |op| ui_rpc(&mut h, &connection, &mut reader, op, true);
+    assert!(
+        matches!(run(BlobOp::List{prefix:String::new(),limit:3}),Ok(BlobValue::Listed{entries}) if entries.is_empty())
+    );
+    let missing = BlobDescriptor::from_bytes(b"missing", BlobIdentity::LegacyPayload)
+        .expect("valid sharing fixture");
+    let open = |descriptor: &BlobDescriptor| BlobOp::Open {
+        key: descriptor.key.clone(),
+        report_missing: true,
+    };
+    assert_eq!(run(open(&missing)), Err(BlobError::NotFound));
+    let BlobValue::Opened { descriptor, read } =
+        run(open(&original)).expect("valid sharing fixture")
+    else {
+        panic!("open")
+    };
+    assert_eq!(descriptor, original);
+    assert!(
+        matches!(run(BlobOp::Read{read:read.clone(),offset:50,length:100}),Ok(BlobValue::Chunk{bytes,..}) if bytes==data[50..150])
+    );
+    run(BlobOp::Close { read }).expect("valid sharing fixture");
+    let stat = |descriptor: &BlobDescriptor| BlobOp::Stat {
+        key: descriptor.key.clone(),
+    };
+    let sink = connect_activated_blob_extension(&mut h);
+    for identity in [
+        BlobIdentity::LegacyPayload,
+        BlobIdentity::MetadataV1 {
+            filename: None,
+            mime_type: Some("text/plain".into()),
+        },
+    ] {
+        let historical =
+            BlobDescriptor::from_bytes(b"older", identity).expect("valid sharing fixture");
+        source
+            .ingest(&historical, b"older", || true)
+            .expect("valid sharing fixture");
+        assert_eq!(
+            rpc(&mut h, &sink, stat(&historical)),
+            Ok(BlobValue::Descriptor(historical))
+        );
+    }
+    let socket = producer.socket.clone();
+    drop(producer);
+    eventually(|| !socket.exists());
+    assert_eq!(
+        rpc(&mut h, &sink, stat(&original)),
+        Ok(BlobValue::Descriptor(original.clone()))
+    );
+    assert_eq!(
+        BlobStore::new(&b)
+            .verified_image_bytes(&original, &|| true)
+            .expect("valid sharing fixture"),
+        data
+    );
+    h.shutdown().expect("shutdown");
+    // Explicit shutdown withdraws the lease even with the harness retained.
+    eventually(|| !receiver_socket.exists());
+    assert!(h.runtime_io.sharing.is_none());
+    Ok(())
+}

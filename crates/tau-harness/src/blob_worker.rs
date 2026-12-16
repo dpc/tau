@@ -54,8 +54,91 @@ struct BlobJob {
     alive: Arc<AtomicBool>,
     /// Typed bounded request; bytes remain private.
     request: BlobRequest,
+    /// A network request can only be issued in the initial state.
+    route: Route,
     /// Keeps completion delivery within the same finite admission bound.
     permit: Permit,
+}
+
+enum Route {
+    /// No sharing, or a successful fetch ready for the normal local path.
+    Local,
+    /// Check local first; offload only a confirmed Open or Stat miss.
+    Initial(
+        crate::sharing::Client,
+        mpsc::SyncSender<Job>,
+        tau_proto::BlobKey,
+        bool,
+    ),
+    /// Terminal remote error or confirmed group miss.
+    Failed(BlobError),
+}
+
+impl BlobJob {
+    /// Retain the admission permit across a single offloaded lookup.
+    fn run(
+        mut self: Box<Self>,
+        store: &mut BlobStore,
+        slots: &Arc<tokio::sync::Semaphore>,
+    ) -> Option<Box<BlobCompleted>> {
+        let result = match std::mem::replace(&mut self.route, Route::Local) {
+            Route::Failed(error) => Err(error),
+            Route::Initial(client, tx, key, open) => {
+                let result = store.lookup(self.connection.as_str(), key.clone(), open);
+                if matches!(result, Err(BlobError::NotFound))
+                    && let Ok(slot) = slots.clone().try_acquire_owned()
+                {
+                    // The retained permit guarantees a free FIFO slot on
+                    // return.
+                    client.runtime.clone().spawn(async move {
+                        let _slot = slot;
+                        self.route = match client.fetch(&key, &self.alive).await {
+                            Ok(true) => Route::Local,
+                            Ok(false) => Route::Failed(self.missing()),
+                            Err(error) => Route::Failed(error),
+                        };
+                        let _ = tx.try_send(Job::Blob(self));
+                    });
+                    return None;
+                }
+                result.map_err(|error| {
+                    if error == BlobError::NotFound {
+                        BlobError::Busy
+                    } else {
+                        error
+                    }
+                })
+            }
+            _ => match self.request.op {
+                tau_proto::BlobOp::List { prefix, limit } => {
+                    store.list(&prefix, limit, || self.alive.load(Ordering::Acquire))
+                }
+                op => store.execute(&self.owner, self.connection.as_str(), op, unix_now()),
+            },
+        };
+        Some(Box::new(BlobCompleted {
+            connection: self.connection,
+            result: BlobResult {
+                request_id: self.request.request_id,
+                result,
+            },
+            _permit: self.permit,
+        }))
+    }
+
+    fn missing(&self) -> BlobError {
+        if matches!(
+            self.request.op,
+            tau_proto::BlobOp::Open {
+                report_missing: true,
+                ..
+            }
+        ) {
+            BlobError::NotFound
+        } else {
+            BlobError::Unavailable
+        }
+    }
 }
 
 /// One internal verification job whose physical guard never leaves the worker.
@@ -159,6 +242,7 @@ impl BlobWorker {
         thread::Builder::new()
             .name("tau-blobs".to_owned())
             .spawn(move || {
+                let remote_slots = Arc::new(tokio::sync::Semaphore::new(2));
                 let mut connections = HashMap::<ConnectionId, Arc<AtomicBool>>::new();
                 loop {
                     connections.retain(|connection, alive| {
@@ -212,25 +296,10 @@ impl BlobWorker {
                                 continue;
                             }
                             connections.insert(job.connection.clone(), Arc::clone(&job.alive));
-                            let result = match job.request.op {
-                                tau_proto::BlobOp::List { prefix, limit } => {
-                                    store.list(&prefix, limit, || job.alive.load(Ordering::Acquire))
-                                }
-                                op => store.execute(
-                                    &job.owner,
-                                    job.connection.as_str(),
-                                    op,
-                                    unix_now(),
-                                ),
+                            let Some(completed) = job.run(&mut store, &remote_slots) else {
+                                continue;
                             };
-                            HarnessCommand::BlobCompleted(Box::new(BlobCompleted {
-                                connection: job.connection,
-                                result: BlobResult {
-                                    request_id: job.request.request_id,
-                                    result,
-                                },
-                                _permit: job.permit,
-                            }))
+                            HarnessCommand::BlobCompleted(completed)
                         }
                         Job::Image(job) => {
                             connections.insert(
@@ -278,13 +347,34 @@ impl BlobWorker {
 
     /// Rejects overload immediately; accepted bytes and completion stay
     /// bounded.
+    #[cfg(test)]
     pub(crate) fn submit(
         &mut self,
         owner: String,
         connection: ConnectionId,
         request: BlobRequest,
     ) -> Result<(), BlobError> {
+        self.submit_live(owner, connection, request, None)
+    }
+
+    /// Only admitted live UI and configured extension reads can use a lease.
+    pub(crate) fn submit_live(
+        &mut self,
+        owner: String,
+        connection: ConnectionId,
+        request: BlobRequest,
+        client: Option<crate::sharing::Client>,
+    ) -> Result<(), BlobError> {
         let permit = self.reserve()?;
+        let route = match (client, &request.op) {
+            (Some(c), tau_proto::BlobOp::Open { key, .. }) => {
+                Route::Initial(c, self.tx.clone(), key.clone(), true)
+            }
+            (Some(c), tau_proto::BlobOp::Stat { key }) => {
+                Route::Initial(c, self.tx.clone(), key.clone(), false)
+            }
+            _ => Route::Local,
+        };
         let alive = self.connection_live(&connection);
         self.tx
             .try_send(Job::Blob(Box::new(BlobJob {
@@ -292,6 +382,7 @@ impl BlobWorker {
                 connection,
                 alive,
                 request,
+                route,
                 permit,
             })))
             .map_err(|_| BlobError::Busy)

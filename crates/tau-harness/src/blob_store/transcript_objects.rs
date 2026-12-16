@@ -58,6 +58,14 @@ impl BlobStore {
         &self,
         key: &BlobKey,
     ) -> Result<Option<StorageDigest>, BlobError> {
+        self.scan_digest(|name| name.starts_with(key.as_str()))
+    }
+
+    /// The same bounded unique resolver also handles private keyed probes.
+    pub(super) fn scan_digest(
+        &self,
+        matches: impl Fn(&str) -> bool,
+    ) -> Result<Option<StorageDigest>, BlobError> {
         let started = Instant::now();
         let mut found = None;
         for catalog in ["blake3", "transcript-objects"] {
@@ -74,7 +82,7 @@ impl BlobStore {
                 let entry = entry.map_err(io_error)?;
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                if !name.starts_with(key.as_str()) {
+                if !matches(name) {
                     continue;
                 }
                 let Ok(digest) = StorageDigest::parse(name) else {

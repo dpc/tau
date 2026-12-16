@@ -17,21 +17,14 @@ use crate::runtime_dir;
 
 pub(super) const LAUNCH: &str = "TAU_PRIVATE_SHARING_LAUNCH";
 pub(super) const START: Duration = Duration::from_secs(5);
-pub(super) const VERSION: &[u8] = b"tau/share/local/1";
+pub(super) const VERSION: &[u8] = b"tau/share/local/2";
 
 /// Drop to withdraw this harness's authority, including during recovery.
 pub(crate) struct Lease {
     _stop: oneshot::Sender<()>,
+    pub(super) runtime: tokio::runtime::Handle,
     // Each new control link gets an independent, unguessable generation.
-    #[cfg_attr(
-        not(all(test, target_os = "linux")),
-        expect(dead_code, reason = "used by upcoming data clients")
-    )]
     pub(crate) generation: watch::Receiver<Option<[u8; 32]>>,
-    #[cfg_attr(
-        not(all(test, target_os = "linux")),
-        expect(dead_code, reason = "used by upcoming data clients")
-    )]
     pub(crate) socket: PathBuf,
 }
 
@@ -141,11 +134,12 @@ impl Plan {
                     }
                 });
             })?;
-        ready
+        let runtime = ready
             .recv_timeout(START + Duration::from_secs(1))
             .map_err(|_| io::Error::other("sharing monitor failed"))??;
         Ok(Lease {
             _stop: stop,
+            runtime,
             generation,
             socket,
         })
@@ -155,7 +149,7 @@ impl Plan {
 impl Monitor {
     async fn run(
         &self,
-        started: std::sync::mpsc::SyncSender<io::Result<()>>,
+        started: std::sync::mpsc::SyncSender<io::Result<tokio::runtime::Handle>>,
         publish: watch::Sender<Option<[u8; 32]>>,
     ) {
         let mut first = Some(started);
@@ -171,7 +165,7 @@ impl Monitor {
                 Ok((mut stream, id)) => {
                     publish.send_replace(Some(id));
                     if let Some(signal) = first.take() {
-                        let _ = signal.send(Ok(()));
+                        let _ = signal.send(Ok(tokio::runtime::Handle::current()));
                     }
                     // No application traffic shares this control stream.
                     let _ = stream.read_u8().await;

@@ -36,22 +36,26 @@ async fn exercise() {
     let a = local(&client).await;
     let b = local(&server).await;
     let c = local(&wrong).await;
-    let r = Reference {
-        kind: 1,
-        secret: [77; 32],
-    };
+    let temp = tempfile::tempdir().expect("valid sharing fixture");
+    let mut store = crate::blob_store::BlobStore::new(temp.path());
+    let (_, descriptor) =
+        crate::blob_store::put_fixture(&mut store, "owner", "conn", b"original", 1);
+    let r = blobs::reference(&descriptor.key);
     let absent = Reference {
         secret: [55; 32],
         ..r
     };
-    let catalog: Arc<[Reference]> = Arc::from([r]);
+    let catalog = Catalog::new(
+        temp.path().to_owned(),
+        tau_proto::BlobLimits::default().stored_bytes,
+    );
     let good = tokio::spawn(accept(b.clone(), server, catalog.clone()));
     let denied = tokio::spawn(accept(c.clone(), wrong, catalog));
     let group = |peers: Vec<EndpointAddr>| {
         Arc::new(Fleet::new(a.clone(), client.clone(), peers.into_iter()))
     };
     let fleet = group(vec![b.addr()]);
-    let link = fleet
+    let (link, _) = fleet
         .locate(r)
         .await
         .expect("known")
@@ -61,7 +65,7 @@ async fn exercise() {
     assert_eq!(raw(&link, &[0, 99]).await, [UNSUPPORTED]);
     assert!(raw(&link, &[0, 1, 2]).await.is_empty());
     assert!(raw(&link, &[0; 100]).await.is_empty());
-    let next = fleet.locate(r).await.expect("known").expect("positive");
+    let (next, _) = fleet.locate(r).await.expect("known").expect("positive");
     assert!(Arc::ptr_eq(&link, &next));
     // A valid query replayed on another TLS session cannot prove possession.
     let query = Query {
@@ -75,8 +79,26 @@ async fn exercise() {
     let response = raw(&link, &header).await;
     assert_eq!(response[0], HAVE);
     assert_ne!(response[1..], header[35..]);
+    // Neither a query nor a proof for another stream authorizes a GET.
+    let mut get = header.clone();
+    get[..2].copy_from_slice(&GET.to_be_bytes());
+    assert_eq!(raw(&link, &get).await, [MISS]);
+    get[35..].copy_from_slice(query.request(&r.secret, GET, 0).as_bytes());
+    assert_eq!(raw(&link, &get).await, [MISS]);
+    let target = tempfile::tempdir().expect("target");
+    let limited = Catalog::new(
+        target.path().to_owned(),
+        tau_proto::BlobSize::new(1).expect("limit"),
+    );
+    assert!(
+        limited
+            .fetch(fleet.clone(), descriptor.key.clone())
+            .await
+            .is_err()
+    );
+    assert!(!target.path().join("blobs").exists());
     link.connection.close(0u32.into(), b"");
-    let fresh = fleet.locate(r).await.expect("reconnect").expect("positive");
+    let (fresh, _) = fleet.locate(r).await.expect("reconnect").expect("positive");
     assert_ne!(fresh.binding, link.binding);
     assert_eq!(raw(&fresh, &header).await, [MISS]);
 
@@ -92,4 +114,37 @@ async fn exercise() {
     good.abort();
     denied.abort();
     tokio::join!(a.close(), b.close(), c.close(), d.close());
+}
+
+/// Worker subprocesses exchange ephemeral loopback ports in a private
+/// fixture only. No DNS, external discovery or relay.
+pub(super) async fn addresses(
+    root: &std::path::Path,
+    endpoint: &Endpoint,
+    c: &Credentials,
+) -> Vec<EndpointAddr> {
+    let Some(dir) = root.parent().filter(|p| p.join("exchange").exists()) else {
+        return c.peers.iter().copied().map(EndpointAddr::from).collect();
+    };
+    let path = |id: iroh::EndpointId| dir.join(id.to_string());
+    std::fs::write(
+        path(c.identity.public()),
+        endpoint.bound_sockets()[0].port().to_string(),
+    )
+    .expect("valid sharing fixture");
+    let mut peers = Vec::new();
+    for id in &c.peers {
+        let port = loop {
+            if let Some(port) = std::fs::read_to_string(path(*id))
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+            {
+                break port;
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        peers.push(EndpointAddr::from(*id).with_ip_addr(([127, 0, 0, 1], port).into()));
+    }
+    std::fs::write(root.join("bound"), []).expect("valid sharing fixture");
+    peers
 }

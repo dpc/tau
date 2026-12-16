@@ -1,5 +1,7 @@
 //! Live-only sharing. Never pass secret bytes through config or
 //! diagnostics.
+mod client;
+pub(crate) use client::Client;
 mod lease;
 mod transport;
 mod worker;
@@ -135,3 +137,11 @@ fn invalid_key() -> io::Error {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use tests::{eventually, loopback_pair};
+
+// Reserve a catalog scan for the final local retry before the projecting
+// shell stops waiting. The socket frame has its own, longer deadline.
+const TRANSFER: std::time::Duration =
+    tau_client::blob_socket::REPLY_TIMEOUT.saturating_sub(std::time::Duration::from_secs(2));

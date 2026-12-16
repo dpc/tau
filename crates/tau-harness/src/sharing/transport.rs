@@ -10,10 +10,13 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use super::Credentials;
+mod blobs;
+pub(super) use blobs::Catalog;
+const GET: u16 = 2;
 
 const ALPN: &[u8] = b"tau/share/1";
 const AUTH: Duration = Duration::from_secs(8);
-const LOOKUP: Duration = Duration::from_secs(12);
+const LOOKUP: Duration = super::TRANSFER;
 const LOCATE: u16 = 1;
 const MISS: u8 = 0;
 const HAVE: u8 = 1;
@@ -86,7 +89,7 @@ impl Link {
         }
     }
 
-    async fn probe(&self, r: Reference) -> Result<bool> {
+    async fn probe(&self, r: Reference) -> Result<Option<Query>> {
         let (mut tx, mut rx) = self.connection.open_bi().await.map_err(|_| ())?;
         let query = Query {
             binding: self.binding,
@@ -102,8 +105,8 @@ impl Link {
         tx.finish().map_err(|_| ())?;
         let reply = rx.read_to_end(33).await.map_err(|_| ())?;
         match reply.as_slice() {
-            [MISS] => Ok(false),
-            [HAVE, proof @ ..] => verify(query.tag(&r.secret, 1), proof).map(|()| true),
+            [MISS] => Ok(None),
+            [HAVE, proof @ ..] => verify(query.tag(&r.secret, 1), proof).map(|()| Some(query)),
             _ => Err(()),
         }
     }
@@ -130,12 +133,31 @@ impl Query {
             .finalize()
     }
 
-    fn answer(binding: [u8; 32], request: &[u8], catalog: &[Reference]) -> Result<Vec<u8>> {
+    // Only dialer-initiated bidirectional streams participate. Their
+    // indices are unique within this exporter binding.
+    fn request(&self, secret: &[u8; 32], method: u16, stream: u64) -> blake3::Hash {
+        let mut mac = blake3::Hasher::new_keyed(secret);
+        mac.update(b"tau/share/1/request")
+            .update(&method.to_be_bytes())
+            .update(&stream.to_be_bytes())
+            .update(&[self.kind])
+            .update(&self.binding)
+            .update(&self.nonce)
+            .finalize()
+    }
+
+    async fn answer(
+        binding: [u8; 32],
+        request: &[u8],
+        catalog: Arc<Catalog>,
+        tx: &mut iroh::endpoint::SendStream,
+    ) -> Result<()> {
         let [hi, lo, body @ ..] = request else {
             return Err(());
         };
-        if u16::from_be_bytes([*hi, *lo]) != LOCATE {
-            return Ok(vec![UNSUPPORTED]);
+        let method = u16::from_be_bytes([*hi, *lo]);
+        if !matches!(method, LOCATE | GET) {
+            return tx.write_all(&[UNSUPPORTED]).await.map_err(|_| ());
         }
         if body.len() != 65 {
             return Err(());
@@ -145,25 +167,10 @@ impl Query {
             kind: body[0],
             nonce: body[1..33].try_into().map_err(|_| ())?,
         };
-        // No resource handler installed yet. Unsupported is not a miss.
-        if !catalog.iter().any(|r| r.kind == query.kind) {
-            return Ok(vec![UNSUPPORTED]);
+        if query.kind != blobs::KIND {
+            return tx.write_all(&[UNSUPPORTED]).await.map_err(|_| ());
         }
-        let mut answer = None;
-        for r in catalog.iter().filter(|r| r.kind == query.kind) {
-            if verify(query.tag(&r.secret, 0), &body[33..]).is_ok() {
-                let proof = query.tag(&r.secret, 1);
-                if answer.replace(proof).is_some() {
-                    return Ok(vec![BUSY]);
-                }
-            }
-        }
-        let Some(proof) = answer else {
-            return Ok(vec![MISS]);
-        };
-        let mut reply = vec![HAVE];
-        reply.extend(proof.as_bytes());
-        Ok(reply)
+        catalog.answer(query, method, &body[33..], tx).await
     }
 }
 
@@ -216,7 +223,7 @@ impl Fleet {
         Ok(link)
     }
 
-    pub(super) async fn locate(self: &Arc<Self>, r: Reference) -> Result<Option<Arc<Link>>> {
+    async fn locate(self: &Arc<Self>, r: Reference) -> Result<Option<(Arc<Link>, Query)>> {
         let mut pending = JoinSet::new();
         for index in 0..self.peers.len() {
             let fleet = self.clone();
@@ -224,7 +231,7 @@ impl Fleet {
                 let link = timeout(AUTH, fleet.connect(&fleet.peers[index]))
                     .await
                     .map_err(|_| ())??;
-                Ok::<_, ()>(link.probe(r).await?.then_some(link))
+                Ok::<_, ()>(link.probe(r).await?.map(|q| (link, q)))
             }));
         }
         let mut complete = !pending.is_empty();
@@ -246,7 +253,7 @@ async fn admit(incoming: Incoming, c: Arc<Credentials>) -> Result<Link> {
     Ok(link)
 }
 
-async fn serve(link: Link, catalog: Arc<[Reference]>, budget: Arc<Semaphore>) {
+async fn serve(link: Link, catalog: Arc<Catalog>, budget: Arc<Semaphore>) {
     let mut calls = JoinSet::new();
     loop {
         tokio::select! {
@@ -256,18 +263,17 @@ async fn serve(link: Link, catalog: Arc<[Reference]>, budget: Arc<Semaphore>) {
                 let catalog = catalog.clone();
                 let binding = link.binding;
                 let permit = budget.clone().try_acquire_owned();
-                calls.spawn(timeout(LOOKUP, async move {
+                calls.spawn(timeout(super::TRANSFER, async move {
                     let Ok(_permit) = permit else { return; };
                     let Ok(header) = rx.read_to_end(67).await else { return; };
-                    let Ok(reply) = Query::answer(binding, &header, &catalog) else { return; };
-                    if tx.write_all(&reply).await.is_ok() { let _ = tx.finish(); }
+                    if Query::answer(binding,&header,catalog,&mut tx).await.is_ok() { let _ = tx.finish(); }
                 }));
             }
         }
     }
 }
 
-async fn accept(endpoint: Endpoint, credentials: Arc<Credentials>, catalog: Arc<[Reference]>) {
+async fn accept(endpoint: Endpoint, credentials: Arc<Credentials>, catalog: Arc<Catalog>) {
     let mut pending = JoinSet::new();
     let mut sessions = JoinSet::new();
     let calls = Arc::new(Semaphore::new(32));
@@ -316,16 +322,25 @@ async fn bind(identity: iroh::SecretKey) -> Result<Endpoint> {
 }
 
 /// Never make local admission depend on network availability.
-pub(super) async fn run(c: Arc<Credentials>, ready: watch::Sender<Option<Arc<Fleet>>>) {
+pub(super) async fn run(
+    c: Arc<Credentials>,
+    catalog: Arc<Catalog>,
+    ready: watch::Sender<Option<Arc<Fleet>>>,
+) {
     loop {
         if let Ok(endpoint) = bind(c.identity.clone()).await {
+            #[cfg(not(test))]
             let peers = c.peers.iter().copied().map(EndpointAddr::from);
+            #[cfg(test)]
+            let peers = tests::addresses(&catalog.root, &endpoint, &c)
+                .await
+                .into_iter();
             ready.send_replace(Some(Arc::new(Fleet::new(
                 endpoint.clone(),
                 c.clone(),
                 peers,
             ))));
-            accept(endpoint, c.clone(), Arc::from([])).await;
+            accept(endpoint, c.clone(), catalog.clone()).await;
             ready.send_replace(None);
         }
         sleep(Duration::from_secs(2)).await;

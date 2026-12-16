@@ -115,7 +115,7 @@ fn sharing_first_parent() -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn eventually(mut check: impl FnMut() -> bool) {
+pub(crate) fn eventually(mut check: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     while !check() {
         assert!(
@@ -214,7 +214,7 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
         late.write_all(lease::VERSION)?;
         late.write_all(&[1])?;
         late.write_all(&original)?;
-        late.write_all(&[1; 33])?;
+        late.write_all(b"0123456789abcdef01234567")?;
         assert_eq!(late.read(&mut [0])?, 0);
     }
     drop((second, third));
@@ -223,5 +223,100 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     assert!(other.exists());
     drop((one, two));
     eventually(|| !other.exists());
+    Ok(())
+}
+
+/// Start two real, network-isolated worker subprocesses under sibling roots.
+#[cfg(target_os = "linux")]
+pub(crate) fn loopback_pair(a: &Path, b: &Path) -> io::Result<(Lease, Lease)> {
+    fs::write(a.parent().expect("test root").join("exchange"), [])?;
+    let keys = [
+        SecretKey::from_bytes(&rand::random()),
+        SecretKey::from_bytes(&rand::random()),
+    ];
+    let launch = |root: &Path, index: usize| -> io::Result<Lease> {
+        fs::create_dir_all(root)?;
+        let settings = Sharing {
+            identity_file: root.join("id"),
+            group_key_file: root.join("group"),
+            members: keys.iter().map(|k| k.public().to_string()).collect(),
+        };
+        install(
+            &settings.identity_file,
+            &blake3::Hash::from_bytes(keys[index].to_bytes()).to_hex(),
+        )?;
+        install(&settings.group_key_file, &"42".repeat(32))?;
+        Plan {
+            credentials: validate_credentials(&settings)?,
+            settings,
+        }
+        .start(root, root, Default::default())
+    };
+    let producer = launch(a, 0)?;
+    let consumer = launch(b, 1)?;
+    eventually(|| a.join("bound").exists() && b.join("bound").exists());
+    Ok((producer, consumer))
+}
+
+/// A stalled IPC reply must neither hold the FIFO nor outlive its caller.
+#[tokio::test]
+async fn sharing_disconnect_cancels_stalled_fetch() -> io::Result<()> {
+    use tau_proto::{BlobOp, BlobRequest, BlobValue};
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{Duration, timeout};
+
+    use crate::event::{HarnessCommand, HarnessEvent};
+    let root = tempfile::tempdir_in("/tmp")?;
+    let socket = root.path().join("stub");
+    let listener = tokio::net::UnixListener::bind(&socket)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut worker = crate::blob_worker::BlobWorker::start(root.path(), tx).expect("worker");
+    let caller = crate::test_connection_id("reader");
+    let request = |op| BlobRequest {
+        expected_session_id: "session".parse().expect("session"),
+        request_id: "request".parse().expect("id"),
+        op,
+    };
+    let client = client::fixture(socket);
+    worker
+        .submit_live(
+            "owner".into(),
+            caller.clone(),
+            request(BlobOp::Stat {
+                key: tau_proto::BlobKey::parse("123456789012345678901234").expect("key"),
+            }),
+            Some(client),
+        )
+        .expect("submit");
+    let deadline = Duration::from_secs(3);
+    let (mut stream, _) = timeout(deadline, listener.accept())
+        .await
+        .expect("started")?;
+    timeout(
+        deadline,
+        stream.read_exact(&mut [0; lease::VERSION.len() + 1 + 32 + 24]),
+    )
+    .await
+    .expect("handshake")?;
+    worker
+        .submit(
+            "other".into(),
+            crate::test_connection_id("other"),
+            request(BlobOp::Available),
+        )
+        .expect("local");
+    let HarnessEvent::Command(HarnessCommand::BlobCompleted(completed)) =
+        rx.recv_timeout(deadline).expect("local completion")
+    else {
+        panic!("completion")
+    };
+    assert_eq!(completed.result.result, Ok(BlobValue::Done));
+    worker.disconnect(&caller);
+    assert_eq!(
+        timeout(deadline, stream.read(&mut [0]))
+            .await
+            .expect("client closed")?,
+        0
+    );
     Ok(())
 }

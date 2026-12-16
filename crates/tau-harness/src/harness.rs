@@ -2986,6 +2986,8 @@ impl Harness {
         // Canceling an unrelated parked publication can drain queued UI
         // commands synchronously, before the session generation advances.
         self.ui_runtime.shutdown_requested = true;
+        // Withdraw cross-host authority before settling old-session work.
+        self.runtime_io.sharing = None;
         self.runtime_io.sockets = Default::default();
         self.tool_routing.tool_runtime.images.revoke_all();
         self.retire_compaction_image_admissions(None);

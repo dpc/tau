@@ -7,6 +7,10 @@ use tau_proto::{BlobOp, BlobReadId, BlobUploadId, BlobValue};
 /// Set by the projecting shell, consumed only by opted-in harnesses.
 pub const ENV: &str = "TAU_FORWARDED_BLOB_SOCKET";
 
+/// Maximum wait for the projecting shell to receive an upstream reply,
+/// leaving room for delivery within the 15-second frame timeout.
+pub const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
 /// Live capability held by both ends of one stream.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Transfer {

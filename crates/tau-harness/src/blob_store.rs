@@ -29,6 +29,7 @@ mod metadata;
 #[cfg(test)]
 mod migration_tests;
 mod reader;
+mod sharing;
 mod storage_digest;
 #[cfg(test)]
 mod tests;
@@ -328,7 +329,7 @@ impl BlobStore {
         if existing?.is_some_and(|existing| existing != digest) {
             return Err(BlobError::Integrity);
         }
-        self.publish_original(&digest, &descriptor, &upload.bytes, now)?;
+        self.publish_original(&digest, &descriptor, &upload.bytes, now, || true)?;
         Ok(BlobValue::Descriptor(descriptor))
     }
 
@@ -338,6 +339,7 @@ impl BlobStore {
         descriptor: &BlobDescriptor,
         data: &[u8],
         now: u64,
+        alive: impl Fn() -> bool,
     ) -> Result<(), BlobError> {
         let key = &descriptor.key;
         let objects = self.root.join("blake3");
@@ -390,6 +392,11 @@ impl BlobStore {
                 },
             )?;
             sync_dir(staging.path())?;
+            // Staging can outlive a remote reader. Recheck immediately
+            // before the irreversible rename; explicit uploads always commit.
+            if !alive() {
+                return Err(BlobError::Unavailable);
+            }
             fs::rename(staging.path(), &object).map_err(io_error)?;
             sync_dir(&objects)?;
         }

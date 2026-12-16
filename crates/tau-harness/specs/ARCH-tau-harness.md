@@ -18,11 +18,14 @@ data or semantic journal persistence. Configured-extension admission captures
 instance/session authority; authenticated UI admission separately allows
 uploads, known-key reads and bounded whole-store discovery with its exact Hello
 session/generation and existing connection owner. Extensions cannot enumerate.
-A bounded worker owns all storage I/O and returns
-directed non-event completions. Immutable digest objects and explicit last-new-put
-metadata survive session deletion; independent startup retention skips active
-cross-process-coordinated reads. Memory-only admission and cleanup never access
-the domain. See [SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
+A bounded worker owns session storage I/O. For roots with sharing enabled,
+the session worker sends confirmed Open and Stat misses to a shared leased
+Iroh worker. The Iroh worker serves local snapshots and publishes verified
+copies under the same CAS coordination. After a fetch, the session worker
+retries the request locally once and returns directed non-event completions. Immutable digest objects and explicit
+last-new-put metadata survive session deletion; independent startup retention
+skips active cross-process-coordinated reads. Memory-only admission and cleanup
+never access the domain. See [SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
 The blob store preserves legacy transcript roots and protected aliases through
 whole-history deletion. New image references point to ordinary, unpinned objects.

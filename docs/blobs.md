@@ -71,6 +71,8 @@ older than an hour, so make a separate copy if you need to keep the file.
 Choose a viewer and pass it the path as one argument. A valid blob key
 proves content identity, not that the content is safe to open.
 
+Use [machine sharing](sharing.md) to opt in to cross-host reads in live sessions.
+
 ## Share blobs with a nested Tau
 
 On Unix, enable forwarding in the outer `harness.yaml`:

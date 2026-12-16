@@ -53,7 +53,13 @@ pub fn run_sharing_worker() -> io::Result<()> {
         .build()?;
     let result = rt.block_on(async {
         let listener = UnixListener::bind(&path)?;
-        serve(listener, credentials, policy).await
+        serve(
+            listener,
+            credentials,
+            policy,
+            transport::Catalog::new(root, limits.stored_bytes),
+        )
+        .await
     });
     rt.shutdown_background();
     let _ = fs::remove_file(path);
@@ -62,7 +68,7 @@ pub fn run_sharing_worker() -> io::Result<()> {
 
 enum Request {
     Join,
-    Locate([u8; 32], transport::Reference),
+    Fetch([u8; 32], tau_proto::BlobKey),
 }
 
 async fn handshake(
@@ -81,10 +87,13 @@ async fn handshake(
     let request = match op {
         0 if policy == blake3::Hash::from_bytes(key) => Request::Join,
         1 => {
-            let kind = stream.read_u8().await?;
-            let mut secret = [0; 32];
-            stream.read_exact(&mut secret).await?;
-            Request::Locate(key, transport::Reference { kind, secret })
+            let mut bytes = [0; 24];
+            stream.read_exact(&mut bytes).await?;
+            let invalid = || io::Error::other("invalid key");
+            let blob =
+                tau_proto::BlobKey::parse(std::str::from_utf8(&bytes).map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?;
+            Request::Fetch(key, blob)
         }
         _ => {
             stream.write_u8(1).await?;
@@ -98,13 +107,14 @@ async fn serve(
     listener: UnixListener,
     credentials: Arc<Credentials>,
     policy: blake3::Hash,
+    catalog: Arc<transport::Catalog>,
 ) -> io::Result<()> {
     let mut pending = JoinSet::new();
     let mut leases = JoinSet::new();
     let mut transfers = JoinSet::new();
     let mut active = HashMap::new();
     let (network, ready) = watch::channel(None);
-    let mut router = std::pin::pin!(transport::run(credentials, network));
+    let mut router = std::pin::pin!(transport::run(credentials, catalog.clone(), network));
     let startup = sleep(lease::START);
     tokio::pin!(startup);
     loop {
@@ -128,16 +138,17 @@ async fn serve(
                         active.insert(id, cancel);
                         leases.spawn(hold(stream, id));
                     }
-                    Request::Locate(id, reference) => {
+                    Request::Fetch(id, key) => {
                         if transfers.len() >= 64 { continue; }
                         let Some(owner) = active.get(&id) else { continue; };
                         let mut revoked = owner.subscribe();
                         let fleet = ready.borrow().clone();
+                        let catalog=catalog.clone();
                         transfers.spawn(async move {
                             tokio::select! {
                                 biased;
                                 _ = revoked.changed() => {},
-                                _ = locate(stream, fleet, reference) => {},
+                                _ = timeout(super::TRANSFER,fetch(stream, fleet, catalog, key)) => {},
                             }
                         });
                     }
@@ -165,17 +176,18 @@ async fn hold(mut stream: UnixStream, id: [u8; 32]) -> [u8; 32] {
     id
 }
 
-async fn locate(
+async fn fetch(
     mut stream: UnixStream,
     fleet: Option<Arc<transport::Fleet>>,
-    reference: transport::Reference,
+    catalog: Arc<transport::Catalog>,
+    key: tau_proto::BlobKey,
 ) {
     let Some(fleet) = fleet else { return };
     let status = tokio::select! {
         _ = stream.read_u8() => return,
-        result = fleet.locate(reference) => match result {
-            Ok(Some(_)) => 0,
-            Ok(None) => 1,
+        result = catalog.fetch(fleet,key) => match result {
+            Ok(true) => 0,
+            Ok(false) => 1,
             Err(()) => 2,
         },
     };

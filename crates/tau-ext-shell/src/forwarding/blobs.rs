@@ -236,7 +236,7 @@ fn serve(socket: &UnixStream, router: &Mutex<Router>, generation: &Arc<()>, clie
                 continue;
             }
         };
-        let Ok(reply) = rx.recv_timeout(Duration::from_secs(12)) else {
+        let Ok(reply) = rx.recv_timeout(tau_client::blob_socket::REPLY_TIMEOUT) else {
             return;
         };
         match &reply.result {

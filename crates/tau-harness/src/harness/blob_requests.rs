@@ -130,6 +130,11 @@ impl Harness {
         {
             return Err(BlobError::Permission);
         }
+        let client = self
+            .runtime_io
+            .sharing
+            .as_ref()
+            .map(crate::sharing::Lease::client);
         self.runtime_io
             .blob_worker(
                 &self.session_runtime.state_dir,
@@ -138,7 +143,7 @@ impl Harness {
                     .blob_limits
                     .stored_bytes,
             )?
-            .submit(owner, connection.clone(), request)
+            .submit_live(owner, connection.clone(), request, client)
     }
 
     /// Routes only a complete bounded directed frame; no bytes enter
