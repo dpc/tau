@@ -107,19 +107,7 @@ fn equal_edit_invalid_reference_reserves_validation_and_retains_raw_sequence() {
 #[test]
 fn message_acceptance_index_is_charged_before_message_projection_returns() {
     let mut trace = AllocationTrace::new();
-    let mut message = tau_proto::MessageDelivered::new(
-        tau_proto::MessagePublisherId::parse("gccp").expect("publisher"),
-        tau_proto::MessageAgentTarget::new(agent_id().as_str()),
-        tau_proto::MessageFactId::new("i".repeat(128)),
-        tau_proto::MessageParty {
-            stable_id: "sender".to_owned(),
-            display_name: None,
-            sender_auth: None,
-            sender_trust: None,
-        },
-        None,
-        "same projected input",
-    );
+    let mut message = delivered_message();
     let ordinary = trace.candidate(
         Event::MessageDelivered(message.clone()),
         AgentEventParent::InheritHead,
@@ -140,6 +128,51 @@ fn message_acceptance_index_is_charged_before_message_projection_returns() {
     );
     trace.append(marked);
     assert!(trace.tree.message_acceptance_matches(&message).is_some());
+    trace.assert_cold_equivalent();
+}
+
+fn delivered_message() -> tau_proto::MessageDelivered {
+    tau_proto::MessageDelivered::new(
+        tau_proto::MessagePublisherId::parse("gccp").expect("publisher"),
+        tau_proto::MessageAgentTarget::new(agent_id().as_str()),
+        tau_proto::MessageFactId::new("i".repeat(128)),
+        tau_proto::MessageParty {
+            stable_id: "sender".to_owned(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "same projected input",
+    )
+}
+
+/// A plain, unpinned delivery owns option advice separately from its message.
+#[test]
+fn message_options_reserve_the_source_and_names_before_fold() {
+    let mut trace = AllocationTrace::new();
+    let mut message = delivered_message();
+    let locator = "gccp/room";
+    message.source_locator = Some(locator.parse().expect("source"));
+    let plain = trace.candidate(
+        Event::MessageDelivered(message.clone()),
+        AgentEventParent::InheritHead,
+    );
+    message.message_options = vec!["reply_to".into(), "thread".into()];
+    let advised = trace.candidate(
+        Event::MessageDelivered(message),
+        AgentEventParent::InheritHead,
+    );
+    let bytes = size_of::<(tau_proto::channel_route::RouteLocator, Vec<String>)>()
+        + locator.len()
+        + 2 * size_of::<String>()
+        + "reply_to".len()
+        + "thread".len();
+    assert!(
+        trace.tree.fold_allocation_charge(&advised)
+            >= trace.tree.fold_allocation_charge(&plain) + bytes
+    );
+    trace.append(advised);
     trace.assert_cold_equivalent();
 }
 

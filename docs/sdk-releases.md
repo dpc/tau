@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.56 adds `MessageDelivered.message_options`. Use `Vec::new()` in
+Rust literals. The harness discards report values and supplies its own
+display-only snapshot. When comparing a canonical echo with a submitted report,
+copy the names from the echo into the expected fact. Older readers ignore the field.
+
 Protocol 29.55 lets bridges add `tau:route-backing-only` to `ToolSpec.tags`
 to keep a `RouteAction.backing` grant without exposing a standalone tool.
 Use a public name other than `web_search` or `web_fetch`, and only set the

@@ -1827,6 +1827,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::MessageDelivered(MessageDelivered {
             source_locator: None,
+            message_options: Vec::new(),
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
@@ -3334,7 +3335,11 @@ fn message_fact_events_have_distinct_required_v11_wire_shapes() {
         .filter(|event| event.message_agent_target().is_some())
         .collect::<Vec<_>>();
     assert_eq!(facts.len(), 7);
-    for fact in facts {
+    for mut fact in facts {
+        if let Event::MessageDelivered(message) = &mut fact {
+            message.source_locator = Some("bridge/room".parse().expect("locator"));
+            message.message_options = vec!["reply_to".into(), "thread".into()];
+        }
         assert!(fact.defaults_to_persist());
         let json = serde_json::to_value(&fact).expect("serialize fact to JSON");
         assert!(
@@ -3350,6 +3355,7 @@ fn message_fact_events_have_distinct_required_v11_wire_shapes() {
                 .get_mut("payload")
                 .and_then(serde_json::Value::as_object_mut)
                 .expect("delivered payload");
+            assert!(payload.remove("message_options").is_some());
             payload
                 .get_mut("sender")
                 .and_then(serde_json::Value::as_object_mut)
@@ -3365,6 +3371,7 @@ fn message_fact_events_have_distinct_required_v11_wire_shapes() {
             let Event::MessageDelivered(decoded) = decoded else {
                 panic!("delivered fact");
             };
+            assert!(decoded.message_options.is_empty());
             assert_eq!(decoded.sender.sender_auth, None);
             assert_eq!(
                 decoded

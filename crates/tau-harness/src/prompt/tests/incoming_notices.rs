@@ -219,3 +219,61 @@ fn incoming_notices_rearm_for_first_new_delivery_after_full_compaction() {
     assert_eq!(old.matches("old-session").count(), 1);
     assert!(!old.contains("new-endpoint"));
 }
+
+/// Identical keys are shown once across rooms, independent of endpoint
+/// guidance. A surviving suffix must use its own address and frozen keys.
+#[test]
+fn message_options_follow_the_selected_window_and_bridge_capabilities() {
+    let mut tree = tau_core::AgentTree::from_events(crate::parse_agent_id("main"), &[]);
+    let mut records = Vec::new();
+    let delivery = |id: &str, publisher: &str, option: &str| {
+        let mut event = external(id, publisher, "endpoint", "publisher advice");
+        let Event::MessageDelivered(message) = &mut event else {
+            unreachable!()
+        };
+        message.source_locator = Some(format!("{publisher}/{id}").parse().expect("source"));
+        message.message_options = vec![option.to_owned()];
+        event
+    };
+    append(
+        &mut tree,
+        &mut records,
+        delivery("one", "bridge", "reply_to"),
+    );
+    let cut = tau_proto::AgentHead::Node(tree.head().expect("prefix"));
+    append(
+        &mut tree,
+        &mut records,
+        delivery("two", "bridge", "reply_to"),
+    );
+    append(
+        &mut tree,
+        &mut records,
+        delivery("three", "bridge", "thread"),
+    );
+    append(
+        &mut tree,
+        &mut records,
+        delivery("four", "other", "reply_to"),
+    );
+    let text = rendered(&tree, &records);
+    assert_eq!(text.matches("publisher advice").count(), 2);
+    assert_eq!(text.matches("message options:").count(), 3);
+    assert!(text.contains("!bridge/one message options: reply_to"));
+    assert!(text.contains("!bridge/three message options: thread"));
+    assert!(text.contains("!other/four message options: reply_to"));
+
+    let suffix_end = tau_proto::AgentHead::Node(tree.head().expect("suffix"));
+    append(&mut tree, &mut records, compaction_start_event(cut));
+    let mut boundary = compacted_event(vec![materialized_message("opaque summary")]);
+    let Event::AgentCompacted(compacted) = &mut boundary else {
+        unreachable!()
+    };
+    compacted.cut = cut;
+    compacted.suffix_end = suffix_end;
+    append(&mut tree, &mut records, boundary);
+    let text = rendered(&tree, &records);
+    assert_eq!(text.matches("message options:").count(), 3);
+    assert!(text.contains("!bridge/two message options: reply_to"));
+    assert!(!text.contains("!bridge/one"));
+}

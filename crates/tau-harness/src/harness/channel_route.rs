@@ -46,6 +46,14 @@ pub(super) fn parse_peer_source(
     ))
 }
 
+/// Only actual intake accounts denials. Display-only checks are silent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectionMode {
+    Intake,
+    Lookup,
+    Advice,
+}
+
 /// All non-durable policy and resource advertisements for one bridge
 /// connection.
 #[derive(Default)]
@@ -356,7 +364,7 @@ impl Harness {
         instance: &tau_proto::ExtensionName,
         resource: &RouteResource,
     ) -> ChannelRouteOutcome {
-        self.select_native_channel(source, instance, resource, false)
+        self.select_native_channel(source, instance, resource, SelectionMode::Lookup)
     }
 
     fn select_native_channel(
@@ -364,7 +372,7 @@ impl Harness {
         source: &ConnectionId,
         instance: &tau_proto::ExtensionName,
         resource: &RouteResource,
-        intake: bool,
+        mode: SelectionMode,
     ) -> ChannelRouteOutcome {
         use ChannelRouteOutcome as Out;
         let stable = self
@@ -399,7 +407,7 @@ impl Harness {
                 .filter(|e| e.member == a.target)
         {
             if a.denies_inbound() {
-                if !intake {
+                if mode != SelectionMode::Intake {
                     return Out::Inactive;
                 }
                 self.record_route_hit(generation);
@@ -411,6 +419,9 @@ impl Harness {
                 target,
                 generation,
             };
+        }
+        if mode == SelectionMode::Advice {
+            return Out::Inactive;
         }
         let now = Instant::now();
         if self

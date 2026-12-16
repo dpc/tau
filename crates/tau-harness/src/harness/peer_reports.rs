@@ -911,10 +911,24 @@ impl Harness {
             return;
         }
         if let Some(extension) = peer_context.extension.as_ref()
-            && let Some(canonical) = event.clone().into_stamped_canonical_message_fact(
+            && let Some(mut canonical) = event.clone().into_stamped_canonical_message_fact(
                 tau_proto::MessagePublisherId::from_extension_name(&extension.publisher),
             )
         {
+            if let Event::MessageDelivered(message) = &mut canonical
+                && self
+                    .extensions
+                    .entries
+                    .get(&extension.source)
+                    .is_some_and(|entry| {
+                        entry.instance_id == extension.instance_id
+                            && entry.state == ExtensionState::Ready
+                    })
+            {
+                message.message_options = self
+                    .message_option_names(&extension.source, message)
+                    .unwrap_or_default();
+            }
             self.enqueue_publish_with_admission(
                 Some(crate::harness::harness_connection_id()),
                 canonical,

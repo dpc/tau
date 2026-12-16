@@ -15,11 +15,39 @@ pub(super) struct IncomingNotices<'a> {
 pub(super) enum Scope<'a> {
     /// The receiving session's single global incoming-notice setting.
     InterSession,
+    /// Rooms on the same bridge can share a set of affordances. An offer
+    /// with a different key set gets its own first-contact hint.
+    MessageOptions(&'a str, &'a [String]),
     /// A stable endpoint identity namespaced by the authenticated publisher.
     Endpoint(&'a tau_proto::MessagePublisherId, &'a str),
 }
 
 impl<'a> IncomingNotices<'a> {
+    /// Present only the first authorized snapshot in this selected window.
+    pub(super) fn message_options(
+        &mut self,
+        snapshot: &'a (tau_proto::channel_route::RouteLocator, Vec<String>),
+        time: tau_proto::UnixMicros,
+    ) -> Option<String> {
+        let (source, names) = snapshot;
+        if names.is_empty()
+            || !self
+                .seen
+                .insert(Scope::MessageOptions(source.instance(), names))
+        {
+            return None;
+        }
+        let body = format!(
+            "{} message options: {}",
+            source.message_address(),
+            names.join(", ")
+        );
+        let notice = tau_proto::NOTICE_PAYLOAD_ENVELOPE
+            .render_attributed(&[("origin", "harness".to_owned())], &body)
+            .expect("registered notice origin");
+        Some(tau_proto::NOTICE_PAYLOAD_ENVELOPE.with_time(notice, time))
+    }
+
     /// Select complete producer content while retaining body-based suppression.
     pub(super) fn select_notice(
         &mut self,

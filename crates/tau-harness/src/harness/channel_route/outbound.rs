@@ -67,12 +67,67 @@ impl Harness {
                 .is_some_and(|s| s.name == action.backing)
     }
 
+    /// Snapshot display metadata at canonical admission, never at replay.
+    pub(in crate::harness) fn message_option_names(
+        &mut self,
+        source: &ConnectionId,
+        message: &tau_proto::MessageDelivered,
+    ) -> Option<Vec<String>> {
+        let locator = message.source_locator.as_ref()?;
+        let actor = message.agent_id.as_str().parse::<AgentId>().ok()?;
+        let offer = self
+            .extensions
+            .channel_routes
+            .catalogs
+            .get(source)?
+            .outbound
+            .values()
+            .find(|o| &o.destination.resource.locator == locator)?
+            .clone();
+        let action = offer
+            .destination
+            .actions
+            .iter()
+            .find(|a| a.name == "message")?;
+        let properties = action.options.get("properties")?.as_object()?;
+        if properties.is_empty() || !self.exposes_peer_message(&actor) {
+            return None;
+        }
+        self.check_outbound_grant(source, &actor, &offer, action, SelectionMode::Advice)?;
+        // Never put schema descriptions or arbitrary punctuation into guidance.
+        let mut names = properties
+            .iter()
+            .filter(|(name, schema)| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    && (schema.is_object() || schema.as_bool() == Some(true))
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        Some(names)
+    }
+
     fn outbound_grant(
         &mut self,
         source: &ConnectionId,
         actor: &AgentId,
         offer: &Offer,
         action: &RouteAction,
+    ) -> Option<Grant> {
+        self.check_outbound_grant(source, actor, offer, action, SelectionMode::Lookup)
+    }
+
+    fn check_outbound_grant(
+        &mut self,
+        source: &ConnectionId,
+        actor: &AgentId,
+        offer: &Offer,
+        action: &RouteAction,
+        mode: SelectionMode,
     ) -> Option<Grant> {
         let d = &offer.destination;
         if !self.session_runtime.turn_state.is_idle()
@@ -96,7 +151,7 @@ impl Harness {
                 target,
                 generation,
                 ..
-            } = self.select_fresh_channel(source, &instance, &d.resource)
+            } = self.select_native_channel(source, &instance, &d.resource, mode)
             else {
                 return None;
             };

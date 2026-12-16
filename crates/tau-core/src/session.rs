@@ -281,6 +281,9 @@ pub enum AgentEntry {
     },
     /// Escaped ordinary context message derived from a committed message fact.
     MessageFact {
+        /// Frozen outbound advice, independent of publisher-authored guidance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_options: Option<Box<(tau_proto::channel_route::RouteLocator, Vec<String>)>>,
         /// Only admitted, addressed deliveries retain typed handoff content
         /// independently of raw journal cache residency.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3737,12 +3740,24 @@ impl AgentTree {
                     }),
                     _ => None,
                 };
-                self.record_message_fact(
+                let message_options = match &record.event {
+                    Event::MessageDelivered(m) if !m.message_options.is_empty() => m
+                        .source_locator
+                        .clone()
+                        .map(|source| Box::new((source, m.message_options.clone()))),
+                    _ => None,
+                };
+                self.record_context_entry(
                     self.head,
-                    Box::new(item),
-                    incoming_notice,
-                    routed,
+                    AgentEntry::MessageFact {
+                        routed,
+                        item: Box::new(item),
+                        incoming_notice,
+                        message_options,
+                        durable_event_seq: record.seq,
+                    },
                     record.seq,
+                    false,
                 )
             })
         } else {
@@ -5058,31 +5073,6 @@ impl AgentTree {
             entry,
             background_completion_prompt,
         ))
-    }
-
-    /// Fold one valid committed message fact behind tool adjacency when needed.
-    fn record_message_fact(
-        &mut self,
-        parent: Option<NodeId>,
-        item: Box<tau_proto::MessageItem>,
-        incoming_notice: Option<(
-            tau_proto::MessagePublisherId,
-            tau_proto::MessageIncomingNotice,
-        )>,
-        routed: Option<Box<([u8; 32], tau_proto::ContextMessage)>>,
-        durable_event_seq: PersistedAgentEventSeq,
-    ) -> Option<NodeId> {
-        self.record_context_entry(
-            parent,
-            AgentEntry::MessageFact {
-                routed,
-                item,
-                incoming_notice,
-                durable_event_seq,
-            },
-            durable_event_seq,
-            false,
-        )
     }
 
     /// Return the unique unresolved V1 ordinary inference applicable to

@@ -2286,6 +2286,7 @@ fn assemble_prompt_context_window(
             AgentEntry::MessageFact {
                 item,
                 incoming_notice,
+                message_options,
                 ..
             } => {
                 contains_payload_envelope_provenance_projection = true;
@@ -2304,6 +2305,11 @@ fn assemble_prompt_context_window(
                         tau_proto::NOTICE_PAYLOAD_ENVELOPE
                             .with_time(notice.render(publisher), time),
                     ));
+                }
+                if let Some(snapshot) = message_options
+                    && let Some(text) = incoming_notices.message_options(snapshot, time)
+                {
+                    items.push(context_text_item(tau_proto::ContextRole::System, text));
                 }
                 items.push(ContextItem::Message(item));
                 blocks.push(tau_proto::ContextBlock::UserInput(

@@ -176,6 +176,10 @@ impl Harness {
         message.native_binding = binding;
         let mut endpoint = endpoint;
         message.route_origin = endpoint.as_mut().and_then(|e| e.route_origin.take());
+        let instance_id = entry.instance_id;
+        message.message_options = self
+            .message_option_names(source, &message)
+            .unwrap_or_default();
         let event = Event::MessageDelivered(message);
         let pending = PendingMessageAcceptance {
             original: Box::new(event.clone()),
@@ -185,7 +189,7 @@ impl Harness {
             mode: request.mode,
             source: source.clone(),
             request_id: request.request_id,
-            instance_id: entry.instance_id,
+            instance_id,
             admission,
         };
         if !matches!(tau_proto::project_message_fact(&event), Some(Ok(_))) {

@@ -1,4 +1,4 @@
-use super::super::dispatch::tool_error;
+use super::super::dispatch::{event_log_count, tool_error};
 use super::*;
 
 pub(super) fn out(
@@ -500,4 +500,190 @@ fn legacy_restricted_offer_does_not_disconnect_or_claim_the_resource() {
             assert!(matches!(receipt, ChannelRouteOutcome::Offered { .. }));
         }
     }
+}
+
+/// Canonical advice requires the exact bridge offer, backing and public tool.
+/// A retry after losing that grant preserves the first accepted snapshot.
+#[test]
+fn message_options_snapshot_only_an_authorized_native_send() {
+    use serde_json::json;
+    use tau_proto::MessageAcceptanceOutcome::Accepted;
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    let backing = ToolName::new("bridge_send");
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .enable_tools = vec![backing.clone()];
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    let ChannelRouteOutcome::Ordinary {
+        connection,
+        endpoint,
+    } = rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::SelectFresh {
+            resource: channel.clone(),
+        },
+    )
+    else {
+        panic!("owner")
+    };
+    let options = json!({"type":"object","properties":{
+        "thread":{"type":"string","description":"not guidance"},
+        "reply_to":{"type":"string"},
+        "unsafe\nname":{}, "disabled":false
+    },"additionalProperties":false});
+    let action = |name: &str, options| RouteAction {
+        name: name.into(),
+        backing: backing.clone(),
+        options,
+        modes: vec![],
+        attachments_only: false,
+    };
+    let destination = OutboundDestination {
+        key: tau_proto::ObservationId::random(),
+        resource: channel.clone(),
+        requestable: true,
+        actions: vec![
+            action("message", options),
+            action(
+                "react",
+                json!({"type":"object","properties":{"emoji":{}},"additionalProperties":false}),
+            ),
+        ],
+    };
+    assert!(matches!(
+        out(
+            &mut h,
+            &sink,
+            OutboundRequest::Offer {
+                destination: Box::new(destination)
+            }
+        ),
+        ChannelRouteOutcome::Offered { .. }
+    ));
+    let report = |id: &str| {
+        let mut report = native_report(&channel, &endpoint, tau_proto::MessageFactId::new(id));
+        report.publisher_extension_id = tau_proto::RawMessagePublisherId::new("bridge");
+        report.message_options = vec!["spoof".into()];
+        report
+    };
+    let emit =
+        |h: &mut Harness, report: tau_proto::MessageDelivered<tau_proto::RawMessagePublisherId>| {
+            let id = report.message_id.clone();
+            h.handle_extension_message(
+                &connection,
+                HarnessInputMessage::emit(Event::MessageDeliveredReported(report)),
+            )
+            .expect("report");
+            event_log_events(h)
+                .into_iter()
+                .rev()
+                .find_map(|e| match e {
+                    Event::MessageDelivered(m) if m.message_id == id => {
+                        Some(m.message_options.clone())
+                    }
+                    _ => None,
+                })
+                .expect("canonical")
+        };
+    assert!(emit(&mut h, report("no-backing")).is_empty());
+    register_route_backing(&mut h);
+    let mut other = report("other");
+    other.source_locator = Some("bridge/infra/other".parse().expect("child"));
+    assert!(emit(&mut h, other).is_empty());
+    let mut unassigned = report("unassigned");
+    unassigned.agent_id = tau_proto::MessageAgentTarget::new(worker.as_str());
+    assert!(emit(&mut h, unassigned).is_empty());
+    assert_eq!(emit(&mut h, report("authorized")), ["reply_to", "thread"]);
+    rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::Advertise {
+            resource: channel.clone(),
+        },
+    );
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"assign","purpose":"Triage","source":channel.locator,"target":worker}),
+    );
+    let mut delegated = report("delegated");
+    delegated.agent_id = tau_proto::MessageAgentTarget::new(worker.as_str());
+    assert_eq!(emit(&mut h, delegated), ["reply_to", "thread"]);
+
+    // An inactive target must not emit or throttle a warning on a passive
+    // check. The next real lookup should still report the inactive route.
+    let observer =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    h.agent_runtime.agent_registry.roster_loaded.remove(&worker);
+    let warnings = |h: &Harness| {
+        event_log_count(
+            h,
+            |e| matches!(e, Event::HarnessNotice(n) if n.message.contains("Channel route") && n.message.contains("inactive")),
+        )
+    };
+    let mut inactive = report("inactive");
+    inactive.agent_id = tau_proto::MessageAgentTarget::new(observer.as_str());
+    assert!(emit(&mut h, inactive).is_empty());
+    assert_eq!(warnings(&h), 0);
+    assert_eq!(
+        rpc(
+            &mut h,
+            &sink,
+            ChannelRouteOperation::SelectFresh {
+                resource: channel.clone()
+            }
+        ),
+        ChannelRouteOutcome::Inactive
+    );
+    assert_eq!(warnings(&h), 1);
+    assert_eq!(
+        submit_report(
+            &mut h,
+            &sink,
+            &connection,
+            &endpoint,
+            None,
+            report("accepted")
+        )
+        .outcome,
+        Accepted { duplicate: false }
+    );
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .disable_tools
+        .push(ToolName::new("message"));
+    assert!(emit(&mut h, report("no-public-tool")).is_empty());
+    assert_eq!(
+        submit_report(
+            &mut h,
+            &sink,
+            &connection,
+            &endpoint,
+            None,
+            report("accepted")
+        )
+        .outcome,
+        Accepted { duplicate: true }
+    );
+    let snapshots = event_log_events(&h)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::MessageDelivered(m) if m.idempotent_acceptance => {
+                Some(m.message_options.clone())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(snapshots, [["reply_to", "thread"]]);
 }

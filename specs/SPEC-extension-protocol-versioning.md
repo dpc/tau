@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.56 adds optional harness-authored `MessageDelivered.message_options`.
+Older subscribers ignore the names and older facts omit the hint. See
+[SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md#sender-resources-and-native-addressing).
+
 Protocol 29.55 reserves `tau:route-backing-only` in `ToolSpec.tags`.
 The backing retains its ordinary selection and grant checks for outbound
 routes. The marker never matches tool policy patterns. The harness omits

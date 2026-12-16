@@ -49,6 +49,10 @@ Acceptance freezes both display hints at the first occurrence, including absence
 neither participates in retry matching. Canonical sender identity and model text
 stay intact.
 
+The harness can add `message_options` to a delivered fact. These names reflect
+an authorized send to the exact source at admission. They are display hints,
+not grants or retry identity. The harness ignores any report value.
+
 Delivered reports and facts may include an `incoming_notice` snapshot of locally
 configured endpoint guidance. The harness namespaces its scope by authenticated
 publisher and shows the first nonempty snapshot once per recipient context.

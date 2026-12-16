@@ -79,6 +79,14 @@ impl AgentTree {
                 // including the boxed message, metadata and compact handle.
                 charge = charge.saturating_add(owned_value(m)).saturating_add(2048);
             }
+            if let Event::MessageDelivered(m) = event
+                && let Some(source) = &m.source_locator
+                && !m.message_options.is_empty()
+            {
+                // The boxed advice snapshot owns a separate locator and keys,
+                // including on ordinary deliveries without handoff content.
+                charge = charge.saturating_add(owned_value(&(source, &m.message_options)));
+            }
             charge = charge.saturating_add(message_projection_charge(event));
             charge = charge.saturating_add(self.context_allocation_charge(
                 self.head,

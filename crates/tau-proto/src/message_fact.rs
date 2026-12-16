@@ -237,6 +237,10 @@ pub struct MessageDelivered<Publisher = MessagePublisherId> {
     /// sends require a live offer and current authority over this resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_locator: Option<crate::channel_route::RouteLocator>,
+    /// Harness snapshot of authorized message option names for this source.
+    /// Cleared on reports; display only, outside acceptance identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_options: Vec<String>,
     /// Receipt-relative delivery advice: absent uses defaults, MAX is
     /// pull-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,6 +329,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             incoming_notice: None,
             native_binding: None,
             route_origin: None,
+            message_options: Vec::new(),
             idempotent_acceptance: false,
             publisher_extension_id,
             agent_id,
@@ -364,6 +369,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             incoming_notice: self.incoming_notice,
             native_binding: None,
             route_origin: None,
+            message_options: Vec::new(),
             idempotent_acceptance: false,
             publisher_extension_id,
             agent_id: self.agent_id,

@@ -757,6 +757,17 @@ authority. Source references for messages and files keep their narrower
 access checks. Historical per-message handles neither supply a sender
 resource nor restore native offers.
 
+At canonical admission the harness discards any reported `message_options`
+and snapshots safe top-level option names from the exact source connection
+and locator's live `message` offer. This requires both the public tool and
+a current send grant. A draft path alone does not qualify. These display
+names stay outside acceptance identity. Replay uses the frozen snapshot
+without consulting live offers.
+
+Each selected context shows a separate harness notice before the first
+delivery for each configured bridge instance and nonempty key set. It names
+that delivery's exact address. Publisher notices have independent scopes.
+
 Older Slack, Discord, and Zulip bridge versions may still require live canonical
 ingress and same-agent reply ownership. Updating Tau alone does not update or
 activate those separately maintained bridges.

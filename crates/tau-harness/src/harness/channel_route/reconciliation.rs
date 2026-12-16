@@ -222,7 +222,7 @@ impl Harness {
             return Out::Unknown;
         }
         let (endpoint, delegation) =
-            match self.select_native_channel(source, instance, resource, true) {
+            match self.select_native_channel(source, instance, resource, SelectionMode::Intake) {
                 Out::Ordinary { endpoint, .. } => (endpoint, None),
                 Out::Assigned {
                     target,
