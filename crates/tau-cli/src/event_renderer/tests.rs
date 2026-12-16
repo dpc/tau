@@ -18,7 +18,7 @@ use super::{
     queued_prompt_projection, reasoning_text_from_output_items, role_setting_value_completions,
 };
 use crate::chat::{DraftSlot, queue_prompt_draft_snapshot};
-use crate::tool_render::render_tool_use_state;
+use crate::tool_render::{ToolStatus, render_tool_use_state};
 use crate::ui_prompt::CreateUserAgentPromptOptions;
 
 /// Live OSC events must reach the terminal in the right form even when an
@@ -2563,9 +2563,9 @@ fn foreground_result_events_preserve_display_status() {
             format!("{tool_name} {args} {suffix_text}")
         );
         let expected_status = if status == Error {
-            crate::tool_render::ToolStatus::Error
+            ToolStatus::Error
         } else {
-            crate::tool_render::ToolStatus::Success
+            ToolStatus::Success
         };
         assert!(
             display
@@ -2574,9 +2574,12 @@ fn foreground_result_events_preserve_display_status() {
                 .any(|suffix| suffix.status == expected_status)
         );
         if let Some(chip) = exit_chip {
-            assert!(display.suffixes.iter().any(|suffix| {
-                suffix.text == chip && suffix.status == crate::tool_render::ToolStatus::Info
-            }));
+            assert!(
+                display
+                    .suffixes
+                    .iter()
+                    .any(|suffix| { suffix.text == chip && suffix.status == ToolStatus::Info })
+            );
         }
     }
 }

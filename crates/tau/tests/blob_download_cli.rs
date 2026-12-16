@@ -1,5 +1,5 @@
 use std::fs::{self, File, FileTimes};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
@@ -177,7 +177,7 @@ fn refuses_to_stage_outside_the_selected_state_root() {
     let outside = offline.root.path().join("outside");
     fs::create_dir(&outside).expect("outside staging target");
     fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).expect("private target");
-    std::os::unix::fs::symlink(&outside, offline.stage_root()).expect("symlink staging root");
+    symlink(&outside, offline.stage_root()).expect("symlink staging root");
 
     assert_failed(&offline, &uri);
     assert!(

@@ -93,7 +93,7 @@ fn prune(root: &Path) {
             && let Ok(metadata) = fs::symlink_metadata(entry.path())
             && metadata.is_dir()
             && let Ok(created) = metadata.modified()
-            && created.elapsed().is_ok_and(|age| age >= STAGING_AGE)
+            && created.elapsed().is_ok_and(|age| STAGING_AGE <= age)
         {
             let _ = fs::remove_dir_all(entry.path());
         }

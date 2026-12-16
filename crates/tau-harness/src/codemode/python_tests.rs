@@ -1,3 +1,5 @@
+use std::sync::mpsc::sync_channel;
+
 use serde_json::json;
 
 use super::{bridge, events, process};
@@ -56,7 +58,7 @@ await asyncio.gather(a,progress(b),progress(c))"#,
                 let Request::Resolve { terminals, updates } = req else {
                     panic!()
                 };
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let (tx, rx) = sync_channel(1);
                 ev.resolve(terminals, updates, tx);
                 // The first resolution recovers the retained lock result.
                 if i == 1 {
@@ -104,7 +106,7 @@ fn orphan_inventory_recovers_inline_interruption_and_unread_rejected_call() {
                 Ok(json!({"ok":h}))
             }
             Request::Resolve { terminals, updates } => {
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let (tx, rx) = sync_channel(1);
                 ev.resolve(terminals, updates, tx);
                 ev.cancel_wait();
                 Ok(rx.try_recv().expect("interrupt"))
@@ -143,7 +145,7 @@ r=await asyncio.gather(a,b,aliases[0],saved)
                 }
                 Request::PendingCalls => Ok(json!({"ok":ev.pending_calls()})),
                 Request::Resolve { terminals, updates } => {
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    let (tx, rx) = sync_channel(1);
                     ev.resolve(terminals, updates, tx);
                     if !recovered {
                         ev.arrive(1, Some(json!({"result":"acquired"})), true);
@@ -196,7 +198,7 @@ await asyncio.gather(reader(f), terminal_path(f))"#,
                     Ok(json!({"ok":h}))
                 }
                 Request::Resolve { terminals, updates } => {
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    let (tx, rx) = sync_channel(1);
                     ev.resolve(terminals, updates, tx);
                     match calls.len() {
                         1 => ev.arrive(1, Some(json!({"update":"sample"})), false),
