@@ -65,6 +65,69 @@ Keep cached input separate from uncached input when reporting costs. For
 unpriced local routes, report time and tokens instead of nominal dollar
 estimates. Note failures and missing capabilities alongside the aggregates.
 
+## Compare costs at equal prompt size
+
+Keep each role's tool grants fixed across modes. Estimate prompt-size overhead
+offline to separate it from the observed cost difference.
+
+- Record counts by trial, agent, role, model and request. On the initial
+  request and whenever compaction or reconnect rebuilds the prefix, break
+  input down into messages (including the system/developer prompt) and tool
+  declarations. Record total and cached tokens for each segment when available.
+  For every request, record fresh and cached input totals, output and
+  applicable prices. Retain counts rather than prompt text.
+- Match roles and prefix epochs across modes. Where the counts allow,
+  separate differences in the static prompt and tool declarations from
+  differences in task input and history. Use the smaller measured prefix as
+  the reference. In the arm with the larger prefix, subtract the extra input
+  cost on each request that uses that prefix, including continuations that
+  reuse it via provider state. Use segment cache counts or documented evidence
+  about the prefix and cache to split the extra tokens into fresh and cached
+  input. Price each at the corresponding rate for that model. If you know
+  the size of the difference but not the split, report a range based on
+  feasible fresh and cached allocations. If you can't tell whether the
+  prefixes differ or by how much, mark the estimate incomplete.
+- Report equal-prefix cost alongside observed cost for the same attempts,
+  including failed runs. Keep request count, history, output and measured
+  time as observed. The estimate adjusts input cost alone; it cannot predict how
+  agents would behave with a different prompt or tool inventory.
+
+### Worked example: sequential trials
+
+For scored runs, join the [archived requests][seq-requests] to the
+[trials][seq-trials] on `id` to get the mode and model. For request 1, sum the
+semicolon-separated counts in `msg_tokens` and add `tool_tokens`. Check
+`msg_cached` and `tool_cached` to attribute the cached tokens. The traditional
+prefix was 1,642 tokens and the exclusive codemode prefix was 2,975.
+The last message grew from 514 to 2,058 tokens while declarations fell
+from 944 to 733; the other message counts stayed fixed. The net difference
+was 1,333 tokens.
+
+The nine exclusive starts were cold. Each of their 167 continuations
+reported at least 2,907 cached tokens without a reconnect. Assume the
+entire difference was cached on those continuations. For each exclusive
+row, subtract `1333 * rate / 1_000_000` from `usd`, using the model's
+fresh input rate on request 1 and cached input rate on continuations. The
+[study methods][seq-methods] list the rates. Sum the adjusted and
+unadjusted rows by mode:
+
+| Scored runs | Traditional observed | Exclusive observed | Exclusive equal-prefix |
+|---|---:|---:|---:|
+| Pooled nominal USD | $0.93154740 | $1.01662595 (+9.1%) | $0.93597945 (+0.48%) |
+
+The archive lacks per-segment cache counts for continuations. To bound the
+adjustment from request totals alone, let `F` and `C` be a row's reported
+fresh and cached tokens. Allocate `max(0, 1333 - C)` to `min(1333, F)` of
+the removed tokens to fresh input and the rest to cached input. Reprice
+both endpoints on every exclusive row and sum to get an accounting-only
+range of $0.69275475–$0.93597945. The all-cached continuation estimate is
+the upper endpoint; within these bounds, exclusive may cost less or more
+than traditional.
+
+[seq-requests]: ../../docs/benchmarks/2026-12-15-codemode-sequential/requests.csv
+[seq-trials]: ../../docs/benchmarks/2026-12-15-codemode-sequential/trials.csv
+[seq-methods]: ../../docs/benchmarks/2026-12-15-codemode-sequential/methods.md
+
 ## Optional Renference snapshots
 
 Pass Renference's full `/metrics` URL as `--metrics-url` to collect engine
