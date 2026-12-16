@@ -4,6 +4,7 @@ use std::io;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::net::unix::{ReadHalf, WriteHalf};
 use tokio::time::timeout;
 
 use super::Client;
@@ -129,9 +130,9 @@ impl Stream {
 }
 
 /// Bounded end-to-end frames.
-pub(crate) struct Reader<'a>(tokio::net::unix::ReadHalf<'a>);
+pub(crate) struct Reader<'a>(ReadHalf<'a>);
 /// Writes are backpressured by the transport.
-pub(crate) struct Writer<'a>(tokio::net::unix::WriteHalf<'a>);
+pub(crate) struct Writer<'a>(WriteHalf<'a>);
 
 const MAX: usize = 8192;
 impl Reader<'_> {
@@ -146,7 +147,7 @@ impl Reader<'_> {
     /// Read once per credit, stopping on empty FIN.
     pub(crate) async fn read(&mut self) -> io::Result<Vec<u8>> {
         let size = self.0.read_u16().await? as usize;
-        if size > MAX {
+        if MAX < size {
             return Err(io::Error::other("oversized frame"));
         }
         let mut frame = vec![0; size];

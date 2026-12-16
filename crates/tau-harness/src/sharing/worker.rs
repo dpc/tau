@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::runtime::Builder as RuntimeBuilder;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
+use super::broker::Broker;
 use super::{Credentials, lease, transport, validate_credentials};
 
 /// Private executable entry. Requires the inherited lifetime claim.
@@ -47,7 +49,7 @@ pub fn run_sharing_worker() -> io::Result<()> {
         }
         fs::remove_file(&path)?;
     }
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = RuntimeBuilder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
@@ -117,7 +119,7 @@ async fn serve(
     let mut controls = JoinSet::new();
     let mut opens = JoinSet::new();
     let mut claims = JoinSet::new();
-    let broker = Arc::new(super::broker::Broker::default());
+    let broker = Arc::new(Broker::default());
     let mut active: HashMap<_, watch::Sender<()>> = HashMap::new();
     let (network, ready) = watch::channel(None);
     let mut router = std::pin::pin!(transport::run(

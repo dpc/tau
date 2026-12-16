@@ -1,8 +1,12 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use tau_config::settings::{HarnessSettings, Sharing, standard_state_dir};
+use tokio::net::UnixListener;
 
 use super::*;
+use crate::blob_worker::BlobWorker;
 
 fn install(path: &Path, bytes: &str) -> io::Result<()> {
     fs::write(path, bytes)?;
@@ -114,19 +118,18 @@ fn sharing_first_parent() -> io::Result<()> {
     let root = Path::new(&root);
     let _lease = plan(root, 1)?.start(root, root, Default::default())?;
     fs::write(root.join("ready"), [])?;
-    std::thread::sleep(std::time::Duration::from_secs(20));
+    std::thread::sleep(Duration::from_secs(20));
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn eventually(mut check: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    use std::time::Instant;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
     while !check() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "sharing transition timed out"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(Instant::now() < deadline, "sharing transition timed out");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -137,6 +140,8 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     use std::process::Command;
 
     use rustix::process::{Pid, Signal, kill_process};
+    use tokio::net::UnixStream as AsyncUnixStream;
+    use tokio::runtime::Builder as RuntimeBuilder;
     let tmp = tempfile::tempdir_in("/tmp")?;
     let a = tmp.path().join("a");
     let b = tmp.path().join("b");
@@ -155,12 +160,12 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     let socket = second.socket.clone();
     let pid = || -> io::Result<Pid> {
         let stream = UnixStream::connect(&socket)?;
-        let stream = tokio::runtime::Builder::new_current_thread()
+        let stream = RuntimeBuilder::new_current_thread()
             .enable_io()
             .build()?
             .block_on(async {
                 stream.set_nonblocking(true)?;
-                tokio::net::UnixStream::from_std(stream)
+                AsyncUnixStream::from_std(stream)
             })?;
         Ok(Pid::from_raw(stream.peer_cred()?.pid().expect("linux pid")).expect("worker pid"))
     };
@@ -214,7 +219,7 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     {
         use std::io::Write;
         let mut late = UnixStream::connect(&socket)?;
-        late.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
+        late.set_read_timeout(Some(Duration::from_secs(2)))?;
         late.write_all(lease::VERSION)?;
         late.write_all(&[1])?;
         late.write_all(&original)?;
@@ -274,9 +279,9 @@ async fn sharing_disconnect_cancels_stalled_fetch() -> io::Result<()> {
     use crate::event::{HarnessCommand, HarnessEvent};
     let root = tempfile::tempdir_in("/tmp")?;
     let socket = root.path().join("stub");
-    let listener = tokio::net::UnixListener::bind(&socket)?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut worker = crate::blob_worker::BlobWorker::start(root.path(), tx).expect("worker");
+    let listener = UnixListener::bind(&socket)?;
+    let (tx, rx) = mpsc::channel();
+    let mut worker = BlobWorker::start(root.path(), tx).expect("worker");
     let caller = crate::test_connection_id("reader");
     let request = |op| BlobRequest {
         expected_session_id: "session".parse().expect("session"),

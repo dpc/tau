@@ -1,9 +1,11 @@
 //! The FIFO owns admission, credit and identity. Lease-local tasks own
 //! cancellable IPC. All updates carry both the endpoint and setup serial.
 use std::io;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::*;
@@ -126,7 +128,7 @@ impl Context<'_> {
                     let mut jobs = JoinSet::new();
                     // Charge queued observations even if the opener already
                     // canceled and this FIFO has stopped advancing.
-                    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+                    let slots = Arc::new(Semaphore::new(32));
                     for tag in 1..=u64::MAX {
                         let offer = listener.next().await?;
                         while jobs.try_join_next().is_some() {}
@@ -395,7 +397,7 @@ impl Shared {
 }
 
 /// Max continuous blockage forwarding one frame, never an idle deadline.
-const BLOCKED: std::time::Duration = std::time::Duration::from_secs(60);
+const BLOCKED: Duration = Duration::from_secs(60);
 
 /// Keep both directions open until both FINs. Read one frame ahead to
 /// deliver a FIN even if the extension hasn't consumed the previous chunk.

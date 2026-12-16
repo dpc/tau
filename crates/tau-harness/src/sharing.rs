@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::time::Duration;
 
 use iroh::{EndpointId, SecretKey};
 pub(crate) use lease::Lease;
@@ -144,5 +145,5 @@ pub(crate) use tests::{eventually, loopback_pair};
 
 // Reserve a catalog scan for the final local retry before the projecting
 // shell stops waiting. The socket frame has its own, longer deadline.
-const TRANSFER: std::time::Duration =
-    tau_client::blob_socket::REPLY_TIMEOUT.saturating_sub(std::time::Duration::from_secs(2));
+const TRANSFER: Duration =
+    tau_client::blob_socket::REPLY_TIMEOUT.saturating_sub(Duration::from_secs(2));

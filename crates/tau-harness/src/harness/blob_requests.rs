@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::blob_worker::BlobWorker;
+use crate::sharing::Lease;
 
 impl RuntimeIoState {
     /// All producers and readers share the same namespace and admission budget.
@@ -130,11 +131,7 @@ impl Harness {
         {
             return Err(BlobError::Permission);
         }
-        let client = self
-            .runtime_io
-            .sharing
-            .as_ref()
-            .map(crate::sharing::Lease::client);
+        let client = self.runtime_io.sharing.as_ref().map(Lease::client);
         self.runtime_io
             .blob_worker(
                 &self.session_runtime.state_dir,

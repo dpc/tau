@@ -1,4 +1,5 @@
 use super::*;
+use crate::blob_store::BlobStore;
 
 fn keys(n: u8, group: u8, others: &[u8]) -> Arc<Credentials> {
     let key = |i| iroh::SecretKey::from_bytes(&[i; 32]);
@@ -37,7 +38,7 @@ async fn exercise() {
     let b = local(&server).await;
     let c = local(&wrong).await;
     let temp = tempfile::tempdir().expect("valid sharing fixture");
-    let mut store = crate::blob_store::BlobStore::new(temp.path());
+    let mut store = BlobStore::new(temp.path());
     let (_, descriptor) =
         crate::blob_store::put_fixture(&mut store, "owner", "conn", b"original", 1);
     let r = blobs::reference(&descriptor.key);

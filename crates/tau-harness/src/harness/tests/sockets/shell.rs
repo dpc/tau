@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 
 use super::*;
+use crate::blob_store::BlobStore;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -295,7 +296,7 @@ fn shared_socket_shell_two_roots() -> Result<()> {
     let data = b"projected original";
     let blob = tau_proto::BlobDescriptor::from_bytes(data, tau_proto::BlobIdentity::LegacyPayload)
         .expect("descriptor");
-    crate::blob_store::BlobStore::new(&dir.path().join("a"))
+    BlobStore::new(&dir.path().join("a"))
         .ingest(&blob, data, || true)
         .expect("blob");
     let mut peers = vec![];

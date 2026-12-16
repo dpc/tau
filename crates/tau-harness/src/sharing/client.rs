@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::runtime::Handle;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{Lease, lease};
@@ -14,7 +15,7 @@ use super::{Lease, lease};
 #[derive(Clone)]
 pub(crate) struct Client {
     /// No independent executor lifetime.
-    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) runtime: Handle,
     /// Fixed socket; never keeps a lease alive.
     socket: PathBuf,
     /// Captured when the harness admits the job.
@@ -72,7 +73,7 @@ impl Client {
 #[cfg(test)]
 pub(super) fn fixture(socket: PathBuf) -> Client {
     Client {
-        runtime: tokio::runtime::Handle::current(),
+        runtime: Handle::current(),
         socket,
         generation: Some([1; 32]),
         deadline: Instant::now() + super::TRANSFER,

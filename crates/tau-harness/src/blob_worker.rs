@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tau_proto::{BlobError, BlobRequest, BlobResult, ConnectionId};
+use tokio::sync::Semaphore;
 
 use crate::blob_store::BlobStore;
 use crate::compaction_recall::RecallFailure;
@@ -79,7 +80,7 @@ impl BlobJob {
     fn run(
         mut self: Box<Self>,
         store: &mut BlobStore,
-        slots: &Arc<tokio::sync::Semaphore>,
+        slots: &Arc<Semaphore>,
     ) -> Option<Box<BlobCompleted>> {
         let result = match std::mem::replace(&mut self.route, Route::Local) {
             Route::Failed(error) => Err(error),
@@ -242,7 +243,7 @@ impl BlobWorker {
         thread::Builder::new()
             .name("tau-blobs".to_owned())
             .spawn(move || {
-                let remote_slots = Arc::new(tokio::sync::Semaphore::new(2));
+                let remote_slots = Arc::new(Semaphore::new(2));
                 let mut connections = HashMap::<ConnectionId, Arc<AtomicBool>>::new();
                 loop {
                     connections.retain(|connection, alive| {

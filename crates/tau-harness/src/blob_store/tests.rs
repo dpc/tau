@@ -1067,3 +1067,41 @@ fn blob_coordination_child() {
         assert_eq!(result, Ok(()));
     }
 }
+
+#[test]
+fn sharing_rejects_invalid_or_cancelled_copy() {
+    let temp = tempfile::tempdir().expect("valid sharing fixture");
+    let store = BlobStore::new(temp.path());
+    let descriptor = BlobDescriptor::from_bytes(
+        b"abc",
+        tau_proto::BlobIdentity::metadata(None, None).expect("valid sharing fixture"),
+    )
+    .expect("valid sharing fixture");
+    assert_eq!(
+        store.ingest(&descriptor, b"abd", || true),
+        Err(BlobError::Integrity)
+    );
+    assert_eq!(
+        store.ingest(&descriptor, b"abc", || false),
+        Err(BlobError::Unavailable)
+    );
+    // Revoke exactly when the complete private copy exists but is not
+    // visible under its catalog name. It must be removed on unwind.
+    let staging = || {
+        fs::read_dir(store.root.join("blake3"))
+            .expect("catalog")
+            .flatten()
+            .any(|entry| entry.path().join("meta.json").exists())
+    };
+    assert_eq!(
+        store.ingest(&descriptor, b"abc", || !staging()),
+        Err(BlobError::Unavailable)
+    );
+    assert!(!staging());
+    assert!(
+        store
+            .find_storage_digest(&descriptor.key)
+            .expect("valid sharing fixture")
+            .is_none()
+    );
+}

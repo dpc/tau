@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use tau_proto::{AgentId, Event, ToolCallId, ToolCancelled, ToolName, ToolType};
 
 use crate::Output;
+#[cfg(unix)]
+use crate::forwarding::shared::Registry;
 
 /// Shared cancellation state for pre-effect and actively cancellable model
 /// calls.
@@ -16,7 +18,7 @@ use crate::Output;
 pub(crate) struct ToolCancellationState {
     /// Per-load authority for live socket controls.
     #[cfg(unix)]
-    pub(crate) sockets: crate::forwarding::shared::Registry,
+    pub(crate) sockets: Registry,
     /// Bounded lifecycle authority for every admitted scheduled model call.
     pub(crate) lifecycles: ToolLifecycleRegistry,
     /// Cancellation senders for shell and search effects currently executing.

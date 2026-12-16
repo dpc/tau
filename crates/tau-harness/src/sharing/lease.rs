@@ -4,11 +4,13 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 use std::{io, thread};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::runtime::{Builder as RuntimeBuilder, Handle};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, timeout};
 
@@ -26,7 +28,7 @@ pub(crate) struct Lease {
     /// Exact configured instances allowed to attach.
     pub(crate) connectors: std::collections::BTreeSet<tau_proto::ExtensionName>,
     _stop: oneshot::Sender<()>,
-    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) runtime: Handle,
     // Each new control link gets an independent, unguessable generation.
     pub(crate) generation: watch::Receiver<Option<[u8; 32]>>,
     pub(crate) socket: PathBuf,
@@ -120,14 +122,11 @@ impl Plan {
         };
         let (stop, mut done) = oneshot::channel();
         let (publish, generation) = watch::channel(None);
-        let (started, ready) = std::sync::mpsc::sync_channel(1);
+        let (started, ready) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("tau-sharing".into())
             .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
+                let Ok(rt) = RuntimeBuilder::new_current_thread().enable_all().build() else {
                     return;
                 };
                 rt.block_on(async {
@@ -155,7 +154,7 @@ impl Plan {
 impl Monitor {
     async fn run(
         &self,
-        started: std::sync::mpsc::SyncSender<io::Result<tokio::runtime::Handle>>,
+        started: mpsc::SyncSender<io::Result<Handle>>,
         publish: watch::Sender<Option<[u8; 32]>>,
     ) {
         let mut first = Some(started);
@@ -171,7 +170,7 @@ impl Monitor {
                 Ok((mut stream, id)) => {
                     publish.send_replace(Some(id));
                     if let Some(signal) = first.take() {
-                        let _ = signal.send(Ok(tokio::runtime::Handle::current()));
+                        let _ = signal.send(Ok(Handle::current()));
                     }
                     // No application traffic shares this control stream.
                     let _ = stream.read_u8().await;

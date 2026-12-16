@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tau_proto::{ProviderWebSearchAccess, ToolStarted};
+use tokio::runtime::Builder as RuntimeBuilder;
 
 use crate::ResolvedCredentials;
 use crate::image_generation::GenerationCancellation;
@@ -109,7 +110,7 @@ impl Request {
         base: &str,
     ) -> Result<String, &'static str> {
         let url = format!("{base}/codex/alpha/search");
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = RuntimeBuilder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| "search runtime unavailable")?;

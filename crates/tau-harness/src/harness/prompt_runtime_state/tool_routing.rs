@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use tau_proto::{AgentPromptId, ConnectionId, ToolInvocationPolicy, ToolName};
 
+use crate::harness::channel_route::DirectMessage;
 use crate::harness::codemode_routing::PrintGrant;
 
 /// Connection and invocation authority frozen with the effective prompt tools.
@@ -11,8 +12,7 @@ pub(in crate::harness) struct PromptToolRouting {
     pub(in crate::harness) codemode:
         HashMap<AgentPromptId, tau_config::settings::CodemodeSelection>,
     /// Hidden grants by configured instance, never added to callable tools.
-    pub(in crate::harness) direct_messages:
-        HashMap<AgentPromptId, HashMap<String, super::super::channel_route::DirectMessage>>,
+    pub(in crate::harness) direct_messages: HashMap<AgentPromptId, HashMap<String, DirectMessage>>,
     /// Exact chosen connections for aliases participating in scoped selection.
     pub(in crate::harness) backing_tool_connections:
         HashMap<AgentPromptId, HashMap<ToolName, ConnectionId>>,

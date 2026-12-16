@@ -1007,6 +1007,7 @@ fn selected_profiles_apply_all_layers_in_exact_order() {
     assert_eq!(
         load_harness_settings_in(&dirs)
             .expect("built-in base")
+            .extension_launch
             .tau_state_access,
         TauStateAccess::ReadOnly
     );
@@ -1056,7 +1057,10 @@ profiles:
         &[],
     )
     .expect("load selected stack");
-    assert_eq!(settings.tau_state_access, TauStateAccess::Hidden);
+    assert_eq!(
+        settings.extension_launch.tau_state_access,
+        TauStateAccess::Hidden
+    );
     assert_eq!(
         settings.extensions["core-shell"].config,
         Some(serde_json::json!({
@@ -4853,7 +4857,10 @@ profiles:
         &[],
     )
     .expect("load selected profile");
-    assert_eq!(profiled.tau_state_access, TauStateAccess::Hidden);
+    assert_eq!(
+        profiled.extension_launch.tau_state_access,
+        TauStateAccess::Hidden
+    );
 
     let overrides = [
         HarnessConfigCliOverride::from_str("tau_state_access=read_only")
@@ -4866,7 +4873,10 @@ profiles:
         &overrides,
     )
     .expect("load selected profile with command-line override");
-    assert_eq!(overridden.tau_state_access, TauStateAccess::ReadOnly);
+    assert_eq!(
+        overridden.extension_launch.tau_state_access,
+        TauStateAccess::ReadOnly
+    );
 }
 
 /// Ensures profile definitions merge through ordinary user/drop-in discovery,
@@ -5203,11 +5213,40 @@ fn extension_outer_prefix_requires_valid_external_configuration() {
             assert!(
                 actual
                     .expect("empty prefix is valid")
-                    .extension_outer_prefix
+                    .extension_launch
+                    .outer_prefix
                     .is_empty()
             );
         }
     }
+}
+
+/// Launch settings retain their top-level YAML names without accepting typos.
+#[test]
+fn extension_launch_settings_keep_strict_top_level_keys() {
+    let td = TempDir::new().expect("tempdir");
+    let path = td.path().join("harness.yaml");
+    let dirs = dirs_with_config(td.path());
+    let yaml = "extension_filesystem_isolation: external\nextension_outer_prefix: [launcher, --flag]\ntau_state_access: hidden\n";
+    std::fs::write(&path, yaml).expect("write launch policy");
+    let policy = load_harness_settings_in(&dirs)
+        .expect("load launch policy")
+        .extension_launch;
+    assert_eq!(
+        policy.filesystem_isolation,
+        ExtensionFilesystemIsolation::External
+    );
+    assert_eq!(policy.outer_prefix, ["launcher", "--flag"]);
+    assert_eq!(policy.tau_state_access, TauStateAccess::Hidden);
+
+    std::fs::write(&path, format!("{yaml}extension_outer_prefx: [typo]\n")).expect("write typo");
+    let error = load_harness_settings_in(&dirs)
+        .expect_err("reject typo")
+        .to_string();
+    assert!(
+        error.contains("unknown field `extension_outer_prefx`"),
+        "{error}"
+    );
 }
 
 /// An extension profile can replace or clear the wrapper independently of
@@ -7240,7 +7279,10 @@ fn tau_state_access_supports_global_and_instance_configuration() {
     )
     .expect("write");
     let settings = load_harness_settings_in(&dirs_with_config(td.path())).expect("load");
-    assert_eq!(settings.tau_state_access, TauStateAccess::Hidden);
+    assert_eq!(
+        settings.extension_launch.tau_state_access,
+        TauStateAccess::Hidden
+    );
     assert_eq!(
         settings.extensions["shell"].tau_state_access,
         Some(TauStateAccess::ReadOnly)
@@ -7259,7 +7301,10 @@ fn tau_state_access_omission_defaults_to_read_only_and_preserves_explicit_hidden
     )
     .expect("write");
     let settings = load_harness_settings_in(&dirs_with_config(td.path())).expect("load");
-    assert_eq!(settings.tau_state_access, TauStateAccess::ReadOnly);
+    assert_eq!(
+        settings.extension_launch.tau_state_access,
+        TauStateAccess::ReadOnly
+    );
     assert_eq!(settings.extensions["inherited"].tau_state_access, None);
     assert_eq!(
         settings.extensions["hidden"].tau_state_access,

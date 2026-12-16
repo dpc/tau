@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use iroh::endpoint::SendStream;
 use tau_proto::{BlobDescriptor, BlobKey, BlobSize};
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::blob_store::BlobStore;
@@ -131,7 +132,7 @@ impl Catalog {
         let mut prelude = [0; 3];
         rx.read_exact(&mut prelude).await.map_err(|_| ())?;
         let len = u16::from_be_bytes([prelude[1], prelude[2]]) as usize;
-        if prelude[0] != HAVE || len > IDENTITY_LIMIT {
+        if prelude[0] != HAVE || IDENTITY_LIMIT < len {
             return Err(());
         }
         let mut json = vec![0; len];
@@ -151,7 +152,7 @@ impl Catalog {
         let mut bytes = vec![0; size.get() as usize];
         rx.read_exact(&mut bytes).await.map_err(|_| ())?;
         rx.read_to_end(0).await.map_err(|_| ())?;
-        let (revoked, _live) = tokio::sync::oneshot::channel::<()>();
+        let (revoked, _live) = oneshot::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             self.store()

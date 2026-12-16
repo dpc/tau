@@ -4,6 +4,8 @@
 //! Component and local-execution boundaries are summarized in `ARCH-tau-cli`.
 //! Transcript presentation follows `SPEC-tau-cli-transcript-styling`.
 
+use std::ffi::OsString;
+
 use tau_config::settings as path_tau_config_settings;
 use tau_config::settings::HarnessConfigSource;
 
@@ -445,7 +447,7 @@ pub type ComponentRunner = fn() -> Result<(), Box<dyn std::error::Error>>;
 fn parse_role_cli_overrides<I, S>(args: I) -> Vec<tau_config::settings::RoleCliOverride>
 where
     I: IntoIterator<Item = S>,
-    S: Into<std::ffi::OsString>,
+    S: Into<OsString>,
 {
     let mut overrides = Vec::new();
     let mut args = args.into_iter().map(Into::into);
@@ -644,7 +646,7 @@ fn required_harness_role<'a>(role: Option<&'a str>, command: &str) -> Result<&'a
 fn parse_extension_cli_overrides<I, S>(args: I) -> Vec<tau_config::settings::ExtensionCliOverride>
 where
     I: IntoIterator<Item = S>,
-    S: Into<std::ffi::OsString>,
+    S: Into<OsString>,
 {
     let mut overrides = Vec::new();
     let mut args = args.into_iter().map(Into::into);
@@ -688,7 +690,7 @@ fn parse_harness_config_cli_overrides<I, S>(
 ) -> Result<Vec<tau_config::settings::HarnessConfigCliOverride>, String>
 where
     I: IntoIterator<Item = S>,
-    S: Into<std::ffi::OsString>,
+    S: Into<OsString>,
 {
     let mut overrides = Vec::new();
     let mut args = args.into_iter().map(Into::into);
@@ -786,27 +788,26 @@ pub struct Component {
 
 /// Parses CLI arguments via clap and dispatches to the appropriate
 /// command.
-pub fn main_with_args() -> std::process::ExitCode {
+pub fn main_with_args() -> ExitCode {
     main_with_args_and_components(&[])
 }
 
 /// Parses CLI arguments via clap and dispatches to the appropriate
 /// command, using caller-provided component registrations for
 /// `component` dispatch.
-pub fn main_with_args_and_components(components: &[Component]) -> std::process::ExitCode {
+pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
     if std::env::args_os()
         .skip(1)
-        .eq([std::ffi::OsString::from("__tau-sharing-worker")])
+        .eq([OsString::from("__tau-sharing-worker")])
     {
         return match tau_harness::run_sharing_worker() {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(_) => std::process::ExitCode::FAILURE,
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
         };
     }
     let build_revision = build_revision();
     tau_client::initialize_diagnostic_build_revision(build_revision.clone());
     tau_ext_provider_builtin::initialize_cache_diagnostic_build(build_revision);
-    use std::process::ExitCode;
 
     use clap::{CommandFactory, FromArgMatches};
     use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV, environment_path};

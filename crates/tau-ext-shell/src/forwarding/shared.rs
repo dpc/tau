@@ -14,6 +14,7 @@ use tau_proto::{
 };
 
 use crate::argument::argument_text;
+use crate::display::ToolFailure;
 use crate::tool_lifecycle::ToolLifecycle;
 use crate::{ExtConfig, Output, send_tool_failure, tool_tags};
 
@@ -136,7 +137,7 @@ impl Caller {
                 display: None,
             }),
             Err(msg) => {
-                let _ = send_tool_failure(invoke, crate::display::ToolFailure::new(msg), tx);
+                let _ = send_tool_failure(invoke, ToolFailure::new(msg), tx);
                 return;
             }
         };

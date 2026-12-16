@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, Incoming, presets};
+use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr};
 use tokio::sync::{Mutex, Semaphore, watch};
 use tokio::task::JoinSet;
@@ -396,7 +396,7 @@ async fn bind(identity: iroh::SecretKey) -> Result<Endpoint> {
         .map_err(|_| ())?
         .relay_mode(iroh::RelayMode::Disabled);
     // Cap in-flight data even before the remote authenticates.
-    let transport = iroh::endpoint::QuicTransportConfig::builder()
+    let transport = QuicTransportConfig::builder()
         .max_concurrent_uni_streams(0u32.into())
         .max_concurrent_bidi_streams(STREAMS.into())
         .datagram_receive_buffer_size(None)

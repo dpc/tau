@@ -8,6 +8,7 @@
 
 mod codemode;
 mod compaction_idle;
+mod extension_launch;
 mod sharing;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
@@ -21,6 +22,7 @@ pub use codemode::{
     Codemode, CodemodePolicy, CodemodeSelection, Interpreter, PROVIDER_CODEMODE_KEY,
 };
 pub use compaction_idle::CompactionIdle;
+pub use extension_launch::ExtensionLaunchPolicy;
 use indexmap::IndexMap;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -1265,12 +1267,8 @@ pub struct HarnessSettings {
     pub notification_delivery: NotificationDeliveryPolicies,
     /// Disabled-by-default bounded Provider cache refresh policy.
     pub provider_cache_refresh: ProviderCacheRefresh,
-    /// Owner of the filesystem isolation policy for all supervised launches.
-    pub extension_filesystem_isolation: ExtensionFilesystemIsolation,
-    /// Global outer argv prefix for supervised extensions in external mode.
-    pub extension_outer_prefix: Vec<String>,
-    /// Default Tau-state presentation for supervised extension instances.
-    pub tau_state_access: TauStateAccess,
+    /// Global isolation and launcher policy for supervised extensions.
+    pub extension_launch: ExtensionLaunchPolicy,
 
     /// Extension table, keyed by name. Built-in entries (`provider-builtin`,
     /// `core-shell`) come pre-baked at the harness level; anything the
@@ -1407,15 +1405,10 @@ struct HarnessSettingsWire {
     /// Disabled-by-default bounded Provider cache refresh policy.
     #[serde(default)]
     provider_cache_refresh: ProviderCacheRefresh,
-    /// Owner of supervised extension filesystem isolation.
-    #[serde(default)]
-    extension_filesystem_isolation: ExtensionFilesystemIsolation,
-    /// External isolation launcher argv, prepended once to each extension.
-    #[serde(default)]
-    extension_outer_prefix: Vec<String>,
-    /// Default extension Tau-state presentation.
-    #[serde(default)]
-    tau_state_access: TauStateAccess,
+    // Preserve the existing top-level YAML keys. Unknown keys are rejected
+    // by this outer wire type after the launch policy claims its keys.
+    #[serde(flatten)]
+    extension_launch: ExtensionLaunchPolicy,
     /// Configured extension entries.
     extensions: HashMap<String, ExtensionEntry>,
     #[serde(default)]
@@ -1506,23 +1499,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
         D: serde::Deserializer<'de>,
     {
         let wire = HarnessSettingsWire::deserialize(deserializer)?;
-        if let Some(program) = wire.extension_outer_prefix.first() {
-            if wire.extension_filesystem_isolation != ExtensionFilesystemIsolation::External {
-                return Err(D::Error::custom(
-                    "nonempty `extension_outer_prefix` requires `extension_filesystem_isolation: external`",
-                ));
-            }
-            if program.is_empty()
-                || wire
-                    .extension_outer_prefix
-                    .iter()
-                    .any(|arg| arg.contains('\0'))
-            {
-                return Err(D::Error::custom(
-                    "`extension_outer_prefix` requires a nonempty executable and NUL-free arguments",
-                ));
-            }
-        }
+        wire.extension_launch.validate().map_err(D::Error::custom)?;
         for extension_name in wire.extensions.keys() {
             validate_extension_name(extension_name).map_err(D::Error::custom)?;
         }
@@ -1564,9 +1541,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             ),
             notification_delivery: wire.notification_delivery,
             provider_cache_refresh: wire.provider_cache_refresh,
-            extension_filesystem_isolation: wire.extension_filesystem_isolation,
-            extension_outer_prefix: wire.extension_outer_prefix,
-            tau_state_access: wire.tau_state_access,
+            extension_launch: wire.extension_launch,
             extensions: wire.extensions,
             startup_role: None,
             roles: HashMap::new(),

@@ -367,13 +367,14 @@ fn prepare_extension_entries(
 ) -> Result<(Vec<String>, HashMap<String, ResolvedExtension>), ResolveExtensionsError> {
     // Keep the config → environment → CLI ordering aligned with
     // `SPEC-tau-harness-extension-lifecycle`.
-    let (order, entries) = seed_builtin_extension_entries(builtins, settings.tau_state_access);
+    let (order, entries) =
+        seed_builtin_extension_entries(builtins, settings.extension_launch.tau_state_access);
     let (order, mut entries) = apply_user_extension_entries(settings, order, entries);
     for (name, entry) in &settings.extensions {
         if entry.tau_state_access.is_none()
             && let Some(resolved) = entries.get_mut(name)
         {
-            resolved.tau_state_access = settings.tau_state_access;
+            resolved.tau_state_access = settings.extension_launch.tau_state_access;
         }
     }
     for name in environment_names {
@@ -548,7 +549,7 @@ impl ResolvedExtension {
                 return Ok(None);
             }
         };
-        let mut argv = settings.extension_outer_prefix.clone();
+        let mut argv = settings.extension_launch.outer_prefix.clone();
         argv.extend(self.prefix);
         argv.extend(command);
         argv.extend(self.suffix);
@@ -567,7 +568,7 @@ impl ResolvedExtension {
             cwd: self.cwd,
             config: self.config,
             secrets: self.secrets,
-            extension_filesystem_isolation: settings.extension_filesystem_isolation,
+            extension_filesystem_isolation: settings.extension_launch.filesystem_isolation,
             tau_state_access: self.tau_state_access,
             tau_runtime_socket_access: self.tau_runtime_socket_access,
         }))

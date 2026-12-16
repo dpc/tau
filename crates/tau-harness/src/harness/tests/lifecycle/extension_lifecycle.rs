@@ -1605,11 +1605,12 @@ fn crashing_supervised_tool_backs_off_six_times_before_disabling() {
     let config = supervised_test_config(&extension_name, "exit 1");
     #[cfg(target_os = "linux")]
     let (config, launch_log) = {
+        use tau_config::settings::ExtensionFilesystemIsolation;
+
         let launch_log = td.path().join("outer launch log");
         let mut settings = HarnessSettings::built_in();
-        settings.extension_filesystem_isolation =
-            tau_config::settings::ExtensionFilesystemIsolation::External;
-        settings.extension_outer_prefix = vec![
+        settings.extension_launch.filesystem_isolation = ExtensionFilesystemIsolation::External;
+        settings.extension_launch.outer_prefix = vec![
             "sh".to_owned(),
             "-c".to_owned(),
             r#"printf 'launched\n' >> "$1"; shift; exec "$@""#.to_owned(),
