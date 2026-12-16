@@ -1,0 +1,95 @@
+use super::*;
+
+fn keys(n: u8, group: u8, others: &[u8]) -> Arc<Credentials> {
+    let key = |i| iroh::SecretKey::from_bytes(&[i; 32]);
+    Arc::new(Credentials {
+        identity: key(n),
+        group: zeroize::Zeroizing::new([group; 32]),
+        peers: others.iter().map(|&i| key(i).public()).collect(),
+    })
+}
+
+async fn local(c: &Credentials) -> Endpoint {
+    let endpoint = bind(c.identity.clone()).await.expect("loopback");
+    assert!(endpoint.addr().ip_addrs().all(|a| a.ip().is_loopback()));
+    endpoint
+}
+
+async fn raw(link: &Link, header: &[u8]) -> Vec<u8> {
+    let (mut tx, mut rx) = link.connection.open_bi().await.expect("request");
+    tx.write_all(header).await.expect("write");
+    tx.finish().expect("finish");
+    rx.read_to_end(33).await.unwrap_or_default()
+}
+
+#[tokio::test]
+async fn sharing_authenticated_discovery() {
+    timeout(Duration::from_secs(10), exercise())
+        .await
+        .expect("loopback deadline");
+}
+
+async fn exercise() {
+    let client = keys(1, 9, &[2, 3]);
+    let server = keys(2, 9, &[1]);
+    let wrong = keys(3, 8, &[1]);
+    let a = local(&client).await;
+    let b = local(&server).await;
+    let c = local(&wrong).await;
+    let r = Reference {
+        kind: 1,
+        secret: [77; 32],
+    };
+    let absent = Reference {
+        secret: [55; 32],
+        ..r
+    };
+    let catalog: Arc<[Reference]> = Arc::from([r]);
+    let good = tokio::spawn(accept(b.clone(), server, catalog.clone()));
+    let denied = tokio::spawn(accept(c.clone(), wrong, catalog));
+    let group = |peers: Vec<EndpointAddr>| {
+        Arc::new(Fleet::new(a.clone(), client.clone(), peers.into_iter()))
+    };
+    let fleet = group(vec![b.addr()]);
+    let link = fleet
+        .locate(r)
+        .await
+        .expect("known")
+        .expect("positive proof");
+    assert!(matches!(fleet.locate(absent).await, Ok(None)));
+    assert!(fleet.locate(Reference { kind: 4, ..r }).await.is_err());
+    assert_eq!(raw(&link, &[0, 99]).await, [UNSUPPORTED]);
+    assert!(raw(&link, &[0, 1, 2]).await.is_empty());
+    assert!(raw(&link, &[0; 100]).await.is_empty());
+    let next = fleet.locate(r).await.expect("known").expect("positive");
+    assert!(Arc::ptr_eq(&link, &next));
+    // A valid query replayed on another TLS session cannot prove possession.
+    let query = Query {
+        binding: link.binding,
+        nonce: [4; 32],
+        kind: r.kind,
+    };
+    let mut header = vec![0, 1, r.kind];
+    header.extend(query.nonce);
+    header.extend(query.tag(&r.secret, 0).as_bytes());
+    let response = raw(&link, &header).await;
+    assert_eq!(response[0], HAVE);
+    assert_ne!(response[1..], header[35..]);
+    link.connection.close(0u32.into(), b"");
+    let fresh = fleet.locate(r).await.expect("reconnect").expect("positive");
+    assert_ne!(fresh.binding, link.binding);
+    assert_eq!(raw(&fresh, &header).await, [MISS]);
+
+    // A failed authentication invalidates a negative, not a verified hit.
+    let mixed = group(vec![c.addr(), b.addr()]);
+    assert!(matches!(mixed.locate(r).await, Ok(Some(_))));
+    assert!(mixed.locate(absent).await.is_err());
+    assert!(group(vec![c.addr()]).locate(r).await.is_err());
+    let outsider = keys(4, 9, &[2]);
+    let d = local(&outsider).await;
+    let unlisted = Arc::new(Fleet::new(d.clone(), outsider, std::iter::once(b.addr())));
+    assert!(unlisted.locate(r).await.is_err());
+    good.abort();
+    denied.abort();
+    tokio::join!(a.close(), b.close(), c.close(), d.close());
+}

@@ -12,6 +12,8 @@ pub(crate) struct RuntimeIoState {
     pub(crate) codemode: crate::codemode::Runtime,
     /// Lazy bounded worker for the independent shared blob storage domain.
     pub(crate) blobs: Option<crate::blob_worker::BlobWorker>,
+    /// Only live configured harnesses hold a cross-host sharing lease.
+    pub(crate) sharing: Option<crate::sharing::Lease>,
     /// Immutable startup projection, independent of later shell
     /// reconfiguration.
     pub(crate) blob_socket: Option<PathBuf>,

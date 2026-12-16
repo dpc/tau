@@ -507,6 +507,28 @@ fn runtime_root_from_xdg(xdg_runtime_dir: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(format!("/tmp/tau-{}", current_euid())))
 }
 
+/// Claim a local sharing identity independently of the selected state and
+/// runtime roots. A credential inode can change on every agenix activation.
+pub(crate) fn claim_sharing_identity(public: &[u8; 32]) -> io::Result<File> {
+    let root = runtime_root_from_xdg(None);
+    #[cfg(test)]
+    let root = std::env::var_os("TAU_TEST_IDENTITY_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or(root);
+    ensure_private_runtime_dir(&root, true)?;
+    let path = root.join(format!("identity-{}.lock", blake3::hash(public).to_hex()));
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    validate_claim_file(&file, &path)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
 fn runtime_dir_override() -> Option<PathBuf> {
     RUNTIME_DIR_OVERRIDE.with(|dir| dir.borrow().clone())
 }
@@ -751,7 +773,7 @@ fn reject_known_network_filesystem(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_claim_file(file: &File, path: &Path) -> io::Result<()> {
+pub(crate) fn validate_claim_file(file: &File, path: &Path) -> io::Result<()> {
     let metadata = file
         .metadata()
         .map_err(|source| runtime_path_io_error("inspect session claim", path, source))?;

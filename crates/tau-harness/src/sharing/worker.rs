@@ -1,0 +1,183 @@
+//! The election claim lives on stdin until process exit. Network binding
+//! and all network work are subordinate to local control leases.
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+
+use super::{Credentials, lease, transport, validate_credentials};
+
+/// Private executable entry. Requires the inherited lifetime claim.
+#[doc(hidden)]
+pub fn run_sharing_worker() -> io::Result<()> {
+    rustix::process::setsid()?;
+    let launch = std::env::var(lease::LAUNCH).map_err(|_| io::Error::other("missing launch"))?;
+    let (root, runtime, limits, settings): (
+        PathBuf,
+        PathBuf,
+        tau_proto::BlobLimits,
+        tau_config::settings::Sharing,
+    ) = serde_json::from_str(&launch)?;
+    let claim = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let expected = fs::symlink_metadata(root.join(".sharing.lock"))?;
+    let actual = claim.metadata()?;
+    if !actual.is_file() || actual.dev() != expected.dev() || actual.ino() != expected.ino() {
+        return Err(io::Error::other("invalid sharing claim"));
+    }
+    claim.try_lock()?;
+    let credentials = Arc::new(validate_credentials(&settings)?);
+    let _identity_claim =
+        crate::runtime_dir::claim_sharing_identity(credentials.identity.public().as_bytes())?;
+    let policy = lease::policy(&root, limits, &credentials);
+    let path = lease::socket_path(&runtime, &root);
+    let policy = lease::admission(&claim, &path, policy)?;
+    if let Ok(meta) = path.symlink_metadata() {
+        if !meta.file_type().is_socket() || meta.uid() != crate::runtime_dir::current_euid() {
+            return Err(io::Error::other("unexpected sharing socket path"));
+        }
+        fs::remove_file(&path)?;
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let result = rt.block_on(async {
+        let listener = UnixListener::bind(&path)?;
+        serve(listener, credentials, policy).await
+    });
+    rt.shutdown_background();
+    let _ = fs::remove_file(path);
+    result
+}
+
+enum Request {
+    Join,
+    Locate([u8; 32], transport::Reference),
+}
+
+async fn handshake(
+    mut stream: UnixStream,
+    policy: blake3::Hash,
+) -> io::Result<(UnixStream, Request)> {
+    lease::check_uid(&stream)?;
+    let mut header = [0; lease::VERSION.len()];
+    stream.read_exact(&mut header).await?;
+    if header != lease::VERSION {
+        return Err(io::Error::other("bad version"));
+    }
+    let op = stream.read_u8().await?;
+    let mut key = [0; 32];
+    stream.read_exact(&mut key).await?;
+    let request = match op {
+        0 if policy == blake3::Hash::from_bytes(key) => Request::Join,
+        1 => {
+            let kind = stream.read_u8().await?;
+            let mut secret = [0; 32];
+            stream.read_exact(&mut secret).await?;
+            Request::Locate(key, transport::Reference { kind, secret })
+        }
+        _ => {
+            stream.write_u8(1).await?;
+            return Err(io::Error::other("incompatible lease"));
+        }
+    };
+    Ok((stream, request))
+}
+
+async fn serve(
+    listener: UnixListener,
+    credentials: Arc<Credentials>,
+    policy: blake3::Hash,
+) -> io::Result<()> {
+    let mut pending = JoinSet::new();
+    let mut leases = JoinSet::new();
+    let mut transfers = JoinSet::new();
+    let mut active = HashMap::new();
+    let (network, ready) = watch::channel(None);
+    let mut router = std::pin::pin!(transport::run(credentials, network));
+    let startup = sleep(lease::START);
+    tokio::pin!(startup);
+    loop {
+        tokio::select! {
+            biased;
+            closed = leases.join_next(), if !leases.is_empty() => {
+                let id = closed.expect("lease task").map_err(io::Error::other)?;
+                active.remove(&id);
+                if active.is_empty() { return Ok(()); }
+            }
+            _ = &mut startup, if active.is_empty() => return Ok(()),
+            _ = &mut router, if !active.is_empty() => return Err(io::Error::other("sharing network stopped")),
+            _ = transfers.join_next(), if !transfers.is_empty() => {},
+            Some(result) = pending.join_next(), if !pending.is_empty() => {
+                let Ok(Ok(Ok((stream, request)))) = result else { continue; };
+                match request {
+                    Request::Join => {
+                        if leases.len() >= 1024 { continue; }
+                        let id = rand::random::<[u8; 32]>();
+                        let (cancel, _) = watch::channel(());
+                        active.insert(id, cancel);
+                        leases.spawn(hold(stream, id));
+                    }
+                    Request::Locate(id, reference) => {
+                        if transfers.len() >= 64 { continue; }
+                        let Some(owner) = active.get(&id) else { continue; };
+                        let mut revoked = owner.subscribe();
+                        let fleet = ready.borrow().clone();
+                        transfers.spawn(async move {
+                            tokio::select! {
+                                biased;
+                                _ = revoked.changed() => {},
+                                _ = locate(stream, fleet, reference) => {},
+                            }
+                        });
+                    }
+                }
+            }
+            incoming = listener.accept(), if pending.len() < 32 => {
+                let (stream, _) = incoming?;
+                pending.spawn(timeout(Duration::from_secs(2), handshake(stream, policy)));
+            }
+        }
+    }
+}
+
+async fn hold(mut stream: UnixStream, id: [u8; 32]) -> [u8; 32] {
+    if matches!(
+        timeout(Duration::from_secs(2), async {
+            stream.write_u8(0).await?;
+            stream.write_all(&id).await
+        })
+        .await,
+        Ok(Ok(()))
+    ) {
+        let _ = stream.read_u8().await;
+    }
+    id
+}
+
+async fn locate(
+    mut stream: UnixStream,
+    fleet: Option<Arc<transport::Fleet>>,
+    reference: transport::Reference,
+) {
+    let Some(fleet) = fleet else { return };
+    let status = tokio::select! {
+        _ = stream.read_u8() => return,
+        result = fleet.locate(reference) => match result {
+            Ok(Some(_)) => 0,
+            Ok(None) => 1,
+            Err(()) => 2,
+        },
+    };
+    let _ = stream.write_u8(status).await;
+}

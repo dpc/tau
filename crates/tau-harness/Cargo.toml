@@ -40,7 +40,7 @@ ciborium.workspace = true
 dirs.workspace = true
 fs2.workspace = true
 handlebars.workspace = true
-iroh-base = { version = "1.7.0", features = ["key"] }
+iroh = { version = "1.7.0", default-features = false, features = ["tls-ring"] }
 json5.workspace = true
 libc.workspace = true
 listenfd.workspace = true
@@ -49,6 +49,7 @@ regex.workspace = true
 rustix = { version = "0.38", default-features = false, features = [
   "event",
   "fs",
+  "process",
   "std",
 ] }
 serde.workspace = true
@@ -71,6 +72,7 @@ tau-template.workspace = true
 tau-util-fs-err.workspace = true
 tempfile.workspace = true
 time.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 zeroize = "1.9"
 

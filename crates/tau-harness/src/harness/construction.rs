@@ -498,6 +498,7 @@ impl Harness {
                 ui_alerts: None,
                 codemode: CodemodeRuntime::new(&harness_settings.startup.codemode),
                 blobs: None,
+                sharing: None,
                 blob_socket,
                 sockets: Default::default(),
                 tx,
@@ -939,7 +940,7 @@ impl Harness {
             project_root,
         } = construction;
         let startup_started_at = Instant::now();
-        crate::sharing::validate_startup(
+        let sharing = crate::sharing::validate_startup(
             &config.harness_settings.startup,
             &state_dir,
             launch.storage_mode.is_memory_only(),
@@ -1013,6 +1014,10 @@ impl Harness {
             roles,
             project_root,
         })?;
+        if let Some(plan) = sharing {
+            harness.runtime_io.sharing =
+                Some(plan.join(&retention_state_dir, config.harness_settings.blob_limits)?);
+        }
         harness.config.provider_settings_snapshots = provider_settings_snapshots;
         if !ignore_startup_environment {
             // Keep HOME intact for shell-side project discovery: it excludes
@@ -1252,6 +1257,7 @@ impl Harness {
                 ui_alerts: None,
                 codemode: CodemodeRuntime::new(&parts.harness_settings.startup.codemode),
                 blobs: None,
+                sharing: None,
                 blob_socket,
                 sockets: Default::default(),
                 tx,

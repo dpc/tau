@@ -794,6 +794,15 @@ pub fn main_with_args() -> std::process::ExitCode {
 /// command, using caller-provided component registrations for
 /// `component` dispatch.
 pub fn main_with_args_and_components(components: &[Component]) -> std::process::ExitCode {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("__tau-sharing-worker")])
+    {
+        return match tau_harness::run_sharing_worker() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(_) => std::process::ExitCode::FAILURE,
+        };
+    }
     let build_revision = build_revision();
     tau_client::initialize_diagnostic_build_revision(build_revision.clone());
     tau_ext_provider_builtin::initialize_cache_diagnostic_build(build_revision);

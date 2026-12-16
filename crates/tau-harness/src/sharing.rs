@@ -1,12 +1,17 @@
-//! Startup-only provisioning. Never pass secret bytes through config or
+//! Live-only sharing. Never pass secret bytes through config or
 //! diagnostics.
+mod lease;
+mod transport;
+mod worker;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use iroh_base::{EndpointId, SecretKey};
+use iroh::{EndpointId, SecretKey};
+pub(crate) use lease::Lease;
 use tau_config::settings::HarnessStartup;
+pub use worker::run_sharing_worker;
 use zeroize::Zeroizing;
 
 /// Derive only the public endpoint ID, independently of config or session
@@ -20,20 +25,35 @@ pub(crate) fn validate_startup(
     startup: &HarnessStartup,
     root: &Path,
     memory_only: bool,
-) -> io::Result<()> {
+) -> io::Result<Option<Plan>> {
     let Some(sharing) = startup.sharing.as_ref() else {
-        return Ok(());
+        return Ok(None);
     };
     if memory_only
         || startup.use_forwarded_blobs
         || tau_config::settings::standard_state_dir().as_deref() != Some(root)
     {
-        return Ok(());
+        return Ok(None);
     }
-    validate_credentials(sharing)
+    Ok(Some(Plan {
+        settings: sharing.clone(),
+        credentials: validate_credentials(sharing)?,
+    }))
 }
 
-fn validate_credentials(sharing: &tau_config::settings::Sharing) -> io::Result<()> {
+/// A validated startup snapshot, consumed when the state root exists.
+pub(crate) struct Plan {
+    settings: tau_config::settings::Sharing,
+    credentials: Credentials,
+}
+
+struct Credentials {
+    identity: SecretKey,
+    group: Zeroizing<[u8; 32]>,
+    peers: Vec<EndpointId>,
+}
+
+fn validate_credentials(sharing: &tau_config::settings::Sharing) -> io::Result<Credentials> {
     let seed = read_key(&sharing.identity_file, "sharing.identity_file")?;
     let group = read_key(&sharing.group_key_file, "sharing.group_key_file")?;
     if seed == group {
@@ -42,10 +62,14 @@ fn validate_credentials(sharing: &tau_config::settings::Sharing) -> io::Result<(
         ));
     }
     let own = SecretKey::from_bytes(&seed).public();
+    let mut peers = Vec::new();
     for member in &sharing.members {
         let id = member
             .parse::<EndpointId>()
             .map_err(|_| io::Error::other("invalid sharing.members endpoint"))?;
+        if id != own {
+            peers.push(id);
+        }
         if id.as_verifying_key().is_weak() {
             return Err(io::Error::other("weak sharing.members endpoint"));
         }
@@ -55,7 +79,11 @@ fn validate_credentials(sharing: &tau_config::settings::Sharing) -> io::Result<(
             "sharing.members must include the local public ID",
         ));
     }
-    Ok(())
+    Ok(Credentials {
+        identity: SecretKey::from_bytes(&seed),
+        group,
+        peers,
+    })
 }
 
 fn read_key(path: &Path, field: &str) -> io::Result<Zeroizing<[u8; 32]>> {

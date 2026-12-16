@@ -1,0 +1,336 @@
+//! Private, versioned endpoint-to-endpoint RPC. Only the dialer initiates
+//! calls; QUIC stream boundaries + FIN frame the fixed-size Locate request.
+use std::sync::Arc;
+use std::time::Duration;
+
+use iroh::endpoint::{Connection, Incoming, presets};
+use iroh::{Endpoint, EndpointAddr};
+use tokio::sync::{Mutex, Semaphore, watch};
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
+
+use super::Credentials;
+
+const ALPN: &[u8] = b"tau/share/1";
+const AUTH: Duration = Duration::from_secs(8);
+const LOOKUP: Duration = Duration::from_secs(12);
+const LOCATE: u16 = 1;
+const MISS: u8 = 0;
+const HAVE: u8 = 1;
+const UNSUPPORTED: u8 = 2;
+const BUSY: u8 = 3;
+
+/// Failures, including partial negative evidence, never imply absence.
+type Result<T> = std::result::Result<T, ()>;
+
+#[derive(Clone, Copy)]
+pub(super) struct Reference {
+    pub kind: u8,
+    /// Domain-separated digest of the exact reference bytes.
+    pub secret: [u8; 32],
+}
+
+pub(super) struct Link {
+    connection: Connection,
+    binding: [u8; 32],
+}
+
+impl Link {
+    fn pinned(connection: Connection, c: &Credentials, initiator: bool) -> Result<Self> {
+        let peer = connection.remote_id();
+        if connection.alpn() != ALPN || !c.peers.contains(&peer) {
+            return Err(());
+        }
+        let own = c.identity.public();
+        let ids = if initiator { [own, peer] } else { [peer, own] };
+        let mut context = [0; 64];
+        context[..32].copy_from_slice(ids[0].as_bytes());
+        context[32..].copy_from_slice(ids[1].as_bytes());
+        let mut binding = [0; 32];
+        connection
+            .export_keying_material(&mut binding, b"EXPORTER-tau/share/1", &context)
+            .map_err(|_| ())?;
+        Ok(Self {
+            connection,
+            binding,
+        })
+    }
+
+    fn proof(&self, c: &Credentials, role: u8) -> blake3::Hash {
+        let mut mac = blake3::Hasher::new_keyed(&c.group);
+        mac.update(&[role]).update(&self.binding).finalize()
+    }
+
+    async fn authenticate(&self, c: &Credentials, caller: bool) -> Result<()> {
+        let (mut tx, mut rx) = if caller {
+            self.connection.open_bi().await.map_err(|_| ())?
+        } else {
+            self.connection.accept_bi().await.map_err(|_| ())?
+        };
+        let send = async {
+            tx.write_all(self.proof(c, u8::from(!caller)).as_bytes())
+                .await
+                .map_err(|_| ())?;
+            tx.finish().map_err(|_| ())
+        };
+        let check = async {
+            let bytes = rx.read_to_end(32).await.map_err(|_| ())?;
+            verify(self.proof(c, u8::from(caller)), &bytes)
+        };
+        if caller {
+            send.await?;
+            check.await
+        } else {
+            check.await?;
+            send.await
+        }
+    }
+
+    async fn probe(&self, r: Reference) -> Result<bool> {
+        let (mut tx, mut rx) = self.connection.open_bi().await.map_err(|_| ())?;
+        let query = Query {
+            binding: self.binding,
+            nonce: rand::random(),
+            kind: r.kind,
+        };
+        let mut header = Vec::with_capacity(67);
+        header.extend(LOCATE.to_be_bytes());
+        header.push(r.kind);
+        header.extend(query.nonce);
+        header.extend(query.tag(&r.secret, 0).as_bytes());
+        tx.write_all(&header).await.map_err(|_| ())?;
+        tx.finish().map_err(|_| ())?;
+        let reply = rx.read_to_end(33).await.map_err(|_| ())?;
+        match reply.as_slice() {
+            [MISS] => Ok(false),
+            [HAVE, proof @ ..] => verify(query.tag(&r.secret, 1), proof).map(|()| true),
+            _ => Err(()),
+        }
+    }
+}
+
+fn verify(expected: blake3::Hash, bytes: &[u8]) -> Result<()> {
+    let received = blake3::Hash::from_bytes(bytes.try_into().map_err(|_| ())?);
+    (received == expected).then_some(()).ok_or(())
+}
+
+struct Query {
+    binding: [u8; 32],
+    nonce: [u8; 32],
+    kind: u8,
+}
+
+impl Query {
+    fn tag(&self, secret: &[u8; 32], role: u8) -> blake3::Hash {
+        let mut mac = blake3::Hasher::new_keyed(secret);
+        mac.update(b"tau/share/1/locate")
+            .update(&[role, self.kind])
+            .update(&self.binding)
+            .update(&self.nonce)
+            .finalize()
+    }
+
+    fn answer(binding: [u8; 32], request: &[u8], catalog: &[Reference]) -> Result<Vec<u8>> {
+        let [hi, lo, body @ ..] = request else {
+            return Err(());
+        };
+        if u16::from_be_bytes([*hi, *lo]) != LOCATE {
+            return Ok(vec![UNSUPPORTED]);
+        }
+        if body.len() != 65 {
+            return Err(());
+        }
+        let query = Self {
+            binding,
+            kind: body[0],
+            nonce: body[1..33].try_into().map_err(|_| ())?,
+        };
+        // No resource handler installed yet. Unsupported is not a miss.
+        if !catalog.iter().any(|r| r.kind == query.kind) {
+            return Ok(vec![UNSUPPORTED]);
+        }
+        let mut answer = None;
+        for r in catalog.iter().filter(|r| r.kind == query.kind) {
+            if verify(query.tag(&r.secret, 0), &body[33..]).is_ok() {
+                let proof = query.tag(&r.secret, 1);
+                if answer.replace(proof).is_some() {
+                    return Ok(vec![BUSY]);
+                }
+            }
+        }
+        let Some(proof) = answer else {
+            return Ok(vec![MISS]);
+        };
+        let mut reply = vec![HAVE];
+        reply.extend(proof.as_bytes());
+        Ok(reply)
+    }
+}
+
+struct Peer {
+    address: EndpointAddr,
+    cached: Mutex<Option<Arc<Link>>>,
+}
+
+pub(super) struct Fleet {
+    endpoint: Endpoint,
+    credentials: Arc<Credentials>,
+    peers: Vec<Peer>,
+}
+
+impl Fleet {
+    fn new(
+        endpoint: Endpoint,
+        credentials: Arc<Credentials>,
+        addresses: impl Iterator<Item = EndpointAddr>,
+    ) -> Self {
+        let peers = addresses
+            .map(|address| Peer {
+                address,
+                cached: Mutex::new(None),
+            })
+            .collect();
+        Self {
+            endpoint,
+            credentials,
+            peers,
+        }
+    }
+
+    async fn connect(&self, peer: &Peer) -> Result<Arc<Link>> {
+        let mut cache = peer.cached.lock().await;
+        if let Some(link) = cache
+            .as_ref()
+            .filter(|l| l.connection.close_reason().is_none())
+        {
+            return Ok(link.clone());
+        }
+        let c = self
+            .endpoint
+            .connect(peer.address.clone(), ALPN)
+            .await
+            .map_err(|_| ())?;
+        let link = Arc::new(Link::pinned(c, &self.credentials, true)?);
+        link.authenticate(&self.credentials, true).await?;
+        *cache = Some(link.clone());
+        Ok(link)
+    }
+
+    pub(super) async fn locate(self: &Arc<Self>, r: Reference) -> Result<Option<Arc<Link>>> {
+        let mut pending = JoinSet::new();
+        for index in 0..self.peers.len() {
+            let fleet = self.clone();
+            pending.spawn(timeout(LOOKUP, async move {
+                let link = timeout(AUTH, fleet.connect(&fleet.peers[index]))
+                    .await
+                    .map_err(|_| ())??;
+                Ok::<_, ()>(link.probe(r).await?.then_some(link))
+            }));
+        }
+        let mut complete = !pending.is_empty();
+        while let Some(result) = pending.join_next().await {
+            match result {
+                Ok(Ok(Ok(Some(link)))) => return Ok(Some(link)),
+                Ok(Ok(Ok(None))) => {}
+                _ => complete = false,
+            }
+        }
+        if complete { Ok(None) } else { Err(()) }
+    }
+}
+
+async fn admit(incoming: Incoming, c: Arc<Credentials>) -> Result<Link> {
+    let connection = incoming.await.map_err(|_| ())?;
+    let link = Link::pinned(connection, &c, false)?;
+    link.authenticate(&c, false).await?;
+    Ok(link)
+}
+
+async fn serve(link: Link, catalog: Arc<[Reference]>, budget: Arc<Semaphore>) {
+    let mut calls = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = calls.join_next(), if !calls.is_empty() => {},
+            opened = link.connection.accept_bi(), if calls.len() < 8 => {
+                let Ok((mut tx, mut rx)) = opened else { return; };
+                let catalog = catalog.clone();
+                let binding = link.binding;
+                let permit = budget.clone().try_acquire_owned();
+                calls.spawn(timeout(LOOKUP, async move {
+                    let Ok(_permit) = permit else { return; };
+                    let Ok(header) = rx.read_to_end(67).await else { return; };
+                    let Ok(reply) = Query::answer(binding, &header, &catalog) else { return; };
+                    if tx.write_all(&reply).await.is_ok() { let _ = tx.finish(); }
+                }));
+            }
+        }
+    }
+}
+
+async fn accept(endpoint: Endpoint, credentials: Arc<Credentials>, catalog: Arc<[Reference]>) {
+    let mut pending = JoinSet::new();
+    let mut sessions = JoinSet::new();
+    let calls = Arc::new(Semaphore::new(32));
+    loop {
+        tokio::select! {
+            _ = sessions.join_next(), if !sessions.is_empty() => {},
+            Some(result) = pending.join_next(), if !pending.is_empty() => {
+                if let Ok(Ok(Ok(link))) = result && sessions.len() < 32 {
+                    sessions.spawn(serve(link, catalog.clone(), calls.clone()));
+                }
+            }
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { return; };
+                if pending.len() >= 16 { incoming.ignore(); continue; }
+                pending.spawn(timeout(AUTH, admit(incoming, credentials.clone())));
+            }
+        }
+    }
+}
+
+async fn bind(identity: iroh::SecretKey) -> Result<Endpoint> {
+    #[cfg(not(test))]
+    let builder = Endpoint::builder(presets::N0);
+    #[cfg(test)]
+    let builder = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .map_err(|_| ())?
+        .relay_mode(iroh::RelayMode::Disabled);
+    // Cap in-flight data even before the remote authenticates.
+    let transport = iroh::endpoint::QuicTransportConfig::builder()
+        .max_concurrent_uni_streams(0u32.into())
+        .max_concurrent_bidi_streams(16u32.into())
+        .datagram_receive_buffer_size(None)
+        .stream_receive_window((256u32 * 1024).into())
+        .receive_window((1024u32 * 1024).into())
+        .send_window(1024 * 1024)
+        .build();
+    builder
+        .transport_config(transport)
+        .secret_key(identity)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .map_err(|_| ())
+}
+
+/// Never make local admission depend on network availability.
+pub(super) async fn run(c: Arc<Credentials>, ready: watch::Sender<Option<Arc<Fleet>>>) {
+    loop {
+        if let Ok(endpoint) = bind(c.identity.clone()).await {
+            let peers = c.peers.iter().copied().map(EndpointAddr::from);
+            ready.send_replace(Some(Arc::new(Fleet::new(
+                endpoint.clone(),
+                c.clone(),
+                peers,
+            ))));
+            accept(endpoint, c.clone(), Arc::from([])).await;
+            ready.send_replace(None);
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests;
