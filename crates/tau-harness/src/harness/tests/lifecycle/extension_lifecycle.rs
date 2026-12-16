@@ -1593,10 +1593,11 @@ fn termination_command_wakes_idle_event_loop() {
     h.shutdown().expect("shutdown");
 }
 
-/// A crashing tool receives three delayed replacements for the whole session,
-/// and the final crash emits one mandatory disable notice.
+/// A crashing tool receives six increasingly delayed replacements for the
+/// session. Exhaustion emits one replayable notice and allows operator
+/// recovery.
 #[test]
-fn crashing_supervised_tool_uses_fake_clock_and_stops_after_three_restarts() {
+fn crashing_supervised_tool_backs_off_six_times_before_disabling() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let extension_name = "x".repeat(tau_proto::EXTENSION_NAME_MAX_BYTES);
@@ -1607,47 +1608,64 @@ fn crashing_supervised_tool_uses_fake_clock_and_stops_after_three_restarts() {
     );
     let mut now = Instant::now();
 
-    for expected_attempt in 0..=MAX_EXTENSION_RESTART_ATTEMPTS {
+    for delay_seconds in [1, 2, 4, 8, 16, 32] {
         let connection_id = drive_crashed_extension_cleanup(&mut h, &extension_name, now);
-        let entry = &h.extensions.entries[&connection_id];
-        assert_eq!(entry.restart_attempt, expected_attempt);
-        if expected_attempt == MAX_EXTENSION_RESTART_ATTEMPTS {
-            assert!(!entry.respawn_allowed);
-            assert!(!h.extensions.restart_deadlines.contains_key(&connection_id));
-            break;
-        }
-
         let restart_at = h.extensions.restart_deadlines[&connection_id];
-        assert_eq!(restart_at, now + EXTENSION_RESTART_DELAY);
+        assert_eq!(restart_at, now + Duration::from_secs(delay_seconds));
         h.process_runtime_deadlines_at(restart_at - Duration::from_nanos(1));
-        assert_eq!(
-            h.extensions.entries[&connection_id].restart_attempt,
-            expected_attempt
-        );
+        assert!(h.extensions.restart_deadlines.contains_key(&connection_id));
         h.process_runtime_deadlines_at(restart_at);
         now = restart_at;
     }
+    let exhausted = drive_crashed_extension_cleanup(&mut h, &extension_name, now);
+    assert!(!h.extensions.entries[&exhausted].respawn_allowed);
+    assert!(!h.extensions.restart_deadlines.contains_key(&exhausted));
 
-    let restart_events = event_log_events(&h)
-        .iter()
-        .filter(|event| matches!(event, Event::ExtensionRestarting(_)))
-        .count();
-    assert_eq!(restart_events, MAX_EXTENSION_RESTART_ATTEMPTS as usize);
-    let disable_notices = event_log_events(&h)
+    let ui_sink = connect_test_client(&mut h, "late-ui", tau_proto::ClientKind::Ui);
+    h.handle_client_event(
+        "late-ui",
+        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
+            historical_selectors: Vec::new(),
+            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
+        })),
+    )
+    .expect("subscribe after exhaustion");
+    let notice_message = format!(
+        "Extension disabled after 6 automatic restart attempts; retry with `:extension restart {extension_name}`"
+    );
+    assert_eq!(
+        ui_sink
+            .lock()
+            .expect("ui sink")
+            .iter()
+            .filter(|routed| matches!(
+                peel_inner_event(&routed.frame),
+                Some(Event::HarnessNotice(notice))
+                    if notice.message == notice_message
+                        && notice.purpose == tau_proto::NoticePurpose::Alert
+                        && notice.level == tau_proto::NoticeLevel::Warning
+            ))
+            .count(),
+        1
+    );
+
+    let now = now + Duration::from_secs(60);
+    h.process_runtime_deadlines_at(now);
+    let attempts = event_log_events(&h)
         .into_iter()
         .filter_map(|event| match event {
-            Event::HarnessNotice(notice)
-                if notice.message.contains("automatic restart attempts") =>
-            {
-                Some(notice)
-            }
+            Event::ExtensionRestarting(restart) => Some(restart.attempt),
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(disable_notices.len(), 1);
-    assert_eq!(disable_notices[0].purpose, tau_proto::NoticePurpose::Alert);
-    assert_eq!(disable_notices[0].level, tau_proto::NoticeLevel::Warning);
-    assert!(disable_notices[0].message.len() <= MAX_EXTENSION_RESTART_NOTICE_BYTES);
+    assert_eq!(attempts, [1, 2, 3, 4, 5, 6]);
+
+    let name = crate::test_extension_name(extension_name);
+    assert_eq!(h.retry_exhausted_extensions(Some(&name), now), [name]);
+    assert_eq!(
+        h.extensions.restart_deadlines[&exhausted],
+        now + Duration::from_secs(1)
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -1694,7 +1712,7 @@ fn named_exhausted_extension_retry_is_selective() {
     assert!(h.extensions.entries[&exhausted].respawn_allowed);
     assert_eq!(
         h.extensions.restart_deadlines[&exhausted],
-        now + EXTENSION_RESTART_DELAY
+        now + Duration::from_secs(1)
     );
     assert!(
         h.extensions
@@ -1793,7 +1811,7 @@ fn exhausted_extension_retry_replaces_stale_generation() {
         [crate::test_extension_name("stale-generation")]
     );
 
-    h.process_runtime_deadlines_at(now + EXTENSION_RESTART_DELAY);
+    h.process_runtime_deadlines_at(now + Duration::from_secs(1));
 
     let current = h
         .extension_connection_id("stale-generation")
@@ -1803,6 +1821,9 @@ fn exhausted_extension_retry_replaces_stale_generation() {
     assert!(!h.extensions.entries.contains_key(&stale));
     assert!(!h.extensions.restart_budget_disabled.contains(&stale));
     assert_eq!(h.extensions.entries[&current].restart_attempt, 1);
+    h.handle_supervised_writer_cleanup_complete_at(&stale, now + Duration::from_secs(2))
+        .expect("ignore late cleanup for retired generation");
+    assert!(h.extensions.restart_deadlines.is_empty());
     h.shutdown().expect("shutdown");
 }
 
@@ -9351,9 +9372,9 @@ fn failed_spawn_retry_delay_anchors_to_late_fake_clock_now() {
     assert_eq!(h.extensions.entries[connection_id].restart_attempt, 1);
     assert_eq!(
         h.extensions.restart_deadlines[connection_id],
-        late_now + EXTENSION_RESTART_DELAY
+        late_now + Duration::from_secs(2)
     );
-    h.process_runtime_deadlines_at(late_now + EXTENSION_RESTART_DELAY);
+    h.process_runtime_deadlines_at(late_now + Duration::from_secs(2));
     assert_eq!(h.extensions.entries[connection_id].restart_attempt, 2);
     h.shutdown().expect("shutdown");
 }
@@ -9415,7 +9436,7 @@ fn nonreading_child_is_reaped_before_delayed_replacement() {
 
     assert!(!process_is_signalable(child_pid));
     let restart_at = h.extensions.restart_deadlines[&connection_id];
-    assert_eq!(restart_at, cleanup_at + EXTENSION_RESTART_DELAY);
+    assert_eq!(restart_at, cleanup_at + Duration::from_secs(1));
     h.process_runtime_deadlines_at(restart_at - Duration::from_nanos(1));
     assert_eq!(h.extensions.entries[&connection_id].restart_attempt, 0);
     h.process_runtime_deadlines_at(restart_at);

@@ -23,7 +23,7 @@ use crate::extension::{
 use crate::harness::extensions::StartupDeadline;
 use crate::harness::provider_startup::{self, ProviderStartupSnapshot};
 use crate::harness::{
-    ClientWriterFailure, EXTENSION_RESTART_DELAY, HarnessSessionLaunch, HarnessStartupInputs,
+    ClientWriterFailure, HarnessSessionLaunch, HarnessStartupInputs,
     MAX_EXTENSION_RESTART_ATTEMPTS, MAX_EXTENSION_RESTART_NOTICE_BYTES, PendingTool,
     extension_disconnected_tool_call_error_message, extension_restart_disabled_notice,
     prompt_snapshot_tool_error_message, tool_available_again_notice_prompt,

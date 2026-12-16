@@ -521,10 +521,13 @@ impl Harness {
             self.emit_info_important(&message);
             return;
         }
+        // The counter records attempts already spent, including replacements
+        // that reached Ready. The first retry therefore waits one second.
+        let delay = INITIAL_EXTENSION_RESTART_DELAY * (1 << entry.restart_attempt);
         self.extensions
             .restart_deadlines
             .entry(connection_id)
-            .or_insert(now + EXTENSION_RESTART_DELAY);
+            .or_insert(now + delay);
     }
 
     /// Starts a fresh bounded restart cycle for the requested exhausted
