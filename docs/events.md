@@ -1282,8 +1282,10 @@ terminal silently no-op. See
   `transient_compaction_exhausted` reason records bounded retries before accepted
   semantic output. Final failure pauses ordinary inference on the matching model
   and lineage until explicit recovery succeeds. Fresh ordinary terminals, input,
-  queue polling, timers, and restart do not lift that pause. Historical
-  `provider_error` failures remain unclassified and require explicit recovery.
+  queue polling, timers, and restart do not lift that pause. A `provider_error`
+  failure can carry the provider terminal's `error_category` for display only.
+  The field is optional. Historical failures without it remain unclassified.
+  Recovery works the same with or without the category.
   `local_summary_unusable` records a clean completed no-tool summary with no
   usable narrative. Its output-free canonical provider terminal commits first.
   It may pre-mint a smaller-prefix successor, with four such successors per

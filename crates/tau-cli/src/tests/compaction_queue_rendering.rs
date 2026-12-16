@@ -137,6 +137,7 @@ fn compaction_size_retreat_warning_is_concise_grouped_and_replayable() {
                     resume_through: start.resume_through,
                 }),
                 output_length_continuation: None,
+                error_category: None,
                 incomplete_response: None,
             })
         };
@@ -253,6 +254,7 @@ fn ui_compaction_queue_retires_on_start() {
                 resume_through: None,
                 context_retreat: None,
                 output_length_continuation: None,
+                error_category: None,
                 incomplete_response: None,
             }),
         );

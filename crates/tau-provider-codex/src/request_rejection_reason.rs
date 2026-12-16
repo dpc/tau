@@ -11,6 +11,8 @@ pub(crate) enum RequestRejectionReason {
     MisalignmentPolicy,
     /// The provider rejected the prompt as invalid.
     InvalidPrompt,
+    /// The provider rejected the prompt as invalid and said it was flagged.
+    InvalidPromptFlagged,
     /// The requested model does not exist or is unavailable to this account.
     ModelNotFound,
 }
@@ -28,13 +30,35 @@ impl RequestRejectionReason {
         }
     }
 
+    /// Refine an invalid-prompt rejection for display without changing its
+    /// code.
+    pub(crate) fn with_display_message(self, message: &str) -> Self {
+        const POLICY_NOTICE: &str =
+            "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
+        if self == Self::InvalidPrompt && message.starts_with(POLICY_NOTICE) {
+            Self::InvalidPromptFlagged
+        } else {
+            self
+        }
+    }
+
+    /// Return a display-only category without retaining provider prose.
+    pub(crate) const fn error_category(self) -> tau_proto::ProviderErrorCategory {
+        use tau_proto::ProviderErrorCategory as Category;
+        match self {
+            Self::InvalidPromptFlagged => Category::PromptFlagged,
+            Self::InvalidPrompt => Category::InvalidPrompt,
+            _ => Category::RequestRejected,
+        }
+    }
+
     /// Return a fixed local label without exposing provider-authored text.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::CyberPolicy => "cyber_policy",
             Self::BioPolicy => "bio_policy",
             Self::MisalignmentPolicy => "misalignment_policy_violation",
-            Self::InvalidPrompt => "invalid_prompt",
+            Self::InvalidPrompt | Self::InvalidPromptFlagged => "invalid_prompt",
             Self::ModelNotFound => "model_not_found",
         }
     }

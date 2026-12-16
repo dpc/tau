@@ -1705,6 +1705,7 @@ impl Harness {
             resume_through: Some(checkpoint.through),
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         };
         self.publish_event_for_agent_with_completion(
@@ -2282,31 +2283,11 @@ impl Harness {
         failure: Option<prepared_standalone_failure::PreparedStandaloneFailure>,
         source: Option<&tau_proto::ConnectionId>,
     ) {
-        match rejection {
-            StandaloneCompactionRejection::ProviderError
-            | StandaloneCompactionRejection::LocalSummaryUnusable
-            | StandaloneCompactionRejection::TransientCompactionExhausted => self.emit_info(&format!(
-                "provider failed standalone compaction for agent_prompt_id={}",
-                response.agent_prompt_id
-            )),
-            StandaloneCompactionRejection::ContextWindowExceeded
-            | StandaloneCompactionRejection::MessageTooLarge => self.emit_info(&format!(
-                "provider context-rejected standalone compaction for agent_prompt_id={}",
-                response.agent_prompt_id
-            )),
-            StandaloneCompactionRejection::InvalidStop => self.emit_info(&format!(
-                "provider returned a non-terminal standalone compaction stop for agent_prompt_id={}",
-                response.agent_prompt_id
-            )),
-            StandaloneCompactionRejection::OutputLengthExceeded => self.emit_info(&format!(
-                "provider exhausted standalone compaction output for agent_prompt_id={}",
-                response.agent_prompt_id
-            )),
-            StandaloneCompactionRejection::InvalidWindow => self.emit_info(&format!(
-                "provider returned an invalid standalone compaction window for agent_prompt_id={}",
-                response.agent_prompt_id
-            )),
-        }
+        tracing::debug!(
+            agent_prompt_id = %response.agent_prompt_id,
+            reason = ?rejection.durable_reason(),
+            "rejected standalone compaction terminal"
+        );
         if matches!(
             rejection,
             StandaloneCompactionRejection::ContextWindowExceeded
@@ -2483,6 +2464,13 @@ impl Harness {
                 resume_through,
                 context_retreat: retreat_plan,
                 output_length_continuation,
+                error_category: if final_reason
+                    == tau_proto::StandaloneCompactionFailureReason::ProviderError
+                {
+                    response.error_category
+                } else {
+                    None
+                },
                 incomplete_response: response
                     .backend
                     .as_ref()
@@ -2509,7 +2497,6 @@ impl Harness {
                     }),
             },
             batch_parent,
-            diagnostic_reason: reason,
         })
     }
 
@@ -2525,7 +2512,6 @@ impl Harness {
         let prepared_standalone_failure::PreparedStandaloneFailure {
             failed,
             batch_parent,
-            diagnostic_reason: reason,
         } = prepared;
         let has_successor =
             failed.context_retreat.is_some() || failed.output_length_continuation.is_some();
@@ -2550,25 +2536,6 @@ impl Harness {
         self.clear_prompt_tool_snapshot(&response.agent_prompt_id);
         if !has_successor {
             self.settle_standalone_provider_watch_status(cid, response);
-            let detail = match reason {
-                tau_proto::StandaloneCompactionFailureReason::ProviderError => response
-                    .error_category
-                    .unwrap_or(tau_proto::ProviderErrorCategory::Unknown)
-                    .description(),
-                _ => reason.description(),
-            };
-            let recovery = if matches!(
-                reason,
-                tau_proto::StandaloneCompactionFailureReason::TransientCompactionExhausted
-                    | tau_proto::StandaloneCompactionFailureReason::LocalSummaryUnusable
-            ) {
-                "inference is paused; recover explicitly with :compact or authorized agent_compact"
-            } else {
-                "retry with :compact, switch model/role, or rewind"
-            };
-            self.emit_info_important(&format!(
-                "standalone compaction failed for agent `{cid}` ({reason:?}): {detail}; {recovery}"
-            ));
         }
         self.publish_event_for_agent_with_completion(
             cid,

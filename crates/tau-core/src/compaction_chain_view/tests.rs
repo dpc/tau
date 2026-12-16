@@ -178,6 +178,7 @@ fn cost_knowledge_distinguishes_dispatch_ambiguity_from_preflight() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -232,6 +233,7 @@ fn cost_knowledge_distinguishes_dispatch_ambiguity_from_preflight() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -290,6 +292,7 @@ fn unstarted_decision_and_stale_terminal_have_explicit_completion() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -343,6 +346,7 @@ fn elapsed_reports_missing_and_reversed_clock_quality() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );

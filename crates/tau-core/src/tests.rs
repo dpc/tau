@@ -557,6 +557,7 @@ fn manual_compaction_generation_replays_and_guards_durable_admission() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
         checkpoint("ap-second"),

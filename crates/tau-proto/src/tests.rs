@@ -2220,6 +2220,7 @@ fn representative_events() -> Vec<Event> {
             resume_through: Some(AgentHead::Node(NodeId::new(1))),
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
         Event::AgentExecFinal(AgentExecFinal {
@@ -6304,6 +6305,7 @@ fn standalone_compaction_incomplete_round_trips_in_json_and_cbor() {
         resume_through: Some(AgentHead::Node(NodeId::new(6))),
         context_retreat: None,
         output_length_continuation: None,
+        error_category: None,
         incomplete_response: Some(Box::new(StandaloneCompactionIncomplete {
             agent_prompt_id: test_agent_prompt_id("ap-incomplete"),
             output_items: vec![ContextItem::Reasoning(

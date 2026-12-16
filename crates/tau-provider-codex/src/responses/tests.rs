@@ -6586,6 +6586,46 @@ fn stream_error_retry_headers_preserve_precedence_and_validation() {
     assert_eq!(error.retry_decision().expect("retry").retry_after, None);
 }
 
+/// Codex's policy wording refines an invalid-prompt rejection for display only.
+#[test]
+fn invalid_prompt_policy_rejection_has_safe_display_category() {
+    use tau_proto::ProviderErrorCategory as Category;
+
+    let notice =
+        "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
+    let flagged = format!("{notice} Please try again with a different prompt: private marker");
+    let quoted = format!("Unrelated rejection (quoted: {notice})");
+    for (code, message, expected) in [
+        ("invalid_prompt", flagged.as_str(), Category::PromptFlagged),
+        ("invalid_prompt", quoted.as_str(), Category::InvalidPrompt),
+        (
+            "model_not_found",
+            flagged.as_str(),
+            Category::RequestRejected,
+        ),
+    ] {
+        for event in [
+            serde_json::json!({"type": "error",
+                "error": {"code": code, "message": message}}),
+            serde_json::json!({"type": "response.failed",
+                "response": {"error": {"code": code, "message": message}}}),
+        ] {
+            let error = apply_event(
+                &mut path_crate_common::StreamState::new(),
+                &event,
+                &mut |_| {},
+            )
+            .expect_err("provider rejected request");
+            assert_eq!(error.error_category(), expected);
+            assert_eq!(
+                error.failure_kind(),
+                Some(tau_proto::ProviderFailureKind::RequestRejected)
+            );
+            assert_eq!(error.retry_decision(), None);
+        }
+    }
+}
+
 /// Model absence is a terminal request rejection only for canonical error
 /// fields and upstream-supported status shapes, never provider prose.
 #[test]

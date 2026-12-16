@@ -3065,6 +3065,7 @@ fn append_seed_standalone_accounting(
             resume_through: Some(tau_proto::AgentHead::Root),
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );

@@ -8542,6 +8542,7 @@ fn self_compaction_failure_and_rejection_reuse_their_tool_rows() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: Some(tau_proto::ProviderErrorCategory::InvalidResponse),
             incomplete_response: None,
         },
     ));
@@ -8594,7 +8595,11 @@ fn self_compaction_failure_and_rejection_reuse_their_tool_rows() {
     sync(&handle);
 
     let text = vt.screen_text(100).join("\n");
-    assert_eq!(text.matches("err: provider error").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("err: invalid provider response").count(),
+        1,
+        "{text}"
+    );
     assert_eq!(text.matches("err: rejected").count(), 1, "{text}");
     assert_eq!(text.matches("err: stopped").count(), 1, "{text}");
     assert!(!text.contains("compact complete"), "{text}");

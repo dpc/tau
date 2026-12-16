@@ -1877,6 +1877,7 @@ fn seed_historical_open_prefix_failure(
             resume_through: Some(results),
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );

@@ -1,5 +1,11 @@
 # Extension SDK releases
 
+Protocol 29.59 adds `AgentStandaloneCompactionFailed.error_category`, an optional
+field for display only. Initialize it to `None` in Rust literals. Account for two
+new `ProviderErrorCategory` variants in exhaustive matches: `InvalidPrompt` and
+`PromptFlagged`. Older clients ignore the field and decode unrecognized
+categories as `Unknown`. Retry and recovery behavior stay the same.
+
 Protocol 29.58 adds optional `ToolInvocationPolicy.standalone_search`.
 Initialize it to `None` in exhaustive Rust literals. Older subscribers ignore
 it. The built-in provider requires this prompt binding to run standalone search.

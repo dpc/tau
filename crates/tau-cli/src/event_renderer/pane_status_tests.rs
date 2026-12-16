@@ -272,6 +272,7 @@ fn pane_tracks_only_the_live_selected_agent_across_catch_up_and_turns() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         },
     ));

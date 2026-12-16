@@ -415,18 +415,10 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
                 .expect("reference rejection");
         }
 
-        if label == "provider error" {
-            assert!(event_log_contains_any_source(&h, |event| matches!(
-                event, Event::HarnessNotice(notice)
-                    if notice.message.contains("(ProviderError): transport/network failure;")
-                        && !notice.message.contains("private provider prose")
-            )));
-        } else if label == "unknown failure" {
-            assert!(event_log_contains_any_source(&h, |event| matches!(
-                event, Event::HarnessNotice(notice)
-                    if notice.message.contains("(ProviderError): unclassified provider failure;")
-            )));
-        }
+        assert!(!event_log_contains_any_source(&h, |event| matches!(
+            event, Event::HarnessNotice(notice)
+                if notice.message.contains("private provider prose")
+        )));
 
         assert_eq!(
             (
@@ -539,6 +531,13 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
         assert_eq!(suppressed.transaction_id, transaction_id);
         assert_eq!(suppressed.cut, cut);
         assert_eq!(suppressed.resume_through, resume_through);
+        match label {
+            "provider error" => assert_eq!(suppressed.description(), "transport/network failure"),
+            "unknown failure" => {
+                assert_eq!(suppressed.description(), "unclassified provider failure");
+            }
+            _ => {}
+        }
         assert!(
             !event_log_events(&h)
                 .iter()

@@ -447,6 +447,7 @@ fn incomplete_failure(started: &tau_proto::AgentStandaloneCompactionStarted, raw
         resume_through: started.resume_through,
         context_retreat: None,
         output_length_continuation: None,
+        error_category: None,
         incomplete_response: Some(Box::new(tau_proto::StandaloneCompactionIncomplete {
             agent_prompt_id: started.compact_prompt_id.clone(),
             output_items: vec![ContextItem::Reasoning(

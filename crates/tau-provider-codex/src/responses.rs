@@ -2408,7 +2408,7 @@ fn response_failed_error(
     }
     if let Some(reason) = event_request_rejection(event, code.as_deref()) {
         return LlmError::RequestRejected {
-            reason,
+            reason: reason.with_display_message(&detail),
             detail: body,
         }
         .observed_response(
@@ -2516,7 +2516,7 @@ fn stream_error_event(
     }
     if let Some(reason) = event_request_rejection(event, error_code.as_deref()) {
         return LlmError::RequestRejected {
-            reason,
+            reason: reason.with_display_message(&detail),
             detail: body,
         }
         .observed(

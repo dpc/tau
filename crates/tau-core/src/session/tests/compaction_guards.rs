@@ -284,6 +284,7 @@ fn compaction_success_rejects_open_cut_without_mutation_live_and_cold() {
                 resume_through: started.resume_through,
                 context_retreat: None,
                 output_length_continuation: None,
+                error_category: None,
                 incomplete_response: None,
             }),
         );

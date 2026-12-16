@@ -1146,9 +1146,18 @@ impl Harness {
                         category: tau_proto::AgentWatchProviderCategory::Compaction,
                     },
                 );
+                let recovery = match (failure.reason, failure.error_category) {
+                    (
+                        tau_proto::StandaloneCompactionFailureReason::ProviderError,
+                        Some(tau_proto::ProviderErrorCategory::Authentication),
+                    ) => "Check provider credentials, then retry with :compact.",
+                    (tau_proto::StandaloneCompactionFailureReason::ContextIrreducible, _) => {
+                        "Switch models with :model or rewind to a shorter history before retrying."
+                    }
+                    _ => "Retry with :compact or switch models with :model.",
+                };
                 self.emit_info_important(&format!(
-                    "agent `{public_id}` inference paused: compaction failed ({}); run :compact or authorized agent_compact recovery",
-                    failure.reason.description(),
+                    "Inference paused for `{public_id}`. {recovery}"
                 ));
             } else if was_paused {
                 self.agent_runtime
@@ -1436,6 +1445,7 @@ impl Harness {
                         resume_through: None,
                         context_retreat: None,
                         output_length_continuation: None,
+                        error_category: None,
                         incomplete_response: None,
                     },
                 ),

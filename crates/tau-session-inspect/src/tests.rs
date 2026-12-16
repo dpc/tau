@@ -406,6 +406,7 @@ fn append_trace_compaction_correction(
                 resume_through: None,
                 context_retreat: None,
                 output_length_continuation: None,
+                error_category: None,
                 incomplete_response: None,
             }),
             tau_proto::UnixMicros::new(timestamp + 3),

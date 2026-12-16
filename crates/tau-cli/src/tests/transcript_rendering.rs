@@ -1833,6 +1833,7 @@ fn standalone_compaction_terminals_clear_hidden_watched_activity() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         },
     ));
@@ -2836,6 +2837,7 @@ fn renderer_warns_on_each_empty_summary_output_limit() {
                 resume_through: None,
                 context_retreat: None,
                 output_length_continuation: None,
+                error_category: None,
                 incomplete_response: Some(Box::new(tau_proto::StandaloneCompactionIncomplete {
                     agent_prompt_id: test_agent_prompt_id(format!("ap-empty-{index}")),
                     output_items: Vec::new(),
@@ -3546,11 +3548,15 @@ fn standalone_compaction_terminal_failures_clear_private_progress() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: Some(tau_proto::ProviderErrorCategory::PromptFlagged),
             incomplete_response: None,
         },
     ));
     sync(&handle);
-    assert!(vt.screen_contains(100, "compact err: provider error"));
+    assert!(vt.screen_contains(
+        100,
+        "compact err: provider flagged prompt under its usage policy"
+    ));
     assert!(!vt.screen_contains(100, "Compacting…"));
     assert!(!renderer.agent_has_active_prompt_for_test(&agent_id("main")));
     assert!(!renderer.main_agent_turn_active_for_test());
@@ -3609,6 +3615,7 @@ fn standalone_compaction_invalid_output_has_informative_reason() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         },
     ));

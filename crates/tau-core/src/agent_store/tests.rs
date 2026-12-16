@@ -812,6 +812,7 @@ fn managed_history_prompt_cursor_covers_all_id_families() {
                 .expect("transaction"),
             compact_prompt_id: "ap-history-cursor-50".parse().expect("prompt"),
         }),
+        error_category: None,
         incomplete_response: None,
     };
     let length = Event::AgentStandaloneCompactionFailed(failed.clone());

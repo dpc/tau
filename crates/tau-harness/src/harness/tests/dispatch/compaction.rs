@@ -2590,6 +2590,7 @@ fn manual_self_compaction_failure_delivers_error_once() {
             resume_through: started.resume_through,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -2733,6 +2734,7 @@ fn manual_self_compaction_cold_failure_before_delivery() {
             resume_through: started.resume_through,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -5041,6 +5043,7 @@ fn manual_compaction_lifecycle_distinguishes_status_from_failure() {
             resume_through: started.resume_through,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -5461,6 +5464,7 @@ fn manual_cross_compaction_starts_for_unrelated_loaded_agent() {
             resume_through: started.resume_through,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
     );
@@ -8779,6 +8783,7 @@ fn model_tool_terminal_with_equal_local_id_keeps_other_agent_owner() {
             resume_through: None,
             context_retreat: None,
             output_length_continuation: None,
+            error_category: None,
             incomplete_response: None,
         }),
         None,

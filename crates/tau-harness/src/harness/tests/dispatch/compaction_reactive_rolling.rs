@@ -286,6 +286,7 @@ fn local_summary_length_restart_claims_unstarted_successor_once() {
                 reason: tau_proto::StandaloneCompactionFailureReason::OutputLengthExceeded,
                 context_retreat: None,
                 output_length_continuation: Some(plan.clone()),
+                error_category: None,
                 incomplete_response: Some(Box::new(tau_proto::StandaloneCompactionIncomplete {
                     agent_prompt_id: started.compact_prompt_id,
                     output_items: partial.output_items,

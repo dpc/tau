@@ -43,6 +43,7 @@ fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold(
         resume_through: Some(cut),
         context_retreat: None,
         output_length_continuation: None,
+        error_category: None,
         incomplete_response: None,
     };
     append(

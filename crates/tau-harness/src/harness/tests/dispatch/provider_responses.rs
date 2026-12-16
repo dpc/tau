@@ -1948,6 +1948,7 @@ fn blocked_compaction_history_does_not_mask_uncertain_inference_replay() {
                 resume_through: Some(compact_cut),
                 context_retreat: None,
                 output_length_continuation: None,
+                error_category: None,
                 incomplete_response: None,
             }),
         );

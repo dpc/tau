@@ -1442,6 +1442,7 @@ impl Harness {
                         resume_through,
                         context_retreat: None,
                         output_length_continuation: None,
+                        error_category: None,
                         incomplete_response: None,
                     },
                 ),

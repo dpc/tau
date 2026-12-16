@@ -393,9 +393,10 @@ impl LlmError {
             },
             Self::WsClosed(_) if self.is_ws_message_too_big() => Category::RequestRejected,
             Self::WsClosed(_) => Category::Transport,
-            Self::WsUpgradeRequired
-            | Self::EncodedMessageTooLarge { .. }
-            | Self::RequestRejected { .. } => Category::RequestRejected,
+            Self::RequestRejected { reason, .. } => reason.error_category(),
+            Self::WsUpgradeRequired | Self::EncodedMessageTooLarge { .. } => {
+                Category::RequestRejected
+            }
             _ if self.failure_kind() == Some(ProviderFailureKind::RequestRejected) => {
                 Category::RequestRejected
             }

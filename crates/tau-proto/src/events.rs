@@ -5449,6 +5449,9 @@ pub struct AgentStandaloneCompactionFailed {
     pub cut: AgentHead,
     /// Safe categorical failure reason.
     pub reason: StandaloneCompactionFailureReason,
+    /// Display-only provider classification; never affects retry or recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_category: Option<ProviderErrorCategory>,
     /// Last activation still owed an inference, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_through: Option<AgentHead>,
@@ -5463,6 +5466,20 @@ pub struct AgentStandaloneCompactionFailed {
     /// as context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete_response: Option<Box<StandaloneCompactionIncomplete>>,
+}
+
+impl AgentStandaloneCompactionFailed {
+    /// Returns a fixed, content-free description of the terminal failure.
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        match (self.reason, self.error_category) {
+            (StandaloneCompactionFailureReason::ProviderError, category) => match category {
+                Some(category) => category.description(),
+                None => ProviderErrorCategory::Unknown.description(),
+            },
+            _ => self.reason.description(),
+        }
+    }
 }
 
 /// Pre-minted successor for one output-limited local-summary attempt.
@@ -6751,6 +6768,10 @@ pub enum ProviderErrorCategory {
     InvalidResponse,
     /// The provider rejected the request.
     RequestRejected,
+    /// The provider rejected the prompt as invalid.
+    InvalidPrompt,
+    /// The provider said it flagged the prompt under its usage policy.
+    PromptFlagged,
     /// No more specific display-safe category is available.
     #[serde(other)]
     Unknown,
@@ -6767,6 +6788,8 @@ impl ProviderErrorCategory {
             Self::Authentication => "authentication/authorization failure",
             Self::InvalidResponse => "invalid provider response",
             Self::RequestRejected => "provider rejected the request",
+            Self::InvalidPrompt => "provider rejected the prompt as invalid",
+            Self::PromptFlagged => "provider flagged prompt under its usage policy",
             Self::Unknown => "unclassified provider failure",
         }
     }

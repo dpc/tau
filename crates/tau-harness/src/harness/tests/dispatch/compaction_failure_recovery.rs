@@ -31,8 +31,9 @@ fn automatic_compaction_failure_stops_timer_growth_across_restart() {
         assert!(h.schedule_standalone_auto_compaction_for_activation(&cid, true));
         let compact = read_nth_prompt_created(&h, 1);
         let mut error = context_overflow_response(&compact);
-        error.failure_kind = Some(tau_proto::ProviderFailureKind::Unknown);
-        error.error = Some("unsupported known summary output".to_owned());
+        error.failure_kind = Some(tau_proto::ProviderFailureKind::RequestRejected);
+        error.error_category = Some(tau_proto::ProviderErrorCategory::PromptFlagged);
+        error.error = Some("private provider rejection marker".to_owned());
         h.handle_provider_response_finished(error)
             .expect("terminal failure");
         for index in 0..9 {
@@ -54,6 +55,36 @@ fn automatic_compaction_failure_stops_timer_growth_across_restart() {
             )),
             1
         );
+        let notices: Vec<_> = event_log_events(&h)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::HarnessNotice(notice) => Some(notice.message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|notice| notice.contains("Inference paused for"))
+                .count(),
+            1,
+            "{notices:?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("Retry with :compact or switch models with :model."))
+        );
+        for text in [
+            "provider failed standalone compaction",
+            "standalone compaction failed",
+            "private provider rejection marker",
+        ] {
+            assert!(
+                notices.iter().all(|notice| !notice.contains(text)),
+                "{notices:?}"
+            );
+        }
         assert!(h.inference_compaction_failure(&cid, None).is_some());
         h.shutdown().expect("shutdown");
     }
@@ -67,6 +98,13 @@ fn automatic_compaction_failure_stops_timer_growth_across_restart() {
     h.drain_publish_idle_dispatches();
     h.try_advance_queue();
     assert!(h.dispatch_blocked_for(&cid));
+    let (failure, _) = h
+        .inference_compaction_failure(&cid, None)
+        .expect("restored failure");
+    assert_eq!(
+        failure.description(),
+        "provider flagged prompt under its usage policy"
+    );
     assert!(matches!(
         h.agent_runtime.agent_watch.provider_status[agent_id.as_str()].state,
         tau_proto::AgentWatchProviderState::Blocked {
@@ -92,6 +130,40 @@ fn automatic_compaction_failure_stops_timer_growth_across_restart() {
             .count(),
         1
     );
+    let ui = "late-compaction-ui";
+    let delivered = connect_test_client(&mut h, ui, tau_proto::ClientKind::Ui);
+    h.complete_subscription(
+        &crate::test_connection_id(ui),
+        vec![
+            EventSelector::Exact(tau_proto::EventName::AGENT_STANDALONE_COMPACTION_FAILED),
+            EventSelector::Exact(tau_proto::EventName::HARNESS_NOTICE),
+        ],
+        Vec::new(),
+    )
+    .expect("subscribe after cold restart");
+    drive_harness_until_history_complete(&mut h);
+    let frames = delivered.lock().expect("UI delivery sink");
+    let replayed = frames.iter().filter_map(|routed| match &routed.frame {
+        HarnessOutputMessage::Deliver(delivery) if delivery.replay => Some(delivery.event.as_ref()),
+        _ => None,
+    });
+    assert_eq!(
+        replayed.clone().filter(|event| matches!(
+            event, Event::AgentStandaloneCompactionFailed(failed)
+                if failed.agent_id == agent_id && failed.transaction_id == failure.transaction_id
+                    && failed.error_category == Some(tau_proto::ProviderErrorCategory::PromptFlagged)
+        )).count(),
+        1
+    );
+    assert_eq!(
+        replayed.filter(|event| matches!(
+            event, Event::HarnessNotice(notice)
+                if notice.message.contains("Inference paused for")
+                    && notice.message.contains("Retry with :compact or switch models with :model.")
+        )).count(),
+        1
+    );
+    drop(frames);
     h.shutdown().expect("shutdown restored");
 }
 

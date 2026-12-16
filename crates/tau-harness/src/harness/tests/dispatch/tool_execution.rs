@@ -2479,10 +2479,6 @@ fn standalone_tool_response_with_telemetry_is_rejected_before_persistence() {
             .context_size_alerts
             .contains_key(&compact.agent_prompt_id)
     );
-    assert!(event_log_events(&h).iter().any(|event| {
-        matches!(event, Event::HarnessNotice(notice)
-            if notice.message.contains("provider failed standalone compaction"))
-    }));
     assert!(!event_log_events(&h).iter().any(|event| {
         matches!(event, Event::HarnessNotice(notice)
             if notice.message.contains("used repetition_detected with output items"))

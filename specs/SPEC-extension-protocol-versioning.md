@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.59 adds `error_category`, an optional field for display only, to
+the harness-authored standalone compaction failure fact. Older readers ignore
+the field, and new readers accept historical failures that omit it. Readers
+decode the new `invalid_prompt` and `prompt_flagged` categories as `unknown`
+if they don't recognize them. These diagnostics grant no retry or recovery
+authority.
+
 Protocol 29.58 adds optional harness-authored
 `ToolInvocationPolicy.standalone_search`. Older readers ignore it and older
 harnesses omit it. The built-in provider requires the binding to run standalone

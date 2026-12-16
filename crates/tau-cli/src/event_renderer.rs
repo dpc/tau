@@ -9573,7 +9573,7 @@ impl EventRenderer {
                         } else if failed.output_length_continuation.is_some() {
                             Some(("continuing", CompactionStatus::Progress))
                         } else {
-                            Some((failed.reason.description(), CompactionStatus::Failure))
+                            Some((failed.description(), CompactionStatus::Failure))
                         },
                     );
                 }
