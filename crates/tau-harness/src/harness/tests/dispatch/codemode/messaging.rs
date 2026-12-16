@@ -32,6 +32,60 @@ fn messaging(td: &TempDir) -> Harness {
 }
 
 #[test]
+fn route_backing_only_is_absent_from_direct_and_nested_surfaces() {
+    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
+        let td = TempDir::new().expect("state");
+        let mut h = messaging(&td);
+        let main = h.main_agent_id().expect("main").clone();
+        h.config.accepted_harness_settings.startup.codemode = mode.into();
+        if mode == Codemode::ExecOnly {
+            scheme::add_scheme(&mut h, false, false);
+            scheme::select(&mut h, &main, "test/scheme");
+        }
+        let _sink = bridge::connect(&mut h);
+        bridge::register_route_backing(&mut h);
+        finish_test_agent_context_wait(&mut h, &main);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("send".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let name = ToolName::new("bridge_send");
+        assert!(!prompt.tools.iter().any(|t| t.name == name));
+        assert!(!prompt.system_prompt.contains("bridge_send"));
+        assert!(
+            h.frozen_tool_spec_for_prompt(&name, &prompt.agent_prompt_id)
+                .is_none()
+        );
+        if mode == Codemode::Disabled {
+            h.handle_provider_response_finished(provider_tool_response(
+                &prompt,
+                "guess",
+                "bridge_send",
+                CborValue::Map(vec![]),
+            ))
+            .expect("dispatch");
+        } else {
+            let code = if mode == Codemode::Hybrid {
+                "tools.bridge_send()"
+            } else {
+                assert_eq!(prompt.model.model.as_str(), "scheme");
+                r#"((import-tool "functions" "bridge_send"))"#
+            };
+            batch(&mut h, &prompt, &[("guess", "main", code)]);
+            drive(&mut h, 1);
+        }
+        assert!(event_log_contains_any_source(
+            &h,
+            |event| matches!(event, Event::ProviderToolError(error) if error.call_id.as_str() == "guess")
+        ));
+        assert!(!event_log_contains_any_source(
+            &h,
+            |event| matches!(event, Event::ToolStarted(call) if call.tool_name == name)
+        ));
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn cli_reply_consumes_one_address_once() {
     let td = TempDir::new().expect("state");
     let mut h = messaging(&td);
@@ -81,10 +135,7 @@ fn native_attempt_stays_bound_to_its_actor_and_offer_across_snippets() {
     let mut h = messaging(&td);
     let main = h.main_agent_id().expect("main").clone();
     let sink = bridge::connect(&mut h);
-    h.tool_routing.registry.register(
-        &crate::test_connection_id("bridge"),
-        shared_test_tool_spec("bridge_send"),
-    );
+    bridge::register_route_backing(&mut h);
     let resource = bridge::resource(&main, &["room"], RouteLifetime::Stable);
     bridge::rpc(
         &mut h,
@@ -129,6 +180,11 @@ fn native_attempt_stays_bound_to_its_actor_and_offer_across_snippets() {
             "main",
             r#"
 room = "!bridge/room"
+try:
+    import_tool("functions", "bridge_send")
+    assert False
+except RuntimeError:
+    pass
 assert await tools.session_connect(operation="list") == []
 deny = await tools.route(operation="deny", source="&offline-peer")
 assert isinstance(deny, dict), deny
@@ -136,6 +192,7 @@ routes = await tools.route()
 assert len(routes["assignments"]) == 1, routes
 assert routes["resources"], routes
 info = await tools.channel_action(destination=room, operation="describe")
+assert "backing" not in info[0]["actions"][0], info
 assert info[0]["actions"][0]["modes"] == ["upload"], info
 files = [{"blob":"0123456789abcdef01234567", "filename":"test.txt", "content_type":"text/plain"}]
 assert isinstance(await tools.message(recipient_id=room, attachments=files, attachment_mode="reference"), ToolError)

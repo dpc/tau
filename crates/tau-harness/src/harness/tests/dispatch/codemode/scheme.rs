@@ -1,6 +1,6 @@
 use super::*;
 
-fn add_scheme(h: &mut Harness, raw: bool, implicit_wait: bool) {
+pub(super) fn add_scheme(h: &mut Harness, raw: bool, implicit_wait: bool) {
     h.config.accepted_harness_settings.startup.codemode =
         serde_json::from_value(serde_json::json!([
             {"model":"test/scheme","mode":"exclusive","interpreter":"scheme","implicit_wait":implicit_wait},
@@ -26,7 +26,7 @@ fn add_scheme(h: &mut Harness, raw: bool, implicit_wait: bool) {
         .insert(id, h.provider_runtime.model_routes[&original].clone());
 }
 
-fn select(h: &mut Harness, cid: &AgentId, model: &str) {
+pub(super) fn select(h: &mut Harness, cid: &AgentId, model: &str) {
     h.handle_ui_agent_model_select(
         crate::harness::harness_connection_id(),
         tau_proto::UiAgentModelSelect {

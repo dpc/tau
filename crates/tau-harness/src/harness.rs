@@ -1260,7 +1260,9 @@ fn tags_match_any(
     tags: &[tau_proto::ToolTag],
     patterns: &[tau_config::settings::ToolTagPattern],
 ) -> bool {
+    // A visibility marker must never grant (or revoke) access via tau:*.
     tags.iter()
+        .filter(|tag| tag.as_str() != tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG)
         .any(|tag| patterns.iter().any(|pattern| pattern.matches(tag)))
 }
 

@@ -206,6 +206,8 @@ fn hosted_web_search_collides(
 pub(super) struct MaterializedPromptSurface {
     /// Original render inputs retained without repeating one-shot accounting.
     discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
+    /// Selected grant identities for live outbound checks only; never frozen.
+    route_backings: Vec<tau_proto::ToolSpec>,
     /// Authorized and selected ordinary tool metadata.
     tool_specs: Vec<tau_proto::ToolSpec>,
     /// Whether this prompt accepts status trailers under its effective role
@@ -1508,6 +1510,7 @@ impl Harness {
         };
         let MaterializedPromptSurface {
             mut discovery_render,
+            route_backings: _,
             status_enabled,
             attention_enabled,
             tool_specs,
@@ -2319,7 +2322,7 @@ impl Harness {
         timing: Option<&PromptMaterializationTiming>,
     ) -> Result<MaterializedPromptSurface, PromptSurfaceError> {
         let stage_started = stage_start(timing);
-        let providers = self.sorted_prompt_tool_providers();
+        let mut providers = self.sorted_prompt_tool_providers();
         let mode = self.codemode(Some(model));
         let mut specs = self.gather_effective_tool_specs_for_role_model_from_providers(
             role_name,
@@ -2383,6 +2386,12 @@ impl Harness {
             return Err(PromptSurfaceError::DuplicateToolName(name.to_string()));
         }
         self.validate_identity_withheld_requirements(mode, role_name, &withheld_names, &specs)?;
+        // Keep grant selection identical to an ordinary registration, including
+        // scoped alias priority, but exclude it from every invocation surface.
+        let route_backings = specs
+            .extract_if(.., |spec| spec.is_route_backing_only())
+            .collect();
+        providers.retain(|provider| !provider.tool.is_route_backing_only());
         let capability_specs = if hide_tool_capabilities {
             Vec::new()
         } else {
@@ -2422,6 +2431,7 @@ impl Harness {
             )
             .map_err(PromptSurfaceError::Render)?;
         Ok(MaterializedPromptSurface {
+            route_backings,
             discovery_render: super::prompt_discovery_render::PromptDiscoveryRender {
                 revision: context_agent_id
                     .and_then(|id| {
@@ -2924,10 +2934,11 @@ impl Harness {
         effective_tool_names: Option<&HashSet<ToolName>>,
     ) -> (Vec<SourcedPromptFragment>, Vec<SourcedToolPromptFragment>) {
         let provider_enabled = |provider: &tau_core::ToolProvider| {
-            effective_tool_names.map_or_else(
-                || self.is_tool_provider_enabled_for_role(provider, role_name),
-                |names| names.contains(&provider.tool.name),
-            )
+            !provider.tool.is_route_backing_only()
+                && effective_tool_names.map_or_else(
+                    || self.is_tool_provider_enabled_for_role(provider, role_name),
+                    |names| names.contains(&provider.tool.name),
+                )
         };
         let shell_workdir_visible = effective_tool_names.map_or_else(
             || {
@@ -3228,7 +3239,12 @@ impl Harness {
         if role.required_tools.is_empty() {
             return Ok(());
         }
-        let mut specs = self.gather_effective_tool_specs_for_role_model(role_name, model);
+        // As in dispatch, select scoped aliases before checking whether the
+        // winner is callable. A shadowed generic cannot meet a requirement.
+        let providers = self.sorted_prompt_tool_providers();
+        let mut specs = self.gather_effective_tool_specs_for_role_model_from_providers(
+            role_name, model, &providers,
+        );
         specs.retain(|spec| !self.is_model_hidden_tool(spec));
         let declared = role.web_tools.declared_tool_names().collect::<HashSet<_>>();
         specs.retain(|spec| {
@@ -3274,6 +3290,7 @@ impl Harness {
         let nested_available = mode != Codemode::ExecOnly || has_exec_tool(specs);
         specs.iter().any(|spec| {
             self.tool_model_visible_name(spec) == name
+                && !spec.is_route_backing_only()
                 && (self.direct_tool(mode, spec)
                     || (nested_available && self.exec_registration(spec).is_some()))
         })
@@ -3388,7 +3405,11 @@ impl Harness {
         model: Option<&ModelId>,
     ) -> Vec<tau_proto::ToolSpec> {
         let providers = self.sorted_prompt_tool_providers();
-        self.gather_effective_tool_specs_for_role_model_from_providers(role_name, model, &providers)
+        let mut specs = self.gather_effective_tool_specs_for_role_model_from_providers(
+            role_name, model, &providers,
+        );
+        specs.retain(|spec| !spec.is_route_backing_only());
+        specs
     }
 
     /// Resolve effective tool specs from one already-sorted provider snapshot.
@@ -3511,7 +3532,8 @@ impl Harness {
             .all_tool_providers()
             .into_iter()
             .filter(|provider| {
-                self.is_tool_provider_enabled_for_role(provider, role_name)
+                !provider.tool.is_route_backing_only()
+                    && self.is_tool_provider_enabled_for_role(provider, role_name)
                     && self.direct_tool(
                         self.codemode(self.config.selected_model.as_ref()),
                         &provider.tool,
@@ -3602,7 +3624,8 @@ impl Harness {
             .values()
             .flat_map(|stage| stage.tool_registrations.iter())
             .find(|registration| {
-                self.is_registered_tool_enabled_for_role(registration, &role_name)
+                !registration.tool.is_route_backing_only()
+                    && self.is_registered_tool_enabled_for_role(registration, &role_name)
                     && self.tool_identity_is_authorized(&registration.tool.name, Some(cid))
                     && (registration.tool.name == *requested_name
                         || self.tool_model_visible_name(&registration.tool) == requested_name)
@@ -3975,6 +3998,16 @@ impl Harness {
         requested_name: &ToolName,
         cid: &AgentId,
     ) -> Option<tau_proto::ToolSpec> {
+        self.resolve_route_backing_for_agent(requested_name, cid)
+            .filter(|spec| !spec.is_route_backing_only())
+    }
+
+    /// Include selected outbound grants without making them callable.
+    pub(super) fn resolve_route_backing_for_agent(
+        &self,
+        requested_name: &ToolName,
+        cid: &AgentId,
+    ) -> Option<tau_proto::ToolSpec> {
         let role_name = self.role_name_for_agent_id(cid);
         let model = self
             .agent_runtime
@@ -3988,19 +4021,22 @@ impl Harness {
                 .filter(|spec| self.tool_identity_is_authorized(&spec.name, Some(cid)))
                 .cloned();
         };
-        self.prepare_prompt_surface_for_dispatch_timed(
-            &role_name,
-            Some(cid),
-            Some(cid),
-            &model,
-            false,
-            false,
-            None,
-        )
-        .ok()?
-        .tool_specs
-        .into_iter()
-        .find(|spec| self.tool_model_visible_name(spec) == requested_name)
+        let surface = self
+            .prepare_prompt_surface_for_dispatch_timed(
+                &role_name,
+                Some(cid),
+                Some(cid),
+                &model,
+                false,
+                false,
+                None,
+            )
+            .ok()?;
+        surface
+            .tool_specs
+            .into_iter()
+            .chain(surface.route_backings)
+            .find(|spec| self.tool_model_visible_name(spec) == requested_name)
     }
 
     /// Final harness-owned veto; in-flight main candidates confer no authority.
@@ -4068,6 +4104,7 @@ impl Harness {
         role_name: &str,
     ) -> Option<(ToolName, ToolName)> {
         self.resolve_enabled_tool_spec_for_role(requested_name, role_name)
+            .filter(|spec| !spec.is_route_backing_only())
             .map(|spec| {
                 (
                     spec.name.clone(),

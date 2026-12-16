@@ -1,4 +1,4 @@
-use super::super::dispatch::{shared_test_tool_spec, tool_error};
+use super::super::dispatch::tool_error;
 use super::*;
 
 pub(super) fn out(
@@ -77,9 +77,10 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     let worker =
         h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "worker");
     let sink = connect(&mut h);
-    h.tool_routing.registry.register(
-        &crate::test_connection_id("bridge"),
-        shared_test_tool_spec(backing.as_str()),
+    register_route_backing(&mut h);
+    assert!(
+        h.resolve_enabled_tool_spec_for_agent(&backing, &main)
+            .is_none()
     );
     assert!(
         h.resolve_enabled_tool_spec_for_agent(&backing, &worker)
@@ -94,7 +95,7 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
             resource: channel.clone(),
         },
     );
-    let offer = |h: &mut Harness, resource, requestable| {
+    let offer_on = |h: &mut Harness, sink: &Arc<Mutex<Vec<RoutedFrame>>>, resource, requestable| {
         let destination = OutboundDestination {
             key: tau_proto::ObservationId::random(),
             resource,
@@ -109,7 +110,7 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         };
         let outcome = out(
             h,
-            &sink,
+            sink,
             OutboundRequest::Offer {
                 destination: Box::new(destination),
             },
@@ -120,6 +121,7 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
             _ => panic!("unexpected offer result"),
         }
     };
+    let offer = |h: &mut Harness, resource, requestable| offer_on(h, &sink, resource, requestable);
     let source = crate::test_connection_id("bridge");
     h.runtime_io
         .bus
@@ -311,11 +313,15 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         ChannelRouteOutcome::Rejected { .. }
     ));
     h.config.tool_policy.canonical_main_only.clear();
+    let role = h.config.available_roles.get_mut("engineer").expect("role");
+    role.enable_tools.clear();
+    role.enable_tool_tags = serde_json::from_str(r#"["tau:*"]"#).expect("tag pattern");
+    assert!(invoke(&mut h, &sink, &main, "message", msg(&address)).is_none());
     h.config
         .available_roles
         .get_mut("engineer")
         .expect("role")
-        .enable_tools
+        .enable_tool_tags
         .clear();
     h.config
         .available_roles
@@ -427,6 +433,20 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         ChannelRouteOutcome::Rejected { .. }
     ));
     assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(error) if error.call_id==work.call_id && error.message.contains("unknown:"))));
+    // A reconnect loses the offer. Re-offering the exact path restores
+    // ordinary sends without any intervening inbound delivery.
+    h.handle_disconnect(&source);
+    let sink = connect(&mut h);
+    register_route_backing(&mut h);
+    assert!(invoke(&mut h, &sink, &main, "message", msg(&address)).is_none());
+    offer_on(
+        &mut h,
+        &sink,
+        resource(&main, &["infra", "builds"], RouteLifetime::Stable),
+        false,
+    )
+    .expect("fresh offer");
+    assert!(invoke(&mut h, &sink, &main, "message", msg(&address)).is_some());
     h.shutdown().expect("shutdown");
 }
 

@@ -1071,6 +1071,15 @@ pub struct ToolSpec {
     pub examples: Vec<ToolExample>,
 }
 
+impl ToolSpec {
+    /// Whether this registration serves only as an outbound route grant.
+    pub fn is_route_backing_only(&self) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| tag.as_str() == crate::ROUTE_BACKING_ONLY_TOOL_TAG)
+    }
+}
+
 /// Compact example arguments for a tool.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolExample {

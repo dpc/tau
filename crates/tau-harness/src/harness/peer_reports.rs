@@ -2218,7 +2218,7 @@ impl Harness {
                 // authority.
                 if (extension.kind != ClientKind::Provider
                     || registration.tool.provider_scope.is_some())
-                    && self.validate_or_reject_assigned_prefix(source_id, registration)
+                    && self.validate_registration_names(source_id, registration)
                 {
                     if self.should_stage_extension_capabilities(source_id)
                         && extension.activation_reservation.is_some()

@@ -199,7 +199,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 54);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 55);
 
 /// Models accepting a Scheme grammar for the harness's Function exec.code.
 pub const SCHEME_EXEC_GRAMMAR_TAG: &str = "tools:scheme-exec-grammar";
@@ -1145,6 +1145,9 @@ pub const TURN_WAIT_TOOL_TAG: &str = "tau:turn:wait";
 
 /// Direct calls to this extension cross a new execution phase after this tool.
 pub const RESPONSE_BARRIER_TOOL_TAG: &str = "tau:response:barrier";
+
+/// Marks a registration as an outbound route grant, never a callable tool.
+pub const ROUTE_BACKING_ONLY_TOOL_TAG: &str = "tau:route-backing-only";
 
 impl ToolTag {
     /// Maximum allowed length for a tool tag, in bytes.

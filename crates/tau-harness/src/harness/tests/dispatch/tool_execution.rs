@@ -7222,6 +7222,39 @@ fn rendered_tool_definitions_do_not_include_examples() {
     assert!(!rendered.contains("This should not be in prompt"));
 }
 
+/// A route-only grant cannot compete for a callable logical web slot.
+#[test]
+fn route_backing_only_rejects_logical_web_aliases() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let _events =
+        connect_ready_configured_extension(&mut h, "bridge", "bridge", tau_proto::ClientKind::Tool);
+    for (name, alias) in [
+        ("web_search", None),
+        ("send", Some("web_fetch")),
+        ("send", Some("bridge_send")),
+    ] {
+        let mut tool = shared_test_tool_spec(name);
+        tool.model_visible_name = alias.map(ToolName::new);
+        tool.tags.push(tau_proto::ToolTag::new(
+            tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG,
+        ));
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("bridge"),
+            Event::ToolRegistrationDeclared(tau_proto::ToolRegistrationDeclared {
+                tool,
+                tool_group: None,
+                prompt_fragment: None,
+            }),
+        )
+        .expect("registration handled");
+        assert_eq!(
+            h.tool_routing.registry.resolve_provider(name).is_some(),
+            alias == Some("bridge_send")
+        );
+    }
+}
+
 #[test]
 fn invalid_tool_example_registration_is_rejected_with_notice() {
     let td = TempDir::new().expect("tempdir");

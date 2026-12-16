@@ -1,5 +1,11 @@
 # Extension SDK releases
 
+Protocol 29.55 lets bridges add `tau:route-backing-only` to `ToolSpec.tags`
+to keep a `RouteAction.backing` grant without exposing a standalone tool.
+Use a public name other than `web_search` or `web_fetch`, and only set the
+tag on a 29.55+ harness. Older harnesses treat it as an ordinary
+policy tag and still expose the tool.
+
 Protocol 29.54 adds the optional `tools:scheme-exec-grammar` model tag.
 Advertise this tag only if you consume the harness's Boolean
 `x-tau-scheme-exec` annotation on the Scheme `exec.code` schema before

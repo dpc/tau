@@ -82,7 +82,22 @@ impl Harness {
                 .destination
                 .actions
                 .iter()
-                .filter(|action| self.outbound_grant(source, actor, offer, action).is_some())
+                .filter_map(|action| {
+                    self.outbound_grant(source, actor, offer, action)?;
+                    let mut description = serde_json::json!(action);
+                    if self
+                        .tool_routing
+                        .registry
+                        .resolve_provider(action.backing.as_str())
+                        .is_some_and(|provider| provider.tool.is_route_backing_only())
+                    {
+                        description
+                            .as_object_mut()
+                            .expect("route action object")
+                            .remove("backing");
+                    }
+                    Some(description)
+                })
                 .collect::<Vec<_>>();
             if actions.is_empty() {
                 return Err(UNAVAILABLE.into());

@@ -20,6 +20,34 @@ fn strict_tool(parameters: serde_json::Value) -> ToolSpec {
     }
 }
 
+/// A live route-only replacement fences both peer requests and calls that
+/// froze a previously callable version of the registration.
+#[test]
+fn route_backing_only_replacement_stops_direct_routing() {
+    let mut registry = ToolRegistry::new();
+    let mut tool = strict_tool(serde_json::json!({"type":"object"}));
+    let request = ToolRequest {
+        call_id: "guess".into(),
+        tool_name: tool.name.clone(),
+        tool_type: ToolType::Function,
+        arguments: CborValue::Map(vec![]),
+        agent_id: tau_proto::AgentId::parse("agent").expect("agent id"),
+        originator: tau_proto::PromptOriginator::User,
+    };
+    let source = test_connection_id("bridge");
+    registry.register(&source, tool.clone());
+    assert!(registry.route_tool_request(request.clone()).is_ok());
+    tool.tags.push(tau_proto::ToolTag::new(
+        tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG,
+    ));
+    registry.register(&source, tool);
+    assert!(registry.resolve_provider("strict").is_some());
+    assert!(matches!(
+        registry.route_tool_request(request),
+        Err(ToolRouteError::NoProvider { .. })
+    ));
+}
+
 /// Replacing a declaration must replace its derived signature, never the wire
 /// spec.
 #[test]

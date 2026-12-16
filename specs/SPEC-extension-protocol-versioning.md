@@ -8,6 +8,15 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.55 reserves `tau:route-backing-only` in `ToolSpec.tags`.
+The backing retains its ordinary selection and grant checks for outbound
+routes. The marker never matches tool policy patterns. The harness omits
+the tool from prompts and exec catalogs, rejects standalone invocation and
+omits the backing field from action descriptions for these routes. Logical
+web policy selects callable tools, so the harness rejects marked declarations
+with public names `web_search` or `web_fetch`. Extensions must omit the tag
+on older hosts.
+
 Protocol 29.54 adds the optional `tools:scheme-exec-grammar` model tag.
 For tagged models only, the harness adds `x-tau-scheme-exec` to its Scheme
 Function `exec.code` schema. The provider consumes this annotation before

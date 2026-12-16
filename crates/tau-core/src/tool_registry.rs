@@ -403,11 +403,13 @@ impl ToolRegistry {
         request: ToolRequest,
     ) -> Result<ToolRouteReport, ToolRouteError> {
         let tool_name = request.tool_name.clone();
-        let provider = self.resolve_provider(tool_name.as_str()).ok_or_else(|| {
-            ToolRouteError::NoProvider {
+        // Check the live registration even for a call from an older prompt.
+        let provider = self
+            .resolve_provider(tool_name.as_str())
+            .filter(|p| !p.tool.is_route_backing_only())
+            .ok_or_else(|| ToolRouteError::NoProvider {
                 tool_name: tool_name.clone(),
-            }
-        })?;
+            })?;
         let target = match provider.kind {
             ToolProviderKind::Internal => ToolRouteTarget::Internal,
             ToolProviderKind::Extension => {

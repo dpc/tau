@@ -140,6 +140,39 @@ fn exec_only_requires_the_selected_backing_to_support_python() {
     }
 }
 
+/// A scoped grant still shadows its generic alias, but neither can satisfy
+/// a requirement for a callable tool on that route.
+#[test]
+fn route_backing_only_scoped_winner_cannot_satisfy_required_tool() {
+    let mut policy = policy_harness(
+        &[],
+        AgentRole {
+            required_tools: vec![ToolName::new("render_asset")],
+            ..Default::default()
+        },
+    );
+    let h = &mut policy.harness;
+    register_asset_backings(h);
+    let model = h.config.selected_model.clone().expect("model");
+    h.validate_required_tools_for_role_model(ROLE, Some(&model))
+        .expect("callable winner");
+    let mut scoped = tagged_tool(
+        "provider_asset",
+        true,
+        &[tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG],
+    );
+    scoped.model_visible_name = Some(ToolName::new("render_asset"));
+    scoped.provider_scope = Some(ProviderName::new("provider"));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("provider"), scoped);
+    assert_eq!(selected_asset(h), None);
+    assert!(
+        h.validate_required_tools_for_role_model(ROLE, Some(&model))
+            .is_err()
+    );
+}
+
 /// Provider ownership includes connection generation, not just a matching
 /// namespace. Losing that exact route selects the generic backing on a new
 /// prompt.

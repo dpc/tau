@@ -60,7 +60,7 @@ impl Harness {
         &provider.connection_id == source
             && self.tool_identity_is_authorized(&action.backing, Some(authority))
             && self
-                .resolve_enabled_tool_spec_for_agent(
+                .resolve_route_backing_for_agent(
                     self.tool_model_visible_name(&provider.tool),
                     authority,
                 )

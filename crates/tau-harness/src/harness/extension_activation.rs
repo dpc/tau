@@ -103,9 +103,9 @@ impl Harness {
             .push(registration);
     }
 
-    /// Validate that an extension with an assigned prefix kept every structural
-    /// registration identifier inside that prefix envelope.
-    pub(super) fn validate_or_reject_assigned_prefix(
+    /// Enforce reserved aliases and assigned prefixes before staging or
+    /// activation.
+    pub(super) fn validate_registration_names(
         &mut self,
         source_id: &tau_proto::ConnectionId,
         registration: &ToolRegistrationDeclared,
@@ -113,6 +113,22 @@ impl Harness {
         let Some(entry) = self.extensions.entries.get(source_id) else {
             return true;
         };
+        // Logical web policy selects a callable implementation, not a grant.
+        let tool = &registration.tool;
+        if tool.is_route_backing_only()
+            && matches!(
+                self.tool_model_visible_name(tool).as_str(),
+                "web_search" | "web_fetch"
+            )
+        {
+            self.emit_notice(
+                tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
+                tau_proto::NoticeLevel::Critical,
+                tau_proto::NoticePurpose::Alert,
+                &format!("Rejected tool registration `{}` from extension `{}`: route-only grants cannot use logical web aliases", tool.name, entry.name),
+            );
+            return false;
+        }
         let Some(prefix) = entry.tool_prefix.as_ref() else {
             return true;
         };

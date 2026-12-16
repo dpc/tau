@@ -12,6 +12,18 @@ mod native_retry;
 mod outbound;
 mod reconciliation;
 
+pub(super) fn register_route_backing(h: &mut Harness) {
+    let mut spec = super::dispatch::shared_test_tool_spec("bridge_send");
+    spec.enabled_by_default = false;
+    spec.exec_signature = Some("() -> str".into());
+    spec.tags.push(tau_proto::ToolTag::new(
+        tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG,
+    ));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("bridge"), spec);
+}
+
 pub(super) fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let sink =
         connect_ready_configured_extension(h, "bridge", "bridge", tau_proto::ClientKind::Tool);
