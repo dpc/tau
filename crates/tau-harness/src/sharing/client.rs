@@ -1,4 +1,7 @@
-//! One private connection per job; no recovery or successor generation.
+// Socket adapter is exercised by broker integration tests until the extension
+// edge lands.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod sockets;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +14,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 use super::{Lease, lease};
 
 /// A single attempt tied to the lease monitor.
+#[derive(Clone)]
 pub(crate) struct Client {
     /// No independent executor lifetime.
     pub(crate) runtime: tokio::runtime::Handle,

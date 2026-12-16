@@ -11,6 +11,38 @@ use tokio::time::{sleep, timeout};
 
 use super::Credentials;
 mod blobs;
+mod sockets;
+pub(super) use sockets::{Control, Remote};
+
+use super::broker::Broker;
+// Leave eight streams for short RPCs even at full live occupancy.
+// Each class gets independent admission so idle controls cannot crowd
+// out the very Open calls they authorize.
+const STREAMS: u32 = 24;
+const SLOTS: usize = 8;
+
+#[derive(Clone)]
+struct Live {
+    controls: Arc<Semaphore>,
+    opens: Arc<Semaphore>,
+}
+
+impl Live {
+    fn new(slots: usize) -> Self {
+        Self {
+            controls: Arc::new(Semaphore::new(slots)),
+            opens: Arc::new(Semaphore::new(slots)),
+        }
+    }
+    fn slots(&self, method: u16) -> &Semaphore {
+        if method == sockets::ATTACH {
+            &self.controls
+        } else {
+            &self.opens
+        }
+    }
+}
+
 pub(super) use blobs::Catalog;
 const GET: u16 = 2;
 
@@ -35,6 +67,7 @@ pub(super) struct Reference {
 
 pub(super) struct Link {
     connection: Connection,
+    live: Live,
     binding: [u8; 32],
 }
 
@@ -55,6 +88,7 @@ impl Link {
             .map_err(|_| ())?;
         Ok(Self {
             connection,
+            live: Live::new(SLOTS),
             binding,
         })
     }
@@ -150,6 +184,7 @@ impl Query {
         binding: [u8; 32],
         request: &[u8],
         catalog: Arc<Catalog>,
+        broker: Arc<Broker>,
         tx: &mut iroh::endpoint::SendStream,
     ) -> Result<()> {
         let [hi, lo, body @ ..] = request else {
@@ -167,6 +202,9 @@ impl Query {
             kind: body[0],
             nonce: body[1..33].try_into().map_err(|_| ())?,
         };
+        if query.kind == sockets::KIND && method == LOCATE {
+            return sockets::locate(&broker, query, &body[33..], tx).await;
+        }
         if query.kind != blobs::KIND {
             return tx.write_all(&[UNSUPPORTED]).await.map_err(|_| ());
         }
@@ -253,36 +291,90 @@ async fn admit(incoming: Incoming, c: Arc<Credentials>) -> Result<Link> {
     Ok(link)
 }
 
-async fn serve(link: Link, catalog: Arc<Catalog>, budget: Arc<Semaphore>) {
+#[derive(Clone)]
+struct Server {
+    catalog: Arc<Catalog>,
+    broker: Arc<Broker>,
+    calls: Arc<Semaphore>,
+    live: Live,
+}
+
+impl Server {
+    async fn dispatch(
+        self,
+        binding: [u8; 32],
+        slots: Live,
+        mut rx: iroh::endpoint::RecvStream,
+        mut tx: iroh::endpoint::SendStream,
+    ) {
+        let mut head = [0; 2];
+        if !matches!(timeout(AUTH, rx.read_exact(&mut head)).await, Ok(Ok(_))) {
+            return;
+        }
+        let method = u16::from_be_bytes(head);
+        if matches!(method, sockets::ATTACH | sockets::OPEN) {
+            let Ok(_worker) = self.live.slots(method).try_acquire() else {
+                return;
+            };
+            let Ok(_link) = slots.slots(method).try_acquire() else {
+                return;
+            };
+            let _ = sockets::serve(self.broker, binding, method, rx, tx).await;
+        } else {
+            let Ok(_permit) = self.calls.try_acquire() else {
+                return;
+            };
+            let _ = timeout(super::TRANSFER, async {
+                let Ok(rest) = rx.read_to_end(65).await else {
+                    return;
+                };
+                let mut header = head.to_vec();
+                header.extend(rest);
+                if Query::answer(binding, &header, self.catalog, self.broker, &mut tx)
+                    .await
+                    .is_ok()
+                {
+                    let _ = tx.finish();
+                }
+            })
+            .await;
+        }
+    }
+}
+
+async fn serve(link: Link, server: Server) {
     let mut calls = JoinSet::new();
     loop {
         tokio::select! {
             _ = calls.join_next(), if !calls.is_empty() => {},
-            opened = link.connection.accept_bi(), if calls.len() < 8 => {
-                let Ok((mut tx, mut rx)) = opened else { return; };
-                let catalog = catalog.clone();
-                let binding = link.binding;
-                let permit = budget.clone().try_acquire_owned();
-                calls.spawn(timeout(super::TRANSFER, async move {
-                    let Ok(_permit) = permit else { return; };
-                    let Ok(header) = rx.read_to_end(67).await else { return; };
-                    if Query::answer(binding,&header,catalog,&mut tx).await.is_ok() { let _ = tx.finish(); }
-                }));
+            opened = link.connection.accept_bi(), if calls.len() < STREAMS as usize => {
+                let Ok((tx, rx)) = opened else { return; };
+                calls.spawn(server.clone().dispatch(link.binding,link.live.clone(),rx,tx));
             }
         }
     }
 }
 
-async fn accept(endpoint: Endpoint, credentials: Arc<Credentials>, catalog: Arc<Catalog>) {
+async fn accept(
+    endpoint: Endpoint,
+    credentials: Arc<Credentials>,
+    catalog: Arc<Catalog>,
+    broker: Arc<Broker>,
+) {
     let mut pending = JoinSet::new();
     let mut sessions = JoinSet::new();
-    let calls = Arc::new(Semaphore::new(32));
+    let server = Server {
+        catalog,
+        broker,
+        calls: Arc::new(Semaphore::new(32)),
+        live: Live::new(32),
+    };
     loop {
         tokio::select! {
             _ = sessions.join_next(), if !sessions.is_empty() => {},
             Some(result) = pending.join_next(), if !pending.is_empty() => {
                 if let Ok(Ok(Ok(link))) = result && sessions.len() < 32 {
-                    sessions.spawn(serve(link, catalog.clone(), calls.clone()));
+                    sessions.spawn(serve(link,server.clone()));
                 }
             }
             incoming = endpoint.accept() => {
@@ -306,10 +398,10 @@ async fn bind(identity: iroh::SecretKey) -> Result<Endpoint> {
     // Cap in-flight data even before the remote authenticates.
     let transport = iroh::endpoint::QuicTransportConfig::builder()
         .max_concurrent_uni_streams(0u32.into())
-        .max_concurrent_bidi_streams(16u32.into())
+        .max_concurrent_bidi_streams(STREAMS.into())
         .datagram_receive_buffer_size(None)
         .stream_receive_window((256u32 * 1024).into())
-        .receive_window((1024u32 * 1024).into())
+        .receive_window((STREAMS * 256 * 1024).into())
         .send_window(1024 * 1024)
         .build();
     builder
@@ -325,6 +417,7 @@ async fn bind(identity: iroh::SecretKey) -> Result<Endpoint> {
 pub(super) async fn run(
     c: Arc<Credentials>,
     catalog: Arc<Catalog>,
+    broker: Arc<Broker>,
     ready: watch::Sender<Option<Arc<Fleet>>>,
 ) {
     loop {
@@ -340,7 +433,7 @@ pub(super) async fn run(
                 c.clone(),
                 peers,
             ))));
-            accept(endpoint, c.clone(), catalog.clone()).await;
+            accept(endpoint, c.clone(), catalog.clone(), broker.clone()).await;
             ready.send_replace(None);
         }
         sleep(Duration::from_secs(2)).await;

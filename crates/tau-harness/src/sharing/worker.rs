@@ -67,6 +67,7 @@ pub fn run_sharing_worker() -> io::Result<()> {
 }
 
 enum Request {
+    Socket([u8; 32], u8),
     Join,
     Fetch([u8; 32], tau_proto::BlobKey),
 }
@@ -85,6 +86,7 @@ async fn handshake(
     let mut key = [0; 32];
     stream.read_exact(&mut key).await?;
     let request = match op {
+        super::broker::LISTEN..=super::broker::CLAIM => Request::Socket(key, op),
         0 if policy == blake3::Hash::from_bytes(key) => Request::Join,
         1 => {
             let mut bytes = [0; 24];
@@ -112,9 +114,18 @@ async fn serve(
     let mut pending = JoinSet::new();
     let mut leases = JoinSet::new();
     let mut transfers = JoinSet::new();
-    let mut active = HashMap::new();
+    let mut controls = JoinSet::new();
+    let mut opens = JoinSet::new();
+    let mut claims = JoinSet::new();
+    let broker = Arc::new(super::broker::Broker::default());
+    let mut active: HashMap<_, watch::Sender<()>> = HashMap::new();
     let (network, ready) = watch::channel(None);
-    let mut router = std::pin::pin!(transport::run(credentials, catalog.clone(), network));
+    let mut router = std::pin::pin!(transport::run(
+        credentials,
+        catalog.clone(),
+        broker.clone(),
+        network
+    ));
     let startup = sleep(lease::START);
     tokio::pin!(startup);
     loop {
@@ -128,9 +139,33 @@ async fn serve(
             _ = &mut startup, if active.is_empty() => return Ok(()),
             _ = &mut router, if !active.is_empty() => return Err(io::Error::other("sharing network stopped")),
             _ = transfers.join_next(), if !transfers.is_empty() => {},
+            _ = controls.join_next(), if !controls.is_empty() => {},
+            _ = opens.join_next(), if !opens.is_empty() => {},
+            _ = claims.join_next(), if !claims.is_empty() => {},
             Some(result) = pending.join_next(), if !pending.is_empty() => {
                 let Ok(Ok(Ok((stream, request)))) = result else { continue; };
                 match request {
+                    Request::Socket(id, op) => {
+                        // Controls can live indefinitely. An Open needs a
+                        // separate short Claim callback even at capacity.
+                        let jobs = match op {
+                            super::broker::OPEN => &mut opens,
+                            super::broker::CLAIM => &mut claims,
+                            _ => &mut controls,
+                        };
+                        if jobs.len() >= 64 { continue; }
+                        let Some(owner) = active.get(&id) else { continue; };
+                        let mut revoked = owner.subscribe();
+                        let fleet = ready.borrow().clone();
+                        let broker = broker.clone();
+                        jobs.spawn(async move {
+                            tokio::select! {
+                                biased;
+                                _ = revoked.changed() => {},
+                                _ = broker.job(stream, id, op, fleet) => {},
+                            }
+                        });
+                    }
                     Request::Join => {
                         if leases.len() >= 1024 { continue; }
                         let id = rand::random::<[u8; 32]>();

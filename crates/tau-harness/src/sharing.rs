@@ -1,6 +1,7 @@
 //! Live-only sharing. Never pass secret bytes through config or
 //! diagnostics.
-mod client;
+mod broker;
+pub(crate) mod client;
 pub(crate) use client::Client;
 mod lease;
 mod transport;

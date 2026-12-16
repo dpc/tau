@@ -320,3 +320,119 @@ async fn sharing_disconnect_cancels_stalled_fetch() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sharing_socket_broker() -> io::Result<()> {
+    use std::time::Duration;
+
+    use client::sockets::*;
+    use tokio::time::timeout;
+
+    async fn connect(listener: &mut Listener, opener: &Opener) -> io::Result<(Stream, Stream)> {
+        tokio::try_join!(
+            async { listener.next().await?.claim().await?.accept().await },
+            opener.open()
+        )
+    }
+
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    let (producer, consumer) = loopback_pair(&a, &b)?;
+    let key = |root: &Path| sharing_public_id(&root.join("id"));
+    let settings = Sharing {
+        identity_file: a.join("id"),
+        group_key_file: a.join("group"),
+        members: [key(&a)?, key(&b)?].into(),
+    };
+    let sibling = Plan {
+        credentials: validate_credentials(&settings)?,
+        settings,
+    }
+    .start(&a, &a, Default::default())?;
+
+    timeout(Duration::from_secs(12), async {
+        let (token, mut listener) = producer.client().listen().await?;
+        assert!(consumer.client().attach([0; 32]).await.is_err());
+        let (local, near) = sibling.client().attach(token).await?;
+        let (remote, far) = consumer.client().attach(token).await?;
+        // No publisher event until Open. The one offer completes this open.
+        let (mut backend, mut client) = connect(&mut listener, &far).await?;
+        let (mut accept, mut socket) = connect(&mut listener, &near).await?;
+        let (mut read, mut write) = client.split();
+        let (mut input, mut output) = backend.split();
+        let bytes = (0..8192).map(|n| n as u8).collect::<Vec<_>>();
+        tokio::try_join!(
+            async {
+                for _ in 0..256 {
+                    write.write(&bytes).await?;
+                }
+                write.write(&[]).await
+            },
+            async {
+                for _ in 0..256 {
+                    assert_eq!(input.read().await?, bytes)
+                }
+                assert!(input.read().await?.is_empty());
+                output.write(b"after FIN").await
+            }
+        )?;
+        assert_eq!(read.read().await?, b"after FIN");
+        drop(remote);
+        assert!(read.read().await.is_err());
+        assert!(input.read().await.is_err());
+        assert!(far.open().await.is_err());
+        socket.split().1.write(b"still live").await?;
+        assert_eq!(accept.split().0.read().await?, b"still live");
+
+        // A backpressured publisher cannot prevent another Open or
+        // block revocation of its own attachment.
+        let (stalled, other) = consumer.client().attach(token).await?;
+        let (mut sender, _idle) = connect(&mut listener, &other).await?;
+        let flood = tokio::spawn(async move {
+            let (_, mut writer) = sender.split();
+            while writer.write(&[42; 8192]).await.is_ok() {}
+        });
+        let (mut second, mut receiver) = connect(&mut listener, &other).await?;
+        second.split().1.write(b"independent").await?;
+        assert_eq!(receiver.split().0.read().await?, b"independent");
+        drop(stalled);
+        flood.await.expect("flood task");
+        assert!(receiver.split().0.read().await.is_err());
+
+        // Cancellation after claim, before acceptance, does not retry.
+        let (remote, far) = consumer.client().attach(token).await?;
+        let open = tokio::spawn(async move { far.open().await });
+        let mut pending = listener.next().await?.claim().await?;
+        open.abort();
+        let _ = open.await;
+        pending.cancelled().await;
+
+        // Saturate lifetime controls on the link, then on the worker.
+        // Both routes must still have Open and short Claim capacity.
+        let mut controls = Vec::new();
+        let (active, wide) = consumer.client().attach(token).await?;
+        controls.push(active);
+        while let Ok((control, _)) = consumer.client().attach(token).await {
+            controls.push(control);
+            assert!(controls.len() < 64);
+        }
+        while let Ok((control, _)) = sibling.client().attach(token).await {
+            controls.push(control);
+            assert!(controls.len() < 150);
+        }
+        let (_service, _client) = connect(&mut listener, &wide).await?;
+        let (_service, _client) = connect(&mut listener, &near).await?;
+
+        // Lease loss revokes even if the publisher IPC is still held.
+        drop(producer);
+        tokio::join!(local.closed(), remote.closed());
+        assert!(listener.next().await.is_err());
+        assert!(socket.split().0.read().await.is_err());
+        assert!(near.open().await.is_err());
+        assert!(consumer.client().attach(token).await.is_err());
+        Ok::<(), io::Error>(())
+    })
+    .await?
+}

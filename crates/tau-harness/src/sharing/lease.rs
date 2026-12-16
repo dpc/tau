@@ -17,7 +17,7 @@ use crate::runtime_dir;
 
 pub(super) const LAUNCH: &str = "TAU_PRIVATE_SHARING_LAUNCH";
 pub(super) const START: Duration = Duration::from_secs(5);
-pub(super) const VERSION: &[u8] = b"tau/share/local/2";
+pub(super) const VERSION: &[u8] = b"tau/share/local/3";
 
 /// Drop to withdraw this harness's authority, including during recovery.
 pub(crate) struct Lease {

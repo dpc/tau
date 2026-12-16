@@ -49,8 +49,13 @@ async fn exercise() {
         temp.path().to_owned(),
         tau_proto::BlobLimits::default().stored_bytes,
     );
-    let good = tokio::spawn(accept(b.clone(), server, catalog.clone()));
-    let denied = tokio::spawn(accept(c.clone(), wrong, catalog));
+    let good = tokio::spawn(accept(
+        b.clone(),
+        server,
+        catalog.clone(),
+        Default::default(),
+    ));
+    let denied = tokio::spawn(accept(c.clone(), wrong, catalog, Default::default()));
     let group = |peers: Vec<EndpointAddr>| {
         Arc::new(Fleet::new(a.clone(), client.clone(), peers.into_iter()))
     };
