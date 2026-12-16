@@ -490,6 +490,41 @@ fn connection_display_is_bounded_optional_and_preserves_canonical_sender() {
     );
     let legacy = serde_json::to_value(&report).expect("legacy");
     assert!(legacy.get("connection_id").is_none());
+    assert!(legacy.get("read_only").is_none());
+    let mut restricted = report.clone();
+    restricted.read_only = true;
+    restricted.text = "x".repeat(128 * 1024);
+    assert_eq!(
+        serde_json::to_value(&restricted).expect("report")["read_only"],
+        true
+    );
+    for legacy_attr in [false, true] {
+        if legacy_attr {
+            restricted.text = "body".into();
+            restricted
+                .attributes
+                .insert("read_only", "old")
+                .expect("legacy attribute");
+        }
+        let mut canonical = restricted
+            .clone()
+            .with_publisher(MessagePublisherId::parse("bridge").expect("publisher"));
+        canonical.source_locator = Some("bridge/room".parse().expect("locator"));
+        let projection = project_message_fact_occurrence(
+            &Event::MessageDelivered(canonical),
+            crate::UnixMicros::new(0),
+            Some(9),
+        )
+        .expect("fact")
+        .expect("valid")
+        .item
+        .expect("projects");
+        let ContentPart::Text { text } = &projection.content[0] else {
+            panic!("text")
+        };
+        assert!(text.contains(" read_only=\"true\""));
+        assert_eq!(text.matches(" read_only=").count(), 1);
+    }
     assert_eq!(
         serde_json::from_value::<MessageDelivered<RawMessagePublisherId>>(legacy.clone())
             .expect("old report")
@@ -2011,6 +2046,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
     for fact in [
         MessageDelivered {
             source_locator: None,
+            read_only: false,
             message_options: Vec::new(),
             delivery_delay: None,
             attributes: Default::default(),
@@ -2044,6 +2080,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
         },
         MessageDelivered {
             source_locator: None,
+            read_only: false,
             message_options: Vec::new(),
             delivery_delay: None,
             attributes: Default::default(),

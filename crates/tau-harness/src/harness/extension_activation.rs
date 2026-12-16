@@ -115,6 +115,18 @@ impl Harness {
         };
         // Logical web policy selects a callable implementation, not a grant.
         let tool = &registration.tool;
+        if tool.is_direct_message_backing() && !self.valid_direct_registration(source_id, tool) {
+            self.emit_notice(
+                tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
+                tau_proto::NoticeLevel::Critical,
+                tau_proto::NoticePurpose::Alert,
+                &format!(
+                    "Rejected invalid or duplicate direct message backing from extension `{}`",
+                    entry.name
+                ),
+            );
+            return false;
+        }
         if tool.is_route_backing_only()
             && matches!(
                 self.tool_model_visible_name(tool).as_str(),
@@ -336,7 +348,7 @@ impl Harness {
             return;
         }
         self.ensure_tool_started_subscription(source_id);
-        if !was_available {
+        if !was_available && !registration.tool.is_direct_message_backing() {
             self.mark_tool_available_for_notice(internal_name, visible_name);
         }
         self.publish_event(

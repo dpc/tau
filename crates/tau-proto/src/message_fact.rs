@@ -237,6 +237,10 @@ pub struct MessageDelivered<Publisher = MessagePublisherId> {
     /// sends require a live offer and current authority over this resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_locator: Option<crate::channel_route::RouteLocator>,
+    /// Publisher-confirmed receive-only destination. Display advice only;
+    /// the first accepted value is frozen independently of retry identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// Harness snapshot of authorized message option names for this source.
     /// Cleared on reports; display only, outside acceptance identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -329,6 +333,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             incoming_notice: None,
             native_binding: None,
             route_origin: None,
+            read_only: false,
             message_options: Vec::new(),
             idempotent_acceptance: false,
             publisher_extension_id,
@@ -369,6 +374,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             incoming_notice: self.incoming_notice,
             native_binding: None,
             route_origin: None,
+            read_only: self.read_only,
             message_options: Vec::new(),
             idempotent_acceptance: false,
             publisher_extension_id,
@@ -1305,7 +1311,13 @@ fn render_message_fact(
         output.push_str(attributes);
     }
     if let MessageFactView::Delivered(fact) = view {
+        if fact.read_only {
+            push_attribute(&mut output, "read_only", "true");
+        }
         for (name, value) in fact.attributes.iter() {
+            if fact.read_only && name == "read_only" {
+                continue;
+            }
             push_attribute(&mut output, name, value);
         }
     }

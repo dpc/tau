@@ -321,3 +321,232 @@ assert (await tools.route())["assignments"] == []
     ));
     h.shutdown().expect("shutdown");
 }
+
+/// Independent dispatch needs no offer and preserves public transcript
+/// ownership even for nested calls, attachment-only sends and prefixed
+/// backings.
+#[test]
+fn direct_message_bridge_dispatches_only_via_public_message() {
+    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
+        let td = TempDir::new().expect("state");
+        let mut h = messaging(&td);
+        let main = h.main_agent_id().expect("main").clone();
+        h.config.accepted_harness_settings.startup.codemode = mode.into();
+        if mode == Codemode::ExecOnly {
+            scheme::add_scheme(&mut h, false, false);
+            scheme::select(&mut h, &main, "test/scheme");
+        }
+        let _sink = bridge::connect(&mut h);
+        let owner = crate::test_connection_id("bridge");
+        let other = crate::test_connection_id("other");
+        let _other_sink = connect_ready_configured_extension(
+            &mut h,
+            "other",
+            "second",
+            tau_proto::ClientKind::Tool,
+        );
+        let other_spec = bridge::direct_spec("other_send");
+        assert!(!h.valid_direct_registration(&other, &other_spec));
+        h.extensions
+            .entries
+            .get_mut(&other)
+            .expect("entry")
+            .peer_capabilities
+            .insert(tau_proto::PeerCapability::MessageBridge);
+        h.tool_routing.registry.register(&other, other_spec);
+        let spec = bridge::direct_spec("bridge_send");
+        assert!(h.valid_direct_registration(&owner, &spec));
+        h.tool_routing.registry.register(&owner, spec);
+        assert!(!h.valid_direct_registration(&owner, &bridge::direct_spec("duplicate")));
+        finish_test_agent_context_wait(&mut h, &main);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("send".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert!(
+            !prompt
+                .tools
+                .iter()
+                .any(|t| t.name.as_str() == "bridge_send")
+        );
+        assert!(!prompt.system_prompt.contains("bridge_send"));
+        if mode == Codemode::Disabled {
+            h.handle_provider_response_finished(provider_tool_response(&prompt,"outer","message",tau_proto::json_to_cbor(&serde_json::json!({
+                "recipient_id":"!bridge/room","attachments":[{"blob":"0123456789abcdef01234567","filename":"a.txt"}],
+                "attachment_mode":"upload","options":{"reply_to":"ts"}
+            })))).expect("dispatch");
+        } else {
+            let code = if mode == Codemode::Hybrid {
+                r#"
+room = "!bridge/room"
+assert isinstance(await tools.channel_action(destination="!second/room",operation="describe"),ToolError)
+assert isinstance(await tools.message(recipient_id="!second/room", message="denied"),ToolError)
+info = await tools.channel_action(destination=room, operation="describe")
+a = info[0]["actions"][0]
+assert a["attachments_only"] and a["modes"] == ["upload"] and "backing" not in a, info
+assert "reply_to" in a["options"]["properties"]
+try:
+    tools.message(recipient_id=room,message="no",options={"unknown":True})
+    assert False
+except RuntimeError:
+    pass
+await tools.message(recipient_id=room,message="body",options={"reply_to":"ts"})
+"#
+            } else {
+                r#"(wait ((import-tool "functions" "message") 'recipient_id "!bridge/room" 'message "body"))"#
+            };
+            batch(&mut h, &prompt, &[("outer", "main", code)]);
+            lock_loss::pump_until(&mut h, |h| {
+                event_log_contains_any_source(h, |event| {
+                    matches!(event,Event::ToolStarted(s) if s.tool_name.as_str()=="bridge_send")
+                        || matches!(event,Event::ProviderToolError(e) if e.call_id.as_str()=="outer")
+                })
+            });
+        }
+        let events = event_log_events(&h);
+        let starts = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolStarted(s) if s.tool_name.as_str() == "bridge_send" => Some(s),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            starts.len(),
+            1,
+            "{mode:?}: {:?}",
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::ProviderToolError(_) | Event::ToolError(_)))
+                .collect::<Vec<_>>()
+        );
+        let start = starts[0];
+        assert_eq!(
+            start.model_visible_name.as_ref().expect("public").as_str(),
+            "message"
+        );
+        assert_eq!(start.agent_id, main);
+        assert_eq!(
+            start.parent_call_id.as_ref().map(|id| id.as_str()),
+            (mode != Codemode::Disabled).then_some("outer")
+        );
+        assert!(events.iter().any(|e|matches!(e,Event::ToolRequest(r) if r.call_id==start.call_id && r.tool_name.as_str()=="message" && r.arguments==start.arguments)));
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolResultReported(final_tool_result(
+                start.call_id.as_str(),
+                "bridge_send",
+                "receipt",
+            )),
+        )
+        .expect("result");
+        if mode != Codemode::Disabled {
+            assert_snippet_result(&mut h, "receipt");
+        } else {
+            assert!(event_log_contains_any_source(
+                &h,
+                |e| matches!(e,Event::ProviderToolResult(r) if r.tool_name.as_str()=="message" && r.call_id==start.call_id)
+            ));
+        }
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolUnregistrationDeclared(tau_proto::ToolUnregistrationDeclared {
+                tool_name: ToolName::new("bridge_send"),
+            }),
+        )
+        .expect("unregister");
+        assert!(
+            h.take_pending_tool_availability_prompts_for_user_prompt()
+                .is_empty()
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Changing the hidden declaration while a start is intercepted must not
+/// forward the original send to the replacement or retry via scoped routes.
+#[test]
+fn direct_message_bridge_rechecks_an_intercepted_start() {
+    for rewrite_ordinary in [false, true] {
+        let td = TempDir::new().expect("state");
+        let mut h = messaging(&td);
+        let main = h.main_agent_id().expect("main").clone();
+        h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled.into();
+        let _sink = bridge::connect(&mut h);
+        let owner = crate::test_connection_id("bridge");
+        let mut spec = bridge::direct_spec("bridge_send");
+        h.runtime_io
+            .bus
+            .set_protocol_version(&owner, tau_proto::ProtocolVersion::new(29, 55));
+        assert!(!h.valid_direct_registration(&owner, &spec));
+        h.runtime_io
+            .bus
+            .set_protocol_version(&owner, tau_proto::PROTOCOL_VERSION);
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolRegistrationDeclared(tau_proto::ToolRegistrationDeclared {
+                tool: spec.clone(),
+                tool_group: None,
+                prompt_fragment: None,
+            }),
+        )
+        .expect("registration");
+        finish_test_agent_context_wait(&mut h, &main);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("send".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let sink = connect_test_tool(&mut h, "start-interceptor");
+        h.handle_extension_event(
+            "start-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept starts");
+        let recipient = if rewrite_ordinary {
+            "@other"
+        } else {
+            "!route:bridge/room"
+        };
+        let args = serde_json::json!({"recipient_id":recipient,"message":"test"});
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            "outer",
+            "message",
+            tau_proto::json_to_cbor(&args),
+        ))
+        .expect("dispatch");
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        let replacement = if rewrite_ordinary {
+            let (mut event, _) = intercepted_payload(&sink);
+            let Event::ToolStarted(start) = &mut event else {
+                panic!("ordinary start")
+            };
+            assert_eq!(start.tool_name.as_str(), "message");
+            assert!(start.invocation_policy.response_phase.is_none());
+            start.tool_name = spec.name;
+            start.call_id = "unrelated".into();
+            Some(Box::new(event))
+        } else {
+            spec.description = Some("replacement".into());
+            h.tool_routing.registry.register(&owner, spec);
+            None
+        };
+        h.handle_extension_event(
+            "start-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(replacement),
+            })),
+        )
+        .expect("release");
+        assert!(!event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ToolStarted(s) if s.call_id.as_str()=="outer" || s.tool_name.as_str()=="bridge_send")
+        ));
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()=="outer" && r.tool_name.as_str()=="message")
+        ));
+        h.shutdown().expect("shutdown");
+    }
+}

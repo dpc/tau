@@ -2469,6 +2469,10 @@ impl Harness {
         sync_head_for: Option<ConversationHeadSync>,
         owners: interception::PublicationOutcomeOwners,
     ) {
+        if !self.direct_start_current(peer_context, &event) {
+            self.reject_invalid_start(peer_context);
+            return;
+        }
         if !self.admit_exec_start_publication(peer_context, &event) {
             return;
         }

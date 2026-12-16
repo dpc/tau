@@ -1149,6 +1149,10 @@ pub const RESPONSE_BARRIER_TOOL_TAG: &str = "tau:response:barrier";
 /// Marks a registration as an outbound route grant, never a callable tool.
 pub const ROUTE_BACKING_ONLY_TOOL_TAG: &str = "tau:route-backing-only";
 
+/// Pair with [`ROUTE_BACKING_ONLY_TOOL_TAG`] on a message bridge's one
+/// native function accepting public message arguments (protocol 29.56+).
+pub const DIRECT_MESSAGE_BACKING_TOOL_TAG: &str = "tau:direct-message-backing";
+
 impl ToolTag {
     /// Maximum allowed length for a tool tag, in bytes.
     pub const MAX_LEN: usize = 256;

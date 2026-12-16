@@ -596,6 +596,7 @@ impl Harness {
                     .providers_for(tool_name.as_str())
                     .into_iter()
                     .find(|provider| provider.connection_id == *connection_id)
+                    .filter(|provider| !provider.tool.is_direct_message_backing())
                     .map(|provider| {
                         (
                             tool_name.clone(),

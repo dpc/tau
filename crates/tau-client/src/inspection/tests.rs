@@ -364,6 +364,16 @@ fn pure_declarations_use_the_normal_structural_scope() {
     let mut config = configure(ConfigurePurpose::DeclarationInspection);
     config.tool_prefix =
         Some(tau_proto::ToolNamePrefix::parse("preview").expect("valid inspection test fixture"));
+    for (revision, supported) in [(None, false), (Some(55), false), (Some(56), true)] {
+        config.harness_protocol_version =
+            revision.map(|minor| tau_proto::ProtocolVersion::new(29, minor));
+        assert_eq!(
+            crate::ToolNameScope::from_configure(&config)
+                .harness_protocol_version()
+                .is_some_and(tau_proto::ProtocolVersion::supports_direct_message_backing),
+            supported
+        );
+    }
     let expected = crate::ToolNameScope::from_configure(&config)
         .scope_registration(registration())
         .expect("valid inspection test fixture");

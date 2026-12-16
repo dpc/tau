@@ -1262,7 +1262,12 @@ fn tags_match_any(
 ) -> bool {
     // A visibility marker must never grant (or revoke) access via tau:*.
     tags.iter()
-        .filter(|tag| tag.as_str() != tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG)
+        .filter(|tag| {
+            !matches!(
+                tag.as_str(),
+                tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG | tau_proto::DIRECT_MESSAGE_BACKING_TOOL_TAG
+            )
+        })
         .any(|tag| patterns.iter().any(|pattern| pattern.matches(tag)))
 }
 

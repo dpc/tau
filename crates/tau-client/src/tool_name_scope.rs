@@ -4,6 +4,8 @@ use crate::{ClientError, ClientResult};
 /// configuration for an extension connection.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ToolNameScope {
+    /// Protocol advertised before scoped declarations.
+    version: Option<tau_proto::ProtocolVersion>,
     /// Optional configured prefix.
     prefix: Option<tau_proto::ToolNamePrefix>,
 }
@@ -13,8 +15,16 @@ impl ToolNameScope {
     #[must_use]
     pub fn from_configure(configure: &tau_proto::Configure) -> Self {
         Self {
+            version: configure.harness_protocol_version,
             prefix: configure.tool_prefix.clone(),
         }
+    }
+
+    /// Return the first Configure's advertised revision for gating
+    /// declarations.
+    #[must_use]
+    pub fn harness_protocol_version(&self) -> Option<tau_proto::ProtocolVersion> {
+        self.version
     }
 
     /// Borrow the configured prefix, if any.

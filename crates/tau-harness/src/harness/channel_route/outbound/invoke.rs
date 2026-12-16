@@ -65,6 +65,17 @@ impl Harness {
             })
     }
 
+    fn describe_action(action: &RouteAction, hidden: bool) -> serde_json::Value {
+        let mut description = serde_json::json!(action);
+        if hidden {
+            description
+                .as_object_mut()
+                .expect("route action object")
+                .remove("backing");
+        }
+        description
+    }
+
     fn dispatch_outbound_call(
         &mut self,
         actor: &AgentId,
@@ -76,36 +87,47 @@ impl Harness {
         if describe && args.options != serde_json::json!({}) {
             return Err("describe takes no options".into());
         }
-        let (ref source, handle, ref offer) = self.outbound_address(&address).ok_or(UNAVAILABLE)?;
+        let scoped = self.outbound_address(&address);
         if describe {
-            let actions = offer
-                .destination
-                .actions
-                .iter()
-                .filter_map(|action| {
-                    self.outbound_grant(source, actor, offer, action)?;
-                    let mut description = serde_json::json!(action);
-                    if self
-                        .tool_routing
-                        .registry
-                        .resolve_provider(action.backing.as_str())
-                        .is_some_and(|provider| provider.tool.is_route_backing_only())
-                    {
-                        description
-                            .as_object_mut()
-                            .expect("route action object")
-                            .remove("backing");
+            let locator = RouteLocator::parse_tool_address(&address).map_err(|_| UNAVAILABLE)?;
+            let runtime = &self.tool_routing.tool_runtime;
+            let prompt = runtime
+                .exec_inner_calls
+                .get(&call.id)
+                .map(|e| &e.prompt)
+                .or_else(|| {
+                    self.prompt_coordination
+                        .prompt_runtime
+                        .tool_call_prompt(&call.id)
+                });
+            let direct = self.direct_message_for(actor, prompt, &locator)?;
+            let mut actions = Vec::new();
+            if let Some(d) = &direct {
+                actions.push(Self::describe_action(&d.action(), true));
+            }
+            if let Some((source, _, offer)) = &scoped {
+                for action in &offer.destination.actions {
+                    if direct.is_some() && action.name == "message" {
+                        continue;
                     }
-                    Some(description)
-                })
-                .collect::<Vec<_>>();
+                    if self.outbound_grant(source, actor, offer, action).is_some() {
+                        let hidden = self
+                            .tool_routing
+                            .registry
+                            .resolve_provider(action.backing.as_str())
+                            .is_some_and(|provider| provider.tool.is_route_backing_only());
+                        actions.push(Self::describe_action(action, hidden));
+                    }
+                }
+            }
             if actions.is_empty() {
                 return Err(UNAVAILABLE.into());
             }
             return Ok(Some(tau_proto::json_to_cbor(
-                &serde_json::json!([{ "destination": offer.destination.resource.locator.message_address(), "actions": actions }]),
+                &serde_json::json!([{ "destination": locator.message_address(), "actions": actions }]),
             )));
         }
+        let (ref source, handle, ref offer) = scoped.ok_or(UNAVAILABLE)?;
         let action = offer
             .destination
             .actions

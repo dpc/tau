@@ -236,7 +236,7 @@ A missing non-optional secret skips the whole extension only when
 
 Multiple instances of one tool extension can set a distinct `tool_prefix`, for
 example `tool_prefix: work`. Tau then prefixes the structural internal tool name,
-model-visible alias, and group (`work_slack_send` and group `work_slack`) while
+model-visible alias, and group (`work_tickets` and group `work_tracker`) while
 leaving semantic tags and arbitrary descriptions/schemas unchanged. Exact
 tool/group role policy uses the final names; tag policy still spans instances.
 The setting is unrelated to the argv-wrapper `prefix`, and changing it requires

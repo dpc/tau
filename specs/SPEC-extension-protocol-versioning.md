@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.56 reserves `tau:direct-message-backing` for one function per
+configured MessageBridge. Pair it with `tau:route-backing-only`. Role tag
+matching ignores both markers. Extensions must withhold both markers and the
+optional `MessageDelivered.read_only` advice unless the first Configure
+advertises support. For older facts, `read_only` defaults to `false`.
+
 Protocol 29.56 adds optional harness-authored `MessageDelivered.message_options`.
 Older subscribers ignore the names and older facts omit the hint. See
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md#sender-resources-and-native-addressing).

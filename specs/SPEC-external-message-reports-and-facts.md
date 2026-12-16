@@ -748,21 +748,32 @@ bot mention. These mappings create no transport-specific wire fields.
 
 ### Sender resources and native addressing
 
-In shared bridge dispatch, `source_locator` identifies the resource the
-bridge admitted. The delivered envelope's `source` gives that resource's
-native address, separate from the participant identity. Messages on the same
-resource share that address; use it to send a new one-way message. For each
-ordinary send, the harness resolves an exact live offer and checks current
-authority. Source references for messages and files keep their narrower
-access checks. Historical per-message handles neither supply a sender
-resource nor restore native offers.
+In shared bridge dispatch, `source_locator` identifies the resource the bridge
+admitted. The delivered envelope's `source` gives the resource's native address,
+separate from the participant identity. Messages on the same resource share
+that address. Use it to send a new one-way message. For an unqualified single
+alias, use the connection's ordinary tool dispatch if you have independent
+grants for both `message` and the bridge's selected direct backing, even if a
+scoped offer overlaps. The hidden backing accepts the public arguments
+unchanged. Describe derives options from the backing's closed
+`properties.options`, modes from `attachment_mode.enum`, and attachment-only
+support from the modes and whether the schema requires a message. Describe
+reports syntax, not destination availability. For all other sends, including
+child locators and delegated callers without independent grants, the harness
+resolves an exact live offer and checks current authority. Neither path falls
+back to the other. Source references for messages and files keep their narrower
+access checks. Historical per-message handles supply no sender resource and
+restore no native offers.
 
-At canonical admission the harness discards any reported `message_options`
-and snapshots safe top-level option names from the exact source connection
-and locator's live `message` offer. This requires both the public tool and
-a current send grant. A draft path alone does not qualify. These display
-names stay outside acceptance identity. Replay uses the frozen snapshot
-without consulting live offers.
+At canonical admission, the harness discards any reported `message_options`.
+It snapshots safe top-level option names for the exact source connection and
+locator, checking the direct backing before the live `message` offer. If the
+publisher confirms `read_only`, the harness suppresses these names. It displays
+`read_only` only when true. On retry, the first accepted value, including
+absence, wins. Snapshotting option names requires both the public tool and a
+current send grant. A draft path alone does not qualify. Acceptance identity
+excludes these display names. Replay uses the frozen snapshot without
+consulting live offers.
 
 Each selected context shows a separate harness notice before the first
 delivery for each configured bridge instance and nonempty key set. It names

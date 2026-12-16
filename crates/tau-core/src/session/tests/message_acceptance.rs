@@ -175,6 +175,9 @@ fn message_acceptance_survives_deferred_placement_and_compaction() {
     assert!(live.node_for_durable_event_seq(seq).is_none());
     assert_eq!(live.message_acceptance_matches(&message), Some((true, seq)));
     assert_eq!(cold.message_acceptance_matches(&message), Some((true, seq)));
+    message.read_only = true;
+    assert_eq!(live.message_acceptance_matches(&message), Some((true, seq)));
+    assert_eq!(cold.message_acceptance_matches(&message), Some((true, seq)));
     message.connection_id = NonZeroU64::new(8);
     assert_eq!(live.message_acceptance_matches(&message), Some((true, seq)));
     assert_eq!(cold.message_acceptance_matches(&message), Some((true, seq)));

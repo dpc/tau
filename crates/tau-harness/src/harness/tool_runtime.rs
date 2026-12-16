@@ -2460,6 +2460,26 @@ impl Harness {
                 return Ok(());
             }
         }
+        let direct = match self.resolve_direct_message(
+            cid,
+            prompt_id.as_ref(),
+            &internal_tool_name,
+            &call.arguments,
+        ) {
+            Ok(selected) => selected,
+            Err(message) => {
+                self.reject_agent_tool_call_before_dispatch_from(
+                    cid,
+                    &call,
+                    visible_tool_name,
+                    (message.into(), None),
+                    source,
+                );
+                return Ok(());
+            }
+        };
+        let tool_spec = direct.as_ref().map_or(tool_spec, |d| &d.spec);
+        let internal_tool_name = tool_spec.name.clone();
         let call_id: ToolCallId = call.id.clone();
         let owner_agent_id = self.tool_owner_agent_id(cid);
         let owner_originator = self.tool_owner_originator(cid);
@@ -2537,31 +2557,43 @@ impl Harness {
             originator: owner_originator.clone(),
         };
 
-        let route = self
-            .tool_routing
-            .registry
-            .route_tool_request(request)
-            .and_then(|mut route| {
-                route.invoke.invocation_policy.live_handoff = self
-                    .native_invocation_binding(cid, tool_spec, &route.invoke.arguments)
-                    .map_err(|()| ToolRouteError::NoProvider { tool_name:internal_tool_name.clone() })?;
-                let expected = prompt_id.as_ref().and_then(|prompt_id| {
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .tool_routing.backing_tool_connections
-                        .get(prompt_id)
-                        .and_then(|connections| connections.get(&internal_tool_name))
-                });
-                let changed = expected.is_some_and(|expected| {
-                    !matches!(&route.target, ToolRouteTarget::Extension(actual) if actual == expected)
-                });
-                if changed {
-                    return Err(ToolRouteError::NoProvider {
-                        tool_name: internal_tool_name.clone(),
-                    });
-                }
-                Ok(route)
+        let registry = &self.tool_routing.registry;
+        let route = if let Some(direct) = &direct {
+            registry.route_direct_message(
+                ToolRequest {
+                    tool_name: visible_tool_name.clone(),
+                    ..request
+                },
+                &direct.spec.name,
+                &direct.connection,
+            )
+        } else {
+            registry.route_tool_request(request)
+        };
+        let route = route.and_then(|mut route| {
+            route.invoke.invocation_policy.live_handoff = self
+                .native_invocation_binding(cid, tool_spec, &route.invoke.arguments)
+                .map_err(|()| ToolRouteError::NoProvider {
+                    tool_name: internal_tool_name.clone(),
+                })?;
+            let expected = prompt_id.as_ref().and_then(|prompt_id| {
+                self.prompt_coordination
+                    .prompt_runtime
+                    .tool_routing
+                    .backing_tool_connections
+                    .get(prompt_id)
+                    .and_then(|connections| connections.get(&internal_tool_name))
             });
+            let changed = expected.is_some_and(|expected| {
+                !matches!(&route.target, ToolRouteTarget::Extension(actual) if actual == expected)
+            });
+            if changed {
+                return Err(ToolRouteError::NoProvider {
+                    tool_name: internal_tool_name.clone(),
+                });
+            }
+            Ok(route)
+        });
         match route {
             Ok(mut route) => {
                 if let Some(policy) = prompt_id.as_ref().and_then(|prompt_id| {

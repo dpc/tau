@@ -5,6 +5,8 @@ use tau_proto::ObservationId;
 use super::*;
 
 mod arguments;
+mod direct;
+pub(in crate::harness) use direct::DirectMessage;
 mod draft;
 mod invoke;
 
@@ -73,8 +75,17 @@ impl Harness {
         source: &ConnectionId,
         message: &tau_proto::MessageDelivered,
     ) -> Option<Vec<String>> {
+        if message.read_only {
+            return None;
+        }
         let locator = message.source_locator.as_ref()?;
         let actor = message.agent_id.as_str().parse::<AgentId>().ok()?;
+        if let Some(direct) = self.direct_message_for(&actor, None, locator).ok()? {
+            if &direct.connection != source {
+                return None;
+            }
+            return Self::option_names(&direct.action());
+        }
         let offer = self
             .extensions
             .channel_routes
@@ -89,11 +100,15 @@ impl Harness {
             .actions
             .iter()
             .find(|a| a.name == "message")?;
-        let properties = action.options.get("properties")?.as_object()?;
-        if properties.is_empty() || !self.exposes_peer_message(&actor) {
+        if !self.exposes_peer_message(&actor) {
             return None;
         }
         self.check_outbound_grant(source, &actor, &offer, action, SelectionMode::Advice)?;
+        Self::option_names(action)
+    }
+
+    fn option_names(action: &RouteAction) -> Option<Vec<String>> {
+        let properties = action.options.get("properties")?.as_object()?;
         // Never put schema descriptions or arbitrary punctuation into guidance.
         let mut names = properties
             .iter()

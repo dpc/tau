@@ -2563,18 +2563,19 @@ impl Harness {
                 .providers_for(unregister.tool_name.as_str())
                 .into_iter()
                 .find(|provider| provider.connection_id == *source_id)
-                .map(|provider| self.tool_model_visible_name(&provider.tool).clone())
-                .unwrap_or_else(|| unregister.tool_name.clone());
+                .filter(|provider| !provider.tool.is_direct_message_backing())
+                .map(|provider| self.tool_model_visible_name(&provider.tool).clone());
             let removed = self
                 .tool_routing
                 .registry
                 .unregister(source_id, unregister.tool_name.as_str());
             if removed {
-                if self
-                    .tool_routing
-                    .registry
-                    .providers_for(unregister.tool_name.as_str())
-                    .is_empty()
+                if let Some(visible_name) = visible_name
+                    && self
+                        .tool_routing
+                        .registry
+                        .providers_for(unregister.tool_name.as_str())
+                        .is_empty()
                 {
                     self.mark_tool_unavailable_for_notice(
                         unregister.tool_name.clone(),

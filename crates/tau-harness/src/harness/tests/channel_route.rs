@@ -12,6 +12,28 @@ mod native_retry;
 mod outbound;
 mod reconciliation;
 
+pub(super) fn direct_spec(name: &str) -> tau_proto::ToolSpec {
+    let mut spec = super::dispatch::shared_test_tool_spec(name);
+    spec.enabled_by_default = false;
+    spec.model_visible_name = Some(spec.name.clone());
+    spec.tags.extend(
+        [
+            tau_proto::ROUTE_BACKING_ONLY_TOOL_TAG,
+            tau_proto::DIRECT_MESSAGE_BACKING_TOOL_TAG,
+        ]
+        .map(tau_proto::ToolTag::new),
+    );
+    spec.parameters = Some(
+        serde_json::json!({"type":"object","required":["recipient_id"],"properties":{
+        "recipient_id":{"type":"string"},"message":{"type":"string"},
+        "attachments":{"type":"array","items":{"type":"object"}},
+        "attachment_mode":{"type":"string","enum":["upload"]},
+        "options":{"type":"object","properties":{"reply_to":{"type":"string"}},"additionalProperties":false}
+    },"additionalProperties":false}),
+    );
+    spec
+}
+
 pub(super) fn register_route_backing(h: &mut Harness) {
     let mut spec = super::dispatch::shared_test_tool_spec("bridge_send");
     spec.enabled_by_default = false;

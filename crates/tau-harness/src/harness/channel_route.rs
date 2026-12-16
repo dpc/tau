@@ -23,6 +23,7 @@ mod facts;
 mod handoff;
 pub(super) use facts::DirectedBasis;
 mod outbound;
+pub(super) use outbound::DirectMessage;
 mod reconciliation;
 pub(super) use reconciliation::SelectionAuthority;
 

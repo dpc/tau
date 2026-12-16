@@ -336,9 +336,19 @@ pub(crate) enum ActivationDeclarationFamily {
     AgentContext,
 }
 
+/// Direct dispatch pins the entire send. For other starts retain only
+/// enough information to settle an invalid rewrite to a hidden backing.
+#[derive(Clone)]
+pub(super) enum StartGuard {
+    Direct(Arc<tau_proto::ToolStarted>),
+    Ordinary(Arc<(tau_proto::ToolCallId, tau_proto::PromptOriginator)>),
+}
+
 /// Source and timing metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Preserve direct native intent across delayed interception.
+    pub(super) start_guard: Option<StartGuard>,
     /// Private nested-tool authority carried by only this original request.
     pub(super) exec: Option<Arc<super::codemode_routing::ExecPublication>>,
     /// Exact explicit membership handoff; absence conveys no writer authority.
@@ -2671,7 +2681,7 @@ impl Harness {
             must_pass: _,
             sync_head_for,
         } = deferred;
-        self.reject_dropped_exec_publication(&source.peer_context);
+        self.reject_dropped_start(&source.peer_context);
         self.fail_passive_context_append(&event, reason);
         if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
             self.finish_message_acceptance(
@@ -3870,6 +3880,25 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            start_guard: match &event {
+                Event::ToolStarted(start)
+                    if start
+                        .model_visible_name
+                        .as_ref()
+                        .is_some_and(|n| n.as_str() == "message")
+                        && self
+                            .tool_routing
+                            .registry
+                            .resolve_provider(start.tool_name.as_str())
+                            .is_some_and(|p| p.tool.is_direct_message_backing()) =>
+                {
+                    Some(StartGuard::Direct(Arc::new(start.clone())))
+                }
+                Event::ToolStarted(start) if exec.is_none() => Some(StartGuard::Ordinary(
+                    Arc::new((start.call_id.clone(), start.originator.clone())),
+                )),
+                _ => None,
+            },
             exec,
             reload,
             tool_cancellation_expiry,
@@ -4487,7 +4516,7 @@ impl Harness {
         };
 
         let Some(event) = next_event else {
-            self.reject_dropped_exec_publication(&source.peer_context);
+            self.reject_dropped_start(&source.peer_context);
             if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
                 self.finish_message_acceptance(
                     pending,

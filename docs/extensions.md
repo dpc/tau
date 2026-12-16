@@ -435,7 +435,7 @@ Tau merges profile `config` patches separately. Later profiles can override
 earlier ones, and `--harness-config` overrides apply after all profiles.
 
 `tool_prefix` is unrelated: a prefix of `work` exposes a logical tool such as
-`slack_send` as `work_slack_send`. It applies to tool names, aliases, and groups,
+`tickets` as `work_tickets`. It applies to tool names, aliases, and groups,
 but not to actions, tags, schemas, or prose. Changing it requires restarting the
 extension. Exact role policy uses the final prefixed names.
 

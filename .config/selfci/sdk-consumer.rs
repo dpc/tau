@@ -80,7 +80,9 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 51));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 56));
+    assert!(decoded.supports_direct_message_backing());
+    assert!(!tau_proto::ProtocolVersion::new(29, 55).supports_direct_message_backing());
     assert!(decoded.supports_sender_resources());
     assert!(!tau_proto::ProtocolVersion::new(29, 28).supports_sender_resources());
     assert!(decoded.supports_route_requests());
@@ -993,8 +995,8 @@ fn packaged_sdk_round_trips_prepared_image_reference_and_invocation_policy() {
     let decoded: tau_proto::ToolResultContentPart =
         tau_proto::decode_message_from_slice(&encoded).expect("decode reference");
     assert_eq!(decoded, content);
-    assert!(decoded.is_image_reference());
-    assert_eq!(decoded.encoded_image_bytes(), 3);
+    assert!(decoded.is_media_reference());
+    assert_eq!(decoded.encoded_media_bytes(), 3);
     let legacy = format!("blake3:{}", "ab".repeat(32));
     assert!(tau_proto::BlobKey::parse(&legacy).is_err());
     let encoded = tau_proto::encode_message_to_vec(&legacy).expect("encode legacy key");

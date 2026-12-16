@@ -4117,6 +4117,7 @@ fn extension_message_report_produces_stamped_durable_fact() {
     .expect("subscribe");
     let report = tau_proto::MessageDelivered {
         source_locator: None,
+        read_only: false,
         message_options: Vec::new(),
         delivery_delay: None,
         attributes: Default::default(),
@@ -4270,6 +4271,7 @@ fn extension_message_report_requires_exact_authenticated_publisher_claim() {
     ] {
         let report = tau_proto::MessageDelivered {
             source_locator: None,
+            read_only: false,
             message_options: Vec::new(),
             delivery_delay: None,
             attributes: Default::default(),

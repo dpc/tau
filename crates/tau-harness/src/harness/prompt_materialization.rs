@@ -1510,7 +1510,7 @@ impl Harness {
         };
         let MaterializedPromptSurface {
             mut discovery_render,
-            route_backings: _,
+            route_backings,
             status_enabled,
             attention_enabled,
             tool_specs,
@@ -1635,6 +1635,19 @@ impl Harness {
             .tool_routing
             .codemode
             .insert(agent_prompt_id.clone(), selection);
+        let public_message = tool_specs
+            .iter()
+            .any(|spec| spec.name.as_str() == "message");
+        let direct_messages = route_backings
+            .into_iter()
+            .filter(|spec| public_message && spec.is_direct_message_backing())
+            .filter_map(|spec| self.freeze_direct_message(spec))
+            .collect();
+        self.prompt_coordination
+            .prompt_runtime
+            .tool_routing
+            .direct_messages
+            .insert(agent_prompt_id.clone(), direct_messages);
         let backing_connections = self.selected_backing_connections(&tool_specs);
         if tool_specs
             .iter()

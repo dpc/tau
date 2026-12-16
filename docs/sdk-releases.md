@@ -1,5 +1,19 @@
 # Extension SDK releases
 
+With protocol 29.56 (proto/client 0.68.0, skills 0.25.0), a message bridge
+can register one hidden function with both `DIRECT_MESSAGE_BACKING_TOOL_TAG`
+and `ROUTE_BACKING_ONLY_TOOL_TAG`. Check `ToolNameScope::harness_protocol_version`
+and `ProtocolVersion::supports_direct_message_backing` before using both tags.
+Keep the standalone registration on older or unknown hosts. The hidden
+function receives the public `message` arguments unchanged, including
+`recipient_id`. Before sending, the bridge must check the instance,
+destination, actor, and policy.
+
+In Rust literals, initialize `MessageDelivered.read_only` to `false`. Set it
+only on supported hosts for confirmed receive-only destinations. Like
+`connection_id`, it provides display advice that the harness freezes at first
+acceptance.
+
 Protocol 29.56 adds `MessageDelivered.message_options`. Use `Vec::new()` in
 Rust literals. The harness discards report values and supplies its own
 display-only snapshot. When comparing a canonical echo with a submitted report,

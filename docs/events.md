@@ -60,6 +60,10 @@ Compaction resets eligibility. The snapshot remains part of immutable acceptance
 content even when provider presentation suppresses a repeat. See
 [SPEC-external-message-reports-and-facts](../specs/SPEC-external-message-reports-and-facts.md).
 
+A bridge may mark a receive-only delivery with `read_only: true`. The
+message envelope omits this hint by default. Retries retain the first hint,
+including absence. It neither grants nor revokes permissions.
+
 Message bridges publish transient `message.delivered_reported`,
 `message.edited_reported`, `message.deleted_reported`, `message.moved_reported`,
 `message.reaction_added_reported`, `message.reaction_removed_reported`, and

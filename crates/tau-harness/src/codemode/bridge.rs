@@ -395,6 +395,8 @@ impl Harness {
                     observe(reason);
                     message
                 })?;
+            let mut target = target;
+            self.exec_message_target(&key.0, &mut target, &request)?;
             let intent = Arc::new(Intent {
                 print_media,
                 cancel_handle,

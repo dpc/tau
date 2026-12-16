@@ -155,6 +155,11 @@ impl ProtocolVersion {
         self.major == 29 && self.minor >= 10
     }
 
+    /// Whether the host supports direct message backings and read-only hints.
+    pub const fn supports_direct_message_backing(self) -> bool {
+        self.major == 29 && self.minor >= 56
+    }
+
     /// Creates an explicit protocol revision.
     pub const fn new(major: u32, minor: u32) -> Self {
         Self { major, minor }

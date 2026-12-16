@@ -402,11 +402,40 @@ impl ToolRegistry {
         &self,
         request: ToolRequest,
     ) -> Result<ToolRouteReport, ToolRouteError> {
-        let tool_name = request.tool_name.clone();
+        self.route_request(request, None)
+    }
+
+    /// Dispatch a validated public message to its independently authorized
+    /// hidden bridge function on the exact selected connection.
+    pub fn route_direct_message(
+        &self,
+        request: ToolRequest,
+        backing: &ToolName,
+        connection: &ConnectionId,
+    ) -> Result<ToolRouteReport, ToolRouteError> {
+        self.route_request(request, Some((backing, connection)))
+    }
+
+    fn route_request(
+        &self,
+        request: ToolRequest,
+        direct: Option<(&ToolName, &ConnectionId)>,
+    ) -> Result<ToolRouteReport, ToolRouteError> {
+        let tool_name = direct.map_or(&request.tool_name, |(name, _)| name).clone();
         // Check the live registration even for a call from an older prompt.
         let provider = self
             .resolve_provider(tool_name.as_str())
-            .filter(|p| !p.tool.is_route_backing_only())
+            .filter(|p| match direct {
+                None => !p.tool.is_route_backing_only(),
+                Some((_, connection)) => {
+                    request.tool_name.as_str() == "message"
+                        && request.tool_type == tau_proto::ToolType::Function
+                        && p.kind == ToolProviderKind::Extension
+                        && &p.connection_id == connection
+                        && p.tool.is_route_backing_only()
+                        && p.tool.is_direct_message_backing()
+                }
+            })
             .ok_or_else(|| ToolRouteError::NoProvider {
                 tool_name: tool_name.clone(),
             })?;
@@ -420,7 +449,7 @@ impl ToolRegistry {
         Ok(ToolRouteReport {
             target,
             invoke: ToolStarted {
-                model_visible_name: None,
+                model_visible_name: direct.map(|_| request.tool_name),
                 parent_call_id: None,
                 invocation_policy: tau_proto::ToolInvocationPolicy::default(),
                 call_id: request.call_id,

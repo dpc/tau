@@ -619,6 +619,25 @@ fn message_options_snapshot_only_an_authorized_native_send() {
     delegated.agent_id = tau_proto::MessageAgentTarget::new(worker.as_str());
     assert_eq!(emit(&mut h, delegated), ["reply_to", "thread"]);
 
+    // The independent grant wins over the scoped offer, even for an
+    // unassigned worker, but only at a single unqualified alias.
+    h.tool_routing
+        .registry
+        .register(&connection, direct_spec("bridge_send"));
+    let mut direct = report("direct");
+    direct.agent_id = tau_proto::MessageAgentTarget::new(worker.as_str());
+    assert_eq!(emit(&mut h, direct), ["reply_to"]);
+    let mut restricted = report("read-only");
+    restricted.read_only = true;
+    assert!(emit(&mut h, restricted).is_empty());
+    let mut child = report("child");
+    child.source_locator = Some("bridge/infra/thread:id".parse().expect("locator"));
+    assert!(emit(&mut h, child).is_empty());
+    let mut qualified = report("qualified");
+    qualified.source_locator = Some("bridge/dm:infra".parse().expect("locator"));
+    assert!(emit(&mut h, qualified).is_empty());
+    register_route_backing(&mut h);
+
     // An inactive target must not emit or throttle a warning on a passive
     // check. The next real lookup should still report the inactive route.
     let observer =

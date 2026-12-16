@@ -48,37 +48,48 @@ struct NativeAction {
 }
 
 pub(super) fn parse(call: &AgentToolCall) -> Result<(String, OutboundArguments), String> {
-    let (address, operation, message, attachments, attachment_mode, options) =
-        if call.name.as_str() == "message" {
-            let a: NativeMessage = call
-                .arguments
-                .deserialized()
-                .map_err(|e| format!("invalid native message: {e}"))?;
-            (
-                a.recipient_id,
-                "message".to_owned(),
-                a.message,
-                a.attachments,
-                a.attachment_mode,
-                a.options,
-            )
-        } else {
-            let a: NativeAction = call
-                .arguments
-                .deserialized()
-                .map_err(|e| format!("invalid native action: {e}"))?;
-            if a.operation == "message" {
-                return Err("use message for sends".into());
-            }
-            (
-                a.destination,
-                a.operation,
-                None,
-                Vec::new(),
-                None,
-                a.options,
-            )
-        };
+    if call.name.as_str() == "message" {
+        return parse_message(&call.arguments);
+    }
+    let a: NativeAction = call
+        .arguments
+        .deserialized()
+        .map_err(|e| format!("invalid native action: {e}"))?;
+    if a.operation == "message" {
+        return Err("use message for sends".into());
+    }
+    native_args(
+        a.destination,
+        a.operation,
+        None,
+        Vec::new(),
+        None,
+        a.options,
+    )
+}
+
+pub(super) fn parse_message(arguments: &CborValue) -> Result<(String, OutboundArguments), String> {
+    let a: NativeMessage = arguments
+        .deserialized()
+        .map_err(|e| format!("invalid native message: {e}"))?;
+    native_args(
+        a.recipient_id,
+        "message".into(),
+        a.message,
+        a.attachments,
+        a.attachment_mode,
+        a.options,
+    )
+}
+
+fn native_args(
+    address: String,
+    operation: String,
+    message: Option<String>,
+    attachments: Vec<RouteAttachment>,
+    attachment_mode: Option<AttachmentMode>,
+    options: Option<serde_json::Value>,
+) -> Result<(String, OutboundArguments), String> {
     let options = options.unwrap_or_else(|| serde_json::json!({}));
     if !options.is_object() || options.to_string().len() > 8192 {
         return Err("expected a bounded options object".into());

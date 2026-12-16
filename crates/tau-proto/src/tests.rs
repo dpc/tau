@@ -1827,6 +1827,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::MessageDelivered(MessageDelivered {
             source_locator: None,
+            read_only: false,
             message_options: Vec::new(),
             delivery_delay: None,
             attributes: Default::default(),

@@ -1072,6 +1072,13 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
+    /// Whether the bridge declares native dispatch via the public message tool.
+    pub fn is_direct_message_backing(&self) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| tag.as_str() == crate::DIRECT_MESSAGE_BACKING_TOOL_TAG)
+    }
+
     /// Whether this registration serves only as an outbound route grant.
     pub fn is_route_backing_only(&self) -> bool {
         self.tags

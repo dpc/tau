@@ -681,6 +681,28 @@ impl Harness {
         })
     }
 
+    /// Pin the hidden native selection both before and after interception.
+    pub(crate) fn exec_message_target(
+        &self,
+        actor: &AgentId,
+        target: &mut Target,
+        request: &ToolRequest,
+    ) -> Result<(), &'static str> {
+        if target.internal
+            && let Some(d) = self.resolve_direct_message(
+                actor,
+                Some(&target.prompt),
+                &target.spec.name,
+                &request.arguments,
+            )?
+        {
+            target.internal = false;
+            target.connection = d.connection;
+            target.spec = d.spec;
+        }
+        Ok(())
+    }
+
     /// Shared by prompt assembly and live dispatch.
     pub(super) fn exec_eligible<'a>(
         &self,
@@ -820,7 +842,7 @@ impl Harness {
         if request != &intent.request || self.extension_tool_request_rejection(request).is_some() {
             return Err("exec request no longer admissible");
         }
-        let target = if let Some(media) = intent.print_media {
+        let mut target = if let Some(media) = intent.print_media {
             let (visible, target) = self.print_target(intent.owner(), intent.outer(), media)?;
             if visible != intent.visible {
                 return Err("media utility changed");
@@ -829,16 +851,20 @@ impl Harness {
         } else {
             self.exec_target(intent.owner(), intent.outer(), &intent.visible)?
         };
+        self.exec_message_target(intent.owner(), &mut target, request)?;
         if target.connection != intent.connection {
             return Err("tool backing changed");
         }
-        let mut inner = request.clone();
-        inner.tool_name = target.spec.name.clone();
-        let mut route = self
-            .tool_routing
-            .registry
-            .route_tool_request(inner)
-            .map_err(|_| "exec tool unavailable")?;
+        let registry = &self.tool_routing.registry;
+        let mut route = if target.spec.is_direct_message_backing() {
+            registry.route_direct_message(request.clone(), &target.spec.name, &target.connection)
+        } else {
+            registry.route_tool_request(ToolRequest {
+                tool_name: target.spec.name.clone(),
+                ..request.clone()
+            })
+        }
+        .map_err(|_| "exec tool unavailable")?;
         let expected_route = if target.internal {
             ToolRouteTarget::Internal
         } else {
