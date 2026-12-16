@@ -8,7 +8,7 @@
 
 mod codemode;
 mod compaction_idle;
-
+mod sharing;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU64};
@@ -24,6 +24,7 @@ pub use compaction_idle::CompactionIdle;
 use indexmap::IndexMap;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
+pub use sharing::Sharing;
 use tau_proto::{
     ModelId, ModelName, ModelTag, PromptContent, PromptPriority, ProviderName, ToolName, ToolTag,
 };
@@ -1199,6 +1200,8 @@ pub struct NotificationDeliveryPolicies {
 /// Session startup decisions read from the top-level harness settings.
 #[derive(Clone, Debug)]
 pub struct HarnessStartup {
+    /// Optional fleet settings, without secret material.
+    pub sharing: Option<Sharing>,
     /// Whether `tau serve` requests a canonical main during startup.
     pub create_main_on_serve: bool,
     /// Reserve the optional harness `exec` tool before ordinary role policy.
@@ -1351,6 +1354,7 @@ pub use crate::trace_policy::AgentTraceExportPolicy;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HarnessSettingsWire {
+    sharing: Option<Sharing>,
     /// Optional map of configured reminders by ordinary timer ID.
     #[serde(default)]
     timers: BTreeMap<String, tau_proto::timer_preset::TimerPreset>,
@@ -1512,6 +1516,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             provider_aliases: Default::default(),
             session_id_template: wire.session_id_template,
             startup: HarnessStartup {
+                sharing: wire.sharing,
                 create_main_on_serve: wire.create_main_on_serve,
                 codemode: wire.codemode,
                 use_forwarded_blobs: wire.use_forwarded_blobs,
@@ -4370,11 +4375,15 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Returns the selected Tau state directory (default `~/.local/state/tau`).
 #[must_use]
 pub fn state_dir() -> Option<PathBuf> {
-    Directory::State.override_path().or_else(|| {
-        dirs::state_dir()
-            .or_else(dirs::data_local_dir)
-            .map(|dir| dir.join("tau"))
-    })
+    Directory::State.override_path().or_else(standard_state_dir)
+}
+
+/// Return the platform state root before Tau-specific directory overrides.
+#[must_use]
+pub fn standard_state_dir() -> Option<PathBuf> {
+    dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .map(|dir| dir.join("tau"))
 }
 
 /// Returns the per-session storage root inside `state_dir`. Each

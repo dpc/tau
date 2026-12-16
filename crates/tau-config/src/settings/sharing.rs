@@ -1,0 +1,55 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde::de::Error as _;
+
+/// Operator-provisioned membership of the standard state root.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sharing {
+    /// File containing this root's independent Iroh identity seed.
+    #[serde(deserialize_with = "absolute_path")]
+    pub identity_file: PathBuf,
+    /// File containing the fleet's shared authentication key.
+    #[serde(deserialize_with = "absolute_path")]
+    pub group_key_file: PathBuf,
+    /// Public endpoint IDs including this root, verified at harness startup.
+    #[serde(deserialize_with = "roster")]
+    pub members: BTreeSet<String>,
+}
+
+fn absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    let path = PathBuf::deserialize(d)?;
+    if !path.is_absolute() || path.starts_with("/nix/store") {
+        return Err(D::Error::custom(
+            "sharing requires absolute secret paths outside the Nix store",
+        ));
+    }
+    Ok(path)
+}
+
+fn roster<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
+    let ids = Vec::<String>::deserialize(d)?;
+    if !(2..=16).contains(&ids.len()) {
+        return Err(D::Error::custom(
+            "sharing.members requires 2 to 16 endpoints",
+        ));
+    }
+    let mut roster = BTreeSet::new();
+    for id in ids {
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(D::Error::custom(
+                "sharing.members requires 64 lowercase hex digits per endpoint",
+            ));
+        }
+        if !roster.insert(id) {
+            return Err(D::Error::custom("duplicate sharing.members endpoint"));
+        }
+    }
+    Ok(roster)
+}

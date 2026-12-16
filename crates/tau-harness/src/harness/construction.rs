@@ -939,6 +939,12 @@ impl Harness {
             project_root,
         } = construction;
         let startup_started_at = Instant::now();
+        crate::sharing::validate_startup(
+            &config.harness_settings.startup,
+            &state_dir,
+            launch.storage_mode.is_memory_only(),
+        )
+        .map_err(|error| HarnessError::Participant(error.to_string()))?;
         if memory_only_agent_store && !launch.storage_mode.is_memory_only() {
             std::fs::create_dir_all(&state_dir)?;
         }

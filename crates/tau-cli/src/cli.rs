@@ -171,6 +171,11 @@ pub struct RunArgs {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Manage cross-host sharing identities offline.
+    Share {
+        #[command(subcommand)]
+        command: ShareCommand,
+    },
     /// Access known blobs in the local store.
     Blob {
         #[command(subcommand)]
@@ -937,4 +942,15 @@ pub struct DevTmuxStopArgs {
     /// Remove the scratch root after stopping tmux.
     #[arg(long)]
     pub remove_scratch: bool,
+}
+
+/// Offline commands for provisioning sharing.
+#[derive(Subcommand)]
+pub enum ShareCommand {
+    /// Print the public Iroh endpoint ID for an existing private seed.
+    PublicId {
+        /// Absolute path to the owner-only identity file.
+        #[arg(long)]
+        identity_file: PathBuf,
+    },
 }

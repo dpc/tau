@@ -85,6 +85,8 @@ mod self_info_tool;
 mod session_cleanup;
 mod session_init_deadline;
 mod settings;
+mod sharing;
+pub use sharing::sharing_public_id;
 mod shutdown_tool;
 mod tool_turn;
 mod trace_export;

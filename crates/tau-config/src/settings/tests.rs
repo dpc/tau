@@ -7921,3 +7921,46 @@ profiles:
         assert!(load_harness_settings_in(&dirs).is_err(), "{text}");
     }
 }
+
+#[test]
+fn sharing_validates_layered_public_roster_without_opening_secrets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let dirs = dirs_with_config(temp.path());
+    let load = || load_harness_settings_in(&dirs).map(|settings| settings.startup.sharing);
+    assert!(load()?.is_none());
+    let config = temp.path().join("harness.yaml");
+    let a = "ab".repeat(32);
+    let b = "cd".repeat(32);
+    let valid = format!(
+        "sharing:\n  identity_file: /run/agenix/identity\n  group_key_file: /run/agenix/group\n  members: ['{a}', '{b}']\n"
+    );
+    for bad in [
+        valid.replace(&a, &b),
+        valid.replace(&b, &b.to_uppercase()),
+        valid.replace(&b, "broken"),
+        valid.replace("/run/agenix/group", "relative"),
+        valid.replace("/run/agenix/group", "/nix/store/key"),
+        valid.replace("group_key_file", "other"),
+        valid.replace(&format!(", '{b}'"), ""),
+        valid.replace(
+            &format!("'{b}'"),
+            &(0..16)
+                .map(|n| format!("'{n:064x}'"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    ] {
+        std::fs::write(&config, bad)?;
+        assert!(load().is_err());
+    }
+    std::fs::write(config, valid)?;
+    assert_eq!(load()?.expect("configured").members.len(), 2);
+    std::fs::create_dir(temp.path().join("harness.d"))?;
+    std::fs::write(
+        temp.path().join("harness.d/90-disable.yaml"),
+        "sharing: null\n",
+    )?;
+    assert!(load()?.is_none());
+    Ok(())
+}

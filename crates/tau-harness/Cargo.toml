@@ -40,6 +40,7 @@ ciborium.workspace = true
 dirs.workspace = true
 fs2.workspace = true
 handlebars.workspace = true
+iroh-base = { version = "1.7.0", features = ["key"] }
 json5.workspace = true
 libc.workspace = true
 listenfd.workspace = true
@@ -71,6 +72,7 @@ tau-util-fs-err.workspace = true
 tempfile.workspace = true
 time.workspace = true
 tracing.workspace = true
+zeroize = "1.9"
 
 [build-dependencies]
 built.workspace = true

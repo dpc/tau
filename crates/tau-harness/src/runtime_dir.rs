@@ -2124,7 +2124,7 @@ fn ensure_private_runtime_dir(path: &Path, preserve_existing_mode: bool) -> io::
 }
 
 #[allow(unsafe_code)]
-fn current_euid() -> u32 {
+pub(crate) fn current_euid() -> u32 {
     // SAFETY: `geteuid` has no preconditions and reads process credentials
     // only.
     unsafe { libc::geteuid() }

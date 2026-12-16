@@ -852,10 +852,15 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 std::env::var_os(key)
             }
         };
-        // A link viewer reads the local store independently of startup aliases
+        // Offline blob and identity commands are independent of startup aliases
         // inherited from the terminal environment.
         let alias_environment = |name| {
-            if !version && matches!(&command, Some(cli::Command::Blob { .. })) {
+            if !version
+                && matches!(
+                    &command,
+                    Some(cli::Command::Blob { .. } | cli::Command::Share { .. })
+                )
+            {
                 None
             } else {
                 ambient(name)
@@ -1084,6 +1089,9 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     | cli::DevCommand::PrintTools
                     | cli::DevCommand::PreviewDeclarations,
             }) => {}
+            DispatchCommand::Other(cli::Command::Share { .. }) => {
+                reject_harness_config_overrides(&harness_config_overrides, "share public-id")?;
+            }
             DispatchCommand::Other(cli::Command::Blob { .. }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "blob download")?;
             }
@@ -1325,6 +1333,16 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 }
             }
 
+            DispatchCommand::Other(cli::Command::Share {
+                command: cli::ShareCommand::PublicId { identity_file },
+            }) => {
+                println!(
+                    "{}",
+                    tau_harness::sharing_public_id(&identity_file)
+                        .map_err(|error| CliError::Participant(error.to_string()))?
+                );
+                Ok(())
+            }
             DispatchCommand::Other(cli::Command::Blob {
                 command: cli::BlobCommand::Download { uri },
             }) => blob_download::run(uri),
