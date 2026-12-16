@@ -20,7 +20,7 @@ else
 fi
 rm -rf "$src"
 cp -a "$trial/work/$src" "$src"
-cp "$fixture/$case_name.rs" "$tests/team_oracle.rs"
+cp "$fixture/tests/$case_name.rs" "$tests/team_oracle.rs"
 oracle=(--test team_oracle)
 if [[ $case_name == clap ]]; then oracle=(-p clap_mangen "${oracle[@]}"); fi
 behavior=0
