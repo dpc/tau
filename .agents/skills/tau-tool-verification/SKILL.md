@@ -20,6 +20,13 @@ capabilities, and extension setup. Common sets include:
   image-capable provider routes;
 * provider/native tools such as `apply_patch` and `exec_command`.
 
+* Optional `socket_expose`, `socket_forward`, and `socket_close`: use only
+  explicitly authorized test fixtures. Verify rejection of a valid
+  loopback target absent from the literal allowlist. Check one dial per local
+  client, binary half-close, owner-only close, and path removal after unload.
+  Keep live bearer values out of reports. The two-root loopback
+  regression is `shared_socket_shell_two_roots`.
+
 If not explicitly stated, start from the tools that are actually exposed in the
 current session. For older/full ext-shell sessions, the default core set is
 `read`, `edit`, and `shell`. For ordinary models, `edit` uses the exact-text

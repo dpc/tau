@@ -14,6 +14,9 @@ use crate::Output;
 /// calls.
 #[derive(Clone, Default)]
 pub(crate) struct ToolCancellationState {
+    /// Per-load authority for live socket controls.
+    #[cfg(unix)]
+    pub(crate) sockets: crate::forwarding::shared::Registry,
     /// Bounded lifecycle authority for every admitted scheduled model call.
     pub(crate) lifecycles: ToolLifecycleRegistry,
     /// Cancellation senders for shell and search effects currently executing.

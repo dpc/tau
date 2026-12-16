@@ -1393,7 +1393,7 @@ fn startup_publishes_shell_dir_force_unlock_action() {
     let (mut reader, mut writer) = spawn_extension();
 
     let mut found_schema = false;
-    for _ in 0..18 {
+    for _ in 0..crate::registered_tool_specs(false).len() + 4 {
         let event = reader
             .read_event()
             .expect("read")
@@ -3218,7 +3218,7 @@ fn startup_registers_surface_specific_shell_workdir_schemas() {
 
     let mut found_shell = false;
     let mut found_gpt_shell = false;
-    for _ in 0..14 {
+    for _ in 0..crate::registered_tool_specs(false).len() {
         let event = reader
             .read_event()
             .expect("read")
@@ -3296,7 +3296,7 @@ fn startup_registers_shell_workdir_prompt_fragment() {
     let mut found_context_provider = false;
     let mut found_fragment = false;
     let mut saw_tool_fragment = false;
-    for _ in 0..17 {
+    for _ in 0..crate::registered_tool_specs(false).len() + 3 {
         let event = reader
             .read_event()
             .expect("read")

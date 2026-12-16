@@ -1184,6 +1184,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         gpt_shell_tool,
     ];
     tools.extend(builtin_tools);
+    #[cfg(unix)]
+    tools.extend(forwarding::shared::specs());
     tools
 }
 
@@ -1304,7 +1306,12 @@ impl tau_client::TauExtension for ShellExtension {
         };
 
         for tool in tools {
-            let tool_group = if tool.name.as_str() == "echo" {
+            let tool_group = if is_socket_tool(tool.name.as_str()) {
+                tau_proto::ToolGroup {
+                    name: tau_proto::ToolGroupName::new("sockets"),
+                    prompt_fragment: None,
+                }
+            } else if tool.name.as_str() == "echo" {
                 test_tool_group.clone()
             } else {
                 shell_tool_group.clone()
@@ -1352,6 +1359,10 @@ impl tau_client::TauExtension for ShellExtension {
                 cx.state
                     .handle_event(Event::SessionAgentUnloaded(cx.event.clone()), false)
             })
+            .on_raw_live(
+                tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_RUNTIME_UNAVAILABLE),
+                |cx| cx.state.handle_event(cx.event().clone(), false),
+            )
             .on_live::<tau_proto::AgentReplayComplete>(|cx| {
                 cx.state
                     .handle_event(Event::AgentReplayComplete(cx.event.clone()), false)
@@ -1416,6 +1427,21 @@ impl tau_client::TauExtension for ShellExtension {
             )
             .configure_raw(|cx| {
                 let cfg = cx.parse_config::<ExtConfig>()?;
+                if cfg.socket_forward || !cfg.socket_targets.is_empty() {
+                    if !tau_proto::socket::capabilities_supported(
+                        cx.configure.harness_protocol_version,
+                    ) {
+                        return Err(tau_client::ClientError::handler(
+                            "shared sockets require protocol 29.57 or newer",
+                        ));
+                    }
+                    #[cfg(unix)]
+                    forwarding::shared::validate(&cfg)?;
+                    #[cfg(not(unix))]
+                    return Err(tau_client::ClientError::handler(
+                        "shared sockets require Unix",
+                    ));
+                }
                 cx.state.configure_blob_limits(cx.configure.blob_limits);
                 cx.state.catalog_support =
                     tau_proto::skill_catalog::supported_by(cx.configure.harness_protocol_version);
@@ -1721,6 +1747,34 @@ fn set_cbor_text_field(arguments: &mut CborValue, field: &str, value: String) {
     }
 }
 
+fn admitted_workdir(
+    name: &str,
+    arguments: &CborValue,
+    snapshot: Result<WorkdirSnapshot, String>,
+) -> Result<WorkdirSnapshot, String> {
+    // Even absent or broken metadata must not prevent an owner withdrawing
+    // a live capability. This operation neither resolves nor accepts paths.
+    if name == "socket_close" {
+        return Ok(WorkdirSnapshot::Invalid);
+    }
+    match snapshot? {
+        WorkdirSnapshot::ReplayFailed => {
+            Err("workdir replay failed for this agent; reload the agent before retrying".into())
+        }
+        WorkdirSnapshot::Invalid
+            if name != WORKDIR_TOOL_NAME
+                || cbor_optional_text(arguments, "path")
+                    .is_some_and(|path| !Path::new(&path).is_absolute()) =>
+        {
+            Err(
+                "remembered workdir metadata is invalid; repair it with an absolute workdir path"
+                    .into(),
+            )
+        }
+        cwd => Ok(cwd),
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "admission receives independently owned scheduler, policy, lifecycle, cwd, and Blob routes"
@@ -1751,46 +1805,17 @@ fn schedule_tool_started(
         identity.local_tool_name.clone(),
         identity.wire_tool_name.clone(),
     );
-    let workdir_snapshot = snapshot
-        .unwrap_or_else(|| cwd_state.snapshot(&identity.agent_id))
-        .map_err(|message| {
-            Box::new((
-                identity.clone(),
-                path_crate_display::ToolFailure::new(message),
-            ))
-        })?;
-    if matches!(workdir_snapshot, WorkdirSnapshot::Invalid)
-        && identity.local_tool_name != WORKDIR_TOOL_NAME
-    {
-        return Err(Box::new((
-            identity,
-            path_crate_display::ToolFailure::new(
-                "remembered workdir metadata is invalid; repair it with an absolute workdir path",
-            ),
-        )));
-    }
-    if matches!(workdir_snapshot, WorkdirSnapshot::ReplayFailed) {
-        return Err(Box::new((
-            identity,
-            path_crate_display::ToolFailure::new(
-                "workdir replay failed for this agent; reload the agent before retrying",
-            ),
-        )));
-    }
-    if matches!(workdir_snapshot, WorkdirSnapshot::Invalid) {
-        let requested = cbor_optional_text(&arguments, "path");
-        if !requested
-            .as_deref()
-            .is_none_or(|path| Path::new(path).is_absolute())
-        {
-            return Err(Box::new((
-                identity,
-                path_crate_display::ToolFailure::new(
-                    "remembered workdir metadata is invalid; repair it with an absolute workdir path",
-                ),
-            )));
-        }
-    }
+    let workdir_snapshot = admitted_workdir(
+        local_tool_name.as_str(),
+        &arguments,
+        snapshot.unwrap_or_else(|| cwd_state.snapshot(&identity.agent_id)),
+    )
+    .map_err(|message| {
+        Box::new((
+            identity.clone(),
+            path_crate_display::ToolFailure::new(message),
+        ))
+    })?;
     let mut invoke = identity.clone().into_local_started(arguments);
     invoke = match &workdir_snapshot {
         WorkdirSnapshot::Valid(cwd) => rewrite_invoke_for_cwd(invoke, cwd),
@@ -1875,6 +1900,9 @@ fn schedule_tool_started(
         invoke.agent_id.clone(),
         tx_for_job.clone(),
     );
+    #[cfg(unix)]
+    let sockets = is_socket_tool(invoke.tool_name.as_str())
+        .then(|| cancellation.sockets.caller(&invoke.agent_id));
     let lifecycle_for_error = lifecycle.clone();
     let identity_for_error = identity;
     let cwd_state_for_error = cwd_state.clone();
@@ -1888,6 +1916,16 @@ fn schedule_tool_started(
                         invoke,
                         path_crate_display::ToolFailure::new(message),
                         &tx_for_job,
+                    );
+                }
+            } else if is_socket_tool(invoke.tool_name.as_str()) {
+                #[cfg(unix)]
+                if lifecycle.start_effect() {
+                    sockets.expect("socket caller").dispatch(
+                        invoke,
+                        &config,
+                        &tx_for_job,
+                        &lifecycle,
                     );
                 }
             } else if invoke.tool_name == DIR_LOCK_TOOL_NAME {
@@ -1915,7 +1953,7 @@ fn schedule_tool_started(
                     match &workdir_snapshot {
                         WorkdirSnapshot::Valid(cwd) => cwd.clone(),
                         WorkdirSnapshot::Invalid => {
-                            unreachable!("only workdir admits invalid state")
+                            unreachable!("locked tools require a valid workdir")
                         }
                         WorkdirSnapshot::ReplayFailed => {
                             unreachable!("replay failures return above")
@@ -2045,6 +2083,9 @@ fn schedule_ui_shell_command(
 }
 
 fn priority_for_tool(invoke: &tau_proto::ToolStarted, config: &ExtConfig) -> WorkPriority {
+    if invoke.tool_name == "socket_close" {
+        return WorkPriority::Control;
+    }
     if invoke.tool_name == DIR_LOCK_TOOL_NAME {
         if is_dir_lock_update_invocation(&invoke.arguments) {
             return WorkPriority::Bulk;
@@ -2922,6 +2963,11 @@ fn is_shell_tool(name: &str) -> bool {
             | GPT_SHELL_TOOL_NAME
             | DIR_LOCK_TOOL_NAME
     ) || is_echo_tool(name)
+        || is_socket_tool(name)
+}
+
+fn is_socket_tool(name: &str) -> bool {
+    cfg!(unix) && matches!(name, "socket_expose" | "socket_forward" | "socket_close")
 }
 
 fn is_dir_lock_update_invocation(arguments: &CborValue) -> bool {

@@ -889,24 +889,30 @@ fn write_shell_execution<W: std::io::Write>(
 /// `EventReader` wrapper.
 fn drain_startup(reader: &mut TestExtensionReader) {
     for expected in [
-        EventName::TOOL_REGISTRATION_DECLARED,                  // echo
-        EventName::TOOL_REGISTRATION_DECLARED,                  // read
-        EventName::TOOL_REGISTRATION_DECLARED,                  // export
-        EventName::TOOL_REGISTRATION_DECLARED,                  // import
-        EventName::TOOL_REGISTRATION_DECLARED,                  // edit
-        EventName::TOOL_REGISTRATION_DECLARED,                  // replace
-        EventName::TOOL_REGISTRATION_DECLARED,                  // apply_patch
-        EventName::TOOL_REGISTRATION_DECLARED,                  // dir_lock
-        EventName::TOOL_REGISTRATION_DECLARED,                  // grep
-        EventName::TOOL_REGISTRATION_DECLARED,                  // find
-        EventName::TOOL_REGISTRATION_DECLARED,                  // ls
-        EventName::TOOL_REGISTRATION_DECLARED,                  // cd
-        EventName::TOOL_REGISTRATION_DECLARED,                  // shell
-        EventName::TOOL_REGISTRATION_DECLARED,                  // gpt_shell
-        EventName::EXTENSION_CONTEXT_PROVIDER_REGISTER,         // shell cwd context
+        EventName::TOOL_REGISTRATION_DECLARED, // echo
+        EventName::TOOL_REGISTRATION_DECLARED, // read
+        EventName::TOOL_REGISTRATION_DECLARED, // export
+        EventName::TOOL_REGISTRATION_DECLARED, // import
+        EventName::TOOL_REGISTRATION_DECLARED, // edit
+        EventName::TOOL_REGISTRATION_DECLARED, // replace
+        EventName::TOOL_REGISTRATION_DECLARED, // apply_patch
+        EventName::TOOL_REGISTRATION_DECLARED, // dir_lock
+        EventName::TOOL_REGISTRATION_DECLARED, // grep
+        EventName::TOOL_REGISTRATION_DECLARED, // find
+        EventName::TOOL_REGISTRATION_DECLARED, // ls
+        EventName::TOOL_REGISTRATION_DECLARED, // cd
+        EventName::TOOL_REGISTRATION_DECLARED, // shell
+        EventName::TOOL_REGISTRATION_DECLARED, // gpt_shell
+        #[cfg(unix)]
+        EventName::TOOL_REGISTRATION_DECLARED, // socket_expose
+        #[cfg(unix)]
+        EventName::TOOL_REGISTRATION_DECLARED, // socket_forward
+        #[cfg(unix)]
+        EventName::TOOL_REGISTRATION_DECLARED, // socket_close
+        EventName::EXTENSION_CONTEXT_PROVIDER_REGISTER, // shell cwd context
         EventName::EXTENSION_SESSION_CONTEXT_PROVIDER_REGISTER, // session skills/AGENTS.md
-        EventName::EXTENSION_PROMPT_FRAGMENT_PUBLISH,           // shell.cwd
-        EventName::ACTION_SCHEMA_DECLARED,                      // shell-dir-force-unlock
+        EventName::EXTENSION_PROMPT_FRAGMENT_PUBLISH, // shell.cwd
+        EventName::ACTION_SCHEMA_DECLARED,     // shell-dir-force-unlock
     ] {
         let event = reader
             .read_event()

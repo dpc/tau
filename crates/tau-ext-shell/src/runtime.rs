@@ -221,6 +221,8 @@ impl ShellRuntime {
         #[cfg(unix)]
         self.forwarding.take();
         #[cfg(unix)]
+        self.cancellation.sockets.clear();
+        #[cfg(unix)]
         self.blob_projection.stop();
         self.blob_transfers.shutdown();
         self.shutdown_generation_counter.advance();
@@ -267,6 +269,14 @@ impl ShellRuntime {
         tool_prefix: Option<tau_proto::ToolNamePrefix>,
         mut cfg: ExtConfig,
     ) -> tau_client::ClientResult<()> {
+        if self.runtime_started
+            && (cfg.socket_targets != self.config.socket_targets
+                || cfg.socket_forward != self.config.socket_forward)
+        {
+            return Err(tau_client::ClientError::handler(
+                "changing socket policy requires shell restart",
+            ));
+        }
         let previous_allowlist_prompt = self.config.shell.allowlist_prompt_fragment();
         if cfg.working_directory.is_none() {
             cfg.working_directory = self.config.working_directory.clone();
@@ -377,7 +387,13 @@ impl ShellRuntime {
                 self.blob_projection.bind(started.session_id.clone());
                 self.publish_session_catalog(started.session_id)?;
             }
+            #[cfg(unix)]
+            Event::AgentRuntimeUnavailable(lost) => {
+                self.cancellation.sockets.retire(&lost.agent_id)
+            }
             Event::SessionAgentLoaded(loaded) => {
+                #[cfg(unix)]
+                self.cancellation.sockets.retire(&loaded.agent_id);
                 self.cwd_state.set_pending_ready(
                     loaded.agent_id,
                     loaded.session_id,
@@ -514,6 +530,8 @@ impl ShellRuntime {
     }
 
     fn handle_session_agent_unloaded(&mut self, unloaded: tau_proto::SessionAgentUnloaded) {
+        #[cfg(unix)]
+        self.cancellation.sockets.retire(&unloaded.agent_id);
         self.orders.unload(&unloaded.agent_id);
         self.cancel_user_commands_for_agent(&unloaded.agent_id);
         self.lock_manager.release_agent(&unloaded.agent_id);
@@ -798,6 +816,10 @@ impl ShellRuntime {
             self.cwd_state.take_pending_ready(&done.agent_id);
             self.cwd_state.set_replay_failed(done.agent_id);
             return Ok(());
+        }
+        #[cfg(unix)]
+        if self.config.socket_forward || !self.config.socket_targets.is_empty() {
+            self.cancellation.sockets.loaded(done.agent_id.clone());
         }
         self.discovery_sources.insert(done.agent_id.clone(), None);
         self.latest_scan.remove(&done.agent_id);
@@ -1126,6 +1148,8 @@ impl ShellRuntime {
 
     fn handle_start_agent_result(&mut self, result: tau_proto::StartAgentResult) {
         if let Some(agent_id) = self.start_agent_owners.remove(&result.query_id) {
+            #[cfg(unix)]
+            self.cancellation.sockets.retire(&agent_id);
             self.orders.unload(&agent_id);
             self.lock_manager.release_agent(&agent_id);
             if let Some(scheduler) = &self.scheduler {

@@ -167,6 +167,9 @@ call `open()` once per stream. Keep the listener and attachment alive. Call
 `close()` to interrupt other workers, and handle ambiguous opens without
 automatic retries.
 
+Use the [core-shell socket tools](sharing.md#use-sockets-from-core-shell) to
+grant access to exact backend addresses and create agent-owned Unix forwards.
+
 ## Runtime socket discovery
 
 Tau presents an empty read-only view of the harness runtime socket directory to

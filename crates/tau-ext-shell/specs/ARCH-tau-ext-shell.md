@@ -29,6 +29,17 @@ Image inspection is not shell-owned. `std-utils` consumes stored originals by
 canonical blob reference, so no-shell roles can inspect an already-permitted blob
 without inheriting workdir, import, or local filesystem authority.
 
+## Shared sockets
+
+The shell publishes only configured literal addresses and checks them again
+at dial time. It sets up capabilities off the dispatch loop and uses a
+separate control for admission and revocation of each exposure or forward.
+Before scheduling a tool job, the shell captures the current loaded caller.
+Retirement invalidates pending commits and releases controls; replay cannot
+recreate the controls. The shell owns the Unix paths on its execution host.
+The harness owns transport authority; see
+[ARCH-tau-harness](../../tau-harness/specs/ARCH-tau-harness.md).
+
 ## Forwarded providers
 
 The shell owns the client-facing Unix listeners and keyless profiles for the

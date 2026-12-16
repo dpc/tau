@@ -3,6 +3,7 @@
 pub(crate) mod blobs;
 mod endpoint;
 mod owned_path;
+pub(crate) mod shared;
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;

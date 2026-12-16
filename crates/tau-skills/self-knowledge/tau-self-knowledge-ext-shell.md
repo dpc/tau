@@ -277,6 +277,24 @@ project refresh, while later loads read current bodies. Malformed filters warn
 and fail open. These filters are not ACLs. Discovery follows symlinks: trust the
 project's instruction and skill files before running Tau there.
 
+## Share a live socket
+
+On Unix, opt into machine sharing first (see docs/sharing.md). Grant
+`core-shell` in `sharing.socket_publish` and/or `sharing.socket_connect`.
+For publishing, set `extensions.core-shell.config.socket_targets` to literal
+absolute Unix paths or numeric loopback addresses with ports. For connecting,
+set `extensions.core-shell.config.socket_forward: true`. Use
+`enable_tools` to grant the role the tools for each direction it needs, plus
+`socket_close`. These tools are off by default.
+
+`socket_expose(target)` returns a secret `socket` reference. Send it only to
+the intended recipient. The reference lets its holder connect repeatedly
+from this shell, and transcripts and providers may retain it.
+`socket_forward(socket)` returns a local Unix `path` that anyone with
+filesystem access to it can use. Both tools return an owner-only `handle`.
+Call `socket_close(handle)` after use.
+Agent unload or shell exit revokes handles. Replay doesn't restore them.
+
 ## Forwarded providers
 
 On Unix, `extensions.core-shell.config.forwarded_providers: [provider-builtin/development]`

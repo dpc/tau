@@ -667,3 +667,6 @@ fn shared_socket_capabilities_retire_late_publication() -> Result<(), Box<dyn st
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+mod shell;

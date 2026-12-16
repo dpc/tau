@@ -65,6 +65,11 @@ Optional socket grants let group members with the bearer make repeated
 connection attempts to a published service. The bearer confers no management
 or discovery rights. Protect the reference and prepare the service to receive
 untrusted bytes.
+The [core-shell adapter](docs/sharing.md#use-sockets-from-core-shell) connects
+from the shell namespace. The adapter uses exact target addresses without pinning
+server identities. If the service trusts local callers, exposing it extends
+that trust to remote bearer holders. Any process that can reach a private Unix
+forward's path can use it.
 Directed protocol traffic stays out of journals and debug JSONL. Explicit
 copies into tools or messages follow ordinary history rules.
 

@@ -421,3 +421,182 @@ fn forwarded_providers_follow_exact_watches_and_revoke_old_clients() {
         .expect("clean exit");
     assert!(!root.exists());
 }
+
+#[test]
+fn shared_socket_policy_rejects_nonliteral_targets_and_unsupported_versions() {
+    for (version, target) in [
+        (None, "/tmp/test"),
+        (Some(tau_proto::PROTOCOL_VERSION), "localhost:443"),
+        (Some(tau_proto::PROTOCOL_VERSION), "0.0.0.0:8080"),
+        (Some(tau_proto::PROTOCOL_VERSION), "[::1]:0"),
+        (Some(tau_proto::PROTOCOL_VERSION), "relative.sock"),
+    ] {
+        let (_reader, _writer, done) = spawn_configured(
+            None,
+            version,
+            cbor_map(vec![(
+                "socket_targets",
+                CborValue::Array(vec![target.into()]),
+            )]),
+        );
+        assert!(
+            done.recv_timeout(Duration::from_secs(5))
+                .expect("shutdown")
+                .is_err()
+        );
+    }
+}
+
+fn load_socket_owner(writer: &mut TestExtensionWriter, init: &str) {
+    let agent_id = tau_proto::AgentId::parse("owner").expect("agent");
+    let session_id = tau_proto::SessionId::parse("s1").expect("session");
+    writer
+        .write_event(&Event::SessionAgentLoaded(tau_proto::SessionAgentLoaded {
+            main: false,
+            ephemeral: false,
+            agent_id: agent_id.clone(),
+            session_id: session_id.clone(),
+            agent_initialization_id: tau_proto::AgentInitializationId::parse(init).expect("init"),
+        }))
+        .expect("load");
+    writer
+        .write_event(&Event::AgentReplayComplete(
+            tau_proto::AgentReplayComplete {
+                agent_id,
+                session_id: Some(session_id),
+                timer_presets_pending: false,
+                error: None,
+            },
+        ))
+        .expect("replay");
+}
+
+/// Await a checked terminal on the same policy loop before returning the
+/// delayed setup response. Socket delivery itself bypasses that loop.
+#[test]
+fn shared_socket_cancel_and_reload_reject_late_publications() {
+    let (mut reader, mut writer, _done) = spawn_configured(
+        None,
+        Some(tau_proto::PROTOCOL_VERSION),
+        cbor_map(vec![(
+            "socket_targets",
+            CborValue::Array(vec!["[::1]:1234".into()]),
+        )]),
+    );
+    drain_startup(&mut reader);
+    load_socket_owner(&mut writer, "first");
+    for id in ["cancel", "reload"] {
+        writer
+            .write_event(&tool_started(
+                id,
+                "socket_expose",
+                cbor_text_map(vec![("target", "[::1]:1234")]),
+                "owner",
+            ))
+            .expect("start");
+        writer.flush().expect("flush");
+        if id == "cancel" {
+            assert_eq!(request(&mut reader).op, Op::Activate);
+            send(&mut writer, 0, Notice::Active);
+        }
+        let setup = request(&mut reader);
+        assert_eq!(setup.op, Op::ListenCapability);
+        if id == "cancel" {
+            writer
+                .write_event(&Event::ToolCancelRequest(ToolCancelRequest {
+                    target_call_id: tau_proto::ToolCallId::new(id),
+                }))
+                .expect("cancel");
+        } else {
+            writer
+                .write_event(&Event::SessionAgentUnloaded(
+                    tau_proto::SessionAgentUnloaded {
+                        agent_id: tau_proto::AgentId::parse("owner").expect("agent"),
+                        session_id: "s1".parse().expect("session"),
+                    },
+                ))
+                .expect("unload");
+            load_socket_owner(&mut writer, "second");
+        }
+        let barrier = format!("barrier-{id}");
+        writer
+            .write_event(&tool_started(
+                &barrier,
+                "socket_close",
+                cbor_text_map(vec![("handle", "absent")]),
+                "owner",
+            ))
+            .expect("barrier");
+        writer.flush().expect("flush");
+        loop {
+            if let Event::ToolError(error) = reader.read_event().expect("read").expect("event") {
+                assert_eq!(error.call_id.as_str(), barrier);
+                break;
+            }
+        }
+        send(
+            &mut writer,
+            setup.endpoint,
+            Notice::Published(tau_proto::socket::Capability([7; 32])),
+        );
+        let mut closed = false;
+        let mut terminal = false;
+        while !(closed && terminal) {
+            match reader.read_raw_message().expect("read").expect("frame") {
+                HarnessInputMessage::Socket(req) => {
+                    assert_eq!((req.endpoint, req.op), (setup.endpoint, Op::Close));
+                    closed = true;
+                }
+                HarnessInputMessage::Emit(m) => match *m.event {
+                    Event::ToolResultReported(_) => panic!("late success"),
+                    Event::ToolCancelledReported(r) if id == "cancel" => {
+                        assert_eq!(r.call_id.as_str(), id);
+                        terminal = true;
+                    }
+                    Event::ToolErrorReported(r) if id == "reload" => {
+                        assert_eq!(r.call_id.as_str(), id);
+                        terminal = true;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_socket_default_and_replay_attempt_no_setup() {
+    let (mut reader, mut writer, _done) =
+        spawn_configured(None, Some(tau_proto::PROTOCOL_VERSION), cbor_map(vec![]));
+    drain_startup(&mut reader);
+    load_socket_owner(&mut writer, "first");
+    let expose = |id| {
+        tool_started(
+            id,
+            "socket_expose",
+            cbor_text_map(vec![("target", "/tmp/test")]),
+            "owner",
+        )
+    };
+    writer
+        .write_frame(&HarnessOutputMessage::deliver_replay(
+            tau_proto::UnixMicros::now(),
+            expose("past"),
+        ))
+        .expect("replay start");
+    writer.write_event(&expose("disabled")).expect("start");
+    writer.flush().expect("flush");
+    loop {
+        match reader.read_raw_message().expect("read").expect("frame") {
+            HarnessInputMessage::Socket(_) => panic!("unexpected socket request"),
+            HarnessInputMessage::Emit(m) => {
+                if let Event::ToolErrorReported(r) = *m.event {
+                    assert_eq!(r.call_id.as_str(), "disabled");
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+}

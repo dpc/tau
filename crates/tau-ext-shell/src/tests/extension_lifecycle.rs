@@ -469,6 +469,7 @@ fn startup_declares_exact_shell_subscriptions_and_ready_after_publications() {
             EventSelector::Exact(EventName::SESSION_STARTED),
             EventSelector::Exact(EventName::SESSION_AGENT_LOADED),
             EventSelector::Exact(EventName::SESSION_AGENT_UNLOADED),
+            EventSelector::Exact(EventName::AGENT_RUNTIME_UNAVAILABLE),
             EventSelector::Exact(EventName::AGENT_REPLAY_COMPLETE),
             EventSelector::Exact(EventName::HARNESS_AGENT_DISCOVERY_REFRESH_REQUESTED),
             EventSelector::Exact(EventName::HARNESS_AGENT_CONTEXT_INITIALIZED),
@@ -512,6 +513,12 @@ fn startup_declares_exact_shell_subscriptions_and_ready_after_publications() {
         WORKDIR_TOOL_NAME,
         SHELL_TOOL_NAME,
         GPT_SHELL_TOOL_NAME,
+        #[cfg(unix)]
+        "socket_expose",
+        #[cfg(unix)]
+        "socket_forward",
+        #[cfg(unix)]
+        "socket_close",
     ] {
         let message = reader
             .read_raw_message()
@@ -1803,7 +1810,7 @@ fn startup_registers_schema_valid_tool_examples() {
     let (mut reader, mut writer) = spawn_extension();
 
     let mut checked = Vec::new();
-    for _ in 0..14 {
+    for _ in 0..crate::registered_tool_specs(false).len() {
         let event = reader
             .read_event()
             .expect("read")
@@ -2242,7 +2249,7 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
     let mut found_read_schema = false;
     let mut found_edit_schema = false;
     let mut found_write = false;
-    for _ in 0..14 {
+    for _ in 0..crate::registered_tool_specs(false).len() {
         let event = reader
             .read_event()
             .expect("read")

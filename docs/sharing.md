@@ -106,3 +106,68 @@ streams. Closing the listener revokes all attachments. Losing the worker or
 link can reset active streams. If you lose the listener, start again with a
 new reference. Existing named services, including provider proxies, stay
 private to their harness.
+
+### Use sockets from core-shell
+
+The socket tools run on the shell extension's Unix host. Grant access in only
+the directions you need. To let the engineer role expose a test server on the
+first host, add `socket_publish: [core-shell]` to the existing
+`sharing` block there. Add these top-level settings:
+
+```yaml
+extensions:
+  core-shell:
+    config:
+      socket_targets: ["127.0.0.1:8080", "/run/user/1000/demo.sock"]
+agents:
+  role_groups:
+    engineer:
+      roles:
+        engineer:
+          enable_tools: [socket_expose, socket_close]
+```
+
+On the second host, set `socket_connect: [core-shell]` in `sharing` and add:
+
+```yaml
+extensions:
+  core-shell:
+    config:
+      socket_forward: true
+agents:
+  role_groups:
+    engineer:
+      roles:
+        engineer:
+          enable_tools: [socket_forward, socket_close]
+```
+
+These settings are independent of shell command allowlists. The tools are off
+by default. Check inherited [role settings](agent-roles.md), including the
+`sockets` group and `socket:share` tag. Use prefixed tool names for a prefixed
+instance. Role settings control model access, not trusted configured peers.
+
+1. Call `socket_expose(target="127.0.0.1:8080")`. Keep `handle` for cleanup.
+   Pass the complete secret `socket` value (`tau-socket:` plus 64 lowercase hex
+   digits) only to the intended recipient. Tool inputs and results can reach
+   model providers and transcripts.
+2. On the second host, call `socket_forward(socket=...)`. Each connection to
+   the returned `path` requests a fresh duplex stream and one target connection.
+   Setting up the forward doesn't probe the server. A successful local
+   connection doesn't guarantee a successful backend dial.
+3. Each caller can use `socket_close(handle=...)` with its own handle.
+   Closing the forward removes its path. Closing the exposure revokes all
+   forwards. Finish the application exchange before closing: withdrawal
+   interrupts active streams, and closing a local socket alone doesn't
+   confirm remote delivery. Unloading the agent, ending a tracked side agent
+   or stopping the shell retires its handles. Replay never restores them.
+
+**Exposure delegates the service's authority.** List literal absolute Unix
+paths or numeric loopback addresses with a nonzero port (IPv6 example:
+`[::1]:8080`). The shell checks the exact address spelling on each dial.
+An address can be rebound and symlinks can change. The destination sees
+the exposing shell, not the caller. Avoid privileged endpoints, including
+provider and operator sockets. Anyone who can reach the forward's private path can use it, including
+other processes running as the same user. Each shell instance allows up to
+eight controls and eight concurrent stream jobs. Busy or stalled connections
+can fail without retry.

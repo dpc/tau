@@ -296,3 +296,12 @@ rendered stdout/stderr records, including stream prefixes, line-ending/UTF-8
 flags, and separators. They require `total_bytes` and saved artifacts to equal
 that rendered UTF-8 form and to differ deliberately from raw process-byte
 length where markers expand it.
+
+## Shared sockets
+
+Run the shell socket tests and the harness test
+`shared_socket_shell_two_roots`. The harness test drives two real shells
+over CBOR and loopback-only Iroh. It checks target and owner restrictions,
+verifies that attaching does not probe the target, and covers binary
+half-close over a Unix target, TCP, withdrawal, and agent unload. You can
+run it without a production identity or discovery service.

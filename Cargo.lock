@@ -1455,6 +1455,7 @@ dependencies = [
  "image",
  "libc",
  "mime_guess",
+ "rand 0.8.6",
  "regex",
  "regex-syntax",
  "rustix 1.1.4",
@@ -1463,6 +1464,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "similar",
+ "socket2",
  "tempfile",
  "tracing",
 ]
