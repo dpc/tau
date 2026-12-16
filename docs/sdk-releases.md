@@ -1,21 +1,32 @@
 # Extension SDK releases
 
+## SDK 0.69.0 / skills 0.26.0
+
+This unpublished release pairs proto and client 0.69.0 with the optional skills
+package 0.26.0. The SDK advertises protocol 29.59 and includes the changes from
+29.57 through 29.59.
+
+Publish proto first. Client and skills both pin proto to exactly 0.69.0, so
+publish them once that version resolves from crates.io.
+
 Protocol 29.59 adds `AgentStandaloneCompactionFailed.error_category`, an optional
-field for display only. Initialize it to `None` in Rust literals. Account for two
-new `ProviderErrorCategory` variants in exhaustive matches: `InvalidPrompt` and
-`PromptFlagged`. Older clients ignore the field and decode unrecognized
-categories as `Unknown`. Retry and recovery behavior stay the same.
+display-only field. Initialize it to `None` in Rust literals and handle the new
+`ProviderErrorCategory` variants `InvalidPrompt` and `PromptFlagged` in exhaustive
+matches. Older clients ignore the field and decode unrecognized categories as
+`Unknown`. Retry and recovery behavior stay the same.
 
-Protocol 29.58 adds optional `ToolInvocationPolicy.standalone_search`.
+Protocol 29.58 adds the optional `ToolInvocationPolicy.standalone_search` field.
 Initialize it to `None` in exhaustive Rust literals. Older subscribers ignore
-it. The built-in provider requires this prompt binding to run standalone search.
+the field. The built-in provider needs this prompt binding to run standalone
+search.
 
-Protocol 29.57 (unpublished proto/client 0.69.0, skills 0.26.0) adds
-`Sockets::listen_capability` and `Sockets::attach_capability`. Update
-exhaustive matches on `socket::Op`, `Notice`, and `Failure`. Both SDK
-runtimes return `Unsupported` for capability setup on older hosts. Named
-socket APIs still work on 29.32 and later. See
+Protocol 29.57 adds `Sockets::listen_capability` and `Sockets::attach_capability`.
+Update exhaustive matches on `socket::Op`, `Notice`, and `Failure`. On older hosts,
+both SDK runtimes return `Unsupported` for capability setup. Named socket APIs
+still work on 29.32 and later. See
 [live sockets](sharing.md#live-socket-capabilities).
+
+## SDK 0.68.0 and earlier
 
 With protocol 29.56 (proto/client 0.68.0, skills 0.25.0), a message bridge
 can register one hidden function with both `DIRECT_MESSAGE_BACKING_TOOL_TAG`

@@ -4147,11 +4147,11 @@
         "nixpkgs": "nixpkgs_12"
       },
       "locked": {
-        "lastModified": 1797286155,
-        "narHash": "sha256-VYEQyyslvhBBnsLW9rxGI7m33mxqMTCOf0y6KCvgG7g=",
+        "lastModified": 1797396350,
+        "narHash": "sha256-EQd1DbijDY+Vv1oUx1B39z2kdSVeVs70YSPxJyrg0z8=",
         "ref": "master",
-        "rev": "f7ca1d952c21fb4e46ad5541a6f383545b88ba69",
-        "revCount": 219,
+        "rev": "8d12d8134eecce27adf819ea685b7c9abefcf89c",
+        "revCount": 220,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git"
       },
