@@ -300,7 +300,9 @@ explicit:
   senders and TLS transport. Install the executable separately and make it
   available through `PATH` before enabling `std-xmpp`.
 - **Web search:** capable ChatGPT/Codex Standard Responses routes use cached
-  provider-hosted search by default. Other routes use the bundled extension,
+  provider-hosted search by default. Direct Codex Lite accounts offer standalone
+  native search in code mode. Use `web_search_external` to choose external
+  search when the alias is available. Other routes use the bundled extension,
   which rotates search through Exa, Parallel, and anonymous You.com, and fetch
   through Exa and Parallel, with optional
   credentialed Brave, Tavily, and Firecrawl adapters and explicit single-provider

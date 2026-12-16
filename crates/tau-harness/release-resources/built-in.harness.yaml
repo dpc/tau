@@ -76,6 +76,10 @@ agents:
           priority: 10
           kind: model_provider
           access: cached
+        standalone:
+          enable: true
+          kind: tool
+          tool: codex_search_PROVIDER
         external:
           enable: true
           priority: 20
@@ -107,7 +111,7 @@ agents:
         {{#if (tool_available capabilities.tools "web_fetch")~}}
         ## Web tools
 
-        `web_search` may be provider-hosted or use an external search service, depending on the selected model and policy. Hosted search can also open pages and find text within them where supported; you need not call `web_fetch` just because a search returned a URL. Use `web_fetch` selectively when a supplied page is unavailable, stale, unreadable, or needs a different extraction. The built-in fetch tool uses an external provider pool and may submit the URL to more than one service. Hosted cached/index access is not guaranteed to show current pages; live access depends on configured policy. Neither path guarantees complete extraction.
+        `web_search` may be native or use an external search service, depending on the selected model and policy. Native search can also open pages and find text within them where supported; you need not call `web_fetch` just because a search returned a URL. Use `web_fetch` selectively when a supplied page is unavailable, stale, unreadable, or needs a different extraction. The built-in fetch tool uses an external provider pool and may submit the URL to more than one service. Hosted cached/index access is not guaranteed to show current pages; live access depends on configured policy. Neither path guarantees complete extraction.
         {{/if~}}
         {{/if~}}
     - name: agent.available-roles

@@ -26,6 +26,7 @@ use tau_provider_chatgpt::credential::Credential as ChatGptPlanCredential;
 use tau_provider_grok::credential::Credential as GrokCredential;
 mod image_resolution;
 mod image_tools;
+mod search_tools;
 use image_tools::ImageRuntime as _;
 pub use image_tools::command::run_image_command_stdio;
 mod local_summary_validation_error;
@@ -2893,6 +2894,9 @@ where
                     .images
                     .tools
                     .configure(&profiles, cx.configure, &cx.handle)?;
+                cx.state
+                    .searches
+                    .configure(&profiles, cx.configure, &cx.handle)?;
                 cx.state.configuration.codemode = mode;
                 let usable_profiles = if publish_models_after_configure {
                     cx.state
@@ -3076,6 +3080,7 @@ where
                             DispatchOutcome::Continue => {}
                             DispatchOutcome::Disconnect(_) => {
                                 runtime.state_mut().images.tools.abandon_all();
+                                runtime.state_mut().searches.abandon();
                                 runtime.state_mut().images.resolution.shutdown();
                                 runtime.state_mut().cancellation.shutdown();
                                 runtime.state_mut().cancel_all_prewarms();
@@ -3195,6 +3200,7 @@ struct ProviderConfigurationState {
 struct ProviderRuntime<F> {
     /// Ordinary image tool calls and correlated blob publication.
     images: provider_images::ProviderImages,
+    searches: search_tools::Searches,
     /// Configure-owned runtime identity and startup-stable response modes.
     configuration: ProviderConfigurationState,
     /// Clones either the complete validated settings snapshot or one indexed
@@ -3629,6 +3635,7 @@ where
         self.configuration.exports = Default::default();
         self.provider_admission.clear_unexecuted();
         self.images.tools.abandon_all();
+        self.searches.abandon();
         self.images.resolution.shutdown();
         self.cancel_all_prewarms();
         self.cancellation.shutdown();
@@ -3646,8 +3653,14 @@ where
 
     fn handle_event(&mut self, event: Event, handle: &ClientHandle) -> ClientResult<()> {
         match event {
+            Event::ToolStarted(started)
+                if self.searches.declarations.contains_key(&started.tool_name) =>
+            {
+                self.start_search(started, handle)?
+            }
             Event::ToolStarted(started) => self.start_image_call(started, handle)?,
             Event::ToolCancelRequest(cancel) => {
+                self.searches.cancel(&cancel.target_call_id, handle)?;
                 self.images.tools.cancel(&cancel.target_call_id, handle)?
             }
             Event::HarnessSessionDir(session_dir) => self.record_session_debug_policy(session_dir),
@@ -4706,6 +4719,7 @@ where
     fn handle_session_shutdown(&mut self, handle: &ClientHandle) -> ClientResult<()> {
         self.configuration.exports = Default::default();
         self.images.tools.cancel_all(handle)?;
+        self.searches.cancel_all(handle)?;
         self.images.resolution.shutdown();
         self.handle_cancel_prompt(
             tau_proto::UiCancelPrompt {
@@ -4768,6 +4782,9 @@ where
                         authoritative_generation,
                         result,
                     );
+                }
+                Ok(WorkerMessage::SearchFinished { call_id, result }) => {
+                    self.searches.finish(call_id, result, handle)?
                 }
                 Ok(WorkerMessage::ImageGenerated { call_id, result }) => {
                     self.images.tools.generated(call_id, result, handle)?;
@@ -5813,6 +5830,11 @@ enum WorkerMessage {
     },
     /// Finite overall availability/generation/publication deadline.
     ImageTimedOut { call_id: tau_proto::ToolCallId },
+    /// One finite provider search, with no automatic retry.
+    SearchFinished {
+        call_id: tau_proto::ToolCallId,
+        result: Result<String, &'static str>,
+    },
     /// Private original bytes, never serialized into event output.
     ImageGenerated {
         call_id: tau_proto::ToolCallId,

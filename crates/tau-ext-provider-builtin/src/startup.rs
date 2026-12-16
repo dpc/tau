@@ -70,7 +70,17 @@ where
             tau_client::prepare_inspection(reader, writer, hello, |configure| {
                 let (profiles, _) = configured_profiles(configure)?;
                 Ok(tau_proto::InspectionComplete {
-                    tools: crate::image_tools::declarations(&profiles),
+                    tools: crate::image_tools::declarations(&profiles)
+                        .into_iter()
+                        .chain(
+                            configure
+                                .tool_prefix
+                                .is_none()
+                                .then(|| crate::search_tools::declarations(&profiles))
+                                .into_iter()
+                                .flatten(),
+                        )
+                        .collect(),
                     providers: vec![tau_proto::InspectionProviderModels {
                         models: crate::provider_catalog::models_for_inspection(&profiles),
                     }],
@@ -126,6 +136,7 @@ where
     }
     let runtime = ProviderRuntime {
         images: ProviderImages::default(),
+        searches: Default::default(),
         configuration: ProviderConfigurationState {
             exports: Default::default(),
             state_dir: None,

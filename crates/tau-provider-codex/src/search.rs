@@ -1,0 +1,169 @@
+//! Single-attempt command-only client for private Codex standalone search.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tau_proto::{ProviderWebSearchAccess, ToolStarted};
+
+use crate::ResolvedCredentials;
+use crate::image_generation::GenerationCancellation;
+
+#[cfg(test)]
+mod tests;
+
+/// Tool arguments for one command. No raw provider settings or history.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    /// Search terms.
+    query: Option<String>,
+    /// Page URL or reference from a previous result.
+    open: Option<String>,
+    /// Optional line for an open.
+    lineno: Option<u64>,
+    /// Text pattern within the requested page.
+    find: Option<String>,
+    /// Link number on the requested page.
+    click: Option<u64>,
+}
+
+impl Arguments {
+    fn commands(self, restricted: bool) -> Option<Value> {
+        for text in [&self.query, &self.open, &self.find].into_iter().flatten() {
+            if text.trim().is_empty() || text.len() > 4096 {
+                return None;
+            }
+        }
+        // Filters constrain search results. Do not assume they also
+        // constrain opaque references or page navigation.
+        match (self.query, self.open, self.lineno, self.find, self.click) {
+            (Some(q), None, None, None, None) => Some(json!({"search_query":[{"q":q}]})),
+            _ if restricted => None,
+            (None, Some(page), None, Some(pattern), None) => {
+                Some(json!({"find":[{"ref_id":page,"pattern":pattern}]}))
+            }
+            (None, Some(page), None, None, Some(id)) => {
+                Some(json!({"click":[{"ref_id":page,"id":id}]}))
+            }
+            (None, Some(page), line, None, None) => {
+                let mut op = json!({"ref_id":page});
+                if let Some(line) = line {
+                    op["lineno"] = json!(line);
+                }
+                Some(json!({"open":[op]}))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Bound, opaque request body; no provider secrets or transcript.
+pub struct Request(Value);
+
+impl Request {
+    /// Bind settings and a stable per-agent thread id, hiding local session
+    /// names.
+    pub fn prepare(session: &tau_proto::SessionId, call: &ToolStarted) -> Option<Self> {
+        let policy = &call.invocation_policy;
+        let binding = policy.standalone_search.as_ref()?;
+        let commands = call
+            .arguments
+            .deserialized::<Arguments>()
+            .ok()?
+            .commands(policy.allowed_web_domains.is_some())?;
+        let mut settings =
+            json!({"external_web_access":binding.access == ProviderWebSearchAccess::Live});
+        if let Some(size) = binding.context_size {
+            settings["search_context_size"] = json!(size);
+        }
+        if let Some(domains) = &policy.allowed_web_domains {
+            if domains.is_empty() {
+                return None;
+            }
+            settings["filters"] = json!({"allowed_domains":domains});
+        }
+        let thread = serde_json::to_vec(&(session, &call.agent_id)).ok()?;
+        let id = blake3::hash(&thread).to_hex();
+        Some(Self(
+            json!({"id": &id[..32],"model":binding.model.model,"commands":commands,"settings":settings,"max_output_tokens":8192}),
+        ))
+    }
+
+    /// Submit exactly once under the selected account and immutable network
+    /// policy.
+    pub fn execute(
+        self,
+        credentials: ResolvedCredentials,
+        network: &tau_provider::OutboundNetworkPolicy,
+        cancel: &GenerationCancellation,
+    ) -> Result<String, &'static str> {
+        self.execute_at(credentials, network, cancel, crate::DEFAULT_BASE_URL)
+    }
+
+    fn execute_at(
+        self,
+        credentials: ResolvedCredentials,
+        network: &tau_provider::OutboundNetworkPolicy,
+        cancel: &GenerationCancellation,
+        base: &str,
+    ) -> Result<String, &'static str> {
+        let url = format!("{base}/codex/alpha/search");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "search runtime unavailable")?;
+        let client = network
+            .client_for_without_retries(&url)
+            .map_err(|_| "search network unavailable")?;
+        runtime.block_on(async {
+            let mut post = client.post(url).bearer_auth(credentials.access_token)
+                .header("originator","tau").header("accept","application/json")
+                .header("content-type","application/json").body(self.0.to_string());
+            if let Some(account) = credentials.account_id {
+                post = post.header("chatgpt-account-id", account);
+            }
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err("native search cancelled"),
+                result = tokio::time::timeout(Duration::from_secs(45), submit(post)) => result.map_err(|_|"native search timed out")?,
+            }
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Response {
+    /// Provider-formatted untrusted web content, including reference IDs.
+    output: String,
+}
+
+async fn submit(request: reqwest::RequestBuilder) -> Result<String, &'static str> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| "native search transport failed")?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        401 | 403 => return Err("native search unauthorized"),
+        429 => return Err("native search rate limited"),
+        _ => return Err("native search refused"),
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "native search read failed")?
+    {
+        if body.len().saturating_add(chunk.len()) > 1024 * 1024 {
+            return Err("native search response too large");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let Response { output } =
+        serde_json::from_slice(&body).map_err(|_| "invalid native search response")?;
+    if output.trim().is_empty() || output.len() > 64 * 1024 {
+        return Err("empty or oversized native search result");
+    }
+    Ok(output)
+}

@@ -230,7 +230,7 @@ impl RawLogicalWebToolPolicy {
                 continue;
             }
             let candidate_path = format!("{path}.candidates.{name}");
-            if candidate.priority.is_none() {
+            if self.priority(candidate).is_none() {
                 return Err(format!("{candidate_path}.priority: field is required"));
             }
             match candidate.kind {
@@ -262,6 +262,16 @@ impl RawLogicalWebToolPolicy {
         Ok(())
     }
 
+    /// The standalone search tool shares native preference unless overridden.
+    fn priority(&self, candidate: &WebToolCandidatePatch) -> Option<i64> {
+        candidate.priority.or_else(|| {
+            if candidate.tool.as_ref()?.as_str() != tau_proto::StandaloneSearch::TOOL {
+                return None;
+            }
+            self.candidates.as_ref()?.get("native")?.priority
+        })
+    }
+
     fn resolve(&self) -> LogicalWebToolPolicy {
         LogicalWebToolPolicy {
             unavailable: self.unavailable.unwrap_or_default(),
@@ -271,7 +281,7 @@ impl RawLogicalWebToolPolicy {
                 .flatten()
                 .filter_map(|(name, candidate)| {
                     candidate
-                        .resolved()
+                        .resolved(self.priority(candidate)?)
                         .map(|resolved| (name.clone(), resolved))
                 })
                 .collect(),
@@ -422,17 +432,17 @@ impl WebToolCandidate {
 
 impl WebToolCandidatePatch {
     /// Resolve one final validated patch into its data-carrying runtime shape.
-    fn resolved(&self) -> Option<WebToolCandidate> {
+    fn resolved(&self, priority: i64) -> Option<WebToolCandidate> {
         match self.kind? {
             WebToolCandidateKind::ModelProvider => Some(WebToolCandidate::ModelProvider {
                 enable: self.enable.unwrap_or(true),
-                priority: self.priority?,
+                priority,
                 access: self.access.unwrap_or_default(),
                 context_size: self.context_size.flatten(),
             }),
             WebToolCandidateKind::Tool => Some(WebToolCandidate::Tool {
                 enable: self.enable.unwrap_or(true),
-                priority: self.priority?,
+                priority,
                 tool: self.tool.clone()?,
             }),
         }

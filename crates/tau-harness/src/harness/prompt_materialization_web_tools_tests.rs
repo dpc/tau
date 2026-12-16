@@ -115,7 +115,7 @@ fn ordinary_specs(with_search_enforcement: bool) -> Vec<tau_proto::ToolSpec> {
 /// A capable exact route wins native search while preserving ordinary fetch;
 /// a route without the capability selects both ordinary fallbacks.
 #[test]
-fn exact_route_native_search_suppresses_only_external_search() {
+fn exact_route_native_search_keeps_external_choice() {
     let specs = ordinary_specs(false);
     let compiled = compile_web_tools(
         &policy(serde_json::Value::Null, "omit"),
@@ -125,7 +125,7 @@ fn exact_route_native_search_suppresses_only_external_search() {
     .expect("compile web tools");
     assert_eq!(compiled.hosted_tools.len(), 1);
     assert!(
-        !compiled
+        compiled
             .retained_tools
             .contains(&tau_proto::ToolName::new("websearch_hybrid_search"))
     );
@@ -361,5 +361,75 @@ fn unrelated_hosted_alias_collides_and_side_query_suppresses_declared_web() {
             .map(|spec| spec.name.as_str())
             .collect::<Vec<_>>(),
         ["unrelated"]
+    );
+}
+
+/// The scoped declaration is not itself permission to search. Exact route,
+/// name, priority, enablement, and domain enforcement must all survive.
+#[test]
+fn standalone_search_respects_native_policy_and_external_eligibility() {
+    let mut route = model(false);
+    let native = tau_proto::StandaloneSearch::tool_name(&route.id.provider);
+    let mut search = spec(
+        native.as_str(),
+        "web_search",
+        &[
+            tau_proto::WEB_SEARCH_TOOL_TAG,
+            tau_proto::WEB_PROVIDER_FILTER_DOMAIN_ENFORCEMENT_TAG,
+        ],
+    );
+    search.provider_scope = Some(route.id.provider.clone());
+    let project = |route: &tau_proto::ProviderModelInfo,
+                   enabled: bool,
+                   priority: i64,
+                   domains: serde_json::Value| {
+        let policy = serde_json::from_value(serde_json::json!({
+            "allowed_domains":domains,
+            "search":{"candidates":{
+                "native":{"enable":enabled,"kind":"model_provider","priority":priority},
+                "standalone":{"kind":"tool","tool":"codex_search_PROVIDER"},
+                "external":{"priority":20,"kind":"tool","tool":"websearch_hybrid_search"}
+            }},
+            "fetch":{"candidates":{"disabled":{"enable":false}}}
+        }))
+        .expect("policy");
+        let mut specs = ordinary_specs(false);
+        specs.push(search.clone());
+        let compiled = compile_web_tools(&policy, route, &specs).expect("materialized");
+        project_compiled_web_tools(&policy, &compiled, &mut specs).expect("unique alias");
+        specs
+            .into_iter()
+            .map(|s| {
+                (
+                    s.name.to_string(),
+                    s.model_visible_name.expect("alias").to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let external = vec![(
+        "websearch_hybrid_search".to_owned(),
+        "web_search".to_owned(),
+    )];
+    assert_eq!(project(&route, true, 10, serde_json::Value::Null), external);
+    route.tags.push(tau_proto::ModelTag::new(
+        tau_proto::StandaloneSearch::MODEL_TAG,
+    ));
+    assert_eq!(
+        project(&route, false, 10, serde_json::Value::Null),
+        external
+    );
+    assert_eq!(project(&route, true, 30, serde_json::Value::Null), external);
+    assert!(project(&route, true, 10, serde_json::json!([])).is_empty());
+    assert_eq!(
+        project(&route, true, 10, serde_json::json!(["example.org"])),
+        [(native.to_string(), "web_search".to_owned())]
+    );
+    assert_eq!(
+        project(&model(true), true, 10, serde_json::Value::Null),
+        [(
+            "websearch_hybrid_search".to_owned(),
+            "web_search_external".to_owned()
+        )]
     );
 }

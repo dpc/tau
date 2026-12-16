@@ -200,8 +200,10 @@ the built-in Python `exec` tool. The input format is separate from the Responses
 mode: only exclusive code mode selects [Responses Lite](providers.md) for eligible private
 ChatGPT models. Hybrid and traditional use Standard Responses, which supports
 parallel direct calls and hosted search on eligible routes. Lite allows one
-direct call at a time and has no hosted search. A single Python snippet can
-still start multiple tools in parallel.
+direct call at a time and has no hosted search. Eligible direct Lite accounts
+offer standalone `web_search` inside `exec`. Call `web_search_external` to
+choose external search when authorized. A single Python snippet can still
+start multiple tools in parallel.
 
 `exec` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 

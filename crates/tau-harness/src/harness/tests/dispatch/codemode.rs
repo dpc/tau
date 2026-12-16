@@ -2930,3 +2930,129 @@ assert caught
     assert_snippet(&mut h, &continuation, "await sibling", "still here");
     h.shutdown().expect("shutdown");
 }
+
+/// A Lite tool and the external alias must both survive exec projection,
+/// admission and the second live backing check after interception.
+#[test]
+fn nested_lite_search_freezes_native_and_explicit_external_routes() {
+    let td = TempDir::new().expect("directory");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::ExecOnly);
+    connect_ready_configured_extension(&mut h, "web", "web", tau_proto::ClientKind::Tool);
+    let model: tau_proto::ModelId = "test/model".into();
+    let owner = h.provider_runtime.model_routes[&model].clone();
+    let native = tau_proto::StandaloneSearch::tool_name(&model.provider);
+    h.provider_runtime
+        .model_info
+        .get_mut(&model)
+        .expect("model")
+        .tags
+        .push(tau_proto::ModelTag::new(
+            tau_proto::StandaloneSearch::MODEL_TAG,
+        ));
+    let role = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role");
+    role.enable_tools.push(ToolName::new("web_search"));
+    role.web_tools = serde_json::from_value(serde_json::json!({
+        "allowed_domains":["example.org"],
+        "search":{"candidates":{
+            "native":{"kind":"model_provider","priority":10,"access":"live","context_size":"high"},
+            "standalone":{"kind":"tool","tool":"codex_search_PROVIDER"},
+            "external":{"kind":"tool","tool":"external_search","priority":20}
+        }},
+        "fetch":{"candidates":{"off":{"enable":false}}}
+    }))
+    .expect("policy");
+    let external = crate::test_connection_id("web");
+    for (name, connection, scope) in [
+        (native.as_str(), &owner, Some(model.provider.clone())),
+        ("external_search", &external, None),
+    ] {
+        let mut tool = shared_test_tool_spec(name);
+        tool.model_visible_name = Some(ToolName::new("web_search"));
+        tool.tags.extend(
+            [
+                tau_proto::WEB_SEARCH_TOOL_TAG,
+                tau_proto::WEB_PROVIDER_FILTER_DOMAIN_ENFORCEMENT_TAG,
+            ]
+            .map(tau_proto::ToolTag::new),
+        );
+        tool.provider_scope = scope;
+        tool.parameters = Some(
+            serde_json::json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+        );
+        tool.exec_signature = Some("(*, query: str) -> str".into());
+        h.tool_routing.registry.register(connection, tool);
+    }
+    let prompt = start_exec_prompt(&mut h, true);
+    assert!(prompt.hosted_tools.is_empty());
+    assert!(
+        prompt
+            .system_prompt
+            .contains("web_search_external(*, query: str)")
+    );
+    assert!(prompt.system_prompt.contains("web_search(*, query: str)"));
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            r#"
+a=tools.web_search(query="native query")
+b=tools.web_search_external(query="external query")
+assert "adapter: native" in (await a)
+assert "adapter: tavily" in (await b)
+"both-routed"
+"#,
+        )],
+    );
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    for (name, connection, adapter) in [
+        (native.as_str(), &owner, "native"),
+        ("external_search", &external, "tavily"),
+    ] {
+        let started = event_log_events(&h)
+            .into_iter()
+            .find_map(|e| match e {
+                Event::ToolStarted(call) if call.tool_name.as_str() == name => Some(call),
+                _ => None,
+            })
+            .expect("started");
+        let policy = started.invocation_policy;
+        assert_eq!(
+            policy.allowed_web_domains,
+            Some(vec!["example.org".to_owned()])
+        );
+        if adapter == "native" {
+            let binding = policy.standalone_search.expect("hidden binding");
+            assert_eq!(binding.model, model);
+            assert_eq!(binding.access, tau_proto::ProviderWebSearchAccess::Live);
+            assert_eq!(
+                binding.context_size,
+                Some(tau_proto::WebSearchContextSize::High)
+            );
+        } else {
+            assert!(policy.standalone_search.is_none());
+            assert_eq!(
+                started.model_visible_name,
+                Some(ToolName::new("web_search_external"))
+            );
+        }
+        let mut result = final_tool_result(started.call_id.as_str(), name, "");
+        result.result = tau_proto::ToolOutput::new()
+            .custom_header("adapter", adapter)
+            .body("body")
+            .into_cbor()
+            .expect("result");
+        h.handle_extension_event_inner(connection, Event::ToolResultReported(result))
+            .expect("terminal");
+    }
+    assert_snippet_result(&mut h, "both-routed");
+    h.shutdown().expect("shutdown");
+}

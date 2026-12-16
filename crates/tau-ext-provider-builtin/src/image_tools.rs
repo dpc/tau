@@ -19,7 +19,7 @@ use crate::{BuiltinProviderProfile, BuiltinProviderProfiles, ProviderRuntime, Wo
 pub(super) mod command;
 mod inputs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use inputs::Inputs;
 
 /// Fixed bound shared by availability checks, network workers and uploads.

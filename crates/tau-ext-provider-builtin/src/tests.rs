@@ -4517,6 +4517,7 @@ pub(super) fn observation_test_runtime()
     let (worker_tx, worker_rx) = mpsc::channel();
     ProviderRuntime {
         images: ProviderImages::default(),
+        searches: Default::default(),
         configuration: ProviderConfigurationState::default(),
         load_prompt_profiles: |_: Option<&ProviderName>| BuiltinProviderProfiles::default(),
         prompt_concurrency_limit: 0,

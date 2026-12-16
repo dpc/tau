@@ -752,6 +752,10 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   provider calls correlated with a materialized prompt can carry that frozen
   policy. Cooperative peer `tool.request` traffic has no prompt snapshot and
   receives the default empty policy.
+  Protocol 29.58 adds optional `invocation_policy.standalone_search` to bind
+  the exact model, access, and context size. Domain restrictions remain in
+  `allowed_web_domains`. The built-in provider requires this binding to
+  run standalone search.
   For direct calls to an extension advertising a response barrier, the harness
   adds `invocation_policy.response_phase` at dispatch. This field identifies the
   provider declaration and counts preceding barrier declarations on the same

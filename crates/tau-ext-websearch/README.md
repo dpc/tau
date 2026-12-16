@@ -5,8 +5,9 @@ search rotates through Exa, Parallel, and anonymous You.com. Default fetch
 rotates through Exa and Parallel. Brave, Tavily, and Firecrawl are optional
 credentialed adapters.
 
-The harness-level `agents.web_tools` policy chooses this ordinary search only
-when the exact model route does not win with provider-hosted search.
+When `agents.web_tools` selects hosted or standalone native search, use
+`web_search_external` instead of `web_search` to call eligible external search.
+Set `provider` to pin an external adapter.
 `web_fetch` remains ordinary because OpenAI exposes no caller-directed hosted
 fetch primitive. Native failure never switches implementation mid-turn; an
 ambiguous provider retry may repeat billable hosted search.

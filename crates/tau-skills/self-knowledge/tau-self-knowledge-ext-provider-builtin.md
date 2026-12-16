@@ -150,7 +150,14 @@ preserves history rather than stripping opaque bytes or falling back accounts.
 
 ### Hosted search and image generation
 
-Audited Standard routes advertise hosted search; Lite does not.
+Audited Standard routes advertise hosted search. Direct private Lite routes
+offer standalone `web_search` in exec. Run a query or open a URL or reference,
+optionally with `lineno`, `find` (text), or `click` (link number). Domain
+allowlists permit queries only. The selected account receives commands
+without transcript history. Tau neither retries automatically nor falls
+back to external search. To choose external search, call `web_search_external`
+when enabled. Turn off `search.candidates.native` to disable both native
+paths, or `standalone` to disable only the Lite path.
 `agents.web_tools` selects the implementation, cached by default. Hosted search
 runs inside inference, not as a Tau tool; ambiguous retries may repeat paid search.
 The UI shows `web_search …` during hosted search and updates the same row on

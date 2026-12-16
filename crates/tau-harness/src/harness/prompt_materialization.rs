@@ -138,18 +138,33 @@ impl LogicalWebOperation {
 struct CompiledWebTools {
     /// Selected provider-hosted definitions.
     hosted_tools: Vec<tau_proto::HostedToolDefinition>,
+    /// Independently authorized external choice beside native search.
+    external_alias: Option<ToolName>,
     /// Selected ordinary internal tool names.
     retained_tools: HashSet<ToolName>,
     /// Hidden policy for selected ordinary tools.
     invocation_policies: HashMap<ToolName, tau_proto::ToolInvocationPolicy>,
 }
 
+/// Match the one explicit provider-relative template against exact names only.
+fn declared_web_tool(policy: &tau_config::WebToolsPolicy, spec: &tau_proto::ToolSpec) -> bool {
+    policy.declared_tool_names().any(|name| {
+        name == &spec.name
+            || (name.as_str() == tau_proto::StandaloneSearch::TOOL && is_standalone(spec))
+    })
+}
+
+fn is_standalone(spec: &tau_proto::ToolSpec) -> bool {
+    spec.provider_scope
+        .as_ref()
+        .is_some_and(|scope| tau_proto::StandaloneSearch::tool_name(scope) == spec.name)
+}
+
 fn suppress_declared_web_candidates(
     policy: &tau_config::WebToolsPolicy,
     specs: &mut Vec<tau_proto::ToolSpec>,
 ) {
-    let declared_candidates = policy.declared_tool_names().collect::<HashSet<_>>();
-    specs.retain(|spec| !declared_candidates.contains(&spec.name));
+    specs.retain(|spec| !declared_web_tool(policy, spec));
 }
 
 fn is_managed_logical_web_backing(
@@ -179,13 +194,29 @@ fn project_compiled_web_tools(
     policy: &tau_config::WebToolsPolicy,
     compiled: &CompiledWebTools,
     specs: &mut Vec<tau_proto::ToolSpec>,
-) {
-    specs.retain(|spec| {
+) -> Result<(), ToolName> {
+    if compiled.external_alias.is_some()
+        && specs.iter().any(|spec| {
+            spec.model_visible_name
+                .as_ref()
+                .unwrap_or(&spec.name)
+                .as_str()
+                == "web_search_external"
+        })
+    {
+        return Err(ToolName::new("web_search_external"));
+    }
+    specs.retain_mut(|spec| {
+        if compiled.external_alias.as_ref() == Some(&spec.name) {
+            spec.model_visible_name = Some(ToolName::new("web_search_external"));
+        }
         compiled.retained_tools.contains(&spec.name)
-            || ![LogicalWebOperation::Search, LogicalWebOperation::Fetch]
-                .into_iter()
-                .any(|operation| is_managed_logical_web_backing(policy, operation, spec))
+            || !declared_web_tool(policy, spec)
+                && ![LogicalWebOperation::Search, LogicalWebOperation::Fetch]
+                    .into_iter()
+                    .any(|operation| is_managed_logical_web_backing(policy, operation, spec))
     });
+    Ok(())
 }
 
 fn hosted_web_search_collides(
@@ -325,6 +356,82 @@ fn compile_provisional_web_tools(
         .expect("provisional web compilation never enforces unavailable policy")
 }
 
+/// Only the named, enabled external candidate can remain as a second choice.
+fn external_search<'a>(
+    policy: &'a tau_config::WebToolsPolicy,
+    specs: &[tau_proto::ToolSpec],
+) -> Option<&'a ToolName> {
+    let (
+        _,
+        tau_config::WebToolCandidate::Tool {
+            enable: true, tool, ..
+        },
+    ) = policy
+        .search()
+        .candidates()
+        .find(|(name, _)| *name == "external")?
+    else {
+        return None;
+    };
+    specs
+        .iter()
+        .any(|spec| {
+            spec.name == *tool
+                && spec.provider_scope.is_none()
+                && is_managed_logical_web_backing(policy, LogicalWebOperation::Search, spec)
+        })
+        .then_some(tool)
+}
+
+/// Standalone is a scoped ordinary candidate. The native policy controls
+/// access for both paths, but a hosted capability cannot grant this one.
+fn standalone_candidate(
+    policy: &tau_config::WebToolsPolicy,
+    model: Option<&tau_proto::ProviderModelInfo>,
+    specs: &[tau_proto::ToolSpec],
+) -> Option<(ToolName, tau_proto::StandaloneSearch)> {
+    let model = model?;
+    if !model
+        .tags
+        .iter()
+        .any(|tag| tag.as_str() == tau_proto::StandaloneSearch::MODEL_TAG)
+    {
+        return None;
+    }
+    let (
+        _,
+        tau_config::WebToolCandidate::ModelProvider {
+            enable: true,
+            access,
+            context_size,
+            ..
+        },
+    ) = policy
+        .search()
+        .candidates()
+        .find(|(name, _)| *name == "native")?
+    else {
+        return None;
+    };
+    let spec = specs.iter().find(|spec| {
+        spec.provider_scope.as_ref() == Some(&model.id.provider)
+            && is_standalone(spec)
+            && is_managed_logical_web_backing(policy, LogicalWebOperation::Search, spec)
+    })?;
+    Some((
+        spec.name.clone(),
+        tau_proto::StandaloneSearch {
+            model: model.id.clone(),
+            access: if *access == tau_config::WebSearchAccess::Live {
+                tau_proto::ProviderWebSearchAccess::Live
+            } else {
+                tau_proto::ProviderWebSearchAccess::Cached
+            },
+            context_size: *context_size,
+        },
+    ))
+}
+
 fn compile_web_tools_inner(
     policy: &tau_config::WebToolsPolicy,
     model: Option<&tau_proto::ProviderModelInfo>,
@@ -354,6 +461,8 @@ fn compile_web_tools_inner(
     let mut retained = HashSet::new();
     let mut invocation_policies = HashMap::new();
     let mut hosted = Vec::new();
+    let mut external_alias = None;
+    let standalone = standalone_candidate(policy, model, specs);
 
     for (operation, logical) in [
         (LogicalWebOperation::Search, policy.search()),
@@ -389,11 +498,19 @@ fn compile_web_tools_inner(
                                 && (context_size.is_none() || context)
                         })
                 }
+                tau_config::WebToolCandidate::Tool { tool, .. }
+                    if tool.as_str() == tau_proto::StandaloneSearch::TOOL =>
+                {
+                    operation == LogicalWebOperation::Search && standalone.is_some()
+                }
                 tau_config::WebToolCandidate::Tool { tool, .. } => specs.iter().any(|spec| {
-                    spec.name == *tool && is_managed_logical_web_backing(policy, operation, spec)
+                    spec.name == *tool
+                        && !is_standalone(spec)
+                        && is_managed_logical_web_backing(policy, operation, spec)
                 }),
             }
         });
+        let mut native = false;
         match winner {
             Some((
                 _,
@@ -403,6 +520,7 @@ fn compile_web_tools_inner(
                     ..
                 },
             )) => {
+                native = true;
                 hosted.push(tau_proto::HostedToolDefinition::WebSearch {
                     access: if *access == tau_config::WebSearchAccess::Live {
                         tau_proto::ProviderWebSearchAccess::Live
@@ -412,6 +530,21 @@ fn compile_web_tools_inner(
                     context_size: *context_size,
                     allowed_domains: allowed_domains.clone().unwrap_or_default(),
                 });
+            }
+            Some((_, tau_config::WebToolCandidate::Tool { tool, .. }))
+                if tool.as_str() == tau_proto::StandaloneSearch::TOOL =>
+            {
+                let (name, binding) = standalone.clone().expect("selected standalone");
+                native = true;
+                retained.insert(name.clone());
+                invocation_policies.insert(
+                    name,
+                    tau_proto::ToolInvocationPolicy {
+                        allowed_web_domains: allowed_domains.clone(),
+                        standalone_search: Some(Box::new(binding)),
+                        ..Default::default()
+                    },
+                );
             }
             Some((_, tau_config::WebToolCandidate::Tool { tool, .. })) => {
                 retained.insert(tool.clone());
@@ -432,8 +565,20 @@ fn compile_web_tools_inner(
             }
             None => {}
         }
+        if native && let Some(tool) = external_search(policy, specs) {
+            external_alias = Some(tool.clone());
+            retained.insert(tool.clone());
+            invocation_policies.insert(
+                tool.clone(),
+                tau_proto::ToolInvocationPolicy {
+                    allowed_web_domains: allowed_domains.clone(),
+                    ..Default::default()
+                },
+            );
+        }
     }
     Ok(CompiledWebTools {
+        external_alias,
         hosted_tools: hosted,
         retained_tools: retained,
         invocation_policies,
@@ -2344,6 +2489,27 @@ impl Harness {
         );
         let mut withheld_names = HashSet::new();
         self.project_handoff_tools(agent_id, &mut specs);
+        // Provisioning checks public aliases. Remember the projected name if
+        // an identity veto removes either backing needed for the native pair.
+        if let Some(role) = self.config.available_roles.get(role_name)
+            && role
+                .required_tools
+                .iter()
+                .any(|name| name.as_str() == "web_search_external")
+            && let Some(info) = self.provider_runtime.model_info.get(model)
+            && specs.iter().any(|spec| {
+                self.tool_model_visible_name(spec).as_str() == "web_search"
+                    && !self.tool_identity_is_authorized(&spec.name, agent_id)
+            })
+        {
+            let mut reachable = specs.clone();
+            self.retain_reachable_web_candidates(mode, &role.web_tools, &mut reachable);
+            if compile_web_tools(&role.web_tools, info, &reachable)
+                .is_ok_and(|compiled| compiled.external_alias.is_some())
+            {
+                withheld_names.insert(ToolName::new("web_search_external"));
+            }
+        }
         specs.retain(|spec| {
             if self.tool_identity_is_authorized(&spec.name, agent_id) {
                 true
@@ -2358,12 +2524,11 @@ impl Harness {
         // Ordinary provider-owned web tools must be explicitly selected through
         // the existing web policy, not resurrect a disabled native candidate.
         if let Some(role) = self.config.available_roles.get(role_name) {
-            let declared = role.web_tools.declared_tool_names().collect::<HashSet<_>>();
             specs.retain(|spec| {
                 let alias = spec.model_visible_name.as_ref().unwrap_or(&spec.name);
                 spec.provider_scope.is_none()
                     || !["web_search", "web_fetch"].contains(&alias.as_str())
-                    || declared.contains(&spec.name)
+                    || declared_web_tool(&role.web_tools, spec)
             });
         }
         if let Some(policy) = self
@@ -2384,7 +2549,8 @@ impl Harness {
             self.retain_reachable_web_candidates(mode, policy, &mut specs);
             let compiled = compile_web_tools(policy, model_info, &specs)
                 .map_err(PromptSurfaceError::WebUnavailable)?;
-            project_compiled_web_tools(policy, &compiled, &mut specs);
+            project_compiled_web_tools(policy, &compiled, &mut specs)
+                .map_err(|name| PromptSurfaceError::DuplicateToolName(name.to_string()))?;
             hosted_tools = compiled.hosted_tools;
             invocation_policies = compiled.invocation_policies;
         }
@@ -2491,7 +2657,8 @@ impl Harness {
         {
             self.retain_reachable_web_candidates(mode, policy, &mut specs);
             let compiled = compile_provisional_web_tools(policy, &specs);
-            project_compiled_web_tools(policy, &compiled, &mut specs);
+            project_compiled_web_tools(policy, &compiled, &mut specs)
+                .map_err(|name| PromptSurfaceError::DuplicateToolName(name.to_string()))?;
         }
         select_ordinary_backings(&mut specs, &["web_search", "web_fetch"])
             .map_err(|name| PromptSurfaceError::DuplicateToolName(name.to_string()))?;
@@ -3130,9 +3297,9 @@ impl Harness {
     ) {
         if mode == Codemode::ExecOnly {
             let granted = has_exec_tool(specs);
-            let candidates = policy.declared_tool_names().collect::<HashSet<_>>();
+
             specs.retain(|spec| {
-                !candidates.contains(&spec.name)
+                !declared_web_tool(policy, spec)
                     || (granted && self.exec_registration(spec).is_some())
             });
         }
@@ -3214,6 +3381,11 @@ impl Harness {
                 name: spec.name.clone(),
                 model_visible_name: spec.model_visible_name.clone(),
                 description: spec.description.clone().map(|mut description| {
+                    self.append_search_guidance(
+                        self.tool_model_visible_name(spec),
+                        spec,
+                        &mut description,
+                    );
                     self.append_delegate_roles(&spec.name, &mut description);
                     description
                 }),
@@ -3259,19 +3431,20 @@ impl Harness {
             role_name, model, &providers,
         );
         specs.retain(|spec| !self.is_model_hidden_tool(spec));
-        let declared = role.web_tools.declared_tool_names().collect::<HashSet<_>>();
+
         specs.retain(|spec| {
             let alias = self.tool_model_visible_name(spec);
             spec.provider_scope.is_none()
                 || !["web_search", "web_fetch"].contains(&alias.as_str())
-                || declared.contains(&spec.name)
+                || declared_web_tool(&role.web_tools, spec)
         });
         let mode = self.codemode(model);
         self.retain_reachable_web_candidates(mode, &role.web_tools, &mut specs);
         if let Some(info) = model.and_then(|model| self.provider_runtime.model_info.get(model)) {
             let compiled = compile_web_tools(&role.web_tools, info, &specs)
                 .map_err(|error| format!("role `{role_name}` tools unavailable: {error:?}"))?;
-            project_compiled_web_tools(&role.web_tools, &compiled, &mut specs);
+            project_compiled_web_tools(&role.web_tools, &compiled, &mut specs)
+                .map_err(|name| format!("role `{role_name}` has ambiguous tool `{name}`"))?;
         }
         select_ordinary_backings(&mut specs, &["web_search", "web_fetch"])
             .map_err(|name| format!("role `{role_name}` has ambiguous tool `{name}`"))?;
@@ -3995,8 +4168,10 @@ impl Harness {
             .filter_map(|spec| {
                 let provider = registry.resolve_provider(spec.name.as_str())?;
                 (ordered.contains(&provider.connection_id)
-                    || scoped_aliases.contains(self.tool_model_visible_name(spec)))
-                .then(|| (spec.name.clone(), provider.connection_id.clone()))
+                    || scoped_aliases.contains(self.tool_model_visible_name(&provider.tool))
+                    || (self.tool_model_visible_name(spec).as_str() == "web_search_external"
+                        && self.tool_model_visible_name(&provider.tool).as_str() == "web_search"))
+                    .then(|| (spec.name.clone(), provider.connection_id.clone()))
             })
             .collect()
     }

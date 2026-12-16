@@ -81,9 +81,19 @@ impl ChatGptProfile {
     /// Publish the same per-route negotiation used by prompt and compact
     /// workers.
     pub(crate) fn catalog(&self, provider: &ProviderName) -> Vec<ProviderModelInfo> {
-        tau_provider_codex::models_for_provider_modes(provider, |id| {
+        let mut models = tau_provider_codex::models_for_provider_modes(provider, |id| {
             requested_mode(&self.codemode, provider, id)
-        })
+        });
+        for model in &mut models {
+            if tau_provider_codex::supports_lite(model.id.model.as_str())
+                && self.responses_mode(&model.id).is_lite_compatibility()
+            {
+                model.tags.push(tau_proto::ModelTag::new(
+                    tau_proto::StandaloneSearch::MODEL_TAG,
+                ));
+            }
+        }
+        models
     }
 
     /// Replace test credentials without altering startup profile controls.

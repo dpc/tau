@@ -333,7 +333,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": [
         "off",
@@ -397,7 +398,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -450,7 +451,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -532,7 +533,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": [
         "off",
@@ -627,7 +629,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": [
         "off",
@@ -724,7 +727,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": [
         "off",
@@ -821,7 +825,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": [
         "off",
@@ -911,7 +916,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": [
         "off",
@@ -984,7 +990,8 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
-        "tools:background-images"
+        "tools:background-images",
+        "web:standalone-search"
       ],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": [
@@ -1040,7 +1047,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -1091,7 +1098,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "tools:audio-results"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "tools:audio-results", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]

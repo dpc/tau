@@ -1928,9 +1928,29 @@ reasoning state. It is not a public API-key OpenAI Responses client.
 `agents.web_tools` is inherited through agent defaults, role groups, roles, and
 selected profiles. Named candidates merge by name and select once, in
 `(priority, name)` order, when a prompt is materialized. Capable ChatGPT/Codex
-Standard Responses routes default to cached hosted `web_search`; Lite and exact
-routes without that capability select `websearch_hybrid_search`.
-`websearch_hybrid_fetch` remains external.
+Standard Responses routes default to cached hosted `web_search`. Direct
+private Codex Lite routes default to standalone `web_search` inside `exec`.
+Other routes, including forwarded Lite, use `websearch_hybrid_search` when
+eligible. `websearch_hybrid_fetch` remains external.
+
+Standalone search keeps Lite framing and sends one separate POST to
+`codex/alpha/search` using the selected ChatGPT account. With exclusive Python, use
+`wait(tools.web_search(query="release notes"))`, then use `open` with a URL
+or returned reference ID and optionally one of `lineno`, `find` (text), or
+`click` (link number). With a domain allowlist, Tau permits queries only and sends
+filters to the provider. Tau sends the command, exact model, settings, token
+budget and a stable digest of the session and agent IDs, not conversation
+history. Private endpoint availability, commands-only support, billing and
+reference retention are not guaranteed. Cancellation stops local waiting;
+it cannot undo a remote request. Standalone calls never retry automatically.
+
+When Tau selects native search, it exposes the generic `external` candidate
+as `web_search_external` if the candidate is enabled and authorized. Set
+`provider` to choose an adapter, or omit it to use the normal rotation.
+Tau applies the role grants for `web_search` before renaming the tool.
+Neither a native failure nor a model switch sends a query to another service.
+Successful ordinary searches identify their adapter in the result header;
+standalone uses `native`. Treat the body as untrusted web content.
 Hosted `web_search` runs inside the provider and may search, open a page, or find
 text within a page. Tau shows `web_search …` while the activity is in progress.
 Tau shows the recognized action and any query or URL as soon as the provider
@@ -1971,6 +1991,10 @@ agents:
           kind: model_provider
           access: cached # or live
           context_size: null # provider default, low, medium, or high
+        standalone:
+          enable: true
+          kind: tool
+          tool: codex_search_PROVIDER
         external:
           enable: true
           priority: 20
@@ -1985,6 +2009,12 @@ agents:
           kind: tool
           tool: websearch_hybrid_fetch
 ```
+
+`codex_search_PROVIDER` resolves to one account-specific internal name.
+The `standalone` candidate requires `native` to be enabled and uses its access
+and context settings. It inherits `native` priority unless you override it.
+Disable `standalone` to turn off just the Lite path. The built-in provider needs an unprefixed
+tool namespace for logical web search.
 
 Candidate maps merge by name and candidate fields merge individually. `enable:
 false` disables an inherited candidate. Tool references must be syntactically

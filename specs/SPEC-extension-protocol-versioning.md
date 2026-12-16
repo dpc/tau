@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.58 adds optional harness-authored
+`ToolInvocationPolicy.standalone_search`. Older readers ignore it and older
+harnesses omit it. The built-in provider requires the binding to run standalone
+search. Older providers lack the matching scoped declaration and model tag.
+
 Protocol 29.57 adds live socket capabilities and follows the 29.32 socket
 activation and private delivery rules below. Both Hello and Configure must
 advertise support. Configure separate grants for the exact extension

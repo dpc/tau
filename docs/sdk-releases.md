@@ -1,5 +1,9 @@
 # Extension SDK releases
 
+Protocol 29.58 adds optional `ToolInvocationPolicy.standalone_search`.
+Initialize it to `None` in exhaustive Rust literals. Older subscribers ignore
+it. The built-in provider requires this prompt binding to run standalone search.
+
 Protocol 29.57 (unpublished proto/client 0.69.0, skills 0.26.0) adds
 `Sockets::listen_capability` and `Sockets::attach_capability`. Update
 exhaustive matches on `socket::Op`, `Notice`, and `Failure`. Both SDK

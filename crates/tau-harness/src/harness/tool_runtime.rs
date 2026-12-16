@@ -2608,6 +2608,17 @@ impl Harness {
                     route.invoke.invocation_policy = policy.clone();
                     route.invoke.invocation_policy.live_handoff = handoff;
                 }
+                if visible_tool_name.as_str() == "web_search_external"
+                    && route
+                        .invoke
+                        .model_visible_name
+                        .as_ref()
+                        .unwrap_or(&internal_tool_name)
+                        .as_str()
+                        == "web_search"
+                {
+                    route.invoke.model_visible_name = Some(visible_tool_name.clone());
+                }
                 route.invoke.invocation_policy.response_phase = response_phase.map(Box::new);
                 route.invoke.invocation_policy.prepared_image_storage = self
                     .prepared_image_storage_for_tool(cid, &route.target, provider_media.is_some());

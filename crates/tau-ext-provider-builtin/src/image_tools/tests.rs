@@ -71,7 +71,7 @@ fn with_handle(f: impl FnOnce(&ClientHandle)) -> Vec<HarnessInputMessage> {
     with_transport(|handle, _| f(handle))
 }
 
-pub(super) fn with_transport(
+pub(crate) fn with_transport(
     f: impl FnOnce(&ClientHandle, tau_client::ManualRuntimeWaker),
 ) -> Vec<HarnessInputMessage> {
     let mut input = Vec::new();
@@ -181,7 +181,7 @@ fn image_available_starts_exactly_one_selected_account_worker() {
     assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
 }
 
-pub(super) fn started() -> ToolStarted {
+pub(crate) fn started() -> ToolStarted {
     ToolStarted {
         model_visible_name: None,
         call_id: "image-call".into(),

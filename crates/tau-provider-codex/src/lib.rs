@@ -18,6 +18,7 @@ use std::time::Duration;
 mod decoded_event;
 pub mod image_generation;
 mod local_compaction;
+pub mod search;
 use attempt_context::{AttemptOperation, ProviderAttemptContext, RetryFailureInput};
 use responses::pool as path_responses_pool;
 use responses::ws::ResponseMode;

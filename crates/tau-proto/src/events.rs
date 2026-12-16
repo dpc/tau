@@ -1463,6 +1463,33 @@ pub struct ToolResponsePhase {
     pub preceding_barriers: u32,
 }
 
+/// Exact route and settings for one ordinary provider search call.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StandaloneSearch {
+    /// Prompt route before any subsequent model switch.
+    pub model: ModelId,
+    /// Whether the provider may access live pages.
+    pub access: ProviderWebSearchAccess,
+    /// Optional qualitative context budget.
+    pub context_size: Option<WebSearchContextSize>,
+}
+
+impl StandaloneSearch {
+    /// Selected route supports standalone search via a scoped tool.
+    pub const MODEL_TAG: &'static str = "web:standalone-search";
+
+    /// Explicit logical tool candidate expanded per provider namespace.
+    pub const TOOL: &'static str = "codex_search_PROVIDER";
+
+    /// Derive a bounded valid internal identifier even for non-ASCII
+    /// namespaces.
+    #[must_use]
+    pub fn tool_name(provider: &crate::ProviderName) -> ToolName {
+        let digest = blake3::hash(provider.as_str().as_bytes()).to_hex();
+        ToolName::new(Self::TOOL.replace("PROVIDER", &digest[..32]))
+    }
+}
+
 /// Hidden harness policy frozen with one accepted ordinary tool invocation.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolInvocationPolicy {
@@ -1473,6 +1500,9 @@ pub struct ToolInvocationPolicy {
     /// grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_handoff: Option<Box<crate::channel_route::HandoffBinding>>,
+    /// Provider-scoped standalone search settings, never model supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone_search: Option<Box<StandaloneSearch>>,
     /// Allowed web target/result domains. `None` is unrestricted and an empty
     /// list denies every domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]

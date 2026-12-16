@@ -125,8 +125,11 @@ capabilities; `error` rejects the prompt. `allowed_domains: null` clears inherit
 policy; `[]` denies all access. See `docs/providers.md` for the schema.
 
 Cached hosted search still contacts the inference provider; `live` permits
-current external pages. Ambiguous retries may repeat paid search. Lite routes use
-the ordinary fallback. Domain policy is not a network sandbox: hosted providers
+current external pages. Ambiguous retries may repeat paid search. Direct
+private Codex Lite offers standalone search in exec. When Tau selects native
+search, call `web_search_external` for eligible external search, with the same
+option to pin an adapter. Forwarded Lite uses the external fallback. Domain
+policy is not a network sandbox: hosted providers
 enforce their own filters, and fetch redirects/subresources may leave the allowlist.
 A nonempty allowlist disables the default external search pool because its
 adapters lack per-call enforcement. Configured Tavily/Firecrawl can enforce it

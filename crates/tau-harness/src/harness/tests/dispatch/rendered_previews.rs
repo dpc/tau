@@ -379,7 +379,8 @@ fn rendered_tool_preview_matches_live_web_tool_materialization() {
         native_preview
             .0
             .iter()
-            .all(|tool| tool.name.as_str() != "websearch_hybrid_search")
+            .any(|tool| tool.name.as_str() == "websearch_hybrid_search"
+                && tool.model_visible_name == Some(ToolName::new("web_search_external")))
     );
     assert!(
         native_preview
@@ -387,6 +388,27 @@ fn rendered_tool_preview_matches_live_web_tool_materialization() {
             .iter()
             .any(|tool| tool.name.as_str() == "websearch_hybrid_fetch")
     );
+
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools = vec![ToolName::new("web_search_external")];
+    h.validate_required_tools_for_role_model(&role, Some(&model))
+        .expect("alias provisioned");
+    h.config.tool_policy.canonical_main_only = vec![ToolName::new("websearch_hybrid_search")];
+    assert!(
+        matches!(h.prepare_tool_surface_for_dispatch(&role, &agent_id, &model),
+        Err(crate::harness::prompt_materialization::PromptSurfaceError::RequiredToolsUnavailable(message))
+            if message.contains("web_search_external"))
+    );
+    h.config.tool_policy.canonical_main_only.clear();
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools
+        .clear();
 
     h.provider_runtime
         .model_info
@@ -531,4 +553,41 @@ fn rendered_tool_preview_without_model_metadata_projects_managed_fetch_family() 
             "websearch_exa_fetch" | "websearch_parallel_fetch"
         )
     }));
+}
+
+/// Without a projected web pair, this name has ordinary precedence and
+/// reconnect behavior even on routes that support scoped extensions.
+#[test]
+fn unprojected_web_search_external_is_an_ordinary_alias() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let role = h.config.selected_role.clone();
+    let model = tau_proto::ModelId::from("test/model");
+    let owner = h.provider_runtime.model_routes[&model].clone();
+    let alias = ToolName::new("web_search_external");
+    let mut generic = shared_test_tool_spec("generic_search");
+    generic.model_visible_name = Some(alias.clone());
+    generic.description = Some("custom".into());
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("generic"), generic.clone());
+    assert!(
+        h.selected_backing_connections(std::slice::from_ref(&generic))
+            .is_empty()
+    );
+    let mut scoped = generic;
+    scoped.name = ToolName::new("scoped_search");
+    scoped.provider_scope = Some(model.provider.clone());
+    h.tool_routing.registry.register(&owner, scoped);
+    let (_, tools, _) = h
+        .prepare_prompt_surface_for_dispatch(&role, None, None, &model, false, false)
+        .expect("ordinary selection");
+    let selected = tools
+        .iter()
+        .filter(|tool| tool.model_visible_name.as_ref() == Some(&alias))
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].name.as_str(), "scoped_search");
+    assert_eq!(selected[0].description.as_deref(), Some("custom"));
+    h.shutdown().expect("shutdown");
 }
