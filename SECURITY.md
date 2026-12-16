@@ -61,6 +61,13 @@ after opt-out. Treat network traffic before authentication as untrusted Internet
 ingress. The worker admits resource requests only after mutual authentication.
 Isolate credentials and the private same-user worker socket from extensions.
 
+Optional socket grants let group members with the bearer make repeated
+connection attempts to a published service. The bearer confers no management
+or discovery rights. Protect the reference and prepare the service to receive
+untrusted bytes.
+Directed protocol traffic stays out of journals and debug JSONL. Explicit
+copies into tools or messages follow ordinary history rules.
+
 Authenticated UIs can upload and read shared originals. For user-requested
 clipboard export, they can list a bounded page of recent blobs from across the
 selected store. Ordinary agent tools and configured extensions cannot list

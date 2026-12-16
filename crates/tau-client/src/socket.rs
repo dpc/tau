@@ -1,8 +1,8 @@
-//! Blocking, live-only named sockets. Run these operations on worker threads,
-//! never on the Configure, dispatch or manual receive loop. Obtain the client
-//! during runtime Configure and let workers wait for activation. A delayed
-//! harness activation can hold this initial wait until disconnect; the
-//! ten-second setup budget starts after activation. Keep a watch alive for the
+//! Blocking, live-only named and bearer sockets. Run these operations on worker
+//! threads, never on the Configure, dispatch or manual receive loop. Obtain the
+//! client during runtime Configure and let workers wait for activation. A
+//! delayed harness activation can hold this initial wait until disconnect; the
+//! setup budget starts after activation. Keep a watch alive for the
 //! lifetime of its attachments. Drop or close an owner to revoke
 //! its descendants. There is no retry or resumption after a reset.
 use std::collections::{HashMap, VecDeque};
@@ -36,6 +36,8 @@ pub(crate) struct Hub {
 struct State {
     /// Runtime Configure advertised socket support.
     supported: bool,
+    /// Harness advertised private bearer operations.
+    capabilities: bool,
     /// Local Ready was flushed.
     ready: bool,
     /// The first socket worker has submitted a private activation probe.
@@ -56,6 +58,10 @@ struct State {
 struct Slot {
     /// Assigned identity after setup; zero for watches.
     ready: Option<u64>,
+    /// Only successful bearer publications carry this.
+    published: Option<Capability>,
+    /// Includes outstanding offers already handed to dial workers.
+    offers: std::collections::HashSet<u64>,
     /// Terminal error, wins over buffered input.
     failure: Option<Failure>,
     /// Subscription updates or pending offers.
@@ -68,6 +74,10 @@ struct Slot {
     eof: bool,
     /// Local write half was closed.
     finished: bool,
+    /// Shared streams need a positive peer receipt after the two FINs.
+    awaiting_receipt: bool,
+    /// Peer receipt lost; final inbound data remains readable.
+    unconfirmed: bool,
 }
 
 impl Hub {
@@ -86,8 +96,10 @@ impl Hub {
     }
 
     pub(crate) fn configure(&self, config: &tau_proto::Configure) {
-        self.state.lock().expect("socket lock").supported =
-            config.purpose.is_runtime() && supported(config.harness_protocol_version);
+        let mut state = self.state.lock().expect("socket lock");
+        state.supported = config.purpose.is_runtime() && supported(config.harness_protocol_version);
+        state.capabilities =
+            state.supported && capabilities_supported(config.harness_protocol_version);
     }
 
     pub(crate) fn activate(&self) {
@@ -120,14 +132,29 @@ impl Hub {
             return;
         }
         match delivery.notice {
+            Notice::SharedStream(id) => {
+                slot.ready = Some(id);
+                slot.credit = true;
+                slot.awaiting_receipt = true;
+            }
+            Notice::Drained(confirmed) => {
+                slot.awaiting_receipt = false;
+                slot.unconfirmed = !confirmed;
+            }
             Notice::Ready(id) => {
                 slot.ready = Some(id);
                 slot.credit = true;
             }
             Notice::Closed(reason) => slot.failure = Some(reason),
-            Notice::Canceled(id) => slot
-                .notices
-                .retain(|n| !matches!(n, Notice::Offer(i) if *i==id)),
+            Notice::Published(token) => {
+                slot.ready = Some(0);
+                slot.published = Some(token);
+            }
+            Notice::Canceled(id) => {
+                slot.offers.remove(&id);
+                slot.notices
+                    .retain(|n| !matches!(n, Notice::Offer(i) if *i==id));
+            }
             n @ (Notice::Discovery(_) | Notice::Offer(_)) => {
                 if slot.notices.len() >= 64 {
                     slot.failure = Some(Failure::Limit);
@@ -137,6 +164,11 @@ impl Hub {
                 } else {
                     if matches!(n, Notice::Discovery(Change::Snapshot(_))) {
                         slot.ready = Some(0);
+                    }
+                    if slot.published.is_some()
+                        && let Notice::Offer(id) = n
+                    {
+                        slot.offers.insert(id);
                     }
                     slot.notices.push_back(n);
                 }
@@ -168,6 +200,20 @@ impl ClientHandle {
 }
 
 impl Sockets {
+    /// Publish a fresh bearer and retain the sole owner handle.
+    pub fn listen_capability(&self) -> io::Result<(String, CapabilityListener)> {
+        let endpoint = self.setup(Op::ListenCapability)?;
+        let token = endpoint.wait(None, |s| Ok(s.published.map(|t| (t, None))))?;
+        Ok((token.reference(), CapabilityListener(Arc::new(endpoint))))
+    }
+
+    /// Resolve one canonical bearer without opening a stream.
+    pub fn attach_capability(&self, reference: &str) -> io::Result<Attachment> {
+        let token = Capability::parse(reference).ok_or(ErrorKind::InvalidInput)?;
+        self.setup(Op::AttachCapability(token))
+            .map(|e| Attachment(e, true))
+    }
+
     /// Export an exact service name with up to 4096 bytes of public metadata.
     pub fn listen_named(&self, name: &str, descriptor: &[u8]) -> io::Result<Listener> {
         if name.len() > 128 || descriptor.len() > DESCRIPTOR {
@@ -193,8 +239,16 @@ impl Sockets {
     }
 
     fn setup(&self, op: Op) -> io::Result<Endpoint> {
+        let dynamic = matches!(op, Op::ListenCapability | Op::AttachCapability(_));
+        self.setup_with_budget(op, dynamic)
+    }
+    fn setup_with_budget(&self, op: Op, dynamic: bool) -> io::Result<Endpoint> {
         let hub = &self.0.sockets;
         let state = hub.state.lock().expect("socket lock");
+
+        if dynamic && !state.capabilities {
+            return Err(ErrorKind::Unsupported.into());
+        }
         let (mut state, _) = hub
             .changed
             .wait_timeout_while(state, SETUP, |s| !s.closed && !s.ready)
@@ -217,7 +271,7 @@ impl Sockets {
         if state.closed {
             return Err(ErrorKind::ConnectionReset.into());
         }
-        let deadline = Instant::now() + SETUP;
+        let deadline = Instant::now() + if dynamic { SETUP * 2 } else { SETUP };
         if let Op::Attach { watch, .. } = &op {
             let owner = state.slots.get(watch).ok_or(ErrorKind::ConnectionReset)?;
             if let Some(reason) = owner.failure {
@@ -344,6 +398,7 @@ impl Drop for Endpoint {
 
 fn error(failure: Failure) -> io::Error {
     let kind = match failure {
+        Failure::Denied => ErrorKind::PermissionDenied,
         Failure::Timeout => ErrorKind::TimedOut,
         Failure::Duplicate => ErrorKind::AddrInUse,
         Failure::Invalid => ErrorKind::InvalidInput,
@@ -351,7 +406,7 @@ fn error(failure: Failure) -> io::Error {
         Failure::Reset => ErrorKind::ConnectionReset,
         Failure::Limit => ErrorKind::WouldBlock,
     };
-    io::Error::new(kind, format!("named socket: {failure:?}"))
+    io::Error::new(kind, format!("socket: {failure:?}"))
 }
 
 /// Registration owner. Closing withdraws the service and resets its streams.
@@ -393,7 +448,7 @@ impl Watch {
                 watch: self.0.id,
                 registration,
             })
-            .map(Attachment)
+            .map(|e| Attachment(e, false))
     }
     /// Interrupt receive and cancel all dependent attachments.
     pub fn close(&self) {
@@ -402,19 +457,97 @@ impl Watch {
 }
 
 /// Reusable connection to one service lifetime.
-pub struct Attachment(Endpoint);
+pub struct Attachment(Endpoint, bool);
 impl Attachment {
-    /// Open a fresh stream, waiting at most ten seconds for acceptance.
+    /// Wait up to ten seconds for named acceptance, twenty for shared.
     pub fn open(&self) -> io::Result<Stream> {
         self.0
             .client
-            .setup(Op::Open {
-                attachment: self.0.identity,
-            })
+            .setup_with_budget(
+                Op::Open {
+                    attachment: self.0.identity,
+                },
+                self.1,
+            )
             .map(|e| Stream(Arc::new(e)))
+    }
+    /// Check for control revocation without opening a stream.
+    pub fn is_closed(&self) -> bool {
+        self.0.wait(None, |_| Ok(Some(((), None)))).is_err()
     }
     /// Cancel dependent streams and pending opens, preserving the listener.
     pub fn close(&self) {
         self.0.close();
+    }
+}
+
+/// Unnamed registration. Dropping it revokes every attachment and stream.
+pub struct CapabilityListener(Arc<Endpoint>);
+impl Drop for CapabilityListener {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+impl CapabilityListener {
+    /// Wait for a single-use offer. Dial once before accepting.
+    pub fn offer(&self) -> io::Result<Offer> {
+        let Notice::Offer(id) = self.0.next()? else {
+            return Err(ErrorKind::InvalidData.into());
+        };
+        Ok(Offer {
+            listener: Arc::downgrade(&self.0),
+            id,
+        })
+    }
+
+    /// Interrupt offer wait and revoke this registration.
+    pub fn close(&self) {
+        self.0.close()
+    }
+}
+
+/// One pending dial. Dropping an unaccepted offer rejects it.
+pub struct Offer {
+    /// A worker cannot extend the publication lifetime.
+    listener: Weak<Endpoint>,
+    /// Non-reusable within the broker.
+    id: u64,
+}
+
+impl Offer {
+    /// Observe cancellation while dialing. Acceptance still rechecks liveness.
+    pub fn is_cancelled(&self) -> bool {
+        self.listener.upgrade().is_none_or(|e| {
+            e.wait(None, |s| Ok(Some((!s.offers.contains(&self.id), None))))
+                .unwrap_or(true)
+        })
+    }
+    /// Commit one successful dial, or fail if the offer expired.
+    pub fn accept(self) -> io::Result<Stream> {
+        let listener = self.listener.upgrade().ok_or(ErrorKind::ConnectionReset)?;
+        if self.is_cancelled() {
+            return Err(ErrorKind::ConnectionReset.into());
+        }
+        let endpoint = listener.client.setup(Op::Accept { offer: self.id })?;
+        listener.wait(None, |s| {
+            s.offers.remove(&self.id);
+            Ok(Some(((), None)))
+        })?;
+        Ok(Stream(Arc::new(endpoint)))
+    }
+}
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        if let Some(listener) = self.listener.upgrade() {
+            let _ = listener.wait(None, |s| {
+                Ok(Some((
+                    (),
+                    s.offers
+                        .remove(&self.id)
+                        .then_some(Op::Reject { offer: self.id }),
+                )))
+            });
+        }
     }
 }

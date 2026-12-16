@@ -151,6 +151,22 @@ The recursive read-only mount operation requires Linux 5.12 or later.
 Tau never weakens a restricted mount to accommodate an older kernel:
 `mount_setattr` failure fails supervised extension startup closed.
 
+## Live bearer sockets
+
+With [explicit grants](sharing.md#live-socket-capabilities), call
+`ClientHandle::sockets()` after runtime Configure. Run blocking operations on
+application workers.
+
+To publish, call `listen_capability()` for a shareable reference and a private
+`CapabilityListener`. Wait for an `offer()`, check `is_cancelled()` while
+preparing one backend connection, then call `accept()` to get a `Stream`.
+To reject an offer, drop it.
+
+To connect, call `attach_capability(reference)` to get an `Attachment`, then
+call `open()` once per stream. Keep the listener and attachment alive. Call
+`close()` to interrupt other workers, and handle ambiguous opens without
+automatic retries.
+
 ## Runtime socket discovery
 
 Tau presents an empty read-only view of the harness runtime socket directory to

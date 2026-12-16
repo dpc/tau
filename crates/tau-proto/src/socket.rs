@@ -1,4 +1,4 @@
-//! Private named services on a single live harness. Endpoint numbers belong to
+//! Private named services and live bearer sockets. Endpoint numbers belong to
 //! the sending connection and must never be reused. Registration, attachment
 //! and offer numbers belong to the broker; none confer authority alone.
 use std::time::Duration;
@@ -17,6 +17,40 @@ pub const SETUP: Duration = Duration::from_secs(10);
 /// Require support advertised by the opposite endpoint.
 pub fn supported(version: Option<ProtocolVersion>) -> bool {
     version.is_some_and(|v| v.major == 29 && v.minor >= 32)
+}
+
+/// Optional capability operations require explicit support at both ends.
+pub fn capabilities_supported(version: Option<ProtocolVersion>) -> bool {
+    version.is_some_and(|v| v.major == 29 && v.minor >= 57)
+}
+
+/// Opaque 256-bit bearer. Only its canonical text form is shareable.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capability(pub [u8; 32]);
+
+impl Capability {
+    /// Parse an exact lowercase socket reference, never a bare key or URI
+    /// alias.
+    pub fn parse(text: &str) -> Option<Self> {
+        let key = text.strip_prefix("tau-socket:")?;
+        if !key
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return None;
+        }
+        Some(Self(*blake3::Hash::from_hex(key).ok()?.as_bytes()))
+    }
+    /// Explicitly disclose the full bearer.
+    pub fn reference(self) -> String {
+        format!("tau-socket:{}", blake3::Hash::from_bytes(self.0).to_hex())
+    }
+}
+
+impl std::fmt::Debug for Capability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private socket capability>")
+    }
 }
 
 /// A current match for one exact selector.
@@ -88,6 +122,12 @@ pub enum Op {
     Close,
     /// Revoke all endpoints after local socket lane failure.
     CloseAll,
+    /// Publish an unnamed live listener, receiving a fresh bearer.
+    ListenCapability,
+    /// Attach by exact bearer without dialing a target.
+    AttachCapability(Capability),
+    /// Refuse a pending offer on this capability listener.
+    Reject { offer: u64 },
 }
 
 /// Private response delivered only to the owning connection.
@@ -116,6 +156,14 @@ pub enum Notice {
     Stream(Frame),
     /// Terminal rejection or reset.
     Closed(Failure),
+    /// Registration committed; the local endpoint, not the bearer, owns it.
+    Published(Capability),
+    /// Shared stream ready; wait for a separate end-to-end drain result.
+    SharedStream(u64),
+    /// Both FINs committed locally. True confirms receipt by the peer broker.
+    /// False preserves final inbound bytes but leaves outbound delivery
+    /// uncertain.
+    Drained(bool),
 }
 
 /// Content-free reason for an unsuccessful operation.
@@ -127,6 +175,8 @@ pub enum Failure {
     Stale,
     Timeout,
     Reset,
+    /// Missing sharing lease or exact instance permission.
+    Denied,
 }
 
 impl std::fmt::Debug for Request {

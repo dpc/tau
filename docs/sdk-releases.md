@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+Protocol 29.57 (unpublished proto/client 0.69.0, skills 0.26.0) adds
+`Sockets::listen_capability` and `Sockets::attach_capability`. Update
+exhaustive matches on `socket::Op`, `Notice`, and `Failure`. Both SDK
+runtimes return `Unsupported` for capability setup on older hosts. Named
+socket APIs still work on 29.32 and later. See
+[live sockets](sharing.md#live-socket-capabilities).
+
 With protocol 29.56 (proto/client 0.68.0, skills 0.25.0), a message bridge
 can register one hidden function with both `DIRECT_MESSAGE_BACKING_TOOL_TAG`
 and `ROUTE_BACKING_ONLY_TOOL_TAG`. Check `ToolNameScope::harness_protocol_version`

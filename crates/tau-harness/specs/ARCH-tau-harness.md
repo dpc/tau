@@ -5,6 +5,13 @@ teardown by connection generation. Writers alternate directed socket deliveries
 from bounded per-writer queues with ordinary live output. Directed socket
 deliveries take no shared cursor positions. The broker treats descriptors and
 bytes as opaque.
+
+For bearer sockets, the same graph ties each control and stream to its exact
+configured connection. The harness checks local publish and connect grants
+before dispatch. The lease monitor runs cancellable IPC tasks and tags the
+private commands it returns with a unique setup serial. Retirement aborts
+the tasks and invalidates queued results. Only the sharing worker resolves
+local and remote bearers.
 See [SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
 
 Configured message bridges resolve ordinary receiving agents through a private

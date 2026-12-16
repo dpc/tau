@@ -6,6 +6,10 @@ use std::time::Instant;
 use tau_proto::socket::*;
 use tau_proto::{ConnectionId, ExtensionName, HarnessOutputMessage};
 
+mod shared;
+pub(crate) use shared::SocketUpdate;
+use shared::{Context, Shared};
+
 use super::Harness;
 use crate::extension::ExtensionState;
 
@@ -19,6 +23,7 @@ struct Selector(ExtensionName, String);
 
 /// Acyclic ownership edges. Each confirmed stream also has a symmetric peer.
 enum Node {
+    Shared(Box<Shared>),
     Listener(Selector, Registration),
     Watch(Selector),
     Attachment {
@@ -43,6 +48,7 @@ enum Node {
 impl Node {
     fn depends_on(&self, parent: &Key) -> bool {
         match self {
+            Self::Shared(node) => node.parent.as_ref() == Some(parent),
             Self::Attachment {
                 watch, listener, ..
             } => watch == parent || listener == parent,
@@ -110,7 +116,13 @@ impl Broker {
         let Some(node) = self.nodes.remove(key) else {
             return;
         };
-        self.send(key, Notice::Closed(failure));
+        // Once both FINs are in the FIFO, an unconfirmed drain may
+        // fail wait_closed, but must not discard buffered inbound data.
+        if matches!(&node,Node::Shared(n) if n.draining()) {
+            self.send(key, Notice::Drained(false));
+        } else {
+            self.send(key, Notice::Closed(failure));
+        }
         match node {
             Node::Listener(s, r) => self.announce(&s, Change::Withdrawn(r.id)),
             Node::Pending {
@@ -164,11 +176,20 @@ impl Broker {
         }
     }
 
-    fn apply(&mut self, key: Key, publisher: ExtensionName, op: Op, now: Instant) {
+    fn apply(
+        &mut self,
+        key: Key,
+        publisher: ExtensionName,
+        op: Op,
+        now: Instant,
+        ctx: Context<'_>,
+    ) {
         self.expire(now);
         match op {
             Op::Activate => self.send(&key, Notice::Active),
             Op::CloseAll => self.disconnect(&key.0),
+            Op::Reject { offer } => self.reject(&key, offer),
+            Op::Close if matches!(self.nodes.get(&key),Some(Node::Shared(n)) if n.draining()) => {}
             Op::Close => self.close(&key, Failure::Reset),
             Op::Stream(frame) => {
                 if self.forward(&key, frame).is_err() {
@@ -177,7 +198,7 @@ impl Broker {
             }
             _ if self.nodes.contains_key(&key) => self.close(&key, Failure::Duplicate),
             _ => {
-                if let Err(reason) = self.setup(&key, publisher, op, now) {
+                if let Err(reason) = self.setup(&key, publisher, op, now, ctx) {
                     self.send(&key, Notice::Closed(reason));
                 }
             }
@@ -190,6 +211,7 @@ impl Broker {
         publisher: ExtensionName,
         op: Op,
         now: Instant,
+        ctx: Context<'_>,
     ) -> Result<(), Failure> {
         if self.nodes.len() >= 1024 || self.nodes.keys().filter(|k| k.0 == key.0).count() >= 128 {
             return Err(Failure::Limit);
@@ -235,8 +257,16 @@ impl Broker {
                     listener,
                 }
             }
-            Op::Open { attachment } => self.offer(key, attachment, id, now)?,
-            Op::Accept { offer } => self.accept(key, offer)?,
+            Op::Open { attachment } => match self.open_shared(key, attachment, id, &ctx) {
+                Some(node) => node?,
+                None => self.offer(key, attachment, id, now)?,
+            },
+            Op::Accept { offer } => match self.accept_shared(key, offer, id, &ctx) {
+                Some(node) => node?,
+                None => self.accept(key, offer)?,
+            },
+            Op::ListenCapability | Op::AttachCapability(_) => ctx.start(key, id, &publisher, op)?,
+
             _ => return Err(Failure::Invalid),
         };
         self.nodes.insert(key.clone(), node);
@@ -299,6 +329,9 @@ impl Broker {
     }
 
     fn forward(&mut self, key: &Key, frame: Frame) -> Result<(), Failure> {
+        if let Some(Node::Shared(node)) = self.nodes.get_mut(key) {
+            return node.forward(frame);
+        }
         let Some(Node::Stream {
             peer,
             credit,
@@ -361,11 +394,29 @@ impl Harness {
         {
             return;
         }
+        let capable = capabilities_supported(self.runtime_io.bus.protocol_version(source));
+        if !capable
+            && matches!(
+                request.op,
+                Op::ListenCapability | Op::AttachCapability(_) | Op::Reject { .. }
+            )
+        {
+            self.runtime_io.sockets.send(
+                &Key(source.clone(), request.endpoint),
+                Notice::Closed(Failure::Invalid),
+            );
+            self.flush_sockets();
+            return;
+        }
         self.runtime_io.sockets.apply(
             Key(source.clone(), request.endpoint),
             entry.name.clone(),
             request.op,
             Instant::now(),
+            Context {
+                lease: self.runtime_io.sharing.as_ref(),
+                tx: &self.runtime_io.tx,
+            },
         );
         self.flush_sockets();
     }

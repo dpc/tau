@@ -8,6 +8,32 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.57 adds live socket capabilities and follows the 29.32 socket
+activation and private delivery rules below. Both Hello and Configure must
+advertise support. Configure separate grants for the exact extension
+instances that call `ListenCapability` and `AttachCapability`; neither
+grant confers the other. See
+[Sharing](../docs/sharing.md#live-socket-capabilities).
+
+`Published` returns a random 256-bit bearer: `tau-socket:` followed by 64
+lowercase hex digits. The connection-local endpoint owns withdrawal. This
+flow uses no watch, listing, named service lookup, or session connection.
+
+Attachment resolves locally first and tries peers only if the bearer is
+absent locally. Each `Open` permits one publisher offer and at most one
+dial. Use `Reject` on the listener to decline the offer. `Accept`
+establishes a duplex stream with the existing credit and FIN semantics.
+Owners must handle cancellation and ambiguous results without automatic
+retry. Worker or link loss resets dependent resources; replay restores none.
+
+`SharedStream` marks a bearer stream requiring a final receipt. After
+sending its own FIN and admitting the peer FIN and all preceding bytes to
+its FIFO, each harness sends a receipt. `Drained(true)` confirms both
+receipts at that end, without waiting for application consumption. If
+receipt fails after both FINs are committed locally, `Drained(false)`
+fails `wait_closed()` but preserves the final readable bytes and EOF.
+This lets the owner revoke immediately after successful `wait_closed()`.
+
 Protocol 29.56 reserves `tau:direct-message-backing` for one function per
 configured MessageBridge. Pair it with `tau:route-backing-only`. Role tag
 matching ignores both markers. Extensions must withhold both markers and the

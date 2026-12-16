@@ -1,10 +1,13 @@
 # ARCH-tau-client: tau-client architecture
 
-Named socket operations run on application workers. Both runtimes divert
-private deliveries before handler dispatch. After local Ready, socket workers
-wait for harness activation. If startup or history catch-up stalls, that wait
-can last until disconnect. The ten-second timeout for each setup operation
-starts after activation. A discovery overflow fails and closes the subscription.
+Run named and bearer socket operations on application workers. Both runtimes
+divert private deliveries before dispatching to handlers. After local Ready,
+socket workers wait for harness activation. If startup or history catch-up
+stalls, workers can wait until disconnect. Setup deadlines start after
+activation: twenty seconds for shared listener, attachment, and open calls;
+ten seconds for named operations and publisher acceptance.
+
+A discovery overflow fails and closes the subscription.
 To recover, start a fresh watch for a new snapshot. The writer interleaves socket
 chunks with ordinary commands using an independent bounded FIFO. Neither
 dispatch nor the writer waits for receive credit. See

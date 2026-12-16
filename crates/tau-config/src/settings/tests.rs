@@ -7954,8 +7954,16 @@ fn sharing_validates_layered_public_roster_without_opening_secrets()
         std::fs::write(&config, bad)?;
         assert!(load().is_err());
     }
-    std::fs::write(config, valid)?;
-    assert_eq!(load()?.expect("configured").members.len(), 2);
+    std::fs::write(&config, &valid)?;
+    let sharing = load()?.expect("configured");
+    assert_eq!(sharing.members.len(), 2);
+    assert!(sharing.socket_publish.is_empty() && sharing.socket_connect.is_empty());
+    std::fs::write(
+        &config,
+        format!("{valid}  socket_publish: [shell-a]\n  socket_connect: [shell-b]\n"),
+    )?;
+    let sharing = load()?.expect("configured");
+    assert_ne!(sharing.socket_publish, sharing.socket_connect);
     std::fs::create_dir(temp.path().join("harness.d"))?;
     std::fs::write(
         temp.path().join("harness.d/90-disable.yaml"),

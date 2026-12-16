@@ -619,6 +619,10 @@ impl Harness {
             HarnessCommand::RecallCompleted(completed) => {
                 self.complete_compaction_recall(*completed);
             }
+            HarnessCommand::SocketUpdate(update) => {
+                self.runtime_io.sockets.update(*update);
+                self.flush_sockets();
+            }
             HarnessCommand::BlobCompleted(command) => {
                 self.send_blob_result(&command.connection, command.result);
             }

@@ -86,10 +86,10 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.68.0",
+        "dpc-tau-proto": "=0.69.0",
     },
     "dpc-tau-skills": {
-        "dpc-tau-proto": "=0.68.0",
+        "dpc-tau-proto": "=0.69.0",
     },
 }
 

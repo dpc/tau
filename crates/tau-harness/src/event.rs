@@ -42,6 +42,8 @@ pub(crate) enum HarnessCommand {
     RetiredAgentStorageProgress,
     /// Resume a bounded off-loop history request without publishing an event.
     HistoryReadCompleted(Box<crate::history_reader::HistoryReadCompleted>),
+    /// Advance one exact live socket task.
+    SocketUpdate(Box<crate::harness::SocketUpdate>),
     /// Route one bounded, transient blob RPC completion.
     BlobCompleted(Box<crate::blob_worker::BlobCompleted>),
     /// Adopt an already sampled user baseline after the dispatch stack unwinds.

@@ -21,8 +21,12 @@ pub(super) const VERSION: &[u8] = b"tau/share/local/3";
 
 /// Drop to withdraw this harness's authority, including during recovery.
 pub(crate) struct Lease {
+    /// Harness-local grants, independent of worker membership.
+    pub(crate) publishers: std::collections::BTreeSet<tau_proto::ExtensionName>,
+    /// Exact configured instances allowed to attach.
+    pub(crate) connectors: std::collections::BTreeSet<tau_proto::ExtensionName>,
     _stop: oneshot::Sender<()>,
-    pub(super) runtime: tokio::runtime::Handle,
+    pub(crate) runtime: tokio::runtime::Handle,
     // Each new control link gets an independent, unguessable generation.
     pub(crate) generation: watch::Receiver<Option<[u8; 32]>>,
     pub(crate) socket: PathBuf,
@@ -138,6 +142,8 @@ impl Plan {
             .recv_timeout(START + Duration::from_secs(1))
             .map_err(|_| io::Error::other("sharing monitor failed"))??;
         Ok(Lease {
+            publishers: s.socket_publish,
+            connectors: s.socket_connect,
             _stop: stop,
             runtime,
             generation,

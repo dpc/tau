@@ -37,7 +37,7 @@ fn peer(
     name: &'static str,
     manual: bool,
     tx: mpsc::Sender<Input>,
-    legacy: bool,
+    legacy: Option<u32>,
 ) -> Peer {
     let source = crate::test_connection_id(name);
     let sink = connect_ready_configured_extension(h, name, name, tau_proto::ClientKind::Tool);
@@ -87,8 +87,8 @@ fn peer(
             _ => None,
         })
         .expect("fixture");
-    if legacy {
-        config.harness_protocol_version = Some(tau_proto::ProtocolVersion::new(29, 31));
+    if let Some(minor) = legacy {
+        config.harness_protocol_version = Some(tau_proto::ProtocolVersion::new(29, minor));
     }
     writer
         .write_message(&HarnessOutputMessage::Configure(config))
@@ -236,16 +236,25 @@ fn named_socket_duplex_discovery_saturation_and_replacement() {
     h.extensions.initial_tool_preflight_complete = false;
     h.extensions.pending_connects = 1;
     let mut peers = [
-        peer(&mut h, "publisher", true, tx.clone(), false),
-        peer(&mut h, "consumer", false, tx.clone(), false),
-        peer(&mut h, "legacy", true, tx.clone(), true),
+        peer(&mut h, "publisher", true, tx.clone(), None),
+        peer(&mut h, "consumer", false, tx.clone(), None),
+        peer(&mut h, "legacy", true, tx.clone(), Some(31)),
+        peer(&mut h, "named-only", true, tx.clone(), Some(56)),
     ];
     assert!(matches!(peers[2].handle.sockets(),Err(e) if e.kind()==ErrorKind::Unsupported));
+    assert!(
+        matches!(peers[3].handle.sockets().expect("named").listen_capability(),Err(e) if e.kind()==ErrorKind::Unsupported)
+    );
     let publisher = peers[0].handle.sockets().expect("sockets");
     let consumer = peers[1].handle.sockets().expect("sockets");
     let mut seq = None;
     let worker = thread::spawn(move || {
-        let result = std::panic::catch_unwind(|| exercise(publisher, consumer));
+        let result = std::panic::catch_unwind(|| {
+            assert!(
+                matches!(publisher.listen_capability(),Err(e) if e.kind()==ErrorKind::PermissionDenied)
+            );
+            exercise(publisher, consumer)
+        });
         let _ = tx.send(None);
         if let Err(e) = result {
             std::panic::resume_unwind(e);
@@ -479,4 +488,182 @@ fn named_socket_aggregate_pressure_retires_a_lagging_writer() {
             .count(),
         1
     );
+}
+
+#[cfg(target_os = "linux")]
+fn exercise_shared(publisher: Sockets, consumer: Sockets) -> std::io::Result<()> {
+    assert!(matches!(consumer.listen_capability(),Err(e) if e.kind()==ErrorKind::PermissionDenied));
+    let (token, listener) = publisher.listen_capability()?;
+    assert!(
+        matches!(publisher.attach_capability(&token),Err(e) if e.kind()==ErrorKind::PermissionDenied)
+    );
+    assert!(
+        matches!(consumer.attach_capability(&token.to_uppercase()),Err(e) if e.kind()==ErrorKind::InvalidInput)
+    );
+    assert!(
+        consumer
+            .attach_capability(&format!("tau-socket:{}", "00".repeat(32)))
+            .is_err()
+    );
+    let attachment = consumer.attach_capability(&token)?;
+    let other = consumer.attach_capability(&token)?;
+
+    // Cancel one dial and reject another, keeping the listener reusable.
+    thread::scope(|scope| -> std::io::Result<()> {
+        let opening = scope.spawn(|| other.open());
+        let offer = listener.offer()?;
+        other.close();
+        crate::sharing::eventually(|| offer.is_cancelled());
+        assert!(offer.accept().is_err());
+        assert!(opening.join().expect("open").is_err());
+        let opening = scope.spawn(|| attachment.open());
+        drop(listener.offer()?);
+        assert!(opening.join().expect("rejected").is_err());
+        Ok(())
+    })?;
+
+    let pair = || {
+        thread::scope(|scope| -> std::io::Result<_> {
+            let opening = scope.spawn(|| attachment.open());
+            let backend = listener.offer()?.accept()?;
+            Ok((opening.join().expect("open")?, backend))
+        })
+    };
+    let (mut stalled, backend) = pair()?;
+    stalled.write_all(b"unread")?;
+    let (mut client, mut server) = pair()?;
+    let binary = (0..(CHUNK * 9 + 1)).map(|n| n as u8).collect::<Vec<_>>();
+    client.write_all(&binary)?;
+    client.shutdown_write()?;
+    let mut got = Vec::new();
+    server.read_to_end(&mut got)?;
+    assert_eq!(got, binary);
+    server.write_all(b"after FIN")?;
+    server.shutdown_write()?;
+    // No application consumption yet. A successful drain must fence
+    // immediate withdrawal, even across separate IPC and WAN streams.
+    server.wait_closed()?;
+    listener.close();
+    drop(server);
+    crate::sharing::eventually(|| attachment.is_closed());
+    got.clear();
+    client.read_to_end(&mut got)?;
+    assert_eq!(got, b"after FIN");
+    assert!(backend.wait_closed().is_err());
+    assert!(stalled.wait_closed().is_err());
+    assert!(consumer.attach_capability(&token).is_err());
+    Ok(())
+}
+
+/// Real CBOR through both SDK runtimes, two FIFOs and two loopback-only
+/// workers.
+#[test]
+#[cfg(target_os = "linux")]
+fn shared_socket_capabilities() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let (mut a, mut b) =
+        crate::sharing::loopback_pair(&dir.path().join("a"), &dir.path().join("b"))?;
+    a.publishers.insert(crate::test_extension_name("publisher"));
+    b.connectors.insert(crate::test_extension_name("consumer"));
+    let mut left = echo_harness_memory_only(dir.path())?;
+    let mut right = echo_harness_memory_only(dir.path())?;
+    left.runtime_io.sharing = Some(a);
+    right.runtime_io.sharing = Some(b);
+    let (tx, rx) = mpsc::channel();
+    let mut publisher = peer(&mut left, "publisher", true, tx.clone(), None);
+    let mut consumer = peer(&mut right, "consumer", false, tx, None);
+    let p = publisher.handle.sockets()?;
+    let c = consumer.handle.sockets()?;
+    let worker = thread::spawn(move || exercise_shared(p, c));
+    let cut = || {
+        (
+            left.runtime_io.event_log.next_seq(),
+            right.runtime_io.event_log.next_seq(),
+        )
+    };
+    let before = cut();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !worker.is_finished() {
+        assert!(Instant::now() < deadline, "socket progress");
+        if let Ok(Some((source, msg))) = rx.recv_timeout(Duration::from_millis(1)) {
+            let h = if source == "publisher" {
+                &mut left
+            } else {
+                &mut right
+            };
+            h.handle_extension_message(&crate::test_connection_id(source), msg)?;
+        }
+        for (h, peer) in [(&mut left, &mut publisher), (&mut right, &mut consumer)] {
+            while let Ok(event) = h.runtime_io.rx.try_recv() {
+                if let HarnessEvent::Command(cmd) = event {
+                    h.handle_harness_command(cmd)?
+                }
+            }
+            for frame in peer.sink.lock().expect("lock").drain(..) {
+                peer.writer.write_message(&frame.frame)?;
+            }
+        }
+    }
+    worker.join().expect("socket worker")?;
+    assert_eq!(
+        before,
+        (
+            left.runtime_io.event_log.next_seq(),
+            right.runtime_io.event_log.next_seq()
+        )
+    );
+    for peer in [publisher, consumer] {
+        peer.writer.get_ref().shutdown(Shutdown::Write)?;
+    }
+    Ok(())
+}
+
+/// Deliver an already queued publication after its publisher disconnects.
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_socket_capabilities_retire_late_publication() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let (mut lease, _peer) =
+        crate::sharing::loopback_pair(&dir.path().join("a"), &dir.path().join("b"))?;
+    lease.publishers.insert(crate::test_extension_name("owner"));
+    let mut h = echo_harness_memory_only(dir.path())?;
+    h.runtime_io.sharing = Some(lease);
+    let sink =
+        connect_ready_configured_extension(&mut h, "old", "owner", tau_proto::ClientKind::Tool);
+    let source = crate::test_connection_id("old");
+    let request = || Request {
+        endpoint: 1,
+        op: Op::ListenCapability,
+    };
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::ProtocolVersion::new(29, 56));
+    h.socket_request(&source, request());
+    assert!(sink.lock().expect("sink").drain(..).any(|f|matches!(f.frame,HarnessOutputMessage::Socket(d) if d.notice==Notice::Closed(Failure::Invalid))));
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::PROTOCOL_VERSION);
+    h.socket_request(&source, request());
+    let late = loop {
+        if let HarnessEvent::Command(cmd) = h.runtime_io.rx.recv_timeout(Duration::from_secs(5))? {
+            if matches!(cmd, crate::event::HarnessCommand::SocketUpdate(_)) {
+                break cmd;
+            }
+            h.handle_harness_command(cmd)?;
+        }
+    };
+    h.handle_disconnect(&source);
+    let replacement =
+        connect_ready_configured_extension(&mut h, "new", "owner", tau_proto::ClientKind::Tool);
+    h.handle_harness_command(late)?;
+    for target in [sink, replacement] {
+        assert!(
+            !target
+                .lock()
+                .expect("sink")
+                .iter()
+                .any(|f| matches!(f.frame, HarnessOutputMessage::Socket(_)))
+        );
+    }
+    Ok(())
 }

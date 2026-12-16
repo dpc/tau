@@ -1,4 +1,4 @@
-# Share original blobs between machines
+# Share original blobs and live sockets between machines
 
 Use the same `<tau-blob:…>` key across a small trusted group of Unix hosts.
 Start a participating session on each machine, then use the key on the receiving
@@ -81,3 +81,28 @@ its metadata and identity scheme, and publishes an ordinary local copy. That
 copy starts its own local retention clock, appears in local UI discovery and is
 eligible for sharing again. Later reads don't renew it. Cancellation can race
 with publication; copies persist after you disconnect or disable sharing.
+
+## Live socket capabilities
+
+Grant publishing and connecting separately. In the same `sharing` block,
+list the exact configured extension instance names on each participating
+machine:
+
+```yaml
+  socket_publish: [my-publisher]
+  socket_connect: [my-forwarder]
+```
+
+Both lists default to empty and apply to the local harness. A publisher
+creates an unnamed listener with a fresh random `tau-socket:` reference.
+Treat the entire reference as a password: anyone who knows it and can use a
+connector in the group can request streams while the listener lives. Copying
+the reference into a transcript can persist it. Only the publisher decides
+what to serve and whether to accept each open.
+
+Attaching checks the local worker first and tries peers on a miss. This lookup
+opens no stream and probes no backend. Closing an attachment resets its
+streams. Closing the listener revokes all attachments. Losing the worker or
+link can reset active streams. If you lose the listener, start again with a
+new reference. Existing named services, including provider proxies, stay
+private to their harness.

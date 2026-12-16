@@ -1,6 +1,3 @@
-// Socket adapter is exercised by broker integration tests until the extension
-// edge lands.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod sockets;
 use std::io;
 use std::path::PathBuf;

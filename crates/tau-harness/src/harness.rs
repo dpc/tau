@@ -1754,6 +1754,7 @@ mod peer_consent_control;
 mod peer_consent_io;
 mod peer_direct;
 mod sockets;
+pub(crate) use sockets::SocketUpdate;
 mod threshold_compaction;
 mod worker_route;
 pub(crate) use peer_direct::Submission;

@@ -8,6 +8,13 @@ use serde::de::Error as _;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sharing {
+    /// Exact configured extension instances allowed to mint socket
+    /// capabilities.
+    #[serde(default)]
+    pub socket_publish: BTreeSet<tau_proto::ExtensionName>,
+    /// Exact configured extension instances allowed to attach by bearer.
+    #[serde(default)]
+    pub socket_connect: BTreeSet<tau_proto::ExtensionName>,
     /// File containing this root's independent Iroh identity seed.
     #[serde(deserialize_with = "absolute_path")]
     pub identity_file: PathBuf,

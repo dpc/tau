@@ -25,11 +25,19 @@ impl Stream {
     /// not consume bytes or return credit. After read EOF a worker can use
     /// this to observe disconnects while another worker prepares a response.
     ///
+    /// Shared streams also wait for the peer harness to acknowledge the
+    /// final bytes and FIN. This does not imply application consumption.
+    /// A lost acknowledgment leaves final inbound data and EOF readable.
+    ///
     /// # Errors
     /// Returns the terminal socket error if either end aborts the stream.
     pub fn wait_closed(&self) -> io::Result<()> {
-        self.0
-            .wait(None, |s| Ok((s.eof && s.finished).then_some(((), None))))
+        self.0.wait(None, |s| {
+            if s.unconfirmed {
+                return Err(ErrorKind::ConnectionReset.into());
+            }
+            Ok((s.eof && s.finished && !s.awaiting_receipt).then_some(((), None)))
+        })
     }
     /// Interrupt blocked workers and reset both directions.
     pub fn reset(&self) {

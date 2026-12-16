@@ -21,7 +21,7 @@ pub(crate) struct Attached(UnixStream);
 /// Cloneable opener, powerless once the attachment is dropped.
 #[derive(Clone)]
 pub(crate) struct Opener(Client, Id);
-/// End-to-end duplex. Keep both halves until both FINs. Cancellation
+/// End-to-end duplex. Keep both halves through FINs and receipts. Cancellation
 /// of either operation resets the entire stream: drop both halves.
 pub(crate) struct Stream(UnixStream);
 
@@ -135,6 +135,14 @@ pub(crate) struct Writer<'a>(tokio::net::unix::WriteHalf<'a>);
 
 const MAX: usize = 8192;
 impl Reader<'_> {
+    /// After FIN only the peer FIFO's final receipt may follow.
+    pub(crate) async fn receipt(&mut self) -> io::Result<()> {
+        if self.0.read_u16().await? != u16::MAX {
+            return Err(io::Error::other("invalid drain receipt"));
+        }
+        Ok(())
+    }
+
     /// Read once per credit, stopping on empty FIN.
     pub(crate) async fn read(&mut self) -> io::Result<Vec<u8>> {
         let size = self.0.read_u16().await? as usize;
@@ -147,6 +155,11 @@ impl Reader<'_> {
     }
 }
 impl Writer<'_> {
+    /// Acknowledge the opposite FIN after writing our own.
+    pub(crate) async fn acknowledge(&mut self) -> io::Result<()> {
+        self.0.write_u16(u16::MAX).await
+    }
+
     /// Write up to 8192 bytes or an empty FIN.
     pub(crate) async fn write(&mut self, frame: &[u8]) -> io::Result<()> {
         if frame.len() > MAX {

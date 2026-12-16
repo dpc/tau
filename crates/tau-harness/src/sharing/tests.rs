@@ -53,6 +53,8 @@ fn sharing_only_reads_credentials_for_standard_local_persistent_root() -> io::Re
     let group = temp.path().join("group");
     let peer = SecretKey::from_bytes(&[1; 32]).public().to_string();
     startup.sharing = Some(Sharing {
+        socket_publish: Default::default(),
+        socket_connect: Default::default(),
         identity_file: identity.clone(),
         group_key_file: group.clone(),
         members: [peer, PUBLIC.to_owned()].into(),
@@ -82,6 +84,8 @@ fn sharing_only_reads_credentials_for_standard_local_persistent_root() -> io::Re
 
 fn plan(root: &Path, own: u8) -> io::Result<Plan> {
     let settings = Sharing {
+        socket_publish: Default::default(),
+        socket_connect: Default::default(),
         identity_file: root.join("id"),
         group_key_file: root.join("group"),
         members: [own, 3 - own]
@@ -237,6 +241,8 @@ pub(crate) fn loopback_pair(a: &Path, b: &Path) -> io::Result<(Lease, Lease)> {
     let launch = |root: &Path, index: usize| -> io::Result<Lease> {
         fs::create_dir_all(root)?;
         let settings = Sharing {
+            socket_publish: Default::default(),
+            socket_connect: Default::default(),
             identity_file: root.join("id"),
             group_key_file: root.join("group"),
             members: keys.iter().map(|k| k.public().to_string()).collect(),
@@ -342,6 +348,8 @@ async fn sharing_socket_broker() -> io::Result<()> {
     let (producer, consumer) = loopback_pair(&a, &b)?;
     let key = |root: &Path| sharing_public_id(&root.join("id"));
     let settings = Sharing {
+        socket_publish: Default::default(),
+        socket_connect: Default::default(),
         identity_file: a.join("id"),
         group_key_file: a.join("group"),
         members: [key(&a)?, key(&b)?].into(),
