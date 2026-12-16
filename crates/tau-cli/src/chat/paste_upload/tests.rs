@@ -31,7 +31,7 @@ fn opaque_audio_uses_existing_original_upload_and_safe_hint() {
     assert_eq!(
         paste_reference(&key, &content),
         format!(
-            "{} (mime_type: audio/mpeg)",
+            "{} (size: 5 B, mime_type: audio/mpeg)",
             tau_proto::blob_reference(&key)
         )
     );
@@ -199,7 +199,7 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
     reply(&control, retry, Ok(BlobValue::Written { next_offset: 6 }));
     let finalize = read_request(&mut reader);
     assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
-    let second_key = identity.digest(b"second").to_hex()[..24]
+    let second_key: tau_proto::BlobKey = identity.digest(b"second").to_hex()[..24]
         .to_owned()
         .parse()
         .expect("key");
@@ -207,7 +207,7 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
         &control,
         finalize,
         Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
-            key: second_key,
+            key: second_key.clone(),
             identity: identity.clone(),
             size: tau_proto::BlobSize::new(6).expect("size"),
         })),
@@ -219,19 +219,11 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
     assert_eq!(
         handle.get_buffer(),
         format!(
-            "draft: {}\n{}",
-            paste_reference_at(&first_key, &content, 0),
-            paste_reference_at(
-                &identity.digest(b"second").to_hex()[..24]
-                    .to_owned()
-                    .parse()
-                    .expect("key"),
-                &content,
-                1
-            )
+            "draft: {} (size: 5 B, filename: song.mp3)\n{} (size: 6 B, filename: caf___ref_.dat)",
+            tau_proto::blob_reference(&first_key),
+            tau_proto::blob_reference(&second_key)
         ),
     );
-    assert!(handle.get_buffer().contains("filename: caf___ref_.dat"));
     control.stop();
     worker.join().expect("worker exit");
 }
@@ -331,16 +323,13 @@ fn clipboard_blob_reference_preserves_png_and_normalized_text_hints() {
     assert_eq!(
         paste_reference(
             &key,
-            &tau_cli_term::PasteContent::Png(Arc::from(&b"original"[..]))
+            &tau_cli_term::PasteContent::Png(Arc::from(vec![0; 1536]))
         ),
-        format!("{reference} (mime_type: image/png)")
+        format!("{reference} (size: 1.5 KiB, mime_type: image/png)")
     );
     assert_eq!(
-        paste_reference(
-            &key,
-            &tau_cli_term::PasteContent::Text(Arc::from("original"))
-        ),
-        format!("{reference} (mime_type: text/plain;charset=utf-8)")
+        paste_reference(&key, &tau_cli_term::PasteContent::Text(Arc::from("café"))),
+        format!("{reference} (size: 5 B, mime_type: text/plain;charset=utf-8)")
     );
 }
 
@@ -570,7 +559,7 @@ fn paste_upload_retry_preserves_identity_and_inserts_only_verified_reference() {
     ));
     assert_eq!(
         handle.get_buffer(),
-        format!("draft: {reference} (mime_type: text/plain;charset=utf-8)")
+        format!("draft: {reference} (size: 8 KiB, mime_type: text/plain;charset=utf-8)")
     );
     control.stop();
     worker.join().expect("worker exit");

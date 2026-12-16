@@ -618,12 +618,13 @@ CRLF and bare CR become LF before measuring and uploading; no other trimming
 occurs. Smaller pastes, including pasted file paths, remain ordinary text.
 The terminal-paste maximum remains 16 MiB. Tau does not read paths or fetch pasted URLs.
 
-While uploading, the original draft and cursor stay unchanged and editing,
-submission, history navigation, and draft-switch bindings are paused. Ctrl-C
-discards the paste without canceling an agent prompt. A second paste is rejected
-with a busy notice. A successful upload inserts an editable
-`<tau-blob:FULL_KEY> (mime_type: text/plain;charset=utf-8)` reference and
-normalized-text media hint, not the original text. It does not submit the prompt.
+During upload, Tau leaves the draft and cursor in place and pauses editing,
+submission, history navigation, and draft-switch bindings. Press Ctrl-C to
+discard the paste without canceling an agent prompt. If you paste again, Tau
+rejects the paste with a busy notice. After a successful upload, Tau inserts an
+editable reference in place of the pasted text without submitting the prompt.
+The reference shows the uploaded size and normalized-text media hint:
+`<tau-blob:FULL_KEY> (size: 8 KiB, mime_type: text/plain;charset=utf-8)`.
 
 On failure the source remains in memory outside the draft: Enter explicitly
 retries, Ctrl-C discards. Tau never falls back to submitting the wall of text.
@@ -649,12 +650,13 @@ bracketed paste on capable terminals. The opt-in `terminal-responses` feature
 of `dpc-tau-crossterm` supplies responses through the existing sole Unix terminal
 reader; non-Unix input currently retains the text fallback.
 
-Tau prefers the copied-file bundle described below, then `image/png`, then UTF-8 `text/plain;charset=utf-8`, then `text/plain`
-(strictly decoded as UTF-8). PNG bytes always become a blob, regardless of
-size and inserts `<tau-blob:FULL_KEY> (mime_type: image/png)` into the draft;
-no original filename is available. `Paste event` is a permission label, never a
-filename hint. Text still uses the normalization and 8 KiB threshold above. MIME claims
-are hints, not image validation. Other native MIME payloads, such as `audio/mpeg`
+Tau prefers the copied-file bundle described below, followed in order by
+`image/png`, UTF-8 `text/plain;charset=utf-8`, and `text/plain` (strictly decoded
+as UTF-8). Tau stores PNG bytes as a blob at any size and inserts a reference
+like `<tau-blob:FULL_KEY> (size: 12.5 KiB, mime_type: image/png)` into the draft.
+No original filename is available. `Paste event` is a permission label, never
+a filename hint. Tau applies the normalization and 8 KiB threshold above to
+text. MIME claims are hints, not image validation. Other native MIME payloads, such as `audio/mpeg`
 and `image/jpeg`, become opaque blobs without UTF-8 conversion or a media
 whitelist. URI/file-manager reference formats, portal tokens and selection-control
 metadata are not mistaken for original file bytes. Opaque hints retain the media
@@ -674,13 +676,16 @@ transfer file bodies.
 
 Tau validates the entire completed bundle before uploading any original. There
 is no file-extension or media whitelist, archive extraction, execution, automatic
-image rendering, or prompt submission. Files upload sequentially through the
-existing blob client. Their canonical references enter the unchanged draft
-together only after every upload finishes, with bounded sanitized basename and
-optional untrusted media hints. Duplicate names remain separate ordered entries;
-identical bodies naturally share a digest. Upload retries retain exact originals
-and resume the unfinished file rather than rereading the clipboard or uploading
-finalized predecessors again.
+image rendering, or prompt submission. Tau uploads files in order through the
+existing blob client. It leaves the draft unchanged until all uploads finish,
+then inserts the canonical references together. Each reference shows that file's
+body size and sanitized basename, as in
+`<tau-blob:FULL_KEY> (size: 2 MiB, filename: report.pdf)`. For unnamed blobs, Tau
+shows the MIME hint in place of the filename. Tau stores the supplied filename
+and MIME hint as bounded blob metadata. Entries with duplicate names stay separate
+and in order; identical bodies with matching metadata share a digest. When
+retrying, Tau keeps the exact originals and resumes the unfinished file without
+rereading the clipboard or reuploading files it has already finalized.
 
 Grouped prompt insertion is **not atomic blob publication**. Failure or
 cancellation can leave already-finalized immutable originals, as with ordinary

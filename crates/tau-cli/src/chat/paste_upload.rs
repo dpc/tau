@@ -250,8 +250,7 @@ fn run(
     }
 }
 
-/// Keeps known source media beside the editable reference, not in blob
-/// identity.
+/// Formats the editable reference for a single clipboard blob.
 #[cfg(test)]
 fn paste_reference(key: &tau_proto::BlobKey, content: &tau_cli_term::PasteContent) -> String {
     paste_reference_at(key, content, 0)
@@ -265,7 +264,8 @@ fn paste_reference_at(
     index: usize,
 ) -> String {
     let blob = content.blob(index).expect("validated blob index");
-    let mut hints = Vec::new();
+    let size = paste_size(blob.bytes.len());
+    let reference = tau_proto::blob_reference(key);
     if let Some(filename) = blob.filename {
         let filename: String = filename
             .chars()
@@ -278,15 +278,26 @@ fn paste_reference_at(
                 }
             })
             .collect();
-        hints.push(format!("filename: {filename}"));
-    }
-    if let Some(mime_type) = blob.mime_type {
-        hints.push(format!("mime_type: {mime_type}"));
-    }
-    let reference = tau_proto::blob_reference(key);
-    if hints.is_empty() {
-        reference
+        format!("{reference} (size: {size}, filename: {filename})")
+    } else if let Some(mime_type) = blob.mime_type {
+        format!("{reference} (size: {size}, mime_type: {mime_type})")
     } else {
-        format!("{reference} ({})", hints.join(", "))
+        format!("{reference} (size: {size})")
+    }
+}
+
+/// Displays the original byte count in binary units within the paste limit.
+fn paste_size(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+    let (unit, divisor) = match bytes {
+        MIB.. => ("MiB", MIB),
+        KIB.. => ("KiB", KIB),
+        _ => return format!("{bytes} B"),
+    };
+    if bytes.is_multiple_of(divisor) {
+        format!("{} {unit}", bytes / divisor)
+    } else {
+        format!("{:.1} {unit}", bytes as f64 / divisor as f64)
     }
 }
