@@ -45,6 +45,8 @@ pub(crate) struct EventRenderer {
     pub(super) final_publication_in_progress: bool,
     /// Whether hidden-final routing must avoid visible watched-row projection.
     pub(super) hidden_finalization_in_progress: bool,
+    /// Attachment-local pane state, separate from transcript snapshots.
+    pub(super) pane_status: super::pane_status::PaneStatus,
     /// Cold-attach redraw scope retained through the replay boundary.
     pub(super) cold_attach_redraw: Option<tau_cli_term::RedrawSuppressionGuard>,
     /// Historical prompt starts project archive metadata, never old activity.

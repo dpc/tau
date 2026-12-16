@@ -1544,6 +1544,7 @@ impl EventRenderer {
             final_publication_in_progress: false,
             hidden_finalization_in_progress: false,
             cold_attach_redraw: None,
+            pane_status: Default::default(),
             replaying_prompt_start: false,
             #[cfg(test)]
             finished_staging_hook: None,
@@ -2013,7 +2014,11 @@ impl EventRenderer {
         update_intent: bool,
         empty_target: selection_intent::UiTarget,
     ) {
+        if self.selection.current_agent_id != agent_id {
+            self.pane_status.fresh_done = false;
+        }
         self.selection.current_agent_id = agent_id.clone();
+        self.refresh_pane_status();
         self.resources.skill_state.select_agent(agent_id.clone());
         if update_intent && let Ok(mut current) = self.selection.current_agent_state.lock() {
             current.set_target(agent_id.map_or(empty_target, selection_intent::UiTarget::Viewing));
@@ -4625,6 +4630,14 @@ impl EventRenderer {
             }
         }
         self.handle_socket_delivery(event, recorded_at, delivery_id);
+        if let Event::SessionReplayComplete(complete) = event
+            && complete.error.is_none()
+            && !self.session.session_binding_failed
+            && self.session.current_session_id.as_ref() == Some(&complete.session_id)
+        {
+            self.pane_status.ready = true;
+            self.refresh_pane_status();
+        }
         self.render_session_announcement();
         self.resources.handle.terminal_handle().redraw();
         drop(self.cold_attach_redraw.take());
@@ -5006,6 +5019,11 @@ impl EventRenderer {
             event_name,
             started_at: Instant::now(),
         };
+        let replay = matches!(
+            presentation,
+            DeliveryPresentation::Replay | DeliveryPresentation::ColdAttach { replay: true }
+        );
+        self.observe_pane_event(event, replay);
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
         {
@@ -5018,19 +5036,12 @@ impl EventRenderer {
         }
         self.record_session_token_usage(event);
         if let Event::AgentAttentionRequested(request) = event {
-            if !matches!(
-                presentation,
-                DeliveryPresentation::Replay | DeliveryPresentation::ColdAttach { replay: true }
-            ) {
+            if !replay {
                 self.show_local_attention_request(request);
             }
             return;
         }
         if let Event::AgentStatsUpdated(updated) = event {
-            let replay = matches!(
-                presentation,
-                DeliveryPresentation::Replay | DeliveryPresentation::ColdAttach { replay: true }
-            );
             self.handle_agent_stats_updated(updated, replay);
             self.update_agent_in_progress();
             return;
@@ -5663,6 +5674,7 @@ impl EventRenderer {
     /// Removes live navigation/status without discarding retained transcript
     /// identity or taking over this attachment's explicit selection.
     fn forget_agent_runtime(&mut self, agent_id: &tau_proto::AgentId) {
+        self.forget_pane_agent(agent_id);
         if let Some(stats) = self.watches.agent_stats.get_mut(agent_id) {
             stats.queued_context_items = None;
         }
@@ -9858,6 +9870,9 @@ mod inner_turns;
 mod interactive_shell;
 mod live_ui_alert;
 mod native_tool_activity;
+mod pane_status;
+#[cfg(test)]
+mod pane_status_tests;
 mod prepared_renderer_event;
 mod presentation_facts;
 mod prompt_projection;

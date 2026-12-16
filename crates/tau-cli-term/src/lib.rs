@@ -39,9 +39,9 @@ pub use tau_cli_term_raw::{
     Align, BlockId, Candidate, Cell, ClipboardExportLimit, ClipboardFileName, ClipboardFiles,
     Color, CursorShape, OpaquePresentationFact, OutputSnapshot, PasteContent,
     PresentationInvalidation, PresentationObservationKey, PriorityLine, PriorityLineAlignment,
-    PriorityLinePriority, PriorityLineTruncation, PromptSubmission, RedrawSuppressionGuard,
-    RendererDeliveryId, Span, Style, StyledBlock, StyledText, TermHandle, TerminalOptions,
-    TwoLineElision, is_output_failure, sanitize_hyperlink_target,
+    PriorityLinePriority, PriorityLineTruncation, ProgramStatus, PromptSubmission,
+    RedrawSuppressionGuard, RendererDeliveryId, Span, Style, StyledBlock, StyledText, TermHandle,
+    TerminalOptions, TwoLineElision, is_output_failure, sanitize_hyperlink_target,
 };
 use tau_term_screen::{display_width, truncate_to_width};
 use tau_themes::Theme;

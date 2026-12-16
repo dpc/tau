@@ -26,6 +26,7 @@ impl EventRenderer {
         {
             return;
         }
+        self.observe_pane_stats(updated, replay);
         self.remember_agent(updated.agent_id.clone());
         if !replay {
             self.render_work_status_change(updated);

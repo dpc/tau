@@ -49,6 +49,8 @@ pub(super) struct TerminalRuntimeState {
     /// inject arbitrary cursor movement or clear-screen escapes behind the
     /// renderer's back.
     pub(super) pending_raw: Vec<String>,
+    /// Current and last transmitted pane status.
+    pub(super) program_status: crate::program_status::ProgramStatusOutput,
     /// Private clipboard controls for the sole writer; may contain a paste
     /// grant. Kept separate from unrelated live-only output effects for
     /// handoff cleanup.
@@ -85,6 +87,7 @@ impl TerminalRuntimeState {
             sync_requested: RedrawSyncGeneration::default(),
             sync_completed: RedrawSyncGeneration::default(),
             pending_raw: Vec::new(),
+            program_status: Default::default(),
             clipboard_control: Vec::new(),
             redraw_suppression: 0,
             redraw_dirty_while_suppressed: false,

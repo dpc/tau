@@ -28,6 +28,8 @@ pub use clipboard_file_name::ClipboardFileName;
 pub use clipboard_files::{ClipboardFiles, PasteBlob};
 pub use clipboard_paste::PasteContent;
 mod presentation_mutation_generation;
+mod program_status;
+pub use program_status::ProgramStatus;
 mod presentation_observation_state;
 mod prompt_editor_state;
 mod redraw_sync_generation;
@@ -39,7 +41,7 @@ mod terminal_runtime_state;
 
 use std::cell::{Cell as LocalCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard, atomic as path_std_sync_atomic};
 use std::thread::{self, JoinHandle};
@@ -2452,6 +2454,24 @@ impl TermHandle {
         self.queue_terminal_side_effect(sequence);
     }
 
+    /// Requests a changed OSC 7501 report, outside the transcript and screen
+    /// frame.
+    pub fn set_program_status(&self, status: ProgramStatus) {
+        let notify = {
+            let mut st = self.lock();
+            if !st.terminal.program_status.enabled
+                || st.terminal.program_status.desired == Some(status)
+            {
+                return;
+            }
+            st.terminal.program_status.desired = Some(status);
+            Self::request_redraw_locked(&mut st)
+        };
+        if notify {
+            self.release_redraw_notification();
+        }
+    }
+
     fn queue_terminal_side_effect(&self, sequence: impl Into<String>) {
         let notify = {
             let mut st = self.lock();
@@ -2676,6 +2696,7 @@ impl Term {
         let (width, height) = term_size();
         let mut state = SharedState::new(width, height, left_prompt.into());
         state.editor.modal.set_enabled(terminal_options.helix_dpc);
+        state.terminal.program_status.enabled = io::stdout().is_terminal();
         state.terminal.configured_cursor_shape = terminal_options.cursor_shape;
         let cursor_shape = state.prompt_cursor_shape();
         let state = Arc::new(Mutex::new(state));
@@ -2794,6 +2815,7 @@ impl Term {
     ) -> (Self, TermHandle, path_std_sync::mpsc::Sender<RawEvent>) {
         let mut state = SharedState::new(width, height, left_prompt.into());
         state.editor.modal.set_enabled(terminal_options.helix_dpc);
+        state.terminal.program_status.enabled = true;
         state.terminal.configured_cursor_shape = terminal_options.cursor_shape;
         let state = Arc::new(Mutex::new(state));
 
@@ -3562,6 +3584,7 @@ impl Term {
         }
         self.pause_for_external_with_release(|| {
             let mut stdout = io::stdout();
+            self.release_program_status(&mut stdout)?;
             write_external_pause_features(&mut stdout, self.terminal_options)?;
             terminal::disable_raw_mode()?;
             crossterm::execute!(
@@ -3585,7 +3608,9 @@ impl Term {
         }
         self.pause_for_external_with_release(|| {
             if self.owns_raw_mode {
-                write_external_pause_features(&mut io::stdout(), self.terminal_options)?;
+                let mut stdout = io::stdout();
+                self.release_program_status(&mut stdout)?;
+                write_external_pause_features(&mut stdout, self.terminal_options)?;
                 terminal::disable_raw_mode()?;
             }
             Ok(())
@@ -3647,6 +3672,16 @@ impl Term {
         if let Err(error) = release_terminal() {
             let _ = self.resume_after_external();
             return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Writes the final status after the redraw writer has parked.
+    fn release_program_status(&self, writer: &mut impl Write) -> io::Result<()> {
+        let reset = self.handle.lock().terminal.program_status.release();
+        if let Some(reset) = reset {
+            writer.write_all(reset.sequence())?;
+            writer.flush()?;
         }
         Ok(())
     }
@@ -5539,6 +5574,8 @@ struct RedrawPass {
     /// diagnostics; a flushed frame does not prove terminal receipt or paint.
     editor_revision: u64,
     pending_raw: Vec<String>,
+    /// A changed pane report, emitted outside the screen frame.
+    program_status: Option<ProgramStatus>,
     /// Clipboard controls emitted outside the frame and never logged.
     clipboard_control: Vec<u8>,
     redraw_history_size: usize,
@@ -5752,8 +5789,12 @@ fn render_shutdown_if_requested(
     let plan = terminal_model.plan_view(&layout, height);
     let visible = plan.visible_lines(height);
     let cursor_in_visible = plan.cursor_in_visible(height);
+    let status_reset = st.terminal.program_status.release();
     drop(st);
 
+    if let Some(reset) = status_reset {
+        let _ = writer.write_all(reset.sequence());
+    }
     screen.set_width(prev_width);
     let _ = screen.update(writer, visible, (cursor_in_visible, layout.cursor_col));
     let below = plan.render_lines.len().saturating_sub(plan.cursor_row + 1);
@@ -5891,6 +5932,7 @@ fn prepare_redraw_pass(
         sync_gen,
         editor_revision: st.editor.revision,
         pending_raw,
+        program_status: st.terminal.program_status.take_update(),
         clipboard_control,
         redraw_history_size,
         frame,
@@ -5988,6 +6030,9 @@ fn render_redraw_pass(
     // chance of interleaving with a deferred frame.
     for seq in &pass.pending_raw {
         writer.write_all(seq.as_bytes())?;
+    }
+    if let Some(status) = pass.program_status {
+        writer.write_all(status.sequence())?;
     }
     writer.write_all(&pass.clipboard_control)?;
     if pass.force_full || terminal_model.cursor_shape != Some(pass.cursor_shape) {

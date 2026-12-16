@@ -43,7 +43,11 @@ impl PtyPeer {
             ])
             .env("TAU_CLIPBOARD_HANDOFF_PTY_CHILD", case)
             .stdin(Stdio::from(slave.try_clone().expect("clone slave")))
-            .stdout(Stdio::from(slave))
+            .stdout(if case == "program-status-pipe" {
+                Stdio::piped()
+            } else {
+                Stdio::from(slave)
+            })
             .stderr(Stdio::piped());
         // SAFETY: this child-only hook uses async-signal-safe session/TTY
         // syscalls on the already-installed PTY stdin before exec.
@@ -165,6 +169,58 @@ impl Drop for PtyPeer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A handoff and shutdown clear the pane before relinquishing terminal output.
+#[test]
+fn osc7501_real_pty_handoff_and_shutdown() {
+    let mut peer = PtyPeer::new("program-status");
+    peer.wait_for(b"CHILD_DROPPED");
+    peer.finish();
+    let output = String::from_utf8_lossy(&peer.output);
+    let records: Vec<_> = output
+        .split("\x1b]7501;")
+        .skip(1)
+        .map(|rest| rest.split_once("\x1b\\").expect("OSC terminator").0)
+        .collect();
+    assert_eq!(
+        records,
+        [
+            "state=working:app=tau",
+            "state=idle:app=tau",
+            "state=blocked:app=tau",
+            "state=idle:app=tau",
+        ],
+        "{output:?}"
+    );
+    let before_handoff = output
+        .split_once("CHILD_HANDED_OFF")
+        .expect("handoff marker")
+        .0;
+    assert!(before_handoff.contains("\x1b]7501;state=idle:app=tau\x1b\\"));
+    assert!(!before_handoff.contains("state=blocked:app=tau"));
+    for frame in output.split("\x1b[?2026h").skip(1) {
+        let (frame, _) = frame
+            .split_once("\x1b[?2026l")
+            .expect("end synchronized update");
+        assert!(!frame.contains("\x1b]7501;"), "{frame:?}");
+    }
+}
+
+/// Interactive stdin alone does not authorize OSC output to a pipe.
+#[test]
+fn osc7501_omitted_from_redirected_stdout() {
+    let mut peer = PtyPeer::new("program-status-pipe");
+    peer.finish();
+    let mut output = String::new();
+    peer.child
+        .stdout
+        .as_mut()
+        .expect("stdout pipe")
+        .read_to_string(&mut output)
+        .expect("capture stdout");
+    assert!(output.contains("CHILD_DROPPED"), "{output:?}");
+    assert!(!output.contains("\x1b]7501;"), "{output:?}");
 }
 
 /// Ctrl-O and a recognized partial OSC in the same OS input write cannot hand
@@ -378,6 +434,33 @@ fn clipboard_handoff_pty_child() {
         return;
     };
     let (term, handle) = Term::new("> ", TerminalOptions::default()).expect("real PTY terminal");
+    if case == "program-status-pipe" {
+        handle.set_program_status(ProgramStatus::Working);
+        handle.redraw_sync();
+        drop(term);
+        println!("CHILD_DROPPED");
+        return;
+    }
+    if case == "program-status" {
+        handle.set_program_status(ProgramStatus::Working);
+        handle.redraw_sync();
+        handle.set_program_status(ProgramStatus::Working);
+        handle.redraw_sync();
+        term.pause_for_external().expect("release terminal");
+        handle.set_program_status(ProgramStatus::Blocked);
+        handle.redraw_sync();
+        println!("CHILD_HANDED_OFF");
+        io::stdout().flush().expect("publish handoff marker");
+        term.resume_after_external().expect("resume terminal");
+        handle.redraw_sync();
+        // A report queued but not written at shutdown must not leak into the
+        // shell.
+        let _pending = handle.suppress_redraws();
+        handle.set_program_status(ProgramStatus::Done);
+        drop(term);
+        println!("CHILD_DROPPED");
+        return;
+    }
     if case == "paste-long-redraw" {
         println!("CHILD_READY");
         io::stdout().flush().expect("publish ready marker");
