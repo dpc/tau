@@ -1,0 +1,8 @@
+In clap_mangen, a required ArgGroup of --outfile and --logfile appears in
+the man page SYNOPSIS as [--outfile] [--logfile]. Show <--outfile|--logfile>
+instead, with existing roff formatting. Render required groups once after
+ordinary options (including any separately required option), in group member
+order, preferring long names. Handle positional members mixed with options,
+single-member groups, boolean flags and Count (...). Leave optional groups
+as ordinary arguments and keep the OPTIONS section intact.
+Limit edits to clap_mangen/src and regression coverage in clap_mangen/tests.

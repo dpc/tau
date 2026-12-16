@@ -1,0 +1,12 @@
+In bat, passing styled input through character wrapping can lose attributes.
+For example with --paging=never --color=never --terminal-width=20
+--wrap=character --decorations=always --style=plain, feed bold red text
+followed by curly underline (ESC[1;31m then ESC[4:3m) and enough characters
+to wrap. The continuation should still be bold, red and underlined.
+
+Fix tracking in src/ for colon subparameters mixed with semicolon SGR. Plain
+underline replay for nonzero styles is fine; 4:0 turns off only underline.
+Support indexed and RGB foreground/background, including omitted, empty or
+numeric color-space slots. Ignore unknown groups without treating subfields
+as independent commands. Preserve existing replay conventions and reset behavior.
+Add regression coverage in tests/integration_tests.rs with ansi_sgr in test names.

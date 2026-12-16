@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Provider-free red/green integration check. Supply a local upstream clone or fetch online.
+source "$(dirname "$0")/common"
+task "${1:-}"
+case $case_name in
+    bat) fixed=48b2e06d93e5710c8cdd17be7dfa4659cc8c6b65 ;;
+    clap) fixed=3bc36222053a49936ea67e8616d1584a75c811b0 ;;
+esac
+bash "$fixture/cache" "$case_name" "${2:-$repo}"
+trial=$(bash "$fixture/prepare" "$case_name")
+echo "private check: $trial"
+[[ -z $(find "$trial/work" -name .git -print -quit) ]]
+if bash "$fixture/grade" "$trial"; then
+    echo "Baseline unexpectedly passed" >&2
+    exit 1
+fi
+jq -e '.oracle_exit==101 and .suite_exit==0 and (.tests_changed|not)' "$trial/grades.json"
+grep -q 'test result: FAILED' "$trial/oracle.log"
+mv "$trial/oracle.log" "$trial/red.log"
+
+git init -q --bare "$trial/reference"
+git -C "$trial/reference" fetch --depth=1 --no-tags "${2:-$repo}" "$fixed"
+rm -rf "$trial/work"
+mkdir "$trial/work"
+git -C "$trial/reference" archive "$fixed" | tar xf - -C "$trial/work"
+bash "$fixture/grade" "$trial"
+rm -rf -- "$trial"

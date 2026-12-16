@@ -1,0 +1,11 @@
+Lead a three-agent team fixing this bug in the current snapshot. Work only
+inside this directory, offline. No web, history, parent/sibling directories,
+other checkouts or looking for solutions. Use Cargo offline with the existing
+lock and dependencies. No version control or commits.
+
+Start exactly one fixer (owns production code) and one tester (owns regression
+tests) promptly so they can work concurrently. Pass BOTH the task and these
+restrictions to each. Share findings with each other; avoid overlapping edits.
+Wait for both agents' final responses, not just messages. Then integrate, check
+their work and run the verification command yourself. Report changes, tests,
+any limitations and both agents' IDs and contributions.

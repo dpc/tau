@@ -1,0 +1,38 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # exports to sourcing scripts
+set -euo pipefail
+umask 077
+fixture=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+
+task() {
+    case_name=$1
+    case $1 in
+        bat)
+            repo=https://github.com/sharkdp/bat.git
+            base=71439db4b0e27f7a39fa63ae723ca59792e3c4a5
+            tree=65296c585b335bde3c694ad6aa8c2a58c7417c74
+            package=.
+            suite=(--test integration_tests ansi_sgr)
+            ;;
+        clap)
+            repo=https://github.com/clap-rs/clap.git
+            base=8a3127be7f8bb39cd06dc1ae67700cac2fa0d6ee
+            tree=be9e902fd3a039a75c31ce150912255d1d06e69a
+            package=clap_mangen
+            suite=(-p clap_mangen)
+            ;;
+        *) echo "Expected bat or clap" >&2; exit 2 ;;
+    esac
+    : "${TAU_TEAM_CACHE:?Set an absolute private cache path}"
+    [[ $TAU_TEAM_CACHE == /* ]]
+    seed=$TAU_TEAM_CACHE/$case_name-$base
+}
+
+# Private Cargo and target directories per build; no shared compiler cache.
+environment() {
+    local dir=$1
+    mkdir -p "$dir/home"
+    clean=(env -i PATH="$PATH" HOME="$dir/home" CARGO_HOME="$dir/cargo"
+        CARGO_TARGET_DIR="$dir/target" CARGO_NET_OFFLINE=true CARGO_TERM_PROGRESS_WHEN=never
+        CARGO_BUILD_JOBS=3 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0)
+}

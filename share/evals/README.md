@@ -1,5 +1,8 @@
 # Compare tool modes
 
+Use [Rust teams](team/README.md) for longer three-agent debugging trials on
+historical snapshots of bat and clap.
+
 The [coding](coding/README.md), [parallel](parallel/README.md), and
 [status](status/README.md) trial runners accept `--codemode false|true|hybrid`.
 Use `false` for traditional tools or `hybrid` for traditional tools plus `exec`.

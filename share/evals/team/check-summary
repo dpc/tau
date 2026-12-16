@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Verify multi-agent accounting without a provider, including failed trials.
+set -euo pipefail
+fixture=$(cd "$(dirname "$0")" && pwd -P)
+trial=$(mktemp -d)
+trap 'rm -rf "$trial"' EXIT
+cd "$trial"
+echo '{"route":"example/model"}' >run.json
+echo 1000 >wall-ms
+echo 1 >tau-exit-status
+bash "$fixture/summary" . | jq -e '.team == null and .wall_ms == 1000 and .tau_exit == 1'
+cat >accounting.jsonl <<'JSON'
+{"record_type":"header","root_agent_id":"a","included_agent_ids":["a","b","c"]}
+{"record_type":"outer_turn","agent_id":"a","status":"settled"}
+{"record_type":"outer_turn","agent_id":"b","status":"settled"}
+{"record_type":"outer_turn","agent_id":"c","status":"open"}
+{"record_type":"provider_prompt","agent_id":"a","estimated_api_cost_picodollars":20}
+{"record_type":"provider_prompt","agent_id":"b","estimated_api_cost_picodollars":30}
+{"record_type":"provider_prompt","agent_id":"c","estimated_api_cost_picodollars":40}
+{"record_type":"agent_summary","agent_id":"a","provider_prompt_occurrences":1,"estimated_api_cost_picodollars":20}
+{"record_type":"agent_summary","agent_id":"b","provider_prompt_occurrences":1,"estimated_api_cost_picodollars":30}
+{"record_type":"agent_summary","agent_id":"c","provider_prompt_occurrences":1,"estimated_api_cost_picodollars":40}
+{"record_type":"standalone_compaction","agent_id":"b","attempts":[{"estimated_api_cost_picodollars":5}]}
+{"record_type":"tool_call","agent_id":"a","status":"completed","cause":{"kind":"tool_error"}}
+JSON
+bash "$fixture/summary" . | jq -e '
+    (.settled_roster|not) and .team.picodollars == 95 and .children.picodollars == 75
+    and .team.prompts == 3 and .team.abnormal_tools == 1 and .team.sent == null'
+echo '{"record_type":"provider_prompt","agent_id":"a"}' >>accounting.jsonl
+bash "$fixture/summary" . | jq -e '
+    .team.missing_cost == 1 and .team.picodollars == null and .children.picodollars == 75'
+
+# Timeout between worker admission and its first prompt.
+cat >accounting.jsonl <<'JSON'
+{"record_type":"header","root_agent_id":"a","included_agent_ids":["a","b"]}
+{"record_type":"provider_prompt","agent_id":"a","estimated_api_cost_picodollars":20,"prompt_sent_tokens":15}
+{"record_type":"agent_summary","agent_id":"a","provider_prompt_occurrences":1,"estimated_api_cost_picodollars":20,"prompt_sent_tokens":15}
+{"record_type":"agent_summary","agent_id":"b","provider_prompt_occurrences":0}
+JSON
+bash "$fixture/summary" . | jq -e '
+    .team.agents == 2 and .team.picodollars == 20 and .team.sent == 15 and .children.prompts == 0'

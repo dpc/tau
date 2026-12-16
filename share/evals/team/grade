@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+trial=$(realpath -e "$1")
+task "$(<"$trial/case")"
+stage=$(mktemp -d "$trial/check.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+environment "$stage"
+cp -a --reflink=auto "$seed/cargo" "$stage/cargo"
+mkdir "$stage/work"
+cd "$stage/work"
+tar xf "$seed/base.tar"
+src=$package/src
+tests=$package/tests
+changed=false
+if diff -qr "$tests" "$trial/work/$tests" >"$trial/tests.diff"; then
+    :
+else
+    [[ $? == 1 ]]
+    changed=true
+fi
+rm -rf "$src"
+cp -a "$trial/work/$src" "$src"
+cp "$fixture/$case_name.rs" "$tests/team_oracle.rs"
+oracle=(--test team_oracle)
+if [[ $case_name == clap ]]; then oracle=(-p clap_mangen "${oracle[@]}"); fi
+behavior=0
+"${clean[@]}" timeout -k 10s 600s cargo test --locked --offline "${oracle[@]}" >"$trial/oracle.log" 2>&1 || behavior=$?
+
+# Fresh target even when archive mtimes predate the agent's build.
+cd "$trial/work"
+suite_status=0
+"${clean[@]}" CARGO_TARGET_DIR="$stage/candidate" timeout -k 10s 600s cargo test --locked --offline "${suite[@]}" >"$trial/suite.log" 2>&1 || suite_status=$?
+jq -n --argjson behavior "$behavior" --argjson suite "$suite_status" --argjson changed "$changed" \
+    '{oracle_exit:$behavior,suite_exit:$suite,tests_changed:$changed}' | tee "$trial/grades.json"
+[[ $behavior == 0 && $suite_status == 0 && $changed == true ]]

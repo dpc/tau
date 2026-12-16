@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+task "${1:-}"
+mkdir -p "$TAU_TEAM_CACHE"
+if [[ -d $seed ]]; then
+    echo "Already cached: $seed"
+    exit 0
+fi
+stage=$(mktemp -d "$TAU_TEAM_CACHE/.prep.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+git init -q --bare "$stage/repo"
+git -C "$stage/repo" fetch --depth=1 --no-tags "${2:-$repo}" "$base"
+[[ $(git -C "$stage/repo" rev-parse 'FETCH_HEAD^{tree}') == "$tree" ]]
+git -C "$stage/repo" archive "$base" >"$stage/base.tar"
+rm -rf "$stage/repo"
+mkdir "$stage/src"
+tar xf "$stage/base.tar" -C "$stage/src"
+[[ -f $stage/src/Cargo.lock && -z $(find "$stage/src" -name .git -print -quit) ]]
+(cd "$stage/src" && CARGO_HOME=$stage/cargo cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')")
+rm -rf "$stage/src"
+mv -T "$stage" "$seed"

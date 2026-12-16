@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+source "$fixture/../trial-common"
+
+usage() {
+    echo "Usage: bash trial /absolute/tau profile/model bat|clap --codemode false|true" >&2
+    exit 2
+}
+
+[[ $# == 5 && $1 == /* && $2 == */* && $4 == --codemode && ( $5 == true || $5 == false ) ]] || usage
+route=$2
+mode=$5
+candidate=$(eval_resolve_binary "$1" "$mode")
+forwarded=$(cd "${TAU_FORWARDED_CONFIG_DIR:?Expected forwarded provider}" && pwd -P)
+timeout=${TEAM_TIMEOUT:-1200s}
+task "$3"
+trial=$(bash "$fixture/prepare" "$case_name")
+echo "private trial: $trial"
+trap 'eval_record_runner_exit "$trial" "$?"' EXIT
+environment "$trial"
+
+jq -n --arg route "$route" --argjson mode "$mode" '
+    def role($extra):
+        {model:$route, effort:0.5, tools:(["shell_command","apply_patch","message","wait"]
+            + (if $mode then ["exec"] else [] end) + $extra)};
+    {codemode:$mode, agents:{enable:false,model:$route, effort:0.5, role_groups:{bench:{enable:true,roles:{
+        lead:(role(["agent_start"]) + {visible:false}), fixer:role([]), tester:role([])
+    }}}}}' >"$trial/nested.yaml"
+eval_trial_metadata "$trial" "$fixture" "$case_name" "$candidate" "$timeout" false
+rustc -vV >"$trial/toolchain"
+cargo -V >>"$trial/toolchain"
+
+# Linux boot time clock, hundredths of a second.
+ticks() {
+    local uptime rest
+    read -r uptime rest </proc/uptime
+    tick=$((10#${uptime/./}))
+}
+launcher=()
+if [[ -n ${TEAM_LAUNCHER:-} ]]; then
+    launcher=("$TEAM_LAUNCHER" "$trial")
+fi
+cd "$trial/work"
+status=0
+ticks
+start=$tick
+"${clean[@]}" TAU_FORWARDED_CONFIG_DIR="$forwarded" "${launcher[@]}" \
+    "$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
+    exec --nested=isolated --timeout "$timeout" --json --accounting-file "$trial/accounting.jsonl" -r lead - \
+    <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
+ticks
+echo "$(((tick-start)*10))" >"$trial/wall-ms"
+echo "$status" >"$trial/tau-exit-status"
+bash "$fixture/summary" "$trial"
+grader=()
+if [[ -n ${TEAM_GRADER_LAUNCHER:-} ]]; then
+    grader=("$TEAM_GRADER_LAUNCHER" "$trial")
+fi
+"${grader[@]}" bash "$fixture/grade" "$trial" || exit 1
+exit "$status"

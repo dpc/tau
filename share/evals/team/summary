@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$1"
+# Preserve the attempt even when startup failed before agent admission.
+input=accounting.jsonl
+[[ -f $input ]] || input=/dev/null
+jq -s --slurpfile run run.json --argjson wall "$(<wall-ms)" --argjson status "$(<tau-exit-status)" '
+    def rows($type): map(select(.record_type == $type));
+    def total($field): if length > 0 and all(.[$field] != null)
+        then map(.[$field]) | add else null end;
+    def usage:
+        rows("agent_summary") as $agents |
+        rows("provider_prompt") as $prompts |
+        rows("outer_turn") as $turns |
+        [rows("standalone_compaction")[].attempts[]] as $compact |
+        # A worker admitted just before timeout may have no prompts or totals.
+        (($agents | map(select(.provider_prompt_occurrences > 0))) + $compact) as $data |
+        {agents: ($agents | length),
+         models: ([$prompts[], $compact[]] | map(.model) | unique),
+         prompts: ($prompts | length),
+         incomplete: ($agents | total("provider_prompt_incomplete")),
+         turns: ($turns | length),
+         unsettled: ($turns | map(select(.status != "settled")) | length),
+         compaction_attempts: ($compact | length),
+         tools: (rows("tool_call") | length),
+         abnormal_tools: (rows("tool_call") | map(select(.cause.kind != "completed")) | length),
+         missing_cost: ([$prompts[], $compact[]] | map(select(.estimated_api_cost_picodollars == null)) | length),
+         missing_usage: ([$prompts[], $compact[]] | map(select(.prompt_sent_tokens == null)) | length)}
+        | . + {
+            picodollars: (if .missing_cost == 0 then $data | total("estimated_api_cost_picodollars") else null end),
+            sent: (if .missing_usage == 0 then $data | total("prompt_sent_tokens") else null end),
+            cached: (if .missing_usage == 0 then $data | total("prompt_cached_tokens") else null end),
+            received: (if .missing_usage == 0 then $data | total("response_received_tokens") else null end)
+        };
+    .[0] as $header |
+    $run[0] + {wall_ms:$wall,tau_exit:$status} +
+    if length == 0 then {team:null, children:null, settled_roster:false}
+    else
+        rows("outer_turn") as $turns |
+        {team:usage,
+         children:(map(select(.agent_id != $header.root_agent_id)) | usage),
+         settled_roster: (($header.included_agent_ids|unique|length)==3 and
+            ($header.included_agent_ids|sort)==($turns|map(.agent_id)|unique) and
+            all($turns[]; .status=="settled"))}
+    end
+' "$input" | tee summary.json

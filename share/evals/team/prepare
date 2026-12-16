@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/common"
+task "${1:-}"
+[[ -f $seed/base.tar ]] || { echo "Run bash cache $case_name first" >&2; exit 1; }
+trial=$(mktemp -d "${TMPDIR:-/tmp}/team.XXXXXXXX")
+trial=$(realpath "$trial")
+mkdir "$trial/work"
+tar xf "$seed/base.tar" -C "$trial/work"
+cp -a --reflink=auto "$seed/cargo" "$trial/cargo"
+echo "$case_name" >"$trial/case"
+cat "$fixture/team.txt" "$fixture/$case_name.txt" >"$trial/task.txt"
+echo "Verification: cargo test --locked --offline ${suite[*]}" >>"$trial/task.txt"
+echo "$trial"
