@@ -6531,8 +6531,9 @@ impl EventRenderer {
                 ) = (&message.peer_address, &message.recipient)
                     && !matches!(address, tau_proto::ExternalAgentMessageRecipient::Exact(id) if id == agent_id)
                 {
-                    parts.push((" — delivered to ".to_owned(), false));
+                    parts.push((" (".to_owned(), false));
                     parts.push((format!("&{session_id}/@{agent_id}"), true));
+                    parts.push((")".to_owned(), false));
                 }
             }
             Event::AgentMessageReceived(message) => {

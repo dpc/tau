@@ -4794,20 +4794,24 @@ fn peer_message_names_require_endpoint_authority() {
     };
     use tau_proto::ExternalAgentMessageRecipient::{BareEntrypoint, Exact};
     for (address, label) in [
-        (
-            BareEntrypoint,
-            "&remote-session — delivered to &remote-session/@agent-b",
-        ),
+        (BareEntrypoint, "&remote-session (&remote-session/@agent-b)"),
         (
             Exact(agent_id("main")),
-            "&remote-session/@main — delivered to &remote-session/@agent-b",
+            "&remote-session/@main (&remote-session/@agent-b)",
         ),
         (Exact(agent_id("agent-b")), "&remote-session/@agent-b"),
     ] {
         sent.peer_address = Some(address);
+        let event = tau_proto::Event::AgentMessageSent(sent.clone());
+        renderer.selection.displayed_agent_id = None;
         assert_eq!(
-            renderer.agent_message_summary(&tau_proto::Event::AgentMessageSent(sent.clone())),
+            renderer.agent_message_summary(&event),
             format!("Message from @agent-a to {label}")
+        );
+        renderer.selection.displayed_agent_id = Some(agent_id("agent-a"));
+        assert_eq!(
+            renderer.agent_message_summary(&event),
+            format!("Message to {label}")
         );
     }
 }
