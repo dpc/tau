@@ -11,6 +11,7 @@ use crate::common::OutputItemAccumulator;
 
 mod connection_diagnostics;
 mod direct_target_canary;
+mod image_omission;
 mod owner_timing;
 mod reported;
 mod request_difference;

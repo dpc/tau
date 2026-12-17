@@ -508,7 +508,8 @@ struct PrewarmBaseline {
     /// The warmed developer prompt must match even when the input prefix was
     /// empty.
     system_prompt_hash: blake3::Hash,
-    /// Exact lowered input prefix represented by `response_id`.
+    /// Exact lowered source prefix before any wire-size omissions. As with an
+    /// ordinary anchor, reuse pins the accepted projection on this socket.
     input_prefix: Vec<serde_json::Value>,
 }
 
@@ -824,14 +825,12 @@ impl WsConn {
             build_ws_envelope(config, request, self.cached_response_anchor.as_ref(), None);
         if self.cached_response_anchor.is_none()
             && let Some(baseline) = self.prewarm_baseline.take()
+            && prewarm_compatible(&baseline, &envelope, request.system_prompt)
         {
-            let full = build_ws_envelope(config, request, None, None);
-            if prewarm_compatible(&baseline, &full, request.system_prompt) {
-                envelope = full;
-                envelope.body.previous_response_id = Some(baseline.response_id);
-                envelope.body.input.drain(..baseline.input_prefix.len());
-            }
+            envelope.body.previous_response_id = Some(baseline.response_id);
+            envelope.body.input.drain(..baseline.input_prefix.len());
         }
+        omit_oversized_images(&mut envelope)?;
         if let (Some(trace), Some(started)) = (private_trace.as_mut(), lowering_started) {
             trace.lowering_finished_from(started);
         }
@@ -1029,8 +1028,9 @@ impl WsConn {
         self.message_read_timing
             .reported
             .disable(&mut self.reported_window);
-        let envelope = build_ws_envelope(config, request, None, Some(false));
+        let mut envelope = build_ws_envelope(config, request, None, Some(false));
         let baseline_shape = prewarm_shape(&envelope);
+        omit_oversized_images(&mut envelope)?;
         let response_timeout = deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .unwrap_or(PREWARM_RESPONSE_TIMEOUT);
@@ -1810,6 +1810,46 @@ fn serialize_and_enqueue_envelope(
 /// This is local policy, not an inferred universal server or token limit.
 const MAX_ENCODED_REQUEST_BYTES: usize = 16_000_000;
 
+/// Measure only the selected frame, after chaining but before capture or VCR
+/// matching. Keep opaque replay and other media intact. The final serializer
+/// still owns admission if the text and omission markers alone are too large.
+fn omit_oversized_images(envelope: &mut super::WsResponseCreate) -> Result<(), LlmError> {
+    use super::ResponsesInputItem::ImageOutput;
+
+    if !envelope
+        .body
+        .input
+        .iter()
+        .any(|item| matches!(item, ImageOutput(_)))
+    {
+        return Ok(());
+    }
+    let mut encoded_len = 0;
+    serde_json::to_writer(
+        super::ByteCountWriter {
+            encoded_len: &mut encoded_len,
+        },
+        &*envelope,
+    )
+    .map_err(LlmError::Json)?;
+    if encoded_len <= MAX_ENCODED_REQUEST_BYTES as u64 {
+        return Ok(());
+    }
+
+    for item in &mut envelope.body.input {
+        let ImageOutput(output) = item else { continue };
+        for part in output["output"].as_array_mut().expect("typed image output") {
+            if part["type"] == "input_image" {
+                *part = serde_json::json!({
+                    "type": "input_text",
+                    "text": "[image omitted: provider request size limit exceeded]",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Observed serializer/enqueue path used only by the private stage trace.
 fn serialize_and_enqueue_envelope_observed(
     envelope: &impl serde::Serialize,
@@ -1898,7 +1938,8 @@ fn build_replay_request_body(
     anchor: Option<&CachedResponseAnchor>,
 ) -> Result<serde_json::Value, LlmError> {
     super::require_resolved_images(config, request.context)?;
-    let envelope = build_ws_envelope(config, request, anchor, None);
+    let mut envelope = build_ws_envelope(config, request, anchor, None);
+    omit_oversized_images(&mut envelope)?;
     let mut request_body = serde_json::to_value(&envelope).map_err(LlmError::Json)?;
     super::redact_image_data_urls(&mut request_body);
     Ok(request_body)

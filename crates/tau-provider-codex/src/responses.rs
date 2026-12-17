@@ -2668,6 +2668,8 @@ struct ResponsesClientMetadata {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ResponsesInputItem {
+    /// Only typed tool output can participate in wire-size image omission.
+    ImageOutput(serde_json::Value),
     Raw(Box<RawValue>),
     Json(serde_json::Value),
 }
@@ -2675,6 +2677,17 @@ enum ResponsesInputItem {
 impl ResponsesInputItem {
     fn json(value: serde_json::Value) -> Self {
         Self::Json(value)
+    }
+
+    fn tool_output(value: serde_json::Value) -> Self {
+        if value["output"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "input_image"))
+        {
+            Self::ImageOutput(value)
+        } else {
+            Self::Json(value)
+        }
     }
 
     fn raw_json(raw_json: &str) -> Option<Self> {
@@ -3637,7 +3650,11 @@ fn convert_input_message(
         ContextRole::User => serde_json::json!({"role": "user", "content": text_items}),
         ContextRole::Assistant => unreachable!("assistant has a separate lowering path"),
     };
-    out.push(ResponsesInputItem::json(item));
+    out.push(if msg.role == ContextRole::ToolData {
+        ResponsesInputItem::tool_output(item)
+    } else {
+        ResponsesInputItem::json(item)
+    });
 }
 
 fn convert_assistant_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
@@ -3902,7 +3919,7 @@ fn convert_tool_result_item(
         tau_proto::ToolType::Function => "function_call_output",
         tau_proto::ToolType::Custom => "custom_tool_call_output",
     };
-    out.push(ResponsesInputItem::json(serde_json::json!({
+    out.push(ResponsesInputItem::tool_output(serde_json::json!({
         "type": output_type,
         "call_id": result.call_id,
         "output": convert_tool_result_output(result, image_budget),

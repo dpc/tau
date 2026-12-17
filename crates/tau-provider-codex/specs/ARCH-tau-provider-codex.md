@@ -168,6 +168,13 @@ does not exempt a later full fallback. This conservative local limit is not a
 token limit or a claim about every server. A rejection preserves prior dispatch and
 accounting evidence if this logical attempt already reached the backend.
 
+If the selected frame exceeds this limit, Tau first replaces **all** typed
+tool images in that frame with inline omission markers, even images the model
+has not seen yet. This also applies to prewarm. The final size check still
+applies. Canonical history keeps the original images. An exact live anchor
+reuses the prefix as sent; full replay can change that projection and lose
+cache reuse from the first changed item.
+
 Typed local size rejection and peer 1009 can authorize harness-owned smaller
 prefixes only without semantic progress; neither authorizes retrying identical
 work. Accepted compaction results report a before/after ordinary-input-array byte
