@@ -69,7 +69,7 @@ if [[ "$registry_consumer" == false ]]; then
     tar -xzf "$archive" -C "$tmp/packages"
 
     manifest="$tmp/packages/${package}-${version}/Cargo.toml"
-    python3 - "$package" "$manifest" <<'PY'
+    python3 - "$package" "$manifest" "${versions[dpc-tau-actions]}" "${versions[dpc-tau-blocking-notify-channel]}" "${versions[dpc-tau-proto]}" <<'PY'
 import pathlib
 import sys
 import tomllib
@@ -77,19 +77,22 @@ import tomllib
 package = sys.argv[1]
 manifest = tomllib.loads(pathlib.Path(sys.argv[2]).read_text())
 
+# Match the exact package versions selected for this run, independently of
+# the dependency requirements Cargo wrote into each archive.
+actions, channel, proto = sys.argv[3:]
 expected_internal_dependencies = {
     "dpc-tau-actions": {},
     "dpc-tau-template": {},
     "dpc-tau-blocking-notify-channel": {},
     "dpc-tau-proto": {
-        "dpc-tau-actions": "=0.1.0",
+        "dpc-tau-actions": f"={actions}",
     },
     "dpc-tau-client": {
-        "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.69.0",
+        "dpc-tau-blocking-notify-channel": f"={channel}",
+        "dpc-tau-proto": f"={proto}",
     },
     "dpc-tau-skills": {
-        "dpc-tau-proto": "=0.69.0",
+        "dpc-tau-proto": f"={proto}",
     },
 }
 
