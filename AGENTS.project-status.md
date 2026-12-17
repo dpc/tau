@@ -1,5 +1,5 @@
 kind: code, prompts, docs
 audience: public
-maturity: development
+maturity: production
 compatibility: none
 criticality: normal
