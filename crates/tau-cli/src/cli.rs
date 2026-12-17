@@ -176,7 +176,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ShareCommand,
     },
-    /// Access known blobs in the local store.
+    /// Access known local or shared blobs.
     Blob {
         #[command(subcommand)]
         command: BlobCommand,
@@ -346,7 +346,7 @@ pub enum Command {
     },
 }
 
-/// Commands for working with the local blob store.
+/// Commands for working with known blobs.
 #[derive(Subcommand)]
 pub enum BlobCommand {
     /// Stage a verified original and print its absolute local file path.

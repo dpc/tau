@@ -1,9 +1,11 @@
 # Share original blobs and live sockets between machines
 
-Use the same `<tau-blob:…>` key across a small trusted group of Unix hosts.
-Start a participating session on each machine, then use the key on the receiving
-machine. You don't need an always-on daemon, a shared filesystem or a session
-connection. Standalone `tau blob download` reads only local originals.
+Use the same `<tau-blob:…>` key across a small group of trusted Unix hosts.
+Keep a participating session running on the host that serves the original.
+On an enrolled host, use the key in a participating session or run
+`tau blob download tau-blob:0123456789abcdef01234567` to let Tau fetch the
+original on a local miss. The download command needs no local session.
+You don't need an always-on daemon, shared filesystem or session connection.
 
 **Trust each group member to read any original in the state directory whose key they know.**
 That includes pre-existing, protected, trace, recall and ephemeral-session
@@ -61,9 +63,12 @@ at startup; invalid settings or credentials prevent startup.
 
 Use one trusted local state root and runtime directory per host, consistent
 blob limits and a common host /tmp namespace for identity coordination.
-Protect the worker socket under the harness runtime mask. The first participating
-session starts a shared endpoint worker. The worker stops when the last
-participant closes.
+Protect the worker socket under the harness runtime mask. The first participant
+starts a shared endpoint worker, and the worker stops when the last participant
+closes. A standalone download joins only after Tau confirms a local miss. It
+can fetch originals, but only a participating session enables inbound service.
+During an upgrade, a download that joins an already running older worker can
+keep that worker and its inbound service alive until the download finishes.
 Stop all participants before changing credentials, membership or software.
 Don't clone a host identity.
 

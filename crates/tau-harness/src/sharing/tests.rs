@@ -449,3 +449,130 @@ async fn sharing_socket_broker() -> io::Result<()> {
     })
     .await?
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn standalone_sharing_cold_and_warm_fetch_only() -> io::Result<()> {
+    use std::sync::atomic::AtomicBool;
+
+    use crate::blob_store::{BlobStore, put_fixture};
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("b");
+    fs::write(tmp.path().join("exchange"), [])?;
+    for (n, root) in [(1, &a), (2, &b)] {
+        fs::create_dir(root)?;
+        install(&root.join("id"), &format!("{n:02x}").repeat(32))?;
+        install(&root.join("group"), &"42".repeat(32))?;
+    }
+    let mut source = BlobStore::new(&a);
+    let (_, first) = put_fixture(&mut source, "owner", "conn", b"first", 1);
+    let (_, second) = put_fixture(&mut source, "owner", "conn", b"second", 2);
+    let missing = tau_proto::BlobKey::parse("123456789012345678901234").expect("key");
+    let download = || plan(&b, 2)?.start_for(&b, &b, Default::default(), lease::Mode::Fetch);
+    let cold = download()?;
+    // The fixture withholds the Fleet until the peer binds.
+    let producer = std::thread::scope(|s| -> io::Result<_> {
+        let fetch = s.spawn(|| cold.fetch_once(&first.key));
+        std::thread::sleep(Duration::from_millis(100));
+        let producer = plan(&a, 1)?.start(&a, &a, Default::default())?;
+        fetch.join().expect("cold fetch")?;
+        Ok(producer)
+    })?;
+    assert_eq!(
+        crate::download_local_blob(&b, first.key)
+            .expect("published")
+            .1,
+        b"first"
+    );
+    assert!(cold.runtime.block_on(cold.client().listen()).is_err());
+    let probe = || {
+        producer
+            .runtime
+            .block_on(producer.client().fetch(&missing, &AtomicBool::new(true)))
+    };
+    assert_eq!(probe(), Err(tau_proto::BlobError::Unavailable));
+    let full = plan(&b, 2)?.start(&b, &b, Default::default())?;
+    eventually(|| probe() == Ok(false));
+    download()?.fetch_once(&second.key)?;
+    assert_eq!(
+        crate::download_local_blob(&b, second.key)
+            .expect("published")
+            .1,
+        b"second"
+    );
+    drop(full);
+    eventually(|| probe() == Err(tau_proto::BlobError::Unavailable));
+    assert_eq!(
+        cold.fetch_once(&missing).expect_err("negative").to_string(),
+        tau_proto::BlobError::NotFound.to_string()
+    );
+    let socket = cold.socket.clone();
+    drop(cold);
+    eventually(|| !socket.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn standalone_sharing_existing_legacy_worker() -> io::Result<()> {
+    legacy_worker(false).await?;
+    legacy_worker(true).await
+}
+
+async fn legacy_worker(replaced: bool) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let canonical = tmp.path().canonicalize()?;
+    let root = canonical.as_path();
+    install(&root.join("id"), &"01".repeat(32))?;
+    install(&root.join("group"), &"42".repeat(32))?;
+    let socket = lease::socket_path(root, root);
+    let listener = UnixListener::bind(&socket)?;
+    let claim = fs::File::create(root.join(".sharing.lock"))?;
+    claim.set_permissions(fs::Permissions::from_mode(0o600))?;
+    claim.lock()?;
+    let mut record = [42; 64];
+    record[..32].copy_from_slice(blake3::hash(socket.as_os_str().as_encoded_bytes()).as_bytes());
+    use std::os::unix::fs::FileExt;
+    claim.write_all_at(&record, 0)?;
+    let plan = plan(root, 1)?;
+    let task = tokio::task::spawn_blocking({
+        let root = root.to_owned();
+        move || plan.start_for(&root, &root, Default::default(), lease::Mode::Fetch)
+    });
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut mac = None;
+        for op in [6, if replaced { 6 } else { 0 }] {
+            let (mut control, _) = listener.accept().await?;
+            let mut version = [0; lease::VERSION.len()];
+            control.read_exact(&mut version).await?;
+            assert_eq!(version, lease::VERSION);
+            assert_eq!(control.read_u8().await?, op);
+            let mut key = [0; 32];
+            control.read_exact(&mut key).await?;
+            if mac.is_none() {
+                mac = Some(key);
+                if replaced {
+                    record[63] += 1;
+                    claim.write_all_at(&record, 0)?;
+                }
+                control.write_u8(1).await?;
+                if replaced {
+                    // The stale fallback connection must close without a
+                    // full Join. Only the next fetch Join may use the new MAC.
+                    let (mut stale, _) = listener.accept().await?;
+                    assert_eq!(stale.read(&mut [0]).await?, 0);
+                }
+            } else {
+                assert_eq!(mac != Some(key), replaced);
+                control.write_u8(0).await?;
+                control.write_all(&[7; 32]).await?;
+                let lease = task.await??;
+                assert_eq!(*lease.generation.borrow(), Some([7; 32]));
+                break;
+            }
+        }
+        Ok(())
+    })
+    .await?
+}

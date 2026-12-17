@@ -49,11 +49,15 @@ is available. The key does not authorize a tool call, expand the recipient's
 role, or enroll a host in a sharing group.
 
 [Optional machine sharing](../docs/sharing.md) applies to admitted known-key
-Open and Stat requests in live sessions at the standard persistent local root,
-including requests through shell projections. Tau consults authenticated peers
-only after a complete local miss. Tau can confirm group absence only if every
-peer returns a complete negative response. The first verified positive response
-can supply the entire original. Each peer resolves inbound requests locally,
+Open and Stat requests in live sessions (including requests through shell
+projections) and to standalone `tau blob download`, in both cases at the
+standard persistent local root. Tau consults authenticated peers only after a
+complete local miss. A standalone download can start an outbound-only worker
+without a session. Inbound service requires a live session lease; a download
+that joins an already running legacy worker may hold that lease for the duration
+of the fetch. Tau can confirm group absence only if every peer returns a
+complete negative response. The first verified positive response can supply
+the entire original. Each peer resolves inbound requests locally,
 including protected aliases. Those requests grant no discovery, mutation or
 retention authority.
 

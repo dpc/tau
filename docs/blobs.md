@@ -56,8 +56,12 @@ or safety. See [SPEC-shared-blobs](../specs/SPEC-shared-blobs.md).
 
 Run `tau blob download tau-blob:0123456789abcdef01234567` to stage a private
 copy for a local viewer. Pass the plain URI without Markdown angle brackets.
-The helper uses the Tau state directory selected by `--harness-state-dir` or
-`TAU_HARNESS_STATE_DIR`. It needs no running session.
+Use `--harness-state-dir` or `TAU_HARNESS_STATE_DIR` to select the Tau state
+directory. Tau verifies local hits without loading sharing credentials. If Tau
+confirms a miss at the standard state directory, it uses
+[configured machine sharing](sharing.md), including `--harness-config` overrides,
+to fetch and verify a local copy. Only the serving host needs a running session.
+Alternate roots and forwarded-store configurations stay local.
 
 On success, the helper writes only the absolute UTF-8 file path and a trailing
 newline to stdout. The file contains the verified original bytes. Tau keeps safe

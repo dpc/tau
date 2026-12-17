@@ -862,7 +862,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                 std::env::var_os(key)
             }
         };
-        // Offline blob and identity commands are independent of startup aliases
+        // Blob and identity commands are independent of startup aliases
         // inherited from the terminal environment.
         let alias_environment = |name| {
             if !version
@@ -952,8 +952,9 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
             &command,
             DispatchCommand::Other(cli::Command::Provider { .. })
         );
-        let supports_file =
-            (consumes_harness_settings && !dump_initial_prompt) || provider_maintenance;
+        let supports_file = (consumes_harness_settings && !dump_initial_prompt)
+            || provider_maintenance
+            || matches!(&command, DispatchCommand::Other(cli::Command::Blob { .. }));
         if !harness.extra_agents_dirs.is_empty()
             && (!consumes_harness_settings
                 || dump_initial_prompt
@@ -1102,9 +1103,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
             DispatchCommand::Other(cli::Command::Share { .. }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "share public-id")?;
             }
-            DispatchCommand::Other(cli::Command::Blob { .. }) => {
-                reject_harness_config_overrides(&harness_config_overrides, "blob download")?;
-            }
+            DispatchCommand::Other(cli::Command::Blob { .. }) => {}
             DispatchCommand::Other(cli::Command::Message { .. }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "message")?;
             }
@@ -1355,7 +1354,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
             }
             DispatchCommand::Other(cli::Command::Blob {
                 command: cli::BlobCommand::Download { uri },
-            }) => blob_download::run(uri),
+            }) => blob_download::run(uri, harness.profile.as_deref(), &harness_config_overrides),
             DispatchCommand::Other(cli::Command::Message {
                 recipient,
                 message,

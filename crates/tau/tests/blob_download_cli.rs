@@ -195,3 +195,62 @@ fn assert_failed(offline: &Offline, uri: &str) {
     assert!(output.stdout.is_empty(), "{uri}: {output:?}");
     assert!(!output.stderr.is_empty(), "{uri}: {output:?}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sharing_override_is_lazy_and_only_used_for_standard_root_misses() {
+    let offline = Offline::new();
+    let root = offline.root.path();
+    let (uri, object) = offline.blob("blake3", Some("known.txt"), None, b"present");
+    fs::rename(root.join("state"), root.join("tau")).expect("standard state root");
+    let roster = serde_json::json!({
+        "identity_file":root.join("missing identity"),
+        "group_key_file":root.join("missing group"),
+        "members":["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a","3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"]
+    });
+    let run = |uri: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tau"))
+            .env_clear()
+            .envs(tau_test_support::llvm_profile_environment())
+            .env("HOME", root)
+            .env("XDG_STATE_HOME", root)
+            .arg(format!("--harness-config=sharing={roster}"))
+            .args(extra)
+            .args(["blob", "download", uri])
+            .output()
+            .expect("download")
+    };
+    let hit = run(&uri, &[]);
+    assert!(hit.status.success(), "{hit:?}");
+    assert!(hit.stderr.is_empty());
+    assert_eq!(hit.stdout.iter().filter(|&&b| b == b'\n').count(), 1);
+    let fail = |uri: &str, extra: &[&str], reason: &str| {
+        let out = run(uri, extra);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    };
+    let missing = "tau-blob:000000000000000000000000";
+    fail(missing, &[], "sharing.identity_file");
+    fail(missing, &["--harness-config=sharing=null"], "NotFound");
+    fail(
+        missing,
+        &["--harness-config=use_forwarded_blobs=true"],
+        "NotFound",
+    );
+    fail(
+        missing,
+        &[
+            "--harness-state-dir",
+            root.join("other").to_str().expect("UTF-8 path"),
+        ],
+        "NotFound",
+    );
+    let relative = object
+        .strip_prefix(root.join("state"))
+        .expect("fixture object");
+    fs::write(root.join("tau").join(relative).join("data"), b"damaged").expect("corrupt object");
+    fail(&uri, &[], "Integrity");
+}

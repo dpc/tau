@@ -86,7 +86,7 @@ mod session_cleanup;
 mod session_init_deadline;
 mod settings;
 mod sharing;
-pub use sharing::{run_sharing_worker, sharing_public_id};
+pub use sharing::{fetch_shared_blob, run_sharing_worker, sharing_public_id};
 mod shutdown_tool;
 mod tool_turn;
 mod trace_export;

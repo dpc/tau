@@ -1,4 +1,4 @@
-//! Offline blob download and private staging for local viewers.
+//! Local-first blob download and private staging for local viewers.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -6,7 +6,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tau_proto::BlobKey;
+use tau_config::settings::{self, HarnessConfigCliOverride, HarnessConfigSource};
+use tau_proto::{BlobError, BlobKey};
 
 use crate::{CliError, blob_file};
 
@@ -21,10 +22,41 @@ pub(crate) fn parse_uri(uri: &str) -> Result<BlobKey, &'static str> {
 }
 
 /// Downloads a verified original and prints the single path used to open it.
-pub(crate) fn run(key: BlobKey) -> Result<(), CliError> {
+pub(crate) fn run(
+    key: BlobKey,
+    profile: Option<&str>,
+    overrides: &[HarnessConfigCliOverride],
+) -> Result<(), CliError> {
     let state_root = tau_session_inspect::default_state_dir();
-    let (descriptor, bytes) = tau_harness::download_local_blob(&state_root, key)
-        .map_err(|error| CliError::Participant(error.to_string()))?;
+    let local = || tau_harness::download_local_blob(&state_root, key.clone());
+    let result = match local() {
+        Err(BlobError::NotFound)
+            if settings::standard_state_dir().as_ref() == Some(&state_root) =>
+        {
+            let file = tau_config::paths::harness_config_file();
+            let selection = if file.is_none() {
+                settings::selected_profile(profile)
+                    .map_err(|error| CliError::Participant(error.to_string()))?
+            } else {
+                None
+            };
+            let source = file.as_deref().map_or(
+                HarnessConfigSource::Discovered(selection.as_ref()),
+                HarnessConfigSource::File,
+            );
+            let settings = settings::load_harness_settings_with_source_and_cli_overrides_in(
+                &settings::TauDirs::default(),
+                source,
+                &[],
+                overrides,
+            )
+            .map_err(|error| CliError::Participant(error.to_string()))?;
+            tau_harness::fetch_shared_blob(&state_root, &settings, &key)?;
+            local()
+        }
+        result => result,
+    };
+    let (descriptor, bytes) = result.map_err(|error| CliError::Participant(error.to_string()))?;
     let media =
         blob_file::infer(&bytes).map_err(|error| CliError::Participant(error.to_owned()))?;
     let name = blob_file::file_name(&descriptor.identity, &media, || {

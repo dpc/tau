@@ -1,4 +1,4 @@
-//! Live-only sharing. Never pass secret bytes through config or
+//! Lease-based sharing. Never pass secret bytes through config or
 //! diagnostics.
 mod broker;
 pub(crate) mod client;
@@ -23,6 +23,25 @@ use zeroize::Zeroizing;
 pub fn sharing_public_id(path: &Path) -> io::Result<String> {
     let seed = read_key(path, "sharing.identity_file")?;
     Ok(SecretKey::from_bytes(&seed).public().to_string())
+}
+
+/// Fetch one confirmed local miss for standalone download. Call outside Tokio;
+/// success means the caller should reopen and verify the local original.
+pub fn fetch_shared_blob(
+    root: &Path,
+    settings: &tau_config::settings::HarnessSettings,
+    key: &tau_proto::BlobKey,
+) -> io::Result<()> {
+    let Some(plan) = validate_startup(&settings.startup, root, false)? else {
+        return Err(io::Error::other(tau_proto::BlobError::NotFound));
+    };
+    let lease = plan.start_for(
+        root,
+        &crate::runtime_dir::prepare_harnesses_dir()?,
+        settings.blob_limits,
+        lease::Mode::Fetch,
+    )?;
+    lease.fetch_once(key)
 }
 
 pub(crate) fn validate_startup(

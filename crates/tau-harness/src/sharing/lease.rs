@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::{io, thread};
@@ -34,7 +35,26 @@ pub(crate) struct Lease {
     pub(crate) socket: PathBuf,
 }
 
+impl Lease {
+    pub(super) fn fetch_once(&self, key: &tau_proto::BlobKey) -> io::Result<()> {
+        let alive = AtomicBool::new(true);
+        match self.runtime.block_on(self.client().fetch(key, &alive)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(io::Error::other(tau_proto::BlobError::NotFound)),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Mode {
+    Full = 0,
+    Fetch = 6,
+}
+
 struct Monitor {
+    mode: Mode,
     root: PathBuf,
     socket: PathBuf,
     launch: String,
@@ -100,6 +120,16 @@ impl Plan {
         runtime: &Path,
         limits: tau_proto::BlobLimits,
     ) -> io::Result<Lease> {
+        self.start_for(root, runtime, limits, Mode::Full)
+    }
+
+    pub(super) fn start_for(
+        self,
+        root: &Path,
+        runtime: &Path,
+        limits: tau_proto::BlobLimits,
+        mode: Mode,
+    ) -> io::Result<Lease> {
         let root = root.canonicalize()?;
         let socket = socket_path(runtime, &root);
         runtime_dir::validate_socket_path(&socket)?;
@@ -115,6 +145,7 @@ impl Plan {
             }),
         ))?;
         let monitor = Monitor {
+            mode,
             policy: policy(&root, limits, &self.credentials),
             root,
             socket: socket.clone(),
@@ -175,6 +206,11 @@ impl Monitor {
                     // No application traffic shares this control stream.
                     let _ = stream.read_u8().await;
                     publish.send_replace(None);
+                    if self.mode == Mode::Fetch {
+                        // Keep the runtime driving the outstanding client
+                        // until its owner drops the lease; never re-elect.
+                        return std::future::pending().await;
+                    }
                     pause = Duration::from_millis(100);
                 }
                 Err(e) => {
@@ -231,13 +267,15 @@ impl Monitor {
                     // Publication precedes bind. Never present a MAC based
                     // on metadata observed before connecting to this worker.
                     let key = admission(&claim, &self.socket, self.policy)?;
-                    match Self::join(stream, key).await {
+                    match self.join(stream, key, spawned, &claim).await {
                         Err(e)
                             if matches!(
                                 e.kind(),
                                 io::ErrorKind::UnexpectedEof
                                     | io::ErrorKind::ConnectionReset
                                     | io::ErrorKind::BrokenPipe
+                                    | io::ErrorKind::NotFound
+                                    | io::ErrorKind::ConnectionRefused
                             ) => {}
                         other => return other,
                     }
@@ -248,11 +286,32 @@ impl Monitor {
         }
     }
 
-    async fn join(mut stream: UnixStream, key: blake3::Hash) -> io::Result<(UnixStream, [u8; 32])> {
-        stream.write_all(VERSION).await?;
-        stream.write_u8(0).await?;
-        stream.write_all(key.as_bytes()).await?;
-        if stream.read_u8().await? != 0 {
+    async fn join(
+        &self,
+        mut stream: UnixStream,
+        key: blake3::Hash,
+        spawned: bool,
+        claim: &File,
+    ) -> io::Result<(UnixStream, [u8; 32])> {
+        async fn request(stream: &mut UnixStream, mode: Mode, key: blake3::Hash) -> io::Result<u8> {
+            stream.write_all(VERSION).await?;
+            stream.write_u8(mode as u8).await?;
+            stream.write_all(key.as_bytes()).await?;
+            stream.read_u8().await
+        }
+        let mut status = request(&mut stream, self.mode, key).await?;
+        if self.mode == Mode::Fetch && !spawned && status == 1 {
+            // Legacy local/3 rejects unknown ops with 1. Only extend an
+            // existing worker: reuse the original incarnation-bound MAC.
+            stream = UnixStream::connect(&self.socket).await?;
+            check_uid(&stream)?;
+            // A replacement worker must first see a fetch-only join.
+            if admission(claim, &self.socket, self.policy)? != key {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            status = request(&mut stream, Mode::Full, key).await?;
+        }
+        if status != 0 {
             return Err(io::Error::other("incompatible sharing worker policy"));
         }
         let mut id = [0; 32];

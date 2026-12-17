@@ -1,6 +1,6 @@
 //! The election claim lives on stdin until process exit. Network binding
 //! and all network work are subordinate to local control leases.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsFd;
@@ -70,7 +70,7 @@ pub fn run_sharing_worker() -> io::Result<()> {
 
 enum Request {
     Socket([u8; 32], u8),
-    Join,
+    Join(lease::Mode),
     Fetch([u8; 32], tau_proto::BlobKey),
 }
 
@@ -89,7 +89,17 @@ async fn handshake(
     stream.read_exact(&mut key).await?;
     let request = match op {
         super::broker::LISTEN..=super::broker::CLAIM => Request::Socket(key, op),
-        0 if policy == blake3::Hash::from_bytes(key) => Request::Join,
+        op if op == lease::Mode::Full as u8 && policy == blake3::Hash::from_bytes(key) => {
+            Request::Join(lease::Mode::Full)
+        }
+        op if op == lease::Mode::Fetch as u8 => {
+            if policy != blake3::Hash::from_bytes(key) {
+                // Distinct from an old worker's unknown-operation reply.
+                stream.write_u8(2).await?;
+                return Err(io::Error::other("incompatible lease"));
+            }
+            Request::Join(lease::Mode::Fetch)
+        }
         1 => {
             let mut bytes = [0; 24];
             stream.read_exact(&mut bytes).await?;
@@ -121,12 +131,15 @@ async fn serve(
     let mut claims = JoinSet::new();
     let broker = Arc::new(Broker::default());
     let mut active: HashMap<_, watch::Sender<()>> = HashMap::new();
+    let mut full = HashSet::new();
+    let (serve_peers, inbound) = watch::channel(false);
     let (network, ready) = watch::channel(None);
     let mut router = std::pin::pin!(transport::run(
         credentials,
         catalog.clone(),
         broker.clone(),
-        network
+        network,
+        inbound
     ));
     let startup = sleep(lease::START);
     tokio::pin!(startup);
@@ -136,6 +149,7 @@ async fn serve(
             closed = leases.join_next(), if !leases.is_empty() => {
                 let id = closed.expect("lease task").map_err(io::Error::other)?;
                 active.remove(&id);
+                if full.remove(&id) && full.is_empty() { serve_peers.send_replace(false); }
                 if active.is_empty() { return Ok(()); }
             }
             _ = &mut startup, if active.is_empty() => return Ok(()),
@@ -155,7 +169,7 @@ async fn serve(
                             super::broker::CLAIM => &mut claims,
                             _ => &mut controls,
                         };
-                        if jobs.len() >= 64 { continue; }
+                        if !full.contains(&id) || jobs.len() >= 64 { continue; }
                         let Some(owner) = active.get(&id) else { continue; };
                         let mut revoked = owner.subscribe();
                         let fleet = ready.borrow().clone();
@@ -168,18 +182,21 @@ async fn serve(
                             }
                         });
                     }
-                    Request::Join => {
+                    Request::Join(mode) => {
                         if leases.len() >= 1024 { continue; }
                         let id = rand::random::<[u8; 32]>();
                         let (cancel, _) = watch::channel(());
                         active.insert(id, cancel);
+                        if mode == lease::Mode::Full && full.insert(id) && full.len() == 1 {
+                            serve_peers.send_replace(true);
+                        }
                         leases.spawn(hold(stream, id));
                     }
                     Request::Fetch(id, key) => {
                         if transfers.len() >= 64 { continue; }
                         let Some(owner) = active.get(&id) else { continue; };
                         let mut revoked = owner.subscribe();
-                        let fleet = ready.borrow().clone();
+                        let fleet = ready.clone();
                         let catalog=catalog.clone();
                         transfers.spawn(async move {
                             tokio::select! {
@@ -215,11 +232,17 @@ async fn hold(mut stream: UnixStream, id: [u8; 32]) -> [u8; 32] {
 
 async fn fetch(
     mut stream: UnixStream,
-    fleet: Option<Arc<transport::Fleet>>,
+    mut ready: watch::Receiver<Option<Arc<transport::Fleet>>>,
     catalog: Arc<transport::Catalog>,
     key: tau_proto::BlobKey,
 ) {
-    let Some(fleet) = fleet else { return };
+    let fleet = tokio::select! {
+        _ = stream.read_u8() => return,
+        result = ready.wait_for(Option::is_some) => {
+            let Ok(fleet) = result else {return};
+            fleet.clone().expect("ready fleet")
+        }
+    };
     let status = tokio::select! {
         _ = stream.read_u8() => return,
         result = catalog.fetch(fleet,key) => match result {

@@ -419,6 +419,7 @@ pub(super) async fn run(
     catalog: Arc<Catalog>,
     broker: Arc<Broker>,
     ready: watch::Sender<Option<Arc<Fleet>>>,
+    mut inbound: watch::Receiver<bool>,
 ) {
     loop {
         if let Ok(endpoint) = bind(c.identity.clone()).await {
@@ -433,7 +434,20 @@ pub(super) async fn run(
                 c.clone(),
                 peers,
             ))));
-            accept(endpoint, c.clone(), catalog.clone(), broker.clone()).await;
+            // Keep the outbound fleet through transitions, but drop the
+            // entire inbound task tree when the last full lease closes.
+            loop {
+                let enabled = *inbound.borrow_and_update();
+                tokio::select! {
+                    biased;
+                    changed = inbound.changed() => if changed.is_err() {return},
+                    _ = accept(endpoint.clone(), c.clone(), catalog.clone(), broker.clone()), if enabled => break,
+                    incoming = endpoint.accept(), if !enabled => match incoming {
+                        Some(incoming) => incoming.refuse(),
+                        None => break,
+                    }
+                }
+            }
             ready.send_replace(None);
         }
         sleep(Duration::from_secs(2)).await;
