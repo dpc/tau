@@ -1,7 +1,7 @@
 //! Actual CLI processes against a disposable, keyless recipient and message
 //! tool.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::fd::AsFd as _;
 use std::process::{Child, Output, Stdio};
 use std::sync::mpsc;
@@ -278,7 +278,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
 fn wait_for_deadline_exit(mut child: Child) -> Result<Output, Box<dyn std::error::Error>> {
     let readiness = open_pidfd(child.id()).and_then(|pidfd| {
         let mut fds = [PollFd::new(pidfd.as_fd(), PollFlags::POLLIN)];
-        poll(&mut fds, 8_000u16).map_err(std::io::Error::from)
+        poll(&mut fds, 8_000u16).map_err(io::Error::from)
     });
     if !matches!(readiness, Ok(1)) {
         let _ = child.kill();

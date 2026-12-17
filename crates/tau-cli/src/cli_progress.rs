@@ -4,6 +4,7 @@
 
 use std::io::{self, Write as _};
 use std::sync::mpsc;
+use std::thread;
 
 use tau_harness::response_schema::MAX_CORRECTIONS;
 
@@ -46,7 +47,7 @@ pub(crate) fn progress_writer(
 ) -> io::Result<(mpsc::Sender<Progress>, WriteResult)> {
     let (tx, rx) = mpsc::channel();
     let (done, result) = mpsc::channel();
-    std::thread::Builder::new()
+    thread::Builder::new()
         .name("tau-cli-progress".to_owned())
         .spawn(move || {
             let _ = done.send(rx.into_iter().try_for_each(&mut report));

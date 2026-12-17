@@ -4,6 +4,7 @@
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use tau_proto::{
@@ -13,6 +14,7 @@ use tau_proto::{
 
 use crate::CliError;
 use crate::cli_progress::Progress;
+use crate::ui_client::UiInputReader;
 
 #[cfg(test)]
 mod tests;
@@ -34,7 +36,7 @@ pub(crate) fn run(
         // Input (including stdin) and recipient discovery can block. This
         // worker only prepares the request; it cannot send it after expiry.
         let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        thread::Builder::new()
             .name("tau-message-prepare".to_owned())
             .spawn(move || {
                 let _ = tx.send(prepare());
@@ -94,7 +96,7 @@ pub(crate) fn run(
 }
 
 fn finish_response(
-    reader: crate::ui_client::UiInputReader,
+    reader: UiInputReader,
     deadline: Option<Instant>,
     report: impl FnMut(Progress) -> Result<(), CliError> + Send + 'static,
 ) -> Result<Option<String>, CliError> {
@@ -162,7 +164,7 @@ fn prepare_request(
 }
 
 fn await_response(
-    mut reader: crate::ui_client::UiInputReader,
+    mut reader: UiInputReader,
     deadline: Option<Instant>,
     mut report: impl FnMut(Progress) -> Result<(), CliError>,
 ) -> Result<Option<String>, CliError> {

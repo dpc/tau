@@ -26,7 +26,7 @@ fn cli_message_timeout_closes_reply_socket_before_ack_output_finishes() {
     let (unblock, ack_blocked) = mpsc::channel::<()>();
     let client = std::thread::spawn(move || {
         finish_response(
-            crate::ui_client::UiInputReader::new(Box::new(caller)),
+            UiInputReader::new(Box::new(caller)),
             Some(Instant::now() + Duration::from_millis(250)),
             move |_| {
                 ack_started.send(()).expect("observe ACK output");
@@ -128,7 +128,7 @@ fn cli_message_corrections_precede_exact_final_response() {
     drop(writer);
     let (tx, rx) = mpsc::channel();
     let answer = finish_response(
-        crate::ui_client::UiInputReader::new(Box::new(caller)),
+        UiInputReader::new(Box::new(caller)),
         Some(Instant::now() + Duration::from_secs(2)),
         move |progress| {
             tx.send(progress).expect("progress");
