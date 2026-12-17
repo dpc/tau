@@ -500,6 +500,11 @@ pub enum CliMessageResult {
         /// Fixed harness diagnostic rather than sender-controlled payload.
         reason: String,
     },
+    /// An invalid reply left the response address open (29.62+).
+    CorrectionRequested {
+        /// One-based correction number, without the rejected text.
+        correction: u8,
+    },
     /// The delivered request exhausted its response attempts.
     ResponseFailed {
         /// Validation diagnostic without the rejected answer.

@@ -357,8 +357,20 @@ fn check_buffered_reply(exhaust: bool) {
             tau_proto::CliMessageResult::Delivered { .. }
         ))
     ));
+    if exhaust {
+        for expected in 1..=2 {
+            assert_eq!(
+                reader.read_message().expect("progress"),
+                Some(HarnessOutputMessage::CliMessageResult(
+                    tau_proto::CliMessageResult::CorrectionRequested {
+                        correction: expected
+                    }
+                ))
+            );
+        }
+    }
     let Some(HarnessOutputMessage::CliMessageResult(reply)) =
-        reader.read_message().expect("response second")
+        reader.read_message().expect("terminal response")
     else {
         panic!("missing reply");
     };
@@ -383,10 +395,20 @@ fn check_buffered_reply(exhaust: bool) {
 /// Only the corrected answer reaches the socket; retries reuse one delivery.
 #[test]
 fn cli_message_schema_retries_only_the_reply() {
+    check_schema_retries(true);
+    check_schema_retries(false);
+}
+
+fn check_schema_retries(progress: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = echo_harness(temp.path()).expect("harness");
     let agent = ensure_test_user_agent(&mut h);
     let (connection, mut reader) = caller(&mut h);
+    if !progress {
+        h.runtime_io
+            .bus
+            .set_protocol_version(&connection, tau_proto::ProtocolVersion::new(29, 61));
+    }
     deliver_with_schema(
         &mut h,
         &connection,
@@ -407,11 +429,22 @@ fn cli_message_schema_retries_only_the_reply() {
         .next()
         .expect("address")
         .clone();
-    for invalid in [r#"{"a":1,"a":2}"#, "[]"] {
+    for (expected, invalid) in (1..).zip([r#"{"a":1,"a":2}"#, "[]"]) {
         let err = h
             .publish_cli_response(&address, invalid.into())
             .expect_err("correction");
         assert!(err.contains("same address"), "{err}");
+        if !progress {
+            continue;
+        }
+        assert_eq!(
+            reader.read_message().expect("progress"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                tau_proto::CliMessageResult::CorrectionRequested {
+                    correction: expected
+                }
+            ))
+        );
     }
     h.publish_cli_response(&address, " { } ".into())
         .expect("correct reply");

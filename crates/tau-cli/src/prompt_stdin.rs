@@ -14,6 +14,7 @@ use tau_proto::{
     ProviderResponseUpdated, UiCreateAgentOutcome,
 };
 
+use crate::cli_progress::Progress;
 use crate::daemon::{
     DaemonCliOverrides, DaemonHandle, InitialUiStdio, daemon_output_for_session, resolve_daemon,
     storage_mode_from_ephemeral,
@@ -137,6 +138,9 @@ pub(crate) fn run_exec(
         let (messages, mut output) = admit_prompt(reader, submitted, Some(control))?;
         let root = output.agent_id.clone().expect("admitted agent");
         let _ = agent_id.set(root.clone());
+        if let Some(tx) = &control.notices {
+            let _ = tx.send(Progress::PromptAccepted);
+        }
         let mut corrections = 0;
         loop {
             output.settlement = Some(Settlement::new(
@@ -154,6 +158,9 @@ pub(crate) fn run_exec(
             corrections += 1;
             *crate::locked(&control.progress) = None;
             output = submit_correction(&mut writer, session_id, &root, corrections, text, schema)?;
+            if let Some(tx) = &control.notices {
+                let _ = tx.send(Progress::CorrectionRequested(corrections));
+            }
         }
     })();
     let requested = crate::ui_client::send_message(

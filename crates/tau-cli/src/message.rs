@@ -12,6 +12,7 @@ use tau_proto::{
 };
 
 use crate::CliError;
+use crate::cli_progress::Progress;
 
 #[cfg(test)]
 mod tests;
@@ -84,7 +85,7 @@ pub(crate) fn run(
     }
     sent.map_err(|err| error(format!("{}: {err}", disconnect_diagnostic(false))))?;
     drop(writer);
-    if let Some(message) = finish_response(reader, deadline, report_delivery)? {
+    if let Some(message) = finish_response(reader, deadline, Progress::report)? {
         let mut stdout = io::stdout().lock();
         stdout.write_all(message.as_bytes())?;
         stdout.flush()?;
@@ -95,30 +96,23 @@ pub(crate) fn run(
 fn finish_response(
     reader: crate::ui_client::UiInputReader,
     deadline: Option<Instant>,
-    report_delivery: impl FnOnce() -> Result<(), CliError> + Send + 'static,
+    report: impl FnMut(Progress) -> Result<(), CliError> + Send + 'static,
 ) -> Result<Option<String>, CliError> {
-    let mut acknowledgement = None;
-    let response = await_response(reader, deadline, || {
-        if deadline.is_some() {
-            // Emit the ACK promptly without letting a blocked stderr keep the
-            // reply address alive past the deadline.
-            acknowledgement = Some(
-                std::thread::Builder::new()
-                    .name("tau-message-ack".to_owned())
-                    .spawn(report_delivery)?,
-            );
-            Ok(())
-        } else {
-            report_delivery()
-        }
-    });
-    // The response reader closes the socket before we join the ACK writer.
-    if let Some(acknowledgement) = acknowledgement {
-        acknowledgement
-            .join()
-            .map_err(|_| error("delivery acknowledgement writer stopped"))??;
+    if deadline.is_none() {
+        return await_response(reader, deadline, report);
     }
-    response
+    // The response reader closes the socket before we join the writer.
+    let (tx, written) = crate::cli_progress::progress_writer(report)?;
+    let result = await_response(reader, deadline, move |progress| {
+        let _ = tx.send(progress);
+        Ok(())
+    });
+    let written = written
+        .recv()
+        .map_err(|_| error("progress writer stopped"))?;
+    let value = result?;
+    written?;
+    Ok(value)
 }
 
 fn prepare_request(
@@ -170,11 +164,11 @@ fn prepare_request(
 fn await_response(
     mut reader: crate::ui_client::UiInputReader,
     deadline: Option<Instant>,
-    on_delivery: impl FnOnce() -> Result<(), CliError>,
+    mut report: impl FnMut(Progress) -> Result<(), CliError>,
 ) -> Result<Option<String>, CliError> {
-    let mut on_delivery = Some(on_delivery);
+    let mut delivered = false;
+    let mut corrections = 0;
     loop {
-        let delivered = on_delivery.is_none();
         let result = reader.read_message();
         // Buffered messages, as well as new socket reads, share the cutoff.
         if deadline_elapsed(deadline) {
@@ -187,13 +181,26 @@ fn await_response(
             HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Delivered {
                 ..
             }) => {
-                let Some(on_delivery) = on_delivery.take() else {
+                if delivered {
                     return Err(error("duplicate delivery acknowledgement"));
-                };
-                on_delivery()?;
+                }
+                delivered = true;
+                report(Progress::MessageDelivered)?;
                 if deadline.is_none() {
                     return Ok(None);
                 }
+            }
+            HarnessOutputMessage::CliMessageResult(
+                tau_proto::CliMessageResult::CorrectionRequested { correction },
+            ) => {
+                if !delivered
+                    || correction != corrections + 1
+                    || correction > tau_harness::response_schema::MAX_CORRECTIONS
+                {
+                    return Err(error("unexpected correction notice"));
+                }
+                corrections = correction;
+                report(Progress::CorrectionRequested(correction))?;
             }
             HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response {
                 message,
@@ -217,11 +224,6 @@ fn await_response(
             _ => {}
         }
     }
-}
-
-fn report_delivery() -> Result<(), CliError> {
-    io::stderr().write_all(b"message delivered\n")?;
-    Ok(())
 }
 
 fn deadline_elapsed(deadline: Option<Instant>) -> bool {

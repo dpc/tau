@@ -15,6 +15,7 @@ use serde::Serialize;
 use tau_harness::SessionLaunchStatus;
 use tau_proto::{AgentId, SessionId};
 
+use crate::cli_progress::{Progress, progress_writer};
 use crate::cli_timeout::{DEFAULT_RESPONSE_TIMEOUT, parse_timeout};
 use crate::daemon::{DaemonCliOverrides, daemon_output_for_session, resolve_daemon};
 use crate::{CliError, PromptStdinError, prompt_stdin, terminal_text};
@@ -123,6 +124,8 @@ pub(crate) struct ExecControl {
     deadline: Instant,
     /// Signal handlers set this flag without running cleanup in signal context.
     interrupted: Arc<AtomicBool>,
+    /// Ordered stderr notices from the private UI worker.
+    pub(crate) notices: Option<mpsc::Sender<Progress>>,
     /// Last content-free observation, available even if the worker stalls.
     pub(crate) progress: Arc<Mutex<Option<String>>>,
 }
@@ -135,6 +138,7 @@ impl ExecControl {
             started,
             deadline: started + timeout,
             interrupted: Arc::new(AtomicBool::new(false)),
+            notices: None,
             progress: Arc::default(),
         }
     }
@@ -372,6 +376,25 @@ impl ExecRun {
         overrides: DaemonCliOverrides<'_>,
         ephemeral: bool,
     ) -> Result<(), CliError> {
+        // Unlike the delivery ACK in `tau message`, exec progress is
+        // best-effort. A broken or undrained stderr must not prevent
+        // accounting, isolated cleanup or delivery of a successful answer.
+        let Ok((notices, written)) = progress_writer(Progress::report) else {
+            return self.run_with_notices(session_id, role, overrides, ephemeral, None);
+        };
+        let result = self.run_with_notices(session_id, role, overrides, ephemeral, Some(notices));
+        let _ = written.recv_timeout(Duration::from_millis(100));
+        result
+    }
+
+    fn run_with_notices(
+        &mut self,
+        session_id: SessionId,
+        role: Option<&str>,
+        overrides: DaemonCliOverrides<'_>,
+        ephemeral: bool,
+        notices: Option<mpsc::Sender<Progress>>,
+    ) -> Result<(), CliError> {
         self.session_id = Some(session_id.clone());
         self.control.remaining()?;
         let storage_mode = crate::daemon::storage_mode_from_ephemeral(ephemeral);
@@ -407,7 +430,8 @@ impl ExecRun {
         let role = role.map(str::to_owned);
         let schema = self.schema.take();
         let prompt = std::mem::take(&mut self.args.prompt);
-        let control = self.control.clone();
+        let mut control = self.control.clone();
+        control.notices = notices;
         let agent_id = self.agent_id.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = path_std_thread::Builder::new()

@@ -18,6 +18,7 @@ mod binding_commands;
 mod blob_download;
 mod blob_file;
 mod chat;
+mod cli_progress;
 mod cli_timeout;
 mod daemon;
 mod debug_commands;

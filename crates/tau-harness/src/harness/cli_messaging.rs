@@ -27,7 +27,11 @@ pub(super) struct CliReplyEndpoint {
 
 impl CliReplyEndpoint {
     /// Return an error without consuming the address while corrections remain.
-    fn submit(&mut self, message: String) -> Result<CliMessageResult, String> {
+    fn submit(
+        &mut self,
+        message: String,
+        on_correction: impl FnOnce(u8),
+    ) -> Result<CliMessageResult, String> {
         if self.response.is_some() {
             return Err("CLI response address already used".to_owned());
         }
@@ -46,6 +50,9 @@ impl CliReplyEndpoint {
             }
             self.failures += 1;
             if self.failures <= MAX_CORRECTIONS {
+                if self.acknowledged {
+                    on_correction(self.failures);
+                }
                 return Err(format!(
                     "CLI response correction {}/{MAX_CORRECTIONS}: {reason}. Send corrected JSON to the same address using prior work. Do not repeat the task.",
                     self.failures
@@ -234,7 +241,9 @@ impl Harness {
         {
             return Err("CLI response address expired".to_owned());
         }
-        let response = endpoint.submit(message)?;
+        let response = endpoint.submit(message, |correction| {
+            send_correction(&mut self.runtime_io.bus, &client_id, correction);
+        })?;
         let result = match &response {
             CliMessageResult::ResponseFailed { reason } => Err(reason.clone()),
             _ => Ok(()),
@@ -287,6 +296,11 @@ impl Harness {
             .find(|(_, endpoint)| &endpoint.connection == connection)
             .and_then(|(address, endpoint)| {
                 endpoint.acknowledged = true;
+                // A correction carries only its ordinal. Replay the bounded
+                // prefix after delivery, even if a terminal reply raced us.
+                for correction in 1..=endpoint.failures.min(MAX_CORRECTIONS) {
+                    send_correction(&mut self.runtime_io.bus, connection, correction);
+                }
                 endpoint
                     .response
                     .take()
@@ -300,5 +314,21 @@ impl Harness {
                 HarnessOutputMessage::CliMessageResult(message),
             );
         }
+    }
+}
+
+/// Protocol 29.61 callers can request validation but cannot decode progress.
+fn send_correction(bus: &mut EventBus, connection: &tau_proto::ConnectionId, correction: u8) {
+    if bus
+        .protocol_version(connection)
+        .is_some_and(|version| version >= tau_proto::ProtocolVersion::new(29, 62))
+    {
+        let _ = bus.send_to(
+            connection,
+            None,
+            HarnessOutputMessage::CliMessageResult(CliMessageResult::CorrectionRequested {
+                correction,
+            }),
+        );
     }
 }

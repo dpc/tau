@@ -29,6 +29,14 @@ using its `message` tool. Progress and acknowledgements must not be sent there.
 The address works only inside the receiving harness, not through delegated
 cross-harness replies.
 
+We aim to keep `tau message --wait-response` and [`tau exec`](cli-exec.md)
+consistent for scripts. Both report progress on stderr. For `tau message`,
+correction notices require protocol 29.62 or newer on both the client and
+the harness. Protocol 29.61 supports validation without correction notices.
+`message delivered` confirms that the harness committed the message. It says
+nothing about whether the agent read or answered it. Only an explicit reply
+can trigger a correction.
+
 Stdout contains exactly the final response, with no added newline. Delivery
 acknowledgement and errors go to stderr. Delivery rejection, unsupported old
 harnesses, connection loss, and output failures exit unsuccessfully. One-way

@@ -10,9 +10,11 @@ extension-visible event behavior.
 
 Protocol 29.61 adds the optional `CliMessageRequest.response_schema` field.
 Send it only with `wait_response` and only to an admitted harness running
-protocol 29.61 or newer. Only requests that include the schema can receive
-`CliMessageResult::ResponseFailed` after delivery. Older clients and ordinary
-messages retain their reply policy. See
+protocol 29.61 or newer. After delivery, only requests that include the schema
+can receive a terminal `CliMessageResult::ResponseFailed`. Nonterminal
+`CliMessageResult::CorrectionRequested` notices also require the schema and
+protocol 29.62 or newer on both the client and the harness. The reply policy
+for older clients and ordinary messages stays the same. See
 [SPEC-agent-message-delivery](SPEC-agent-message-delivery.md#local-cli-messages).
 
 Protocol 29.60 adds an optional `audio` field to internal prompt Data. Omit it

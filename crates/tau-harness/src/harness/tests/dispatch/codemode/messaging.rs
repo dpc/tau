@@ -170,6 +170,16 @@ assert "after 3 attempts" in error.details, error
             tau_proto::CliMessageResult::Delivered { .. }
         ))
     ));
+    for expected in 1..=2 {
+        assert_eq!(
+            reader.read_message().expect("progress"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                tau_proto::CliMessageResult::CorrectionRequested {
+                    correction: expected
+                }
+            ))
+        );
+    }
     assert!(matches!(reader.read_message().expect("failure"),
         Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::ResponseFailed { reason })) if reason.contains("after 3 attempts")));
     h.shutdown().expect("shutdown");

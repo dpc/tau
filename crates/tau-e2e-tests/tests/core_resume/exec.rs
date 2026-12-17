@@ -33,6 +33,60 @@ fn exec_input_error_and_plain_answer() -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// Neither a closed nor a full stderr pipe can take away a valid answer.
+#[test]
+fn exec_progress_preserves_result_on_stderr_backpressure() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::io::ErrorKind;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    for closed in [true, false] {
+        let scenario = scenario(vec![ScenarioActionV2::Text {
+            user_text: "<user source=\"ui\">\nplain\n</user>".to_owned(),
+            response: "done".to_owned(),
+        }]);
+        let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+        let (reader, mut writer) = UnixStream::pair()?;
+        let _reader = (!closed).then_some(reader);
+        if !closed {
+            writer.set_nonblocking(true)?;
+            loop {
+                if let Err(err) = writer.write_all(&[0; 4096]) {
+                    assert_eq!(err.kind(), ErrorKind::WouldBlock);
+                    break;
+                }
+            }
+            writer.set_nonblocking(false)?;
+        }
+        let export = fixture.tau_state().join("exec.jsonl");
+        let mut child = fixture
+            .command(None)
+            .args(["exec", "--json", "--accounting-file"])
+            .arg(&export)
+            .arg("plain")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(writer)))
+            .spawn()?;
+        let deadline = Instant::now() + DEADLINE;
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= deadline {
+                child.kill()?;
+                child.wait()?;
+                panic!("stalled progress blocked exec completion");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(result["answer"], "done");
+        assert!(export.metadata()?.len() > 0);
+        fixture.complete();
+    }
+    Ok(())
+}
+
 /// The argument is literal, stdin is untouched, and the tool continuation and
 /// correlated settlement survive a cold read after one JSON result.
 #[test]
@@ -322,6 +376,9 @@ fn exec_timeout_reaps_its_active_harness() -> Result<(), Box<dyn std::error::Err
         result["agent_id"].is_string(),
         "must time out after admission: {result}"
     );
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("prompt accepted"), "{stderr}");
+    assert!(stderr.contains("exec deadline elapsed"), "{stderr}");
     let trace = std::fs::read_to_string(fixture.tau_state().join("timeout.jsonl"))?;
     assert!(trace.contains(r#""record_type":"provider_prompt""#));
     assert!(fixture.trace()?.contains("hold_ready"));
@@ -509,6 +566,15 @@ fn exec_schema_corrections() -> Result<(), Box<dyn std::error::Error>> {
         let output = command.output()?;
         assert!(!String::from_utf8_lossy(&output.stdout).contains("last-private"));
         assert!(!String::from_utf8_lossy(&output.stderr).contains("last-private"));
+        let progress = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            progress.contains(concat!(
+                "prompt accepted\n",
+                "invalid response; correction requested (1/2)\n",
+                "invalid response; correction requested (2/2)\n",
+            )),
+            "{progress}"
+        );
         let ok = final_text.starts_with('4');
         assert_eq!(output.status.success(), ok, "{output:?}");
         if json {

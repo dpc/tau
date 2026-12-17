@@ -165,7 +165,13 @@ and tracks attempts. The harness returns a tool error for each invalid reply.
 The first two invalid replies leave the address open for correction. The third
 consumes the address and reports failure to the caller after the delivery ACK.
 The harness sends only valid replies to the caller as response text.
-Corrections don't resend the task.
+With protocol 29.62 or newer on both the client and the harness, the harness
+sends the caller a nonterminal `CorrectionRequested` notice for each
+correction. The notice carries only the correction number. The harness sends
+these notices after the delivery ACK and before any terminal reply or
+failure, even when submissions race publication. Protocol 29.61 supports
+validation without these notices. The harness doesn't resend the task when it
+requests a correction.
 
 After receipt commits, disconnecting expires the response address without
 retracting the message or cancelling recipient work. Replies to missing or

@@ -16,6 +16,12 @@ EOF. If the prompt argument starts with a hyphen, put `--` before it
 as prompt text, not as a command. `tau --prompt-stdin` remains available as a
 stdin shortcut with unchanged output.
 
+We aim to keep `tau exec` and [`tau message --wait-response`](cli-message.md)
+consistent for scripts. Both report progress on stderr, including requests to
+correct invalid responses. `tau exec` reports `prompt accepted`, even with
+`--json`, when the harness accepts the initial prompt at agent creation.
+`tau message` reports delivery to an existing session.
+
 By default, Tau writes only the final answer to stdout and sends diagnostics
 to stderr. With `--json`, Tau writes one JSON object followed by a newline:
 

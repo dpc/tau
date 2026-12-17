@@ -2,10 +2,13 @@
 
 ## SDK 0.71.0 / skills 0.28.0 (source only)
 
-Protocol 29.61 adds optional schema validation for local CLI replies. Set
-`CliMessageRequest.response_schema` to `None` for ordinary messages. If you
-request validation, handle `CliMessageResult::ResponseFailed` after delivery.
-Configured extensions need no protocol changes.
+This SDK covers protocol 29.61 and 29.62. Protocol 29.61 adds optional
+schema validation for local CLI replies. Set `CliMessageRequest.response_schema`
+to `None` for ordinary messages. If you request validation, handle a terminal
+`CliMessageResult::ResponseFailed` after delivery. With protocol 29.62 or newer
+on both the client and the harness, also handle nonterminal
+`CliMessageResult::CorrectionRequested` notices. Configured extensions need
+no protocol changes.
 
 ## SDK 0.70.0 / skills 0.27.0
 
