@@ -33,8 +33,11 @@ flow uses no watch, listing, named service lookup, or session connection.
 
 Attachment resolves locally first and tries peers only if the bearer is
 absent locally. Each `Open` permits one publisher offer and at most one
-dial. Use `Reject` on the listener to decline the offer. `Accept`
-establishes a duplex stream with the existing credit and FIN semantics.
+established backend connection. If a target resolves to multiple addresses,
+the adapter may try another address only after a definitive connect failure
+and must stay within the same offer and deadline. Use `Reject` on the listener
+to decline the offer. `Accept` establishes a duplex stream with the existing
+credit and FIN semantics.
 Owners must handle cancellation and ambiguous results without automatic
 retry. Worker or link loss resets dependent resources; replay restores none.
 

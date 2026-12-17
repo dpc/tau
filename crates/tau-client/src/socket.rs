@@ -489,7 +489,8 @@ impl Drop for CapabilityListener {
     }
 }
 impl CapabilityListener {
-    /// Wait for a single-use offer. Dial once before accepting.
+    /// Wait for a single-use offer. Establish at most one connection before
+    /// accepting.
     pub fn offer(&self) -> io::Result<Offer> {
         let Notice::Offer(id) = self.0.next()? else {
             return Err(ErrorKind::InvalidData.into());

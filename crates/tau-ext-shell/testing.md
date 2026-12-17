@@ -301,7 +301,12 @@ length where markers expand it.
 
 Run the shell socket tests and the harness test
 `shared_socket_shell_two_roots`. The harness test drives two real shells
-over CBOR and loopback-only Iroh. It checks target and owner restrictions,
-verifies that attaching does not probe the target, and covers binary
-half-close over a Unix target, TCP, withdrawal, and agent unload. You can
-run it without a production identity or discovery service.
+over CBOR and loopback-only Iroh. It checks separate publish and forward
+opt-ins and owner-only controls. It verifies that attaching does not probe the
+target and covers binary half-close over a Unix target, TCP by hostname,
+withdrawal, and agent unload. You can run the harness test without a production
+identity or discovery service.
+
+The shell wire tests check that the extension rejects malformed targets before
+broker setup. They also cover non-loopback numeric addresses and retirement
+during setup.

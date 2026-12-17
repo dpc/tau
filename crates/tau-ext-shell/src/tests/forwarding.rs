@@ -423,27 +423,69 @@ fn forwarded_providers_follow_exact_watches_and_revoke_old_clients() {
 }
 
 #[test]
-fn shared_socket_policy_rejects_nonliteral_targets_and_unsupported_versions() {
-    for (version, target) in [
-        (None, "/tmp/test"),
-        (Some(tau_proto::PROTOCOL_VERSION), "localhost:443"),
-        (Some(tau_proto::PROTOCOL_VERSION), "0.0.0.0:8080"),
-        (Some(tau_proto::PROTOCOL_VERSION), "[::1]:0"),
-        (Some(tau_proto::PROTOCOL_VERSION), "relative.sock"),
-    ] {
-        let (_reader, _writer, done) = spawn_configured(
-            None,
-            version,
+fn shared_socket_policy_requires_supported_protocol_and_explicit_opt_in() {
+    for (version, config) in [
+        (None, cbor_map(vec![("socket_publish", true.into())])),
+        (
+            Some(tau_proto::PROTOCOL_VERSION),
             cbor_map(vec![(
                 "socket_targets",
-                CborValue::Array(vec![target.into()]),
+                CborValue::Array(vec!["/tmp/test".into()]),
             )]),
-        );
+        ),
+    ] {
+        let (_reader, _writer, done) = spawn_configured(None, version, config);
         assert!(
             done.recv_timeout(Duration::from_secs(5))
                 .expect("shutdown")
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn shared_socket_rejects_malformed_targets_before_contacting_broker() {
+    let (mut reader, mut writer, _done) = spawn_configured(
+        None,
+        Some(tau_proto::PROTOCOL_VERSION),
+        cbor_map(vec![("socket_publish", true.into())]),
+    );
+    drain_startup(&mut reader);
+    load_socket_owner(&mut writer, "first");
+    for target in [
+        "relative.sock",
+        "/tmp/malformed\0sock",
+        "http://host:1234",
+        "user@host:1234",
+        "bad..host:1234",
+        "host:65536",
+        "host:+1234",
+        "host:0",
+        "192.0.2.1:0",
+        "192.0.2.256:1234",
+        "[2001:db8::1]:0",
+        "2001:db8::1:1234",
+        "[::1:1234",
+        "[localhost]:1234",
+    ] {
+        writer
+            .write_event(&tool_started(
+                "malformed",
+                "socket_expose",
+                cbor_text_map(vec![("target", target)]),
+                "owner",
+            ))
+            .expect("start");
+        writer.flush().expect("flush");
+        loop {
+            match reader.read_raw_message().expect("read").expect("frame") {
+                HarnessInputMessage::Socket(_) => panic!("broker contacted for {target:?}"),
+                HarnessInputMessage::Emit(m) if matches!(*m.event, Event::ToolErrorReported(_)) => {
+                    break;
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -478,19 +520,19 @@ fn shared_socket_cancel_and_reload_reject_late_publications() {
     let (mut reader, mut writer, _done) = spawn_configured(
         None,
         Some(tau_proto::PROTOCOL_VERSION),
-        cbor_map(vec![(
-            "socket_targets",
-            CborValue::Array(vec!["[::1]:1234".into()]),
-        )]),
+        cbor_map(vec![("socket_publish", true.into())]),
     );
     drain_startup(&mut reader);
     load_socket_owner(&mut writer, "first");
-    for id in ["cancel", "reload"] {
+    for (id, target) in [
+        ("cancel", "[fe80::1234%2]:1234"),
+        ("reload", "192.0.2.1:1234"),
+    ] {
         writer
             .write_event(&tool_started(
                 id,
                 "socket_expose",
-                cbor_text_map(vec![("target", "[::1]:1234")]),
+                cbor_text_map(vec![("target", target)]),
                 "owner",
             ))
             .expect("start");

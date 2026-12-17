@@ -1,8 +1,10 @@
 //! Live bearer tools. Owners are one agent load in this shell, never references
 //! reconstructed from a transcript.
+mod dial;
 mod registry;
 mod relay;
 mod setup;
+mod target;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -26,7 +28,7 @@ pub(crate) fn specs() -> [ToolSpec; 3] {
             "socket_expose",
             "target",
             "{socket: str, handle: str}",
-            "Delegate an allowed absolute Unix path or numeric loopback IP:port. Share only the secret tau-socket reference with the intended connector. Transcripts can retain it.",
+            "Delegate an absolute Unix socket path or a TCP host:port (bracket IPv6) reachable from this shell. Share only the secret tau-socket reference with the intended connector. Transcripts can retain it.",
         ),
         spec(
             "socket_forward",
@@ -62,20 +64,6 @@ fn spec(name: &str, arg: &str, result: &str, description: &str) -> ToolSpec {
         background_support: None,
         examples: vec![],
     }
-}
-
-/// Reject malformed addresses before accepting calls.
-pub(crate) fn validate(cfg: &ExtConfig) -> tau_client::ClientResult<()> {
-    if cfg
-        .socket_targets
-        .iter()
-        .any(|s| relay::address(s).is_none())
-    {
-        return Err(tau_client::ClientError::handler(
-            "socket_targets requires absolute Unix paths or numeric loopback addresses with nonzero ports",
-        ));
-    }
-    Ok(())
 }
 
 struct Slot(Arc<AtomicUsize>);

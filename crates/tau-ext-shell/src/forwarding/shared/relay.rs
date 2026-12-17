@@ -1,26 +1,20 @@
-//! One dial per accepted client. Both directions keep independent FINs.
-use std::net::{Shutdown, SocketAddr};
+//! One backend connection per accepted client. Both directions keep independent
+//! FINs.
+use std::net::Shutdown;
 use std::os::unix::net::UnixListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{io, thread};
 
 use rustix_v1::event::{PollFd, PollFlags, Timespec, poll};
 use rustix_v1::io::Errno;
-use socket2::{SockAddr, Socket, Type};
-use tau_client::socket::{Attachment, CapabilityListener, Offer, Stream};
+use socket2::Socket;
+use tau_client::socket::{Attachment, CapabilityListener, Stream};
 
 use super::Slot;
-
-/// Keep the exact configured string as policy; no DNS or relative paths.
-pub(super) fn address(target: &str) -> Option<SockAddr> {
-    if target.starts_with('/') && !target.contains('\0') {
-        return SockAddr::unix(target).ok();
-    }
-    let addr = target.parse::<SocketAddr>().ok()?;
-    (addr.ip().is_loopback() && addr.port() != 0 && !target.contains('%')).then(|| addr.into())
-}
+use super::dial::dial;
+use super::target::Target;
 
 const CHECK: Timespec = Timespec {
     tv_sec: 0,
@@ -30,60 +24,26 @@ const CHECK: Timespec = Timespec {
 /// Only this side knows the backend address.
 pub(super) fn publish(
     listener: Arc<CapabilityListener>,
-    target: String,
-    targets: Vec<String>,
+    target: Target,
     streams: Arc<AtomicUsize>,
 ) {
+    let target = Arc::new(target);
     while let Ok(offer) = listener.offer() {
         let Some(slot) = Slot::acquire(&streams) else {
             continue;
         };
-        if !targets.contains(&target) {
-            break;
-        }
-        let Some(addr) = address(&target) else { break };
+        let target = target.clone();
         let _ = thread::Builder::new()
             .name("socket-dial".into())
             .spawn(move || {
-                if let Ok(local) = dial(&offer, &addr)
+                // Keep the slot through DNS and connect, including on failure.
+                if let Ok(local) = dial(&target, || offer.is_cancelled())
                     && let Ok(stream) = offer.accept()
                 {
                     relay(local, stream, slot);
                 }
             });
     }
-}
-
-fn dial(offer: &Offer, addr: &SockAddr) -> io::Result<Socket> {
-    let sock = Socket::new(addr.domain(), Type::STREAM, None)?;
-    sock.set_nonblocking(true)?;
-    let deadline = Instant::now() + Duration::from_secs(4);
-    if offer.is_cancelled() {
-        return Err(io::ErrorKind::ConnectionAborted.into());
-    }
-    if let Err(e) = sock.connect(addr) {
-        // In particular, Linux AF_UNIX EAGAIN means backlog full, not
-        // asynchronous success. Never repeat an ambiguous connect.
-        if e.raw_os_error() != Some(libc::EINPROGRESS) {
-            return Err(e);
-        }
-        let mut fds = [PollFd::new(&sock, PollFlags::OUT)];
-        loop {
-            if offer.is_cancelled() || Instant::now() >= deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            match poll(&mut fds, Some(&CHECK)) {
-                Err(Errno::INTR) | Ok(0) => continue,
-                Err(e) => return Err(e.into()),
-                Ok(_) => break,
-            }
-        }
-        if let Some(e) = sock.take_error()? {
-            return Err(e);
-        }
-    }
-    sock.set_nonblocking(false)?;
-    Ok(sock)
 }
 
 /// Keep accepting while the control remains valid, including while earlier

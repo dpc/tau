@@ -1427,7 +1427,7 @@ impl tau_client::TauExtension for ShellExtension {
             )
             .configure_raw(|cx| {
                 let cfg = cx.parse_config::<ExtConfig>()?;
-                if cfg.socket_forward || !cfg.socket_targets.is_empty() {
+                if cfg.socket_forward || cfg.socket_publish {
                     if !tau_proto::socket::capabilities_supported(
                         cx.configure.harness_protocol_version,
                     ) {
@@ -1435,8 +1435,6 @@ impl tau_client::TauExtension for ShellExtension {
                             "shared sockets require protocol 29.57 or newer",
                         ));
                     }
-                    #[cfg(unix)]
-                    forwarding::shared::validate(&cfg)?;
                     #[cfg(not(unix))]
                     return Err(tau_client::ClientError::handler(
                         "shared sockets require Unix",

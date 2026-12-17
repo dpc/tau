@@ -127,7 +127,7 @@ first host, add `socket_publish: [core-shell]` to the existing
 extensions:
   core-shell:
     config:
-      socket_targets: ["127.0.0.1:8080", "/run/user/1000/demo.sock"]
+      socket_publish: true
 agents:
   role_groups:
     engineer:
@@ -161,7 +161,8 @@ instance. Role settings control model access, not trusted configured peers.
    digits) only to the intended recipient. Tool inputs and results can reach
    model providers and transcripts.
 2. On the second host, call `socket_forward(socket=...)`. Each connection to
-   the returned `path` requests a fresh duplex stream and one target connection.
+   the returned `path` requests a fresh duplex stream backed by at most one
+   established target connection.
    Setting up the forward doesn't probe the server. A successful local
    connection doesn't guarantee a successful backend dial.
 3. Each caller can use `socket_close(handle=...)` with its own handle.
@@ -171,12 +172,23 @@ instance. Role settings control model access, not trusted configured peers.
    confirm remote delivery. Unloading the agent, ending a tracked side agent
    or stopping the shell retires its handles. Replay never restores them.
 
-**Exposure delegates the service's authority.** List literal absolute Unix
-paths or numeric loopback addresses with a nonzero port (IPv6 example:
-`[::1]:8080`). The shell checks the exact address spelling on each dial.
-An address can be rebound and symlinks can change. The destination sees
-the exposing shell, not the caller. Avoid privileged endpoints, including
-provider and operator sockets. Anyone who can reach the forward's private path can use it, including
-other processes running as the same user. Each shell instance allows up to
-eight controls and eight concurrent stream jobs. Busy or stalled connections
-can fail without retry.
+**Exposure delegates the service's authority.** The publisher can choose any
+reachable absolute Unix stream socket path or TCP destination. TCP targets
+require a nonzero port and accept hostnames and non-loopback IP addresses.
+Bracket IPv6 addresses and use a numeric scope ID if needed, as in
+`[fe80::1%3]:443`. Replace the old `socket_targets` setting with
+`socket_publish: true`; the old key is rejected.
+
+The core-shell extension process resolves names and dials on each open. To
+limit reachability, sandbox the extension process itself. Sandboxing only the
+commands it spawns leaves the socket tools with the extension's access.
+The destination sees the exposing shell, not the caller. DNS answers, bound
+addresses, and symlinks can change between connections. Avoid exposing
+privileged endpoints, including provider and operator sockets.
+
+Anyone who can reach the forward's private path can use it, including other
+processes running as the same user. Each shell instance allows up to eight
+controls and eight concurrent stream jobs. DNS and all dial attempts share a
+four-second budget per open. The adapter tries another address in the same offer
+only after a definitive connect failure. A stalled system name lookup cannot be
+interrupted and occupies a stream slot until it returns.

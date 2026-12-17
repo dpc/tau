@@ -9,6 +9,7 @@ use tau_client::socket::{Attachment, CapabilityListener, Sockets};
 use tau_proto::{CborValue, ToolStarted};
 
 use super::relay;
+use super::target::Target;
 use crate::argument::argument_text;
 use crate::forwarding::{OwnedPath, private_directory};
 use crate::{ExtConfig, Output, OutputInner};
@@ -66,12 +67,8 @@ pub(super) fn prepare(
     streams: Arc<AtomicUsize>,
 ) -> Result<Setup, String> {
     match invoke.tool_name.as_str() {
-        "socket_expose" => {
-            let target = argument_text(&invoke.arguments, "target")?;
-            if !cfg.socket_targets.contains(&target) {
-                return Err("socket target not allowed".into());
-            }
-            let targets = cfg.socket_targets.clone();
+        "socket_expose" if cfg.socket_publish => {
+            let target = Target::parse(argument_text(&invoke.arguments, "target")?)?;
             let (token, listener) = sockets(tx)?
                 .listen_capability()
                 .map_err(|e| e.to_string())?;
@@ -79,9 +76,10 @@ pub(super) fn prepare(
             Ok(Setup {
                 control: Control::Publish(listener.clone()),
                 field: ("socket".into(), token.into()),
-                worker: Box::new(move || relay::publish(listener, target, targets, streams)),
+                worker: Box::new(move || relay::publish(listener, target, streams)),
             })
         }
+        "socket_expose" => Err("socket publishing disabled".into()),
         "socket_forward" if cfg.socket_forward => {
             let token = argument_text(&invoke.arguments, "socket")?;
             let attachment = Arc::new(

@@ -31,9 +31,12 @@ without inheriting workdir, import, or local filesystem authority.
 
 ## Shared sockets
 
-The shell publishes only configured literal addresses and checks them again
-at dial time. It sets up capabilities off the dispatch loop and uses a
-separate control for admission and revocation of each exposure or forward.
+With `socket_publish` enabled, the shell can publish any reachable absolute
+Unix stream socket path or TCP destination. At setup, the shell checks only
+the target's syntax. On each open, a bounded stream worker resolves names and
+dials from the extension's namespace. The shell sets up capabilities off the
+dispatch loop. Each exposure or forward has its own control for admission and
+revocation.
 Before scheduling a tool job, the shell captures the current loaded caller.
 Retirement invalidates pending commits and releases controls; replay cannot
 recreate the controls. The shell owns the Unix paths on its execution host.

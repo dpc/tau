@@ -15,7 +15,8 @@ use crate::sharing::lease;
 pub(crate) struct Listener(Client, UnixStream);
 /// An unclaimed callback, not authority to dial yet.
 pub(crate) struct Offer(Client, Id);
-/// Publisher may now offer the stream and dial once. Drop to reject.
+/// Publisher may now offer the stream for one backend connection. Drop to
+/// reject.
 pub(crate) struct Pending(UnixStream);
 /// Hold and monitor the control independently of all opens.
 pub(crate) struct Attached(UnixStream);

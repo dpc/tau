@@ -281,15 +281,22 @@ project's instruction and skill files before running Tau there.
 
 On Unix, opt into machine sharing first (see docs/sharing.md). Grant
 `core-shell` in `sharing.socket_publish` and/or `sharing.socket_connect`.
-For publishing, set `extensions.core-shell.config.socket_targets` to literal
-absolute Unix paths or numeric loopback addresses with ports. For connecting,
-set `extensions.core-shell.config.socket_forward: true`. Use
+For publishing, set `extensions.core-shell.config.socket_publish: true` and
+remove the old `socket_targets` key. You can publish any reachable absolute
+Unix stream socket path or TCP destination. TCP targets require a nonzero
+port and accept hostnames and non-loopback IP addresses. Bracket IPv6
+addresses and use a numeric scope ID if needed. The extension process
+resolves names and dials on each open. Sandbox the extension itself to limit
+its reach; sandboxing its commands leaves the socket tools with the
+extension's access.
+
+For connecting, set `extensions.core-shell.config.socket_forward: true`. Use
 `enable_tools` to grant the role the tools for each direction it needs, plus
 `socket_close`. These tools are off by default.
 
 `socket_expose(target)` returns a secret `socket` reference. Send it only to
-the intended recipient. The reference lets its holder connect repeatedly
-from this shell, and transcripts and providers may retain it.
+the intended recipient. The holder can use it repeatedly to connect through
+the publishing extension. Transcripts and providers may retain it.
 `socket_forward(socket)` returns a local Unix `path` that anyone with
 filesystem access to it can use. Both tools return an owner-only `handle`.
 Call `socket_close(handle)` after use.

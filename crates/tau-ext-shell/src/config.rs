@@ -40,8 +40,8 @@ pub(crate) struct ExtConfig {
     pub(crate) forwarded_providers: Vec<String>,
     /// Grant child processes known-key access and durable puts.
     pub(crate) forward_blobs: bool,
-    /// Literal addresses the shell may publish on request.
-    pub(crate) socket_targets: Vec<String>,
+    /// Permit publishing stream sockets reachable from this extension.
+    pub(crate) socket_publish: bool,
     /// Permit creating local Unix paths for bearer attachments.
     pub(crate) socket_forward: bool,
     pub(crate) shell: ShellConfig,

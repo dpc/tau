@@ -270,7 +270,7 @@ impl ShellRuntime {
         mut cfg: ExtConfig,
     ) -> tau_client::ClientResult<()> {
         if self.runtime_started
-            && (cfg.socket_targets != self.config.socket_targets
+            && (cfg.socket_publish != self.config.socket_publish
                 || cfg.socket_forward != self.config.socket_forward)
         {
             return Err(tau_client::ClientError::handler(
@@ -818,7 +818,7 @@ impl ShellRuntime {
             return Ok(());
         }
         #[cfg(unix)]
-        if self.config.socket_forward || !self.config.socket_targets.is_empty() {
+        if self.config.socket_forward || self.config.socket_publish {
             self.cancellation.sockets.loaded(done.agent_id.clone());
         }
         self.discovery_sources.insert(done.agent_id.clone(), None);

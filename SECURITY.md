@@ -65,11 +65,17 @@ Optional socket grants let group members with the bearer make repeated
 connection attempts to a published service. The bearer confers no management
 or discovery rights. Protect the reference and prepare the service to receive
 untrusted bytes.
+
 The [core-shell adapter](docs/sharing.md#use-sockets-from-core-shell) connects
-from the shell namespace. The adapter uses exact target addresses without pinning
-server identities. If the service trusts local callers, exposing it extends
-that trust to remote bearer holders. Any process that can reach a private Unix
-forward's path can use it.
+from the core-shell extension's namespace. When enabled, it can dial any
+reachable absolute Unix stream socket path or TCP destination, including
+non-loopback addresses. It resolves hostnames on each open. To limit which
+destinations it can reach, sandbox the extension process itself; command
+sandboxes do not limit the adapter's reach. The adapter does not pin server
+identities. Exposing a service that trusts local callers extends that trust to
+remote bearer holders. Any process that can reach a private Unix forward's
+path can use it.
+
 Directed protocol traffic stays out of journals and debug JSONL. Explicit
 copies into tools or messages follow ordinary history rules.
 

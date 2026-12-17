@@ -141,10 +141,11 @@ fn exercise_shells(
     let call = |side: &mut Side, agent: &str, name: &str, key: &str, value: &str| {
         side.call(agent, name, key, value).expect("call")
     };
-    assert!(call(&mut a, "owner", "socket_expose", "target", "127.0.0.1:1").is_none());
+    assert!(call(&mut b, "owner", "socket_expose", "target", &target).is_none());
     let result = call(&mut a, "owner", "socket_expose", "target", &target).expect("expose");
     let token = field(&result, "socket");
     let handle = field(&result, "handle");
+    assert!(call(&mut a, "owner", "socket_forward", "socket", &token).is_none());
     assert!(call(&mut a, "other", "socket_close", "handle", &handle).is_none());
     let forward = call(&mut b, "owner", "socket_forward", "socket", &token).expect("forward");
     // The existing shell projection inherits remote known-key reads, even
@@ -230,14 +231,20 @@ fn exercise_shells(
         "owner",
         "socket_expose",
         "target",
-        &tcp.local_addr()?.to_string(),
+        &format!("localhost:{}", tcp.local_addr()?.port()),
     )
     .expect("tcp");
     let token = field(&result, "socket");
     let forward = call(&mut b, "owner", "socket_forward", "socket", &token).expect("attach");
     let path = field(&forward, "path");
-    let _client = UnixStream::connect(&path)?;
+    let mut client = UnixStream::connect(&path)?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
     let (mut backend, _) = tcp.accept()?;
+    backend.set_read_timeout(Some(Duration::from_secs(5)))?;
+    backend.write_all(b"via localhost")?;
+    let mut reply = [0; 13];
+    client.read_exact(&mut reply)?;
+    assert_eq!(&reply, b"via localhost");
     assert!(
         call(
             &mut b,
@@ -277,13 +284,7 @@ fn shared_socket_shell_two_roots() -> Result<()> {
     let publisher = Side::start(
         "publisher",
         tx.clone(),
-        CborValue::Map(vec![(
-            "socket_targets".into(),
-            CborValue::Array(vec![
-                target.clone().into(),
-                tcp.local_addr()?.to_string().into(),
-            ]),
-        )]),
+        CborValue::Map(vec![("socket_publish".into(), true.into())]),
     )?;
     let consumer = Side::start(
         "consumer",
