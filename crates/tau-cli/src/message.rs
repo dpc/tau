@@ -1,10 +1,14 @@
 //! Single-delivery shell messaging. Keep the response contract aligned with
 //! `tau exec`; the receiving harness owns corrections on the reply address.
 
-use std::io::{Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use tau_proto::{
-    ExternalAgentMessageRecipient, HarnessInputMessage, HarnessOutputMessage, SessionId,
+    CliMessageRequest, ExternalAgentMessageRecipient, HarnessInputMessage, HarnessOutputMessage,
+    SessionId,
 };
 
 use crate::CliError;
@@ -12,16 +16,120 @@ use crate::CliError;
 #[cfg(test)]
 mod tests;
 
+const TIMEOUT_BEFORE_SEND: &str = "timed out before sending message";
+
 /// Deliver one message and optionally wait for its single final response.
 pub(crate) fn run(
+    recipient: String,
+    message: Option<String>,
+    timeout: Option<Duration>,
+    schema: Option<PathBuf>,
+) -> Result<(), CliError> {
+    // Like exec, charge input preparation and the full response path to one
+    // deadline. Unlike exec, expiry only disconnects this client.
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let prepare = move || prepare_request(&recipient, message, timeout.is_some(), schema);
+    let (socket_path, request) = if let Some(deadline) = deadline {
+        // Input (including stdin) and recipient discovery can block. This
+        // worker only prepares the request; it cannot send it after expiry.
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("tau-message-prepare".to_owned())
+            .spawn(move || {
+                let _ = tx.send(prepare());
+            })?;
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => error(TIMEOUT_BEFORE_SEND),
+                mpsc::RecvTimeoutError::Disconnected => error("message preparation stopped"),
+            })??
+    } else {
+        prepare()?
+    };
+
+    let connection = if let Some(deadline) = deadline {
+        crate::ui_client::connect_ui_client_until_with_version(
+            &socket_path,
+            "tau-message",
+            &request.session_id,
+            deadline,
+        )
+    } else {
+        crate::ui_client::connect_ui_client_with_version(
+            &socket_path,
+            "tau-message",
+            Some(&request.session_id),
+        )
+    };
+    if deadline_elapsed(deadline) {
+        return Err(error(TIMEOUT_BEFORE_SEND));
+    }
+    let (reader, mut writer, version) = connection?;
+    if !version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(10, 4)) {
+        return Err(error(
+            "recipient harness does not support tau message (requires protocol 10.4)",
+        ));
+    }
+    if request.response_schema.is_some()
+        && !version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(29, 61))
+    {
+        return Err(error(
+            "recipient harness does not support --require-response-schema (requires protocol 29.61)",
+        ));
+    }
+    let sent =
+        crate::ui_client::send_message(&mut writer, &HarnessInputMessage::CliMessage(request));
+    if deadline_elapsed(deadline) {
+        return Err(timeout_error(false));
+    }
+    sent.map_err(|err| error(format!("{}: {err}", disconnect_diagnostic(false))))?;
+    drop(writer);
+    if let Some(message) = finish_response(reader, deadline, report_delivery)? {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(message.as_bytes())?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn finish_response(
+    reader: crate::ui_client::UiInputReader,
+    deadline: Option<Instant>,
+    report_delivery: impl FnOnce() -> Result<(), CliError> + Send + 'static,
+) -> Result<Option<String>, CliError> {
+    let mut acknowledgement = None;
+    let response = await_response(reader, deadline, || {
+        if deadline.is_some() {
+            // Emit the ACK promptly without letting a blocked stderr keep the
+            // reply address alive past the deadline.
+            acknowledgement = Some(
+                std::thread::Builder::new()
+                    .name("tau-message-ack".to_owned())
+                    .spawn(report_delivery)?,
+            );
+            Ok(())
+        } else {
+            report_delivery()
+        }
+    });
+    // The response reader closes the socket before we join the ACK writer.
+    if let Some(acknowledgement) = acknowledgement {
+        acknowledgement
+            .join()
+            .map_err(|_| error("delivery acknowledgement writer stopped"))??;
+    }
+    response
+}
+
+fn prepare_request(
     recipient: &str,
     message: Option<String>,
     wait_response: bool,
-    schema: Option<&std::path::Path>,
-) -> Result<(), CliError> {
+    schema: Option<PathBuf>,
+) -> Result<(PathBuf, CliMessageRequest), CliError> {
     let response_schema = schema
         .map(|path| {
-            std::fs::read_to_string(path).map_err(|err| {
+            std::fs::read_to_string(&path).map_err(|err| {
                 error(format!(
                     "cannot read response schema {}: {err}",
                     path.display()
@@ -46,65 +154,54 @@ pub(crate) fn run(
     let harness = tau_harness::runtime_dir::find_harness_for_session(session_id.as_str())
         .map_err(|err| error(err.to_string()))?
         .ok_or_else(|| error("recipient session is not running"))?;
-    let (mut reader, mut writer, version) = crate::ui_client::connect_ui_client_with_version(
-        &tau_harness::runtime_dir::socket_path(&harness),
-        "tau-message",
-        Some(&session_id),
-    )?;
-    if !version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(10, 4)) {
-        return Err(error(
-            "recipient harness does not support tau message (requires protocol 10.4)",
-        ));
-    }
-
-    if response_schema.is_some()
-        && !version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(29, 61))
-    {
-        return Err(error(
-            "recipient harness does not support --require-response-schema (requires protocol 29.61)",
-        ));
-    }
-    crate::ui_client::send_message(
-        &mut writer,
-        &HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+    Ok((
+        tau_harness::runtime_dir::socket_path(&harness),
+        CliMessageRequest {
             delivery_delay: None,
             session_id,
             recipient,
             message,
             wait_response,
             response_schema,
-        }),
-    )
-    .map_err(|err| error(format!("{}: {err}", disconnect_diagnostic(false))))?;
-    let mut delivered = false;
+        },
+    ))
+}
+
+fn await_response(
+    mut reader: crate::ui_client::UiInputReader,
+    deadline: Option<Instant>,
+    on_delivery: impl FnOnce() -> Result<(), CliError>,
+) -> Result<Option<String>, CliError> {
+    let mut on_delivery = Some(on_delivery);
     loop {
-        let result = reader
-            .read_message()
+        let delivered = on_delivery.is_none();
+        let result = reader.read_message();
+        // Buffered messages, as well as new socket reads, share the cutoff.
+        if deadline_elapsed(deadline) {
+            return Err(timeout_error(delivered));
+        }
+        let result = result
             .map_err(|err| error(format!("{}: {err}", disconnect_diagnostic(delivered))))?
             .ok_or_else(|| error(disconnect_diagnostic(delivered)))?;
         match result {
             HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Delivered {
                 ..
             }) => {
-                if delivered {
+                let Some(on_delivery) = on_delivery.take() else {
                     return Err(error("duplicate delivery acknowledgement"));
-                }
-                delivered = true;
-                eprintln!("message delivered");
-                if !wait_response {
-                    return Ok(());
+                };
+                on_delivery()?;
+                if deadline.is_none() {
+                    return Ok(None);
                 }
             }
             HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response {
                 message,
             }) => {
-                if !delivered || !wait_response {
+                if !delivered || deadline.is_none() {
                     return Err(error("unexpected response before delivery acknowledgement"));
                 }
-                let mut stdout = std::io::stdout().lock();
-                stdout.write_all(message.as_bytes())?;
-                stdout.flush()?;
-                return Ok(());
+                return Ok(Some(message));
             }
             HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Rejected {
                 reason,
@@ -120,6 +217,23 @@ pub(crate) fn run(
             _ => {}
         }
     }
+}
+
+fn report_delivery() -> Result<(), CliError> {
+    io::stderr().write_all(b"message delivered\n")?;
+    Ok(())
+}
+
+fn deadline_elapsed(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+}
+
+fn timeout_error(delivered: bool) -> CliError {
+    error(if delivered {
+        "timed out waiting for final response; delivered recipient work was not cancelled"
+    } else {
+        "timed out waiting for delivery acknowledgement; delivery is uncertain; no retry was attempted"
+    })
 }
 
 fn error(message: impl Into<String>) -> CliError {

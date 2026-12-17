@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tau_proto::SessionId;
 use tau_session_inspect::default_session_id;
+
+use crate::cli_timeout::{DEFAULT_RESPONSE_TIMEOUT, parse_timeout};
 
 #[cfg(test)]
 mod tests;
@@ -188,10 +191,19 @@ pub enum Command {
         recipient: String,
         /// Literal message; omit to read UTF-8 stdin through EOF.
         message: Option<String>,
-        /// Wait indefinitely for exactly one final response; stdout contains
-        /// only it.
+        /// Wait for exactly one final response; stdout contains only it.
         #[arg(long)]
         wait_response: bool,
+        /// Deadline with --wait-response, including input and delivery.
+        ///
+        /// Use a positive duration in ms, s, m, or h; bare numbers are seconds.
+        #[arg(
+            long,
+            requires = "wait_response",
+            default_value = DEFAULT_RESPONSE_TIMEOUT,
+            value_parser = parse_timeout,
+        )]
+        timeout: Duration,
         /// Require a JSON reply matching this schema; allow two corrections.
         #[arg(long, requires = "wait_response", value_name = "FILE")]
         require_response_schema: Option<PathBuf>,

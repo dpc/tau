@@ -1,8 +1,58 @@
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{CommandFactory, Parser};
 
 use super::{Cli, Command, DevCommand};
+
+/// Both one-shot response commands expose the same deadline and syntax.
+#[test]
+fn one_shot_commands_share_a_configurable_deadline() {
+    for command in ["exec", "message"] {
+        let help = Cli::try_parse_from(["tau", command, "--help"])
+            .err()
+            .expect("help outcome")
+            .to_string();
+        assert!(help.contains("--timeout") && help.contains("[default: 15m]"));
+    }
+    for (value, expected) in [
+        ("1500ms", Duration::from_millis(1500)),
+        ("3", Duration::from_secs(3)),
+    ] {
+        let command = Cli::parse_from([
+            "tau",
+            "message",
+            "--wait-response",
+            "--timeout",
+            value,
+            "agent",
+        ]);
+        assert!(matches!(
+            command.command,
+            Some(Command::Message { timeout, .. }) if timeout == expected
+        ));
+        assert!(Cli::try_parse_from(["tau", "exec", "--timeout", value, "task"]).is_ok());
+    }
+    for invalid in ["0s", "42d", "18446744073709551615h"] {
+        assert!(Cli::try_parse_from(["tau", "exec", "--timeout", invalid, "task"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "tau",
+                "message",
+                "--wait-response",
+                "--timeout",
+                invalid,
+                "agent"
+            ])
+            .is_err()
+        );
+    }
+    let missing_wait = Cli::try_parse_from(["tau", "message", "--timeout", "5m", "agent"])
+        .err()
+        .expect("--timeout requires --wait-response");
+    assert!(missing_wait.to_string().contains("--wait-response"));
+    assert!(Cli::try_parse_from(["tau", "message", "agent"]).is_ok());
+}
 
 /// Offline cache scopes parse typed identities, implemented views, and an
 /// explicitly requested disposable index path.

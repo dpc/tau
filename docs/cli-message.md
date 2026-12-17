@@ -2,10 +2,10 @@
 
 ```sh
 tau message '&my-session' 'Please check the build'
-printf '%s' 'What failed?' | tau message --wait-response 'my-session/@engineer'
+printf '%s' 'What failed?' | tau message --wait-response --timeout 5m 'my-session/@engineer'
 ```
 
-`tau message [--wait-response [--require-response-schema FILE]] <recipient> [message]`
+`tau message [--wait-response [--timeout DURATION] [--require-response-schema FILE]] <recipient> [message]`
 sends one literal UTF-8 message. Omit the message argument to read stdin
 through EOF. Messages and final responses have a 64 KiB limit.
 
@@ -31,14 +31,24 @@ cross-harness replies.
 
 Stdout contains exactly the final response, with no added newline. Delivery
 acknowledgement and errors go to stderr. Delivery rejection, unsupported old
-harnesses, connection loss, and output failures exit unsuccessfully. Waits have
-no mandatory deadline; use ordinary shell timeout tools if desired.
+harnesses, connection loss, and output failures exit unsuccessfully. One-way
+and wait-response delivery require a receiving harness with protocol 10.4 or
+newer.
 
-Ctrl-C/process exit closes the response address but does not cancel already
-delivered recipient work. A late or duplicate reply fails. If the connection
-closes before delivery acknowledgement, delivery is uncertain; the command does
-not retry or resend. Wait-response requires a receiving harness with protocol
-10.4 or newer, as does one-way CLI delivery.
+## Timeout
+
+With `--wait-response`, the default deadline is 15 minutes. It covers reading
+input, finding the recipient, delivering the message, and receiving the final
+reply, including any schema corrections. To change it, pass a positive integer
+to `--timeout`, with an optional suffix: `ms`, `s`, `m`, or `h`. Without
+a suffix, the value is in seconds. [`tau exec`](cli-exec.md) uses the same
+default and duration syntax. `--timeout` requires `--wait-response`.
+
+If the CLI exits, including on timeout or Ctrl-C, it closes the response
+address without cancelling work on a message it already delivered. A late or
+duplicate reply fails. If the CLI sends the request but loses the connection
+before it receives the delivery acknowledgement, delivery is uncertain. Tau
+does not retry or resend the message.
 
 ## Require a JSON reply
 

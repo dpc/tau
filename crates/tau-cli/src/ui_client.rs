@@ -152,8 +152,7 @@ impl Read for DeadlineUnixReader {
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::TimedOut, "UI request deadline elapsed")
                 })?;
-            self.stream
-                .set_read_timeout(Some(remaining.min(Duration::from_millis(100))))?;
+            self.stream.set_read_timeout(Some(remaining))?;
             match self.stream.read(buffer) {
                 Err(error)
                     if matches!(

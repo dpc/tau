@@ -167,10 +167,12 @@ consumes the address and reports failure to the caller after the delivery ACK.
 The harness sends only valid replies to the caller as response text.
 Corrections don't resend the task.
 
-Disconnect after receipt commits only expires the response address: it neither
-retracts the message nor cancels recipient work. Missing or consumed response
-addresses fail explicitly. There is no implicit resend or mandatory response
-timeout, and losing the connection before delivery ACK leaves delivery uncertain.
+After receipt commits, disconnecting expires the response address without
+retracting the message or cancelling recipient work. Replies to missing or
+consumed response addresses fail explicitly. Callers can enforce a response
+deadline by closing the connection; the harness has no response timer and does
+not resend implicitly. If the connection closes after the caller sends the
+request but before it receives the delivery ACK, delivery is uncertain.
 
 No delivery-created prompt, tool output, wake, or control event repeats the
 body. A self-send creates outbound then inbound occurrences with distinct

@@ -18,6 +18,7 @@ mod binding_commands;
 mod blob_download;
 mod blob_file;
 mod chat;
+mod cli_timeout;
 mod daemon;
 mod debug_commands;
 mod dev_tmux;
@@ -1359,12 +1360,13 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                 recipient,
                 message,
                 wait_response,
+                timeout,
                 require_response_schema,
             }) => crate::message::run(
-                &recipient,
+                recipient,
                 message,
-                wait_response,
-                require_response_schema.as_deref(),
+                wait_response.then_some(timeout),
+                require_response_schema,
             ),
             DispatchCommand::Other(cli::Command::Session {
                 command: cli::SessionCommand::Kill { session_ids },

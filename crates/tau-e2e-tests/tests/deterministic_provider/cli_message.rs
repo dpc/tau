@@ -2,9 +2,11 @@
 //! tool.
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::process::Stdio;
+use std::os::fd::AsFd as _;
+use std::process::{Child, Output, Stdio};
 use std::sync::mpsc;
 
+use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
@@ -22,6 +24,11 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     const RESPONSE: &str = "final response\nno appended newline";
     let call_id = tau_proto::ToolCallId::new("cli-final-response");
     let schema_call = tau_proto::ToolCallId::new("cli-json-response");
+    let schema_message = |message| {
+        format!(
+            "{message}\n\nSend your final reply with the message tool. Its message text must be exactly one JSON value with unique object keys, without Markdown or explanation. JSON Schema: {{\"type\":\"integer\"}}"
+        )
+    };
     let scenario = ScenarioV2::new(
         "cli-message",
         vec![ScenarioLaneV2 {
@@ -37,22 +44,24 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                     call_id: call_id.clone(),
                 },
                 ScenarioActionV2::CliMessage {
-                    message: "session-address".to_owned(),
-                    response: None,
-                    call_id: tau_proto::ToolCallId::new("unused-session-call"),
-                },
-                ScenarioActionV2::CliMessage {
                     message: "question".to_owned(),
                     response: Some(RESPONSE.to_owned()),
                     call_id: call_id.clone(),
                 },
                 ScenarioActionV2::CliResponseResult { call_id },
                 ScenarioActionV2::CliMessage {
-                    message: "count\n\nSend your final reply with the message tool. Its message text must be exactly one JSON value with unique object keys, without Markdown or explanation. JSON Schema: {\"type\":\"integer\"}".to_owned(),
+                    message: schema_message("count"),
                     response: Some(" 42\n".to_owned()),
                     call_id: schema_call.clone(),
                 },
-                ScenarioActionV2::CliResponseResult { call_id: schema_call },
+                ScenarioActionV2::CliResponseResult {
+                    call_id: schema_call,
+                },
+                ScenarioActionV2::CliMessage {
+                    message: schema_message("no JSON reply"),
+                    response: None,
+                    call_id: tau_proto::ToolCallId::new("unused-timeout-call"),
+                },
                 ScenarioActionV2::CliMessage {
                     message: "no tool response".to_owned(),
                     response: None,
@@ -112,7 +121,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     assert!(String::from_utf8_lossy(&output.stderr).contains("message rejected"));
 
     let mut child = cli(&fixture)
-        .args(["message", &format!("&{SESSION}/@{AGENT}")])
+        .args(["message", &format!("&{SESSION}")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -134,17 +143,6 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
         "message delivered\n"
     );
     wait_for_idle(&mut ui, AGENT)?;
-    let output = cli(&fixture)
-        .args(["message", &format!("&{SESSION}"), "session-address"])
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.stdout.is_empty());
-    wait_for_idle(&mut ui, AGENT)?;
-
     let output = cli(&fixture)
         .args(["message", "--wait-response", AGENT, "question"])
         .output()?;
@@ -191,11 +189,53 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     assert_eq!(output.stdout, b" 42\n");
     wait_for_idle(&mut ui, AGENT)?;
 
+    // Like exec, a caller deadline also applies while stdin is still open.
+    let mut waiting = cli(&fixture)
+        .args(["message", "--wait-response", "--timeout", "100ms", AGENT])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let open_stdin = waiting.stdin.take().expect("stdin");
+    let output = wait_for_deadline_exit(waiting)?;
+    drop(open_stdin);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("timed out before sending message"),
+        "{output:?}"
+    );
+
+    let waiting = cli(&fixture)
+        .args([
+            "message",
+            "--wait-response",
+            "--timeout",
+            "2s",
+            "--require-response-schema",
+        ])
+        .arg(&schema)
+        .args([AGENT, "no JSON reply"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = wait_for_deadline_exit(waiting)?;
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("message delivered\n"), "{output:?}");
+    assert!(
+        stderr.contains("timed out waiting for final response"),
+        "{output:?}"
+    );
+    wait_for_idle(&mut ui, AGENT)?;
+
     let mut waiting = cli(&fixture)
         .args([
             "message",
             "--wait-response",
-            &format!("{SESSION}/{AGENT}"),
+            &format!("&{SESSION}/@{AGENT}"),
             "no tool response",
         ])
         .stdout(Stdio::piped())
@@ -232,6 +272,21 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     daemon.finish()?;
     fixture.assert_consumed()?;
     Ok(())
+}
+
+/// A deadline regression must not strand a caller that will never get a reply.
+fn wait_for_deadline_exit(mut child: Child) -> Result<Output, Box<dyn std::error::Error>> {
+    let readiness = open_pidfd(child.id()).and_then(|pidfd| {
+        let mut fds = [PollFd::new(pidfd.as_fd(), PollFlags::POLLIN)];
+        poll(&mut fds, 8_000u16).map_err(std::io::Error::from)
+    });
+    if !matches!(readiness, Ok(1)) {
+        let _ = child.kill();
+        child.wait()?;
+        readiness?;
+        return Err("CLI outlived its independent test watchdog".into());
+    }
+    Ok(child.wait_with_output()?)
 }
 
 /// Serialize requests behind a completed provider turn, not an arbitrary sleep.

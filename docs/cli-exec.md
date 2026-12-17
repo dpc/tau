@@ -37,10 +37,16 @@ absolute retained root in `state_dir` when it knows the path and can represent
 it in JSON. Tau omits the field for disposable state. On error, the path alone
 doesn't tell you whether a journal exists.
 
-The five-minute default deadline covers reading stdin, startup, and the turn.
-To change it, pass a positive duration to `--timeout`. Use seconds without a
-suffix, or specify `ms`, `s`, `m`, or `h`. After the turn, a timeout, or an
-interruption, Tau shuts down its private harness with a brief grace period.
+The default deadline is 15 minutes. It covers reading stdin, starting the
+harness, and running the turn, including any schema corrections. To change it,
+pass a positive integer to `--timeout`, with an optional suffix: `ms`, `s`,
+`m`, or `h`. Without a suffix, the value is in seconds.
+[`tau message --wait-response`](cli-message.md#timeout) uses the same default
+and duration syntax.
+
+When the turn ends, the deadline expires, or you interrupt the command,
+`tau exec` shuts down its private harness with a brief grace period.
+
 Success means the root agent produced a successful terminal response and its
 turn settled. Check the answer against your own test expectations; success
 doesn't tell you whether detached child agents finished.

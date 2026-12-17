@@ -15,6 +15,7 @@ use serde::Serialize;
 use tau_harness::SessionLaunchStatus;
 use tau_proto::{AgentId, SessionId};
 
+use crate::cli_timeout::{DEFAULT_RESPONSE_TIMEOUT, parse_timeout};
 use crate::daemon::{DaemonCliOverrides, daemon_output_for_session, resolve_daemon};
 use crate::{CliError, PromptStdinError, prompt_stdin, terminal_text};
 
@@ -58,7 +59,9 @@ pub struct ExecArgs {
     #[arg(long, value_name = "PATH")]
     accounting_file: Option<PathBuf>,
     /// Deadline including stdin and harness startup, before shutdown grace.
-    #[arg(long, default_value = "5m", value_parser = parse_timeout)]
+    ///
+    /// Use a positive duration in ms, s, m, or h; bare numbers are seconds.
+    #[arg(long, default_value = DEFAULT_RESPONSE_TIMEOUT, value_parser = parse_timeout)]
     timeout: Duration,
 }
 
@@ -614,26 +617,4 @@ fn error_kind(error: &CliError) -> &'static str {
         CliError::Io(_) => "io",
         _ => "startup_failed",
     }
-}
-
-fn parse_timeout(arg: &str) -> Result<Duration, &'static str> {
-    let (amount, multiplier) = if let Some(amount) = arg.strip_suffix("ms") {
-        (amount, 1)
-    } else if let Some(amount) = arg.strip_suffix('s') {
-        (amount, 1_000)
-    } else if let Some(amount) = arg.strip_suffix('m') {
-        (amount, 60_000)
-    } else if let Some(amount) = arg.strip_suffix('h') {
-        (amount, 3_600_000)
-    } else {
-        (arg, 1_000)
-    };
-    amount
-        .parse::<u64>()
-        .ok()
-        .and_then(|value| value.checked_mul(multiplier))
-        .filter(|millis| *millis > 0)
-        .map(Duration::from_millis)
-        .filter(|duration| Instant::now().checked_add(*duration).is_some())
-        .ok_or("expected a positive duration in ms, s, m, or h (bare numbers are seconds)")
 }
