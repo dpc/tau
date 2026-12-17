@@ -30,6 +30,7 @@ tau-client.workspace = true
 tau-proto.workspace = true
 time.workspace = true
 tracing.workspace = true
+webp.workspace = true
 
 
 [[bin]]

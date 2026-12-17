@@ -629,6 +629,19 @@ URL parts, as accepted by llama.cpp. Do not set these fields merely because a
 model name suggests vision support; the exact endpoint and loaded projector
 must accept that wire shape.
 
+<a id="chat-image-format-support"></a>
+
+Tau usually prepares images as static WebP, even from PNG or JPEG sources.
+The endpoint must decode both lossy VP8 and lossless VP8L, including alpha,
+and accept PNG and JPEG images retained in history. The Chat Completions
+adapter sends the canonical bytes without transcoding.
+
+For standard WebP decoding in llama.cpp, use an `MTMD_VIDEO` build and put
+both `ffmpeg` and `ffprobe` on the `llama-server` process's `PATH`. If the
+endpoint lacks WebP decoding, remove both `input_modalities` and
+`tool_result_modalities` to use the route in text-only mode until you
+configure the decoder.
+
 <a id="chat-image-limits"></a>
 Set `image_limits` on an individual Chat model to control its image budget.
 If you set it, supply three positive integers: `max_images` per request,

@@ -45,7 +45,7 @@ fn blob_request_prepares_typed_content_without_path_authority() {
         panic!("one typed image")
     };
     assert_eq!((image.width, image.height), (4, 3));
-    assert_eq!(image.media_type, ImageMediaType::Png);
+    assert_eq!(image.media_type, ImageMediaType::Webp);
     assert_eq!(image.detail, ImageDetail::High);
     assert!(!image.data.is_empty());
     assert_eq!(output.display.args, tau_proto::blob_uri(&key));
@@ -87,24 +87,130 @@ fn blob_request_rejects_path_and_noncanonical_key() {
     assert!(ReadImageRequest::from_arguments(&bare).is_ok());
 }
 
-/// Ensures every v1 format is decoded and deterministically re-encoded as
-/// the same closed media type while retaining truthful dimensions.
+/// Ensures every supported source format yields valid WebP at the same size.
 #[test]
 fn prepares_png_jpeg_and_webp() {
-    for (format, expected) in [
-        (ImageFormat::Png, ImageMediaType::Png),
-        (ImageFormat::Jpeg, ImageMediaType::Jpeg),
-        (ImageFormat::WebP, ImageMediaType::Webp),
-    ] {
+    for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
         let source = DynamicImage::new_rgb8(3, 2);
         let mut bytes = Cursor::new(Vec::new());
         source.write_to(&mut bytes, format).expect("encode fixture");
         let prepared =
             prepare_image(bytes.get_ref(), ImageMode::High, None).expect("prepare image");
-        assert_eq!(prepared.content.media_type, expected);
+        assert_eq!(prepared.content.media_type, ImageMediaType::Webp);
         assert_eq!((prepared.content.width, prepared.content.height), (3, 2));
-        assert!(!prepared.content.data.is_empty());
+        assert_eq!(decode_prepared(&prepared).dimensions(), (3, 2));
     }
+}
+
+/// Compare the actual encodings on flat UI-like detail and high-entropy
+/// pixels. A lossy winner must still preserve dimensions and alpha.
+#[test]
+fn smallest_webp_wins_for_flat_and_noisy_rasters() {
+    let mut state = 1_u32;
+    for noisy in [false, true] {
+        let raster = image::RgbaImage::from_fn(192, 128, |x, y| {
+            let alpha = if x < 16 {
+                0
+            } else if x < 32 {
+                128
+            } else {
+                255
+            };
+            let rgb = if noisy {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state.to_le_bytes()
+            } else if (x % 9 == 0 && y % 12 < 7) || (y % 12 == 6 && x % 9 < 5) {
+                [234, 211, 147, 0]
+            } else {
+                [20, 32, 44, 0]
+            };
+            image::Rgba([rgb[0], rgb[1], rgb[2], alpha])
+        });
+        let encoder = webp::Encoder::from_rgba(&raster, raster.width(), raster.height());
+        let mut config = webp::WebPConfig::new().expect("WebP config");
+        config.method = 6;
+        config.quality = 80.0;
+        config.lossless = 1;
+        config.exact = 1;
+        let lossless = encoder
+            .encode_advanced(&config)
+            .expect("lossless candidate");
+        config.lossless = 0;
+        config.exact = 0;
+        let lossy = encoder.encode_advanced(&config).expect("lossy candidate");
+        assert_eq!(lossy.len() < lossless.len(), noisy);
+
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(raster.clone())
+            .write_to(&mut bytes, ImageFormat::Png)
+            .expect("source PNG");
+        let prepared = prepare_image(bytes.get_ref(), ImageMode::High, None).expect("prepare");
+        assert_eq!(prepared.content.media_type, ImageMediaType::Webp);
+        assert_eq!(prepared.content.data.len(), lossless.len().min(lossy.len()));
+        let actual = decode_prepared(&prepared).into_rgba8();
+        assert_eq!(actual.dimensions(), raster.dimensions());
+        if noisy {
+            assert!(
+                actual
+                    .pixels()
+                    .zip(raster.pixels())
+                    .all(|(actual, expected)| actual[3] == expected[3])
+            );
+        } else {
+            assert_eq!(actual, raster);
+        }
+    }
+}
+
+/// Expand 8-bit grayscale without changing its values, and preserve native
+/// 16-bit samples rather than reducing them to 8-bit WebP.
+#[test]
+fn prepares_grayscale_at_native_bit_depth() {
+    for (source, mime) in [
+        (
+            DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_pixel(
+                8,
+                8,
+                image::LumaA([91, 127]),
+            )),
+            ImageMediaType::Webp,
+        ),
+        (
+            DynamicImage::ImageLuma16(image::ImageBuffer::from_fn(8, 8, |x, y| {
+                image::Luma([12345 + (x * y) as u16])
+            })),
+            ImageMediaType::Png,
+        ),
+    ] {
+        let mut bytes = Cursor::new(Vec::new());
+        source
+            .write_to(&mut bytes, ImageFormat::Png)
+            .expect("source PNG");
+        let prepared = prepare_image(bytes.get_ref(), ImageMode::High, None).expect("prepare");
+        assert_eq!(prepared.content.media_type, mime);
+        assert_eq!(
+            decode_prepared(&prepared).into_rgba16(),
+            source.into_rgba16()
+        );
+    }
+}
+
+/// Decode the canonical bytes and confirm their format agrees with the
+/// advertised media type.
+fn decode_prepared(prepared: &PreparedImage) -> DynamicImage {
+    let expected_format = match prepared.content.media_type {
+        ImageMediaType::Png => ImageFormat::Png,
+        ImageMediaType::Jpeg => ImageFormat::Jpeg,
+        ImageMediaType::Webp => ImageFormat::WebP,
+    };
+    let data = &prepared.content.data;
+    assert_eq!(
+        image::guess_format(data).expect("encoded format"),
+        expected_format
+    );
+    image::load_from_memory_with_format(data, expected_format).expect("decode prepared image")
 }
 
 /// Ensures extension or filename claims cannot make unsupported bytes cross
@@ -305,8 +411,7 @@ fn patch_bounded_crop_samples_fine_detail_once() {
         640,
         path_image_imageops::FilterType::Triangle,
     );
-    let actual = image::load_from_memory_with_format(&prepared.content.data, ImageFormat::Png)
-        .expect("decode prepared crop");
+    let actual = decode_prepared(&prepared);
 
     assert_eq!(
         (prepared.content.width, prepared.content.height),
@@ -361,6 +466,12 @@ fn exif_orientation_precedes_region_crop() {
         (prepared.content.width, prepared.content.height),
         (region.width, region.height)
     );
+    let mut decoder = ImageReader::new(Cursor::new(&prepared.content.data))
+        .with_guessed_format()
+        .expect("prepared format")
+        .into_decoder()
+        .expect("prepared decoder");
+    assert!(decoder.exif_metadata().expect("prepared EXIF").is_none());
 }
 
 /// Add a minimal little-endian EXIF APP1 orientation segment to a JPEG

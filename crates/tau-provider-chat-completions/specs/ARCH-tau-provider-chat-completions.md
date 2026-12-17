@@ -235,6 +235,12 @@ the OpenAI Chat Completions schema itself promises only text parts for tool
 messages, so compatible routes must opt in explicitly rather than inheriting a
 provider-wide or model-name-derived default.
 
+An opted-in endpoint must accept canonical images: static WebP (lossy VP8
+or lossless VP8L, including alpha), even from PNG or JPEG sources, and PNG
+or JPEG retained in history. The adapter sends the canonical bytes without
+transcoding. See the [provider setup guide](../../../docs/providers.md#chat-image-format-support)
+for llama.cpp decoder requirements.
+
 Attributed background output keeps the chronological `user` fallback. Its
 timed envelope precedes `image_url` parts charged to the same request budget.
 

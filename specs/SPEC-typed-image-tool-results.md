@@ -120,6 +120,9 @@ patches. Explicit experimental `overview` calls use 1024-side/600-patch bounds
 for coarse inspection. An optional half-open region selects pixels from the
 EXIF-oriented source before profile resizing. Both profiles remain provider
 high detail: overview is a local raster transform, not provider low detail.
+Preparation chooses the smaller of lossless and lossy WebP at the profile's
+raster size when possible, keeping 16-bit samples in PNG. The typed result
+and prepared blob describe the emitted format; the original blob is unchanged.
 Original detail, equality suppression, GIF, decoded-raster caches, thumbnails, attachments,
 multi-image utility calls, and provider uploads are outside this version. Blob reads
 do not renew original retention age.

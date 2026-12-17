@@ -366,11 +366,7 @@ fn prepare_image(
     decoded = resize_for_mode(decoded, mode);
     let (width, height) = decoded.dimensions();
 
-    let mut data = Cursor::new(Vec::new());
-    decoded
-        .write_to(&mut data, image_format(source_format))
-        .map_err(|error| format!("cannot normalize image: {error}"))?;
-    let data = data.into_inner();
+    let (media_type, data) = encode_prepared_image(&decoded)?;
     if MAX_ENCODED_BYTES < data.len() {
         return Err(format!(
             "normalized image exceeds {MAX_ENCODED_BYTES} byte limit"
@@ -378,7 +374,7 @@ fn prepare_image(
     }
     Ok(PreparedImage {
         content: ImageContent {
-            media_type: source_format,
+            media_type,
             data: data.into(),
             width,
             height,
@@ -389,6 +385,61 @@ fn prepare_image(
         oriented_height,
         region,
     })
+}
+
+/// Compress the prepared raster without changing its dimensions.
+fn encode_prepared_image(decoded: &DynamicImage) -> Result<(ImageMediaType, Vec<u8>), String> {
+    if matches!(
+        decoded.color(),
+        image::ColorType::L16
+            | image::ColorType::La16
+            | image::ColorType::Rgb16
+            | image::ColorType::Rgba16
+    ) {
+        // WebP would discard the low bits of each 16-bit sample.
+        let mut data = Cursor::new(Vec::new());
+        decoded
+            .write_to(&mut data, ImageFormat::Png)
+            .map_err(|error| format!("cannot normalize 16-bit image: {error}"))?;
+        return Ok((ImageMediaType::Png, data.into_inner()));
+    }
+
+    let (width, height) = decoded.dimensions();
+    // Borrow RGB(A) when available; only grayscale needs expansion.
+    let expanded;
+    let encoder = match decoded {
+        DynamicImage::ImageRgb8(rgb) => webp::Encoder::from_rgb(rgb, width, height),
+        DynamicImage::ImageRgba8(rgba) => webp::Encoder::from_rgba(rgba, width, height),
+        _ => {
+            expanded = decoded.to_rgba8();
+            webp::Encoder::from_rgba(&expanded, width, height)
+        }
+    };
+    let mut config = webp::WebPConfig::new()
+        .map_err(|()| "cannot initialize WebP encoder configuration".to_owned())?;
+    config.method = 6;
+    config.quality = 80.0;
+    config.lossless = 1;
+    config.exact = 1; // Preserve RGB even where alpha is zero.
+    let lossless = encoder.encode_advanced(&config);
+
+    config.lossless = 0;
+    config.exact = 0;
+    let lossy = encoder.encode_advanced(&config);
+
+    // Prefer exact pixels on ties. A failed candidate can't win, but the
+    // other candidate is still usable.
+    let best = match (lossless, lossy) {
+        (Ok(lossless), Ok(lossy)) if lossy.len() < lossless.len() => lossy,
+        (Ok(lossless), _) => lossless,
+        (Err(_), Ok(lossy)) => lossy,
+        (Err(lossless), Err(lossy)) => {
+            return Err(format!(
+                "cannot normalize WebP image: lossless {lossless:?}, lossy {lossy:?}"
+            ));
+        }
+    };
+    Ok((ImageMediaType::Webp, best.to_vec()))
 }
 
 fn region_extent(entries: &[(CborValue, CborValue)], name: &str) -> Result<u32, String> {
@@ -438,14 +489,6 @@ fn supported_format(format: ImageFormat) -> Option<ImageMediaType> {
         ImageFormat::Jpeg => Some(ImageMediaType::Jpeg),
         ImageFormat::WebP => Some(ImageMediaType::Webp),
         _ => None,
-    }
-}
-
-fn image_format(media_type: ImageMediaType) -> ImageFormat {
-    match media_type {
-        ImageMediaType::Png => ImageFormat::Png,
-        ImageMediaType::Jpeg => ImageFormat::Jpeg,
-        ImageMediaType::Webp => ImageFormat::WebP,
     }
 }
 

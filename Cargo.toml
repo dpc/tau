@@ -257,6 +257,7 @@ ureq = { version = "3", default-features = false, features = [
 url = { version = "2", default-features = false }
 uuid = { version = "1", default-features = false, features = ["std", "v8"] }
 vt100 = { version = "0.16", default-features = false }
+webp = { version = "0.3.1", default-features = false }
 which = { version = "8", default-features = false, features = ["real-sys"] }
 zstd = { version = "0.13", default-features = false }
 

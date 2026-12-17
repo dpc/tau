@@ -99,7 +99,7 @@ fn prepared_fixture(
         .expect("prepared inline")
         .data
         .to_vec();
-    assert_ne!(descriptor(&prepared).key, original_key);
+    assert_ne!(prepared_descriptor(&prepared).key, original_key);
     (invoke, output, prepared, original_key)
 }
 
@@ -122,6 +122,16 @@ fn descriptor(bytes: &[u8]) -> BlobDescriptor {
             .expect("valid PNG blob identity"),
     )
     .expect("descriptor")
+}
+
+/// Builds the expected descriptor independently of producer metadata.
+fn prepared_descriptor(bytes: &[u8]) -> BlobDescriptor {
+    BlobDescriptor::from_bytes(
+        bytes,
+        tau_proto::BlobIdentity::metadata(None, Some("image/webp".into()))
+            .expect("valid WebP blob identity"),
+    )
+    .expect("prepared descriptor")
 }
 
 /// Captures the sole sequential foreground request for one synthetic
@@ -300,7 +310,7 @@ fn terminals(frames: &[HarnessInputMessage]) -> Vec<&Event> {
 #[test]
 fn prepared_upload_reports_exact_reference_only_after_finalize() {
     let (invoke, output, prepared, original) = prepared_fixture(PreparedImageStorage::Blob);
-    let expected = descriptor(&prepared);
+    let expected = prepared_descriptor(&prepared);
     let frames = with_manager(|manager| {
         complete_decode(manager, invoke.clone(), output);
         assert!(matches!(
@@ -372,13 +382,13 @@ fn inline_policy_preserves_typed_bytes_without_prepared_storage() {
 fn prepared_upload_rejects_wrong_final_descriptor_without_fallback() {
     for wrong_size in [false, true] {
         let (invoke, output, prepared, _) = prepared_fixture(PreparedImageStorage::Blob);
-        let mut wrong = descriptor(&prepared);
+        let mut wrong = prepared_descriptor(&prepared);
         if wrong_size {
             wrong.size = tau_proto::BlobSize::new(prepared.len() as u64 + 1).expect("size");
         } else {
             let mut changed = prepared.clone();
             changed[0] ^= 1;
-            wrong = descriptor(&changed);
+            wrong = prepared_descriptor(&changed);
         }
         let frames = with_manager(|manager| {
             complete_decode(manager, invoke.clone(), output);
@@ -448,7 +458,7 @@ fn prepared_upload_cancellation_retires_every_transfer_stage() {
                 1 => BlobValue::Written {
                     next_offset: prepared.len() as u64,
                 },
-                _ => BlobValue::Descriptor(descriptor(&prepared)),
+                _ => BlobValue::Descriptor(prepared_descriptor(&prepared)),
             };
             manager.handle_result(BlobResult {
                 request_id: id,
@@ -719,7 +729,7 @@ fn prepared_upload_chunks_without_a_semantic_inline_copy() {
         respond(
             manager,
             &invoke.call_id,
-            Ok(BlobValue::Descriptor(descriptor(&prepared))),
+            Ok(BlobValue::Descriptor(prepared_descriptor(&prepared))),
         );
     });
     let chunks = frames
@@ -775,7 +785,7 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
 
     let original = source_bytes();
     let (invoke, _, prepared, original_key) = prepared_fixture(PreparedImageStorage::Blob);
-    let expected = descriptor(&prepared);
+    let expected = prepared_descriptor(&prepared);
     let (harness, extension) = UnixStream::pair().expect("socket pair");
     harness
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -860,9 +870,10 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
                         closed = true;
                         BlobValue::Done
                     }
-                    BlobOp::Begin { size, .. } => {
+                    BlobOp::Begin { size, identity } => {
                         assert!(closed, "source transfer releases its slot before upload");
                         assert_eq!(size, expected.size);
+                        assert_eq!(identity, expected.identity);
                         BlobValue::Upload {
                             upload: "prepared-upload".parse().expect("upload"),
                         }
@@ -898,6 +909,7 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
                     else {
                         panic!("no semantic inline payload");
                     };
+                    assert_eq!(image.media_type, tau_proto::ImageMediaType::Webp);
                     assert_eq!(image.blob, expected);
                     break;
                 }

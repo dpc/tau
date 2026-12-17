@@ -86,6 +86,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
         assert!(!names.contains(&"read_image"));
         let continuation = fixture.recv_request()?;
         let bytes = image_bytes(&continuation)?;
+        assert_eq!(image::guess_format(&bytes)?, image::ImageFormat::WebP);
         assert_ne!(
             bytes,
             tau_ext_test_dummy::TYPED_IMAGE_PNG,
@@ -95,7 +96,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             image::load_from_memory(&bytes)?.to_rgba8(),
             image::load_from_memory(tau_ext_test_dummy::TYPED_IMAGE_PNG)?.to_rgba8(),
         );
-        let prepared_digest = tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))?
+        let prepared_digest = tau_proto::BlobIdentity::metadata(None, Some("image/webp".into()))?
             .digest(&bytes)
             .to_hex();
         let prepared_key = tau_proto::BlobKey::from_digest(prepared_digest.as_str())?.to_string();
@@ -148,6 +149,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             else {
                 return Err("persistent image was not stored as a reference".into());
             };
+            assert_eq!(reference.media_type, tau_proto::ImageMediaType::Webp);
             assert_eq!(reference.blob.key.as_str(), prepared_key);
             assert_eq!(reference.blob.size.get(), bytes.len() as u64);
             let digest = prepared_digest.as_str();
@@ -392,8 +394,8 @@ fn image_bytes(request: &CapturedChatRequest) -> Result<Vec<u8>, Box<dyn std::er
         return Err("one upstream image required".into());
     };
     Ok(STANDARD.decode(
-        url.strip_prefix("data:image/png;base64,")
-            .ok_or("PNG data URL")?,
+        url.strip_prefix("data:image/webp;base64,")
+            .ok_or("WebP data URL")?,
     )?)
 }
 
