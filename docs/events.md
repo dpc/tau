@@ -305,8 +305,9 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
     text ranges that provider projection frames as `<tau_internal>`; absent
     spans leave all bytes as ordinary payload, regardless of source or text.
     Optional `internal_content` retains the original extension body for UI
-    display without affecting model projection or authority. Intercepted text
-    replacements clear it; older records fall back to canonical text.
+    display. For Data, it can also hold an audio reference for the provider.
+    The field does not determine authority. Replacing the text during
+    interception clears the field; older records fall back to canonical text.
 - **`agent.prompt_queued`** — A prompt arrived while the agent was busy and was
   queued instead of dispatched. Runtime UI state; not durable transcript truth.
   Live and attach queue projections can mark a reserved output-length slot with
@@ -317,7 +318,7 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   Its immutable harness-owned `inference_activation` marker is true for
    checkpoint-governed work; missing/default-false values are passive or legacy
    and cannot independently wake replay. It carries the same optional
-   `internal_kind` delivery tag and `internal_content` UI metadata as
+   `internal_kind` delivery tag and `internal_content` metadata as
    `agent.prompt_submitted` and requires the same harness-stamped `submission_source` and
     `trusted_internal_spans`. The optional typed
    `self_compaction_terminal` is immutable one-shot delivery authority for self
@@ -994,7 +995,8 @@ transient runtime observations and never enter semantic replay. See
   canonical `message.delivered` facts.
   With protocol 29.9, one request can carry the ordered messages from a captured
   conversational turn. The harness makes one ordinary internal activation
-  decision for the whole turn.
+  decision for the whole turn. Starting with protocol 29.60, the extension can
+  attach one audio reference to ordinary Data or to the whole captured turn.
   See [`SPEC-internal-prompt-submit-requests`](../specs/SPEC-internal-prompt-submit-requests.md).
 - **`agent.start_request`** — An extension or harness-owned tool asks
   the harness to start a side/sub-agent conversation: instruction text,

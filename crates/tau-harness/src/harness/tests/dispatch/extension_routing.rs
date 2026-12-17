@@ -1,6 +1,7 @@
 //! Tests for extension routing behavior.
 
 use super::*;
+use crate::harness::replay::project_agent_replay_event;
 
 /// Generic passive output is attributed, escaped, persisted once, and never
 /// activates a model. Conflicting operation reuse must not append another body.
@@ -1832,7 +1833,13 @@ fn cold_restore_classifies_legacy_extension_worker_without_creator_as_unavailabl
 /// alone.
 #[test]
 fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
-    for active in [false, true] {
+    for (active, attach, capable) in [
+        (false, false, true),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+        (false, true, false),
+    ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         connect_ready_configured_extension(
@@ -1841,6 +1848,13 @@ fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
             "capture",
             tau_proto::ClientKind::Tool,
         );
+        if capable {
+            for model in h.provider_runtime.model_info.values_mut() {
+                model
+                    .tags
+                    .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
+            }
+        }
         let cid = ensure_test_user_agent(&mut h);
         let id = durable_agent_id_for_conversation(&h, &cid);
         if active {
@@ -1862,7 +1876,22 @@ fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
             vec![part("first segment", "A"), part("second segment", "B")],
         )
         .expect("capture");
-        let content = tau_proto::InternalPromptContent::CapturedTurn(turn);
+        let transcript = tau_proto::InternalPromptContent::CapturedTurn(turn);
+        let audio = tau_proto::AudioReference {
+            blob: tau_proto::BlobDescriptor::from_bytes(
+                b"OggS...",
+                tau_proto::BlobIdentity::anonymous(),
+            )
+            .expect("clip"),
+        };
+        let content = if attach {
+            transcript
+                .clone()
+                .with_audio(audio.clone())
+                .expect("recording")
+        } else {
+            transcript.clone()
+        };
         h.handle_extension_event(
             "capture",
             TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
@@ -1900,6 +1929,19 @@ fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
             1 + usize::from(active)
         );
         let prompt = read_nth_prompt_created(&h, usize::from(active));
+        let media = prompt
+            .context
+            .flatten_iter()
+            .flat_map(|item| item.provider_content().to_vec())
+            .collect::<Vec<_>>();
+        if attach && capable {
+            assert_eq!(
+                media,
+                [tau_proto::ToolResultContentPart::AudioReference(audio)]
+            );
+        } else {
+            assert!(media.is_empty());
+        }
         let texts = prompt
             .context
             .flatten_iter()
@@ -1955,6 +1997,17 @@ fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
         let [fact] = facts.as_slice() else {
             panic!("expected a single capture fact")
         };
+        for projected in [
+            crate::harness::event_without_provider_image_bytes(fact),
+            project_agent_replay_event((*fact).clone(), false),
+        ] {
+            let retained = match projected {
+                Event::AgentPromptSubmitted(p) => p.internal_content,
+                Event::AgentPromptSteered(p) => p.internal_content,
+                _ => unreachable!(),
+            };
+            assert_eq!(retained.as_ref(), Some(&transcript));
+        }
         let bytes = tau_proto::encode_message_to_vec(fact).expect("encode fact");
         let (source, spans, retained) =
             match tau_proto::decode_message_from_slice(&bytes).expect("replay fact") {
@@ -1995,5 +2048,102 @@ fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
                 .agent(id.as_str())
                 .expect("live tree")
         );
+        if attach && !capable {
+            h.handle_provider_response_finished(provider_text_response(
+                &prompt.agent_prompt_id,
+                id.clone(),
+                "text only",
+            ))
+            .expect("finish");
+            for model in h.provider_runtime.model_info.values_mut() {
+                model
+                    .tags
+                    .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
+            }
+            submit_authenticated_ui_prompt(
+                &mut h,
+                id,
+                "listen again",
+                tau_proto::PromptMessageClass::User,
+            )
+            .expect("next turn");
+            assert!(read_nth_prompt_created(&h, 1).context.has_audio());
+        }
+    }
+}
+
+/// Even a tagged model needs a provider that understands ToolData audio.
+/// Prompt interceptors see the transcript but never the fetchable recording.
+#[test]
+fn data_prompt_audio_requires_a_compatible_provider_wire() {
+    for minor in [51, 52] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        connect_ready_configured_extension(
+            &mut h,
+            "capture",
+            "capture",
+            tau_proto::ClientKind::Tool,
+        );
+        for model in h.provider_runtime.model_info.values_mut() {
+            model
+                .tags
+                .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
+        }
+        for connection in h.provider_runtime.model_routes.values() {
+            h.runtime_io
+                .bus
+                .set_protocol_version(connection, tau_proto::ProtocolVersion::new(29, minor));
+        }
+        let cid = ensure_test_user_agent(&mut h);
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        let interceptor = connect_test_tool(&mut h, "prompt-observer");
+        h.handle_extension_event(
+            "prompt-observer",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_PROMPT_CREATED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("register");
+        let content = tau_proto::InternalPromptContent::Data("spoken words".into())
+            .with_audio(tau_proto::AudioReference {
+                blob: tau_proto::BlobDescriptor::from_bytes(
+                    b"OggS...",
+                    tau_proto::BlobIdentity::anonymous(),
+                )
+                .expect("clip"),
+            })
+            .expect("bounded");
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("capture"),
+            Event::ExtInternalPromptSubmitRequest(tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
+                agent_id,
+                content,
+                ctx_id: None,
+                activation_kind: None,
+            }),
+        )
+        .expect("submit");
+        let Event::AgentPromptCreated(intercepted) = intercepted_payload(&interceptor).0 else {
+            panic!("expected intercepted prompt")
+        };
+        assert!(!intercepted.context.has_audio());
+        h.handle_extension_event(
+            "prompt-observer",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release");
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert_eq!(prompt.context.has_audio(), minor >= 52);
+        assert!(prompt.context.flatten_iter().any(|item| matches!(item, ContextItem::Message(m)
+            if m.role==tau_proto::ContextRole::ToolData
+            && m.content.iter().any(|part| matches!(part,ContentPart::Text{text} if text.contains("spoken words")))
+            && m.provider_content.len()==usize::from(minor>=52))));
     }
 }

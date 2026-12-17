@@ -12,9 +12,46 @@ pub enum InternalPromptContent {
     Data(crate::ContextMessage),
     /// Successive participant messages from a single captured turn.
     CapturedTurn(crate::CapturedTurn),
+    /// One transcript with a whole-utterance audio reference.
+    DataWithAudio(crate::ContextMessage, Box<crate::AudioReference>),
+    /// One recording for the entire ordered turn, not one per part.
+    CapturedTurnWithAudio(crate::CapturedTurn, Box<crate::AudioReference>),
 }
 
 impl InternalPromptContent {
+    /// Borrow the recording without inspecting transcript text.
+    pub fn audio(&self) -> Option<&crate::AudioReference> {
+        match self {
+            Self::DataWithAudio(_, audio) | Self::CapturedTurnWithAudio(_, audio) => Some(audio),
+            _ => None,
+        }
+    }
+
+    /// Remove the fetchable descriptor before generic delivery.
+    pub fn clear_audio(&mut self) {
+        *self = match self {
+            Self::DataWithAudio(message, _) => Self::Data(message.clone()),
+            Self::CapturedTurnWithAudio(turn, _) => Self::CapturedTurn(turn.clone()),
+            _ => return,
+        }
+    }
+
+    /// Attach one bounded reference to Data with a nonempty rendered
+    /// transcript.
+    pub fn with_audio(self, audio: crate::AudioReference) -> Result<Self, &'static str> {
+        if !(1..=8 * 1024 * 1024).contains(&audio.blob.size.get()) {
+            return Err("prompt audio must contain 1 byte to 8 MiB");
+        }
+        match self {
+            Self::Data(message) if message.is_plain_text() && message.body().is_empty() => {
+                Err("prompt audio requires a nonempty transcript")
+            }
+            Self::Data(message) => Ok(Self::DataWithAudio(message, Box::new(audio))),
+            Self::CapturedTurn(turn) => Ok(Self::CapturedTurnWithAudio(turn, Box::new(audio))),
+            _ => Err("expected a transcript without audio"),
+        }
+    }
+
     /// Borrow a UI-only view of the original body, without model framing.
     #[must_use]
     pub fn ui_body(&self) -> InternalPromptBody<'_> {
@@ -25,7 +62,10 @@ impl InternalPromptContent {
     pub const fn authority(&self) -> crate::ContextAuthority {
         match self {
             Self::Notice(_) => crate::ContextAuthority::System,
-            Self::Data(_) | Self::CapturedTurn(_) => crate::ContextAuthority::ToolData,
+            Self::Data(_)
+            | Self::CapturedTurn(_)
+            | Self::DataWithAudio(..)
+            | Self::CapturedTurnWithAudio(..) => crate::ContextAuthority::ToolData,
         }
     }
 
@@ -36,9 +76,11 @@ impl InternalPromptContent {
             Self::Notice(notice) => notice
                 .render(&[])
                 .expect("empty source attributes are valid"),
-            Self::Data(message) if message.is_plain_text() => message.body().to_owned(),
-            Self::Data(message) => message.render(),
-            Self::CapturedTurn(turn) => turn
+            Self::Data(message) | Self::DataWithAudio(message, _) if message.is_plain_text() => {
+                message.body().to_owned()
+            }
+            Self::Data(message) | Self::DataWithAudio(message, _) => message.render(),
+            Self::CapturedTurn(turn) | Self::CapturedTurnWithAudio(turn, _) => turn
                 .parts()
                 .iter()
                 .map(crate::ContextMessage::render)
@@ -52,8 +94,10 @@ impl InternalPromptContent {
     pub fn body(&self) -> &str {
         match self {
             Self::Notice(notice) => notice.body(),
-            Self::Data(message) => message.body(),
-            Self::CapturedTurn(turn) => turn.unsplit().body(),
+            Self::Data(message) | Self::DataWithAudio(message, _) => message.body(),
+            Self::CapturedTurn(turn) | Self::CapturedTurnWithAudio(turn, _) => {
+                turn.unsplit().body()
+            }
         }
     }
 }
@@ -76,7 +120,7 @@ impl<'a> InternalPromptBody<'a> {
 /// Preserve the old Data tag and original content on both requests and facts.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Wire<N, M, P> {
+enum Wire<N, M, P, A> {
     Notice {
         content: N,
     },
@@ -84,6 +128,8 @@ enum Wire<N, M, P> {
         content: M,
         #[serde(skip_serializing_if = "Option::is_none")]
         captured_turn: Option<Parts<P>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        audio: Option<A>,
     },
 }
 
@@ -97,11 +143,13 @@ impl Serialize for InternalPromptContent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let wire = match self {
             Self::Notice(content) => Wire::Notice { content },
-            Self::Data(content) => Wire::Data {
+            Self::Data(content) | Self::DataWithAudio(content, _) => Wire::Data {
+                audio: self.audio(),
                 content,
                 captured_turn: None,
             },
-            Self::CapturedTurn(turn) => Wire::Data {
+            Self::CapturedTurn(turn) | Self::CapturedTurnWithAudio(turn, _) => Wire::Data {
+                audio: self.audio(),
                 content: turn.unsplit(),
                 captured_turn: Some(Parts {
                     parts: turn.parts(),
@@ -118,14 +166,21 @@ impl<'de> Deserialize<'de> for InternalPromptContent {
             Wire::Notice { content } => Self::Notice(content),
             Wire::Data {
                 content,
-                captured_turn: None,
-            } => Self::Data(content),
-            Wire::Data {
-                content,
-                captured_turn: Some(parts),
-            } => Self::CapturedTurn(
-                crate::CapturedTurn::new(content, parts.parts).map_err(de::Error::custom)?,
-            ),
+                captured_turn,
+                audio,
+            } => {
+                let transcript = match captured_turn {
+                    None => Self::Data(content),
+                    Some(parts) => Self::CapturedTurn(
+                        crate::CapturedTurn::new(content, parts.parts)
+                            .map_err(de::Error::custom)?,
+                    ),
+                };
+                match audio {
+                    None => transcript,
+                    Some(audio) => transcript.with_audio(audio).map_err(de::Error::custom)?,
+                }
+            }
         })
     }
 }

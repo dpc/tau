@@ -1027,7 +1027,8 @@ impl Harness {
 ///
 /// Runtime observation events pass through unchanged and remain fold no-ops;
 /// this function never recreates their original runtime side effects.
-pub(super) fn project_agent_replay_event(event: Event, is_ui: bool) -> Event {
+pub(super) fn project_agent_replay_event(mut event: Event, is_ui: bool) -> Event {
+    event.clear_prompt_audio();
     match event {
         Event::ProviderToolResult(mut result) => {
             result.provider_content.clear();

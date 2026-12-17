@@ -3277,6 +3277,7 @@ fn prompt_context_without_image_bytes(
 
 fn event_without_provider_image_bytes(event: &Event) -> Event {
     let mut event = event.clone();
+    event.clear_prompt_audio();
     match &mut event {
         Event::ToolBackgroundResult(result) => result.provider_content.clear(),
         Event::AgentStandaloneCompactionFailed(failed) => {
@@ -3939,9 +3940,11 @@ impl Harness {
         if matches!(
             request.content,
             tau_proto::InternalPromptContent::CapturedTurn(_)
+                | tau_proto::InternalPromptContent::CapturedTurnWithAudio(..)
+                | tau_proto::InternalPromptContent::DataWithAudio(..)
         ) && request.activation_kind == Some(tau_proto::InternalPromptActivationKind::Timer)
         {
-            self.emit_info("extension prompt submit rejected: a captured turn cannot be a timer");
+            self.emit_info("extension prompt submit rejected: a captured turn or audio transcript cannot be a timer");
             return Ok(());
         }
         let agent_id = &request.agent_id;

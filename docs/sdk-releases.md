@@ -1,13 +1,27 @@
 # Extension SDK releases
 
+## SDK 0.70.0 / skills 0.27.0
+
+Protocol 29.60 adds optional audio to extension Data prompts. Update exhaustive
+Rust matches on `InternalPromptContent` to cover `DataWithAudio` and
+`CapturedTurnWithAudio`. Publish proto first: client and skills require
+exactly proto 0.70.0.
+
+Use `ClientHandle::submit_data_with_audio_detached` or
+`ClientHandle::submit_captured_turn_with_audio_detached` with
+`Configure.harness_protocol_version` and one `AudioReference` containing
+the original upload descriptor, including its identity and size. On older or
+unknown hosts, the client uses the existing transcript fallback without audio.
+Each helper enqueues once. If the outcome is uncertain, do not resend. Opting
+in lets compatible providers receive the entire file, including metadata, even
+when Tau replays history after a model switch. See
+[internal prompts](../specs/SPEC-internal-prompt-submit-requests.md#transcript-audio).
+
 ## SDK 0.69.0 / skills 0.26.0
 
-This unpublished release pairs proto and client 0.69.0 with the optional skills
+This release pairs proto and client 0.69.0 with the optional skills
 package 0.26.0. The SDK advertises protocol 29.59 and includes the changes from
 29.57 through 29.59.
-
-Publish proto first. Client and skills both pin proto to exactly 0.69.0, so
-publish them once that version resolves from crates.io.
 
 Protocol 29.59 adds `AgentStandaloneCompactionFailed.error_category`, an optional
 display-only field. Initialize it to `None` in Rust literals and handle the new

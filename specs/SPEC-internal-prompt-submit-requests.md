@@ -56,10 +56,10 @@ typed timer activations and `extension_output` otherwise. Both frames identify
 the authenticated publisher and preserve the content's authority on replay.
 
 Canonical submitted and steered facts can retain the original
-`InternalPromptContent` as optional UI display metadata. It does not replace
-canonical model text, authenticated provenance, or authority spans.
-Interception preserves the metadata while canonical text is unchanged and
-clears it when text is replaced. UI consumers use the semantic body without
+`InternalPromptContent` for display and optional audio delivery. This metadata
+does not replace canonical model text, authenticated provenance, or authority
+spans. Interception preserves the metadata while canonical text is unchanged
+and clears it when text is replaced. UI consumers use the semantic body without
 parsing notice tags, including literal markup in Data. Historical facts and
 rewritten prompts without metadata use the existing text fallback. Timer
 coalescing and scheduling are unchanged.
@@ -81,6 +81,26 @@ It omits the fallback utterance from model context. The CLI displays one row per
 part, preserving attribution and the original message bodies. Submitted and
 steered facts preserve the part boundaries through replay. Timer provenance is
 invalid on captured turns.
+
+## Transcript audio
+
+A configured extension can attach one unpinned `AudioReference` to ordinary Data
+or to the whole captured turn. Notices and timer firings do not support audio.
+Use the complete descriptor of a known audio blob (1 byte through 8 MiB).
+The attachment needs no extra activation, read grant, discovery access, or tool
+call.
+Interceptors and subscribers receive the transcript without the descriptor.
+Replacing the request transcript or target drops the attachment, as does
+rewriting canonical prompt text.
+
+The canonical prompt fact retains the descriptor. When Tau replays ordinary
+history, it can send the original recording, including embedded metadata, to a
+compatible provider even after a model switch. The harness adds the reference
+to the same ToolData message only if the provider supports protocol 29.52 or
+later and the model has the `tools:audio-results` tag. Other routes use the
+existing audio omission fallback.
+The built-in provider omits missing blobs and stops submission if an integrity
+check or transfer fails, or if the media exceeds its aggregate budget.
 
 ## Delivery advice
 

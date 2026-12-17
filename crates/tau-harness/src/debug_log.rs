@@ -916,6 +916,15 @@ fn harness_input_message_has_binary_content(message: &tau_proto::HarnessInputMes
 /// clear.
 fn event_has_binary_content(event: &Event) -> bool {
     match event {
+        Event::ExtInternalPromptSubmitRequest(request) => request.content.audio().is_some(),
+        Event::AgentPromptSubmitted(prompt) => prompt
+            .internal_content
+            .as_ref()
+            .is_some_and(|content| content.audio().is_some()),
+        Event::AgentPromptSteered(prompt) => prompt
+            .internal_content
+            .as_ref()
+            .is_some_and(|content| content.audio().is_some()),
         Event::AgentStandaloneCompactionFailed(failed) => failed
             .incomplete_response
             .as_ref()
@@ -1243,6 +1252,7 @@ fn prompt_created_debug_summary(prompt: &tau_proto::AgentPromptCreated) -> serde
 }
 
 fn redact_event_binary_content(event: &mut Event) {
+    event.clear_prompt_audio();
     match event {
         Event::ToolResultReported(result)
         | Event::ToolResult(result)

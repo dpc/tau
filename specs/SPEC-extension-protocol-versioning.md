@@ -8,6 +8,16 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.60 adds an optional `audio` field to internal prompt Data. Omit it
+on older or unknown hosts. Subscribers still receive text-only transcripts on
+replay. The harness uses the existing 29.52 ToolData audio representation in
+directed provider prompts. See
+[transcript audio](SPEC-internal-prompt-submit-requests.md#transcript-audio).
+
+Audio requires a nonempty rendered transcript. In 29.60, interceptors of
+`AgentPromptCreated` and `AgentCompacted` receive the same media-free copies as
+subscribers, including redaction of existing image bytes and fetchable keys.
+
 Protocol 29.59 adds `error_category`, an optional field for display only, to
 the harness-authored standalone compaction failure fact. Older readers ignore
 the field, and new readers accept historical failures that omit it. Readers

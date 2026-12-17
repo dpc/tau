@@ -4776,12 +4776,16 @@ fn interception_keeps_internal_content_coherent_for_submitted_and_steered_prompt
             let mut h = echo_harness(tmp.path()).expect("harness");
             let cid = ensure_test_user_agent(&mut h);
             let agent_id = durable_agent_id_for_conversation(&h, &cid);
-            let original_content = tau_proto::InternalPromptContent::Notice(
-                tau_proto::ContextNotice::builder("original"),
-            );
-            let replacement_content = tau_proto::InternalPromptContent::Notice(
-                tau_proto::ContextNotice::builder("replaced"),
-            );
+            let original_content = tau_proto::InternalPromptContent::Data("original".into())
+                .with_audio(tau_proto::AudioReference {
+                    blob: tau_proto::BlobDescriptor::from_bytes(
+                        b"OggS...",
+                        tau_proto::BlobIdentity::anonymous(),
+                    )
+                    .expect("descriptor"),
+                })
+                .expect("bounded");
+            let replacement_content = tau_proto::InternalPromptContent::Data("replaced".into());
             let pending = PendingPrompt::extension_content(
                 original_content.clone(),
                 crate::test_extension_name("utils-ext"),

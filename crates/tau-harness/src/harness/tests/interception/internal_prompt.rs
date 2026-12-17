@@ -333,8 +333,8 @@ fn request(agent_id: &tau_proto::AgentId, text: &str) -> Event {
 }
 
 /// Register one interceptor for internal-prompt requests.
-fn connect_internal_prompt_interceptor(h: &mut Harness) {
-    connect_test_tool(h, "internal-prompt-interceptor");
+fn connect_internal_prompt_interceptor(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let frames = connect_test_tool(h, "internal-prompt-interceptor");
     h.handle_extension_event(
         "internal-prompt-interceptor",
         TestProtocolItem::Message(TestMessage::Intercept(Intercept {
@@ -345,6 +345,7 @@ fn connect_internal_prompt_interceptor(h: &mut Harness) {
         })),
     )
     .expect("register interceptor");
+    frames
 }
 
 /// Return whether one source committed an event matching the predicate.
@@ -795,4 +796,58 @@ fn pre_ready_request_waits_behind_activation() {
     assert!(event_log_contains_any_source(&h, |event| {
         matches!(event, Event::AgentPromptSubmitted(prompt) if prompt.text == "after Ready")
     }));
+}
+
+/// A transcript-only interceptor can pass the original recording through
+/// unchanged, but cannot bind it to different words.
+#[test]
+fn prompt_audio_survives_only_unchanged_request_interception() {
+    for rewrite in [false, true] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        connect_ready_configured_extension(
+            &mut h,
+            "requester",
+            "requester",
+            tau_proto::ClientKind::Tool,
+        );
+        let frames = connect_internal_prompt_interceptor(&mut h);
+        let mut original = request(&id, "original");
+        let Event::ExtInternalPromptSubmitRequest(prompt) = &mut original else {
+            unreachable!()
+        };
+        prompt.content = prompt
+            .content
+            .clone()
+            .with_audio(tau_proto::AudioReference {
+                blob: tau_proto::BlobDescriptor::from_bytes(
+                    b"OggS...",
+                    tau_proto::BlobIdentity::anonymous(),
+                )
+                .expect("descriptor"),
+            })
+            .expect("bounded");
+        h.handle_extension_event_inner(&crate::test_connection_id("requester"), original)
+            .expect("park");
+        let (intercepted, _) = intercepted_payload(&frames);
+        assert_eq!(intercepted, request(&id, "original"));
+        let replacement = if rewrite {
+            request(&id, "rewritten")
+        } else {
+            intercepted
+        };
+        h.handle_extension_event(
+            "internal-prompt-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(Some(Box::new(replacement))),
+            })),
+        )
+        .expect("settle");
+        assert!(event_log_contains_any_source(&h, |event| matches!(event,
+            Event::AgentPromptSubmitted(prompt) if prompt.internal_content.as_ref()
+                .is_some_and(|content| content.audio().is_some() != rewrite)
+        )));
+    }
 }

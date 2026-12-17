@@ -1203,9 +1203,12 @@ routes. Already-reported terminals awaiting image verification retain their know
 billing before that lifecycle closure. See
 [SPEC-provider-execution-reports-and-canonical-facts](specs/SPEC-provider-execution-reports-and-canonical-facts.md).
 Committed terminal result reports may carry typed provider images and encoded
-audio for downstream validation. Tau sends the original audio bytes, including
-embedded metadata, to the selected audio-capable provider. Every debug JSONL
-projection clears media bytes and fetchable keys under
+audio for downstream validation. Configured extensions may also attach a known
+audio blob to an [internal Data prompt](specs/SPEC-internal-prompt-submit-requests.md#transcript-audio)
+without a tool call. The transcript retains the reference for ordinary history
+replay, which can reach a different compatible provider. Tau sends the original
+audio bytes, including embedded metadata, to the selected audio-capable provider.
+Every debug JSONL projection clears media bytes and fetchable keys under
 [`SPEC-typed-image-tool-results`](specs/SPEC-typed-image-tool-results.md); only
 validated provider transcript storage and directed provider prompts retain
 inline bytes or protected typed references. Referenced bytes use the shared

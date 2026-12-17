@@ -1211,7 +1211,9 @@ fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
                             );
                             assert!(live.contains("second line"), "{live}");
                         }
-                        tau_proto::InternalPromptContent::CapturedTurn(_) => {
+                        tau_proto::InternalPromptContent::CapturedTurn(_)
+                        | tau_proto::InternalPromptContent::CapturedTurnWithAudio(..)
+                        | tau_proto::InternalPromptContent::DataWithAudio(..) => {
                             unreachable!("single-content fixture")
                         }
                         tau_proto::InternalPromptContent::Data(_) => {

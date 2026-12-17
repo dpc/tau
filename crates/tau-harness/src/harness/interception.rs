@@ -1534,10 +1534,24 @@ pub(super) fn event_must_pass_by_default(name: &EventName) -> bool {
     MUST_PASS_BY_DEFAULT.contains(name)
 }
 
-/// Preserve UI metadata only while canonical prompt bytes remain unchanged.
-/// Interceptors may rewrite text, but cannot independently supply a stale body.
+/// Preserve transcript metadata and audio only while the content stays
+/// unchanged. Interceptors may rewrite text, but cannot independently supply a
+/// stale body.
 fn preserve_internal_prompt_content(original: &Event, replacement: &mut Event) {
     match (original, replacement) {
+        (
+            Event::ExtInternalPromptSubmitRequest(original),
+            Event::ExtInternalPromptSubmitRequest(replacement),
+        ) => {
+            replacement.content.clear_audio();
+            if original.content.audio().is_some() && original.agent_id == replacement.agent_id {
+                let mut transcript = original.content.clone();
+                transcript.clear_audio();
+                if transcript == replacement.content {
+                    replacement.content = original.content.clone();
+                }
+            }
+        }
         (Event::AgentPromptSubmitted(original), Event::AgentPromptSubmitted(replacement)) => {
             replacement.internal_content = (original.text == replacement.text)
                 .then(|| original.internal_content.clone())
@@ -4109,11 +4123,24 @@ impl Harness {
                 "intercepting event emission"
             );
             let conn_id = interceptor.connection_id.to_owned();
+            // Interceptors see transcript-only prompt facts and the same
+            // media-free immutable history as generic subscribers. Keep the
+            // authoritative event parked for persistence and provider dispatch.
+            let intercepted = match &event {
+                Event::AgentPromptCreated(_)
+                | Event::AgentCompacted(_)
+                | Event::AgentPromptSubmitted(_)
+                | Event::AgentPromptSteered(_)
+                | Event::ExtInternalPromptSubmitRequest(_) => {
+                    super::event_without_provider_image_bytes(&event)
+                }
+                _ => event.clone(),
+            };
             let report = self.runtime_io.bus.send_to(
                 &conn_id,
                 None,
                 HarnessOutputMessage::InterceptRequest(InterceptRequest {
-                    event: Box::new(event.clone()),
+                    event: Box::new(intercepted),
                     persist,
                 }),
             );

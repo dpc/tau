@@ -517,6 +517,7 @@ impl PendingToolContextEntry {
                 tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.with_time(update.render(), time),
                 &[],
                 None,
+                None,
                 false,
                 true,
             ),
@@ -4547,6 +4548,7 @@ impl AgentTree {
                         appended.context_text_at(self.recorded_at_for_event(durable_event_seq)),
                         &[],
                         None,
+                        None,
                         false,
                         appended.inference_activation,
                     ),
@@ -4560,6 +4562,7 @@ impl AgentTree {
                     prompt.text.clone(),
                     &prompt.trusted_internal_spans,
                     Some(prompt.submission_source.clone()),
+                    prompt.internal_content.as_ref(),
                     prompt.delayed,
                     prompt.inference_activation,
                 ),
@@ -4586,6 +4589,7 @@ impl AgentTree {
                             Self::user_text_input_entry(
                                 injected.text.clone(),
                                 &[],
+                                None,
                                 None,
                                 false,
                                 injected.inference_activation,
@@ -4628,6 +4632,7 @@ impl AgentTree {
                     steered.text.clone(),
                     &steered.trusted_internal_spans,
                     Some(steered.submission_source.clone()),
+                    steered.internal_content.as_ref(),
                     steered.delayed,
                     steered.inference_activation,
                 ),
@@ -4724,6 +4729,7 @@ impl AgentTree {
                             self.recorded_at_for_event(durable_event_seq),
                         ),
                         &[],
+                        None,
                         None,
                         false,
                         true,
@@ -4918,12 +4924,36 @@ impl AgentTree {
         text: String,
         trusted_internal_spans: &[tau_proto::TrustedInternalSpan],
         submission_source: Option<tau_proto::PromptSubmissionSource>,
+        internal_content: Option<&tau_proto::InternalPromptContent>,
         delayed: bool,
         inference_activation: bool,
     ) -> AgentEntry {
+        let content = Self::prompt_content_parts(text, trusted_internal_spans);
+        // Projection splits mixed provenance by part. Only the single
+        // authenticated extension-data envelope can own a recording.
+        let provider_content = match (&submission_source, content.as_slice()) {
+            (
+                Some(tau_proto::PromptSubmissionSource::Extension {
+                    timer_fired: false, ..
+                }),
+                [
+                    ContentPart::HarnessInternalText {
+                        authority: tau_proto::ContextAuthority::ToolData,
+                        envelope: Some(tau_proto::SemanticEnvelope::ExtensionOutput),
+                        ..
+                    },
+                ],
+            ) => internal_content
+                .and_then(tau_proto::InternalPromptContent::audio)
+                .cloned()
+                .map(tau_proto::ToolResultContentPart::AudioReference)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
         AgentEntry::UserInput {
             items: vec![ContextItem::Message(MessageItem {
-                provider_content: Vec::new(),
+                provider_content,
                 role: match submission_source {
                     Some(
                         tau_proto::PromptSubmissionSource::HumanUi
@@ -4934,7 +4964,7 @@ impl AgentTree {
                         ContextRole::ToolData
                     }
                 },
-                content: Self::prompt_content_parts(text, trusted_internal_spans),
+                content,
                 phase: None,
                 responses_raw_json: None,
             })],

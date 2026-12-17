@@ -1779,3 +1779,31 @@ fn named_socket_traffic_skips_ingress_debug_jsonl() {
     }
     assert!(std::fs::read(log.path()).expect("log").is_empty());
 }
+
+/// Incoming and committed extension submissions retain the transcript but
+/// must not disclose fetch authority through diagnostics.
+#[test]
+fn prompt_audio_is_absent_from_debug_json() {
+    let event = Event::ExtInternalPromptSubmitRequest(tau_proto::ExtInternalPromptSubmitRequest {
+        agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
+        activation_kind: None,
+        ctx_id: None,
+        delivery_delay: None,
+        content: tau_proto::InternalPromptContent::Data("transcript".into())
+            .with_audio(tau_proto::AudioReference {
+                blob: tau_proto::BlobDescriptor::from_bytes(
+                    b"OggS...",
+                    tau_proto::BlobIdentity::anonymous(),
+                )
+                .expect("descriptor"),
+            })
+            .expect("bounded"),
+    });
+    let mut transcript = event.clone();
+    transcript.clear_prompt_audio();
+    assert_eq!(debug_event_json(&event), debug_event_json(&transcript));
+    assert_eq!(
+        debug_harness_input_json(&HarnessInputMessage::emit(event)),
+        debug_harness_input_json(&HarnessInputMessage::emit(transcript))
+    );
+}
