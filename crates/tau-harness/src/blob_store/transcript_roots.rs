@@ -41,7 +41,6 @@ impl BlobStore {
     /// deletion racing root creation. Returned bytes still require actual
     /// media validation. No public Blob RPC exposes this operation, and
     /// it does not renew age.
-    #[cfg(test)]
     pub(crate) fn retain_transcript_blob(
         &self,
         agent_id: &AgentId,
@@ -51,7 +50,6 @@ impl BlobStore {
     }
 
     /// Keeps the final publication sync injectable for crash-cut tests.
-    #[cfg(test)]
     fn retain_transcript_blob_with(
         &self,
         agent_id: &AgentId,
@@ -173,6 +171,18 @@ impl BlobStore {
         self.root.join("transcript-roots").join(agent_id.as_str())
     }
 
+    /// Read only this offline owner's validated retention authority.
+    pub(super) fn snapshot_roots(
+        &self,
+        agent: &AgentId,
+    ) -> Result<BTreeMap<BlobKey, BlobSize>, BlobError> {
+        let directory = self.transcript_owner_dir(agent);
+        if self.transcript_registry()?.is_none() || !path_present(&directory)? {
+            return Ok(BTreeMap::new());
+        }
+        Ok(read_roots(&directory, agent)?.blobs)
+    }
+
     /// Opens an existing registry without healing missing retention authority.
     fn transcript_registry(&self) -> Result<Option<PathBuf>, BlobError> {
         let registry = self.root.join("transcript-roots");
@@ -189,7 +199,6 @@ impl BlobStore {
     }
 
     /// Publishes the registry marker before any transcript can acquire roots.
-    #[cfg(test)]
     fn prepare_transcript_registry(&self) -> Result<PathBuf, BlobError> {
         if let Some(registry) = self.transcript_registry()? {
             return Ok(registry);
@@ -204,7 +213,6 @@ impl BlobStore {
 }
 
 /// Rejects an oversized union without evicting an older retained key.
-#[cfg(test)]
 fn check_manifest_size(roots: &TranscriptRoots, maximum: u64) -> Result<(), BlobError> {
     let encoded = serde_json::to_vec(roots).map_err(|_| BlobError::Integrity)?;
     if encoded.len() as u64 > maximum {

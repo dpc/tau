@@ -4,9 +4,7 @@
 //! modify published data in place, so an ordinary object detach cannot destroy
 //! this alias. These are the same objects/keys, not another public namespace.
 
-#[cfg(test)]
-use super::transcript_roots::read_regular;
-use super::transcript_roots::{path_present, require_directory};
+use super::transcript_roots::{path_present, read_regular, require_directory};
 use super::*;
 
 #[cfg(test)]
@@ -103,7 +101,6 @@ impl BlobStore {
     /// This must finish before root publication. Failure may leave an unrooted
     /// alias, but cannot acknowledge a root with only old-cleaner-vulnerable
     /// bytes.
-    #[cfg(test)]
     pub(super) fn protect_transcript_object(
         &self,
         descriptor: &BlobDescriptor,

@@ -374,6 +374,22 @@ pub enum BlobCommand {
 
 #[derive(Subcommand)]
 pub enum SessionCommand {
+    /// Check one session in an offline snapshot, optionally staging a private
+    /// copy.
+    Stage {
+        /// Exact durable session identifier to preserve.
+        #[arg(long)]
+        session: tau_proto::SessionId,
+        /// Quiescent state root containing sessions/, agents/ and blobs/.
+        #[arg(long)]
+        source: PathBuf,
+        /// New state root outside the source. Omit for a read-only dry run.
+        #[arg(long)]
+        destination: Option<PathBuf>,
+        /// Additional required bare blob key (repeat for free-form references).
+        #[arg(long)]
+        extra_blob: Vec<tau_proto::BlobKey>,
+    },
     /// Inspect durable cache accounting and private capture coverage offline.
     Cache(SessionCacheArgs),
     /// Gracefully shut down one or more exact running sessions.

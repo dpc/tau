@@ -44,7 +44,7 @@ mod agent_cost_ledger;
 mod agent_creator_topology;
 mod background_completion_outcome;
 mod blob_store;
-pub use blob_store::download_local_blob;
+pub use blob_store::{SessionStageReport, download_local_blob, stage_session};
 mod blob_worker;
 mod client_writer_lifecycle;
 #[cfg(test)]

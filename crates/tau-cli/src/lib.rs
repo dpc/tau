@@ -1111,6 +1111,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
             }
             DispatchCommand::Other(cli::Command::Session { command }) => {
                 let command_name = match command {
+                    cli::SessionCommand::Stage { .. } => "session stage",
                     cli::SessionCommand::List(_) => "session list",
                     cli::SessionCommand::Kill { .. } => "session kill",
                     cli::SessionCommand::Show { .. } => "session show",
@@ -1369,6 +1370,28 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                 wait_response.then_some(timeout),
                 require_response_schema,
             ),
+            DispatchCommand::Other(cli::Command::Session {
+                command:
+                    cli::SessionCommand::Stage {
+                        session,
+                        source,
+                        destination,
+                        extra_blob,
+                    },
+            }) => {
+                let report = tau_harness::stage_session(
+                    &source,
+                    &session,
+                    destination.as_deref(),
+                    &extra_blob,
+                )
+                .map_err(|error| CliError::Io(io::Error::other(error.to_string())))?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(io::Error::other)?
+                );
+                Ok(())
+            }
             DispatchCommand::Other(cli::Command::Session {
                 command: cli::SessionCommand::Kill { session_ids },
             }) => {

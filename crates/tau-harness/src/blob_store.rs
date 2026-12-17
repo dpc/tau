@@ -29,7 +29,9 @@ mod metadata;
 #[cfg(test)]
 mod migration_tests;
 mod reader;
+mod session_stage;
 mod sharing;
+pub use session_stage::{SessionStageReport, stage_session};
 mod storage_digest;
 #[cfg(test)]
 mod tests;

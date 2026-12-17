@@ -28,6 +28,15 @@ impl BlobStore {
         snapshot: bool,
     ) -> Result<Option<(BlobDescriptor, Vec<u8>)>, BlobError> {
         let _lock = self.lock(false)?;
+        self.probe_snapshot(matches, snapshot)
+    }
+
+    /// Caller holds the CAS lock or owns a quiescent offline snapshot.
+    pub(super) fn probe_snapshot(
+        &self,
+        matches: impl Fn(&BlobKey) -> bool,
+        snapshot: bool,
+    ) -> Result<Option<(BlobDescriptor, Vec<u8>)>, BlobError> {
         let Some(digest) =
             self.scan_digest(|name| BlobKey::from_digest(name).is_ok_and(|k| matches(&k)))?
         else {
