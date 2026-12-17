@@ -157,6 +157,16 @@ through the existing `message` tool. They exist only for the connection lifetime
 and are not restored from journal facts. A reply does not fabricate a sender fact
 targeting a nonexistent agent; the ordinary tool arguments and result record it.
 
+A request that includes a JSON Schema must have a final-response address.
+Before recipient admission, the harness compiles the schema and includes its
+compact form and the reply instructions in the durable message body. Both
+count toward the same 64 KiB limit. Only the reply endpoint validates replies
+and tracks attempts. The harness returns a tool error for each invalid reply.
+The first two invalid replies leave the address open for correction. The third
+consumes the address and reports failure to the caller after the delivery ACK.
+The harness sends only valid replies to the caller as response text.
+Corrections don't resend the task.
+
 Disconnect after receipt commits only expires the response address: it neither
 retracts the message nor cancels recipient work. Missing or consumed response
 addresses fail explicitly. There is no implicit resend or mandatory response

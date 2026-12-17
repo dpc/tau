@@ -1,4 +1,5 @@
-//! Single-delivery shell messaging, with response-only stdout and no retries.
+//! Single-delivery shell messaging. Keep the response contract aligned with
+//! `tau exec`; the receiving harness owns corrections on the reply address.
 
 use std::io::{Read as _, Write as _};
 
@@ -16,7 +17,18 @@ pub(crate) fn run(
     recipient: &str,
     message: Option<String>,
     wait_response: bool,
+    schema: Option<&std::path::Path>,
 ) -> Result<(), CliError> {
+    let response_schema = schema
+        .map(|path| {
+            std::fs::read_to_string(path).map_err(|err| {
+                error(format!(
+                    "cannot read response schema {}: {err}",
+                    path.display()
+                ))
+            })
+        })
+        .transpose()?;
     let message = match message {
         Some(message) => message,
         None => {
@@ -44,6 +56,14 @@ pub(crate) fn run(
             "recipient harness does not support tau message (requires protocol 10.4)",
         ));
     }
+
+    if response_schema.is_some()
+        && !version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(29, 61))
+    {
+        return Err(error(
+            "recipient harness does not support --require-response-schema (requires protocol 29.61)",
+        ));
+    }
     crate::ui_client::send_message(
         &mut writer,
         &HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
@@ -52,6 +72,7 @@ pub(crate) fn run(
             recipient,
             message,
             wait_response,
+            response_schema,
         }),
     )
     .map_err(|err| error(format!("{}: {err}", disconnect_diagnostic(false))))?;
@@ -90,6 +111,9 @@ pub(crate) fn run(
             }) => {
                 return Err(error(format!("message rejected: {reason}")));
             }
+            HarnessOutputMessage::CliMessageResult(
+                tau_proto::CliMessageResult::ResponseFailed { reason },
+            ) => return Err(error(reason)),
             HarnessOutputMessage::Disconnect(_) => {
                 return Err(error(disconnect_diagnostic(delivered)));
             }

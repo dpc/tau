@@ -5,7 +5,10 @@
 //! Ordinary receive publication owns durability; the socket owns only the
 //! reply.
 
+use tau_proto::CliMessageResult;
+
 use super::*;
+use crate::response_schema::{MAX_CORRECTIONS, ResponseValidator};
 
 /// Socket-owned single response, buffered if submission races delivery ACK.
 pub(super) struct CliReplyEndpoint {
@@ -15,7 +18,48 @@ pub(super) struct CliReplyEndpoint {
     acknowledged: bool,
     /// An already-consumed response waiting behind its delivery
     /// acknowledgement.
-    response: Option<String>,
+    response: Option<CliMessageResult>,
+    /// Schema compiled before recipient admission, for this socket only.
+    validator: Option<ResponseValidator>,
+    /// Invalid submissions so far.
+    failures: u8,
+}
+
+impl CliReplyEndpoint {
+    /// Return an error without consuming the address while corrections remain.
+    fn submit(&mut self, message: String) -> Result<CliMessageResult, String> {
+        if self.response.is_some() {
+            return Err("CLI response address already used".to_owned());
+        }
+        let validation = if message.len() > 64 * 1024 {
+            Err("CLI response exceeds the 64 KiB limit".to_owned())
+        } else if let Some(validator) = &self.validator {
+            validator.validate(&message)
+        } else if message.trim().is_empty() {
+            return Err("text or attachments required".into());
+        } else {
+            Ok(())
+        };
+        if let Err(reason) = validation {
+            if self.validator.is_none() {
+                return Err(reason);
+            }
+            self.failures += 1;
+            if self.failures <= MAX_CORRECTIONS {
+                return Err(format!(
+                    "CLI response correction {}/{MAX_CORRECTIONS}: {reason}. Send corrected JSON to the same address using prior work. Do not repeat the task.",
+                    self.failures
+                ));
+            }
+            return Ok(CliMessageResult::ResponseFailed {
+                reason: format!(
+                    "CLI response failed schema validation after {} attempts: {reason}",
+                    self.failures
+                ),
+            });
+        }
+        Ok(CliMessageResult::Response { message })
+    }
 }
 
 impl Harness {
@@ -64,7 +108,19 @@ impl Harness {
         if self.peer_messaging.cli_connections.contains_key(client_id) {
             return Err("only one CLI message is allowed per connection".to_owned());
         }
-        if request.message.len() > 64 * 1024 {
+        let mut message = request.message;
+        let validator = if let Some(source) = request.response_schema {
+            if !request.wait_response {
+                return Err("response schema requires wait_response".to_owned());
+            }
+            let (schema, validator) = ResponseValidator::compile(&source)
+                .map_err(|reason| format!("invalid response schema: {reason}"))?;
+            message.push_str(&format!("\n\nSend your final reply with the message tool. Its message text must be exactly one JSON value with unique object keys, without Markdown or explanation. JSON Schema: {schema}"));
+            Some(validator)
+        } else {
+            None
+        };
+        if message.len() > 64 * 1024 {
             return Err("CLI message exceeds the 64 KiB limit".to_owned());
         }
         if self.peer_messaging.pending_external_receive_acks.len() >= 16 {
@@ -92,11 +148,11 @@ impl Harness {
                 (
                     agent_id.clone(),
                     false,
-                    self.admit_peer_input(agent_id, request.message.len())?,
+                    self.admit_peer_input(agent_id, message.len())?,
                 )
             }
             tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => self
-                .resolve_peer_entrypoint_recipient(&message_id, request.message.len())
+                .resolve_peer_entrypoint_recipient(&message_id, message.len())
                 .map_err(|error| error.into_diagnostic())?,
         };
         let cli_origin = if request.wait_response {
@@ -107,6 +163,8 @@ impl Harness {
                     connection: client_id.clone(),
                     acknowledged: false,
                     response: None,
+                    validator,
+                    failures: 0,
                 },
             );
             tau_proto::CliMessageOrigin::FinalResponse { recipient }
@@ -135,7 +193,7 @@ impl Harness {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: request.message.into(),
+            message: message.into(),
         };
         self.peer_messaging.pending_external_receive_acks.insert(
             message_id,
@@ -162,9 +220,6 @@ impl Harness {
         recipient: &str,
         message: String,
     ) -> Result<(), String> {
-        if message.len() > 64 * 1024 {
-            return Err("CLI response exceeds the 64 KiB limit".to_owned());
-        }
         let endpoint = self
             .peer_messaging
             .cli_replies
@@ -179,25 +234,25 @@ impl Harness {
         {
             return Err("CLI response address expired".to_owned());
         }
-        if endpoint.response.is_some() {
-            return Err("CLI response address already used".to_owned());
-        }
+        let response = endpoint.submit(message)?;
+        let result = match &response {
+            CliMessageResult::ResponseFailed { reason } => Err(reason.clone()),
+            _ => Ok(()),
+        };
         if !endpoint.acknowledged {
-            endpoint.response = Some(message);
-            return Ok(());
+            endpoint.response = Some(response);
+        } else {
+            self.peer_messaging.cli_replies.remove(recipient);
+            self.runtime_io
+                .bus
+                .send_to(
+                    &client_id,
+                    None,
+                    HarnessOutputMessage::CliMessageResult(response),
+                )
+                .map_err(|_| "CLI caller disconnected; response was not delivered".to_owned())?;
         }
-        self.peer_messaging.cli_replies.remove(recipient);
-        self.runtime_io
-            .bus
-            .send_to(
-                &client_id,
-                None,
-                HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response {
-                    message,
-                }),
-            )
-            .map_err(|_| "CLI caller disconnected; response was not delivered".to_owned())?;
-        Ok(())
+        result
     }
 
     /// Queue the durable ACK before exposing any already-submitted response.
@@ -242,9 +297,7 @@ impl Harness {
             let _ = self.runtime_io.bus.send_to(
                 connection,
                 None,
-                HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response {
-                    message,
-                }),
+                HarnessOutputMessage::CliMessageResult(message),
             );
         }
     }

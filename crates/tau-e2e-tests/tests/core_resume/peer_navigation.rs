@@ -540,6 +540,7 @@ fn send_cli_message(
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             message,
             wait_response: false,
+            response_schema: None,
         },
     ))?;
     loop {

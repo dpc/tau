@@ -192,6 +192,9 @@ pub enum Command {
         /// only it.
         #[arg(long)]
         wait_response: bool,
+        /// Require a JSON reply matching this schema; allow two corrections.
+        #[arg(long, requires = "wait_response", value_name = "FILE")]
+        require_response_schema: Option<PathBuf>,
     },
     /// Run an interactive agent session.
     ///

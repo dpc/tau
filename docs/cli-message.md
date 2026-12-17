@@ -5,9 +5,9 @@ tau message '&my-session' 'Please check the build'
 printf '%s' 'What failed?' | tau message --wait-response 'my-session/@engineer'
 ```
 
-`tau message [--wait-response] <recipient> [message]` sends one literal UTF-8
-message. Omit the message argument to read stdin through EOF. Messages and final
-responses are limited to 64 KiB.
+`tau message [--wait-response [--require-response-schema FILE]] <recipient> [message]`
+sends one literal UTF-8 message. Omit the message argument to read stdin
+through EOF. Messages and final responses have a 64 KiB limit.
 
 Recipient forms match the `message` tool:
 
@@ -39,3 +39,27 @@ delivered recipient work. A late or duplicate reply fails. If the connection
 closes before delivery acknowledgement, delivery is uncertain; the command does
 not retry or resend. Wait-response requires a receiving harness with protocol
 10.4 or newer, as does one-way CLI delivery.
+
+## Require a JSON reply
+
+```sh
+printf '%s\n' '{"type":"integer","minimum":0}' > count.json
+tau message --wait-response --require-response-schema count.json \
+  '&my-session' 'How many tests failed?'
+```
+
+Use the same trusted, self-contained JSON Schema files as with
+[tau exec](cli-exec.md#require-a-json-answer). Both commands use the same
+validation rules and three-attempt limit, and we aim to keep them aligned.
+The receiving harness (protocol 29.61 or newer) compiles the schema before
+delivery. It puts the compact schema and reply instructions in the message,
+where the agent can see them. Both stay in history and count toward the
+64 KiB limit.
+
+`tau message` validates only explicit replies to the CLI address, so assistant
+text and provider output don't count as replies. On an invalid reply, Tau
+returns a tool error asking the agent to correct the JSON at the same address.
+Tau doesn't resend the task. A third invalid reply closes the address and
+fails the command with empty stdout. On success, Tau writes the validated
+reply byte for byte. The agent must submit the reply or corrections for the
+command to finish normally.

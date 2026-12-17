@@ -1359,7 +1359,13 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                 recipient,
                 message,
                 wait_response,
-            }) => crate::message::run(&recipient, message, wait_response),
+                require_response_schema,
+            }) => crate::message::run(
+                &recipient,
+                message,
+                wait_response,
+                require_response_schema.as_deref(),
+            ),
             DispatchCommand::Other(cli::Command::Session {
                 command: cli::SessionCommand::Kill { session_ids },
             }) => {

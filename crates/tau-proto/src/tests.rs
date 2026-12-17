@@ -151,6 +151,7 @@ fn agent_delivery_advice_roundtrips() {
             recipient: ExternalAgentMessageRecipient::Exact(agent_id("agent-one")),
             message: "input".to_owned(),
             wait_response: false,
+            response_schema: None,
         });
         let mut bytes = Vec::new();
         ciborium::into_writer(&request, &mut bytes).expect("encode CLI request");

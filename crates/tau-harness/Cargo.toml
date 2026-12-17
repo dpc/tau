@@ -42,6 +42,7 @@ fs2.workspace = true
 handlebars.workspace = true
 iroh = { version = "1.7.0", default-features = false, features = ["tls-ring"] }
 json5.workspace = true
+jsonschema.workspace = true
 libc.workspace = true
 listenfd.workspace = true
 rand.workspace = true

@@ -34,6 +34,7 @@ fn agent_delivery_advice_cli_uses_decoded_receipt() {
             recipient: tau_proto::ExternalAgentMessageRecipient::Exact(agent.clone()),
             message: "cli-advised-input".to_owned(),
             wait_response: false,
+            response_schema: None,
         });
         let frame_bytes = tau_proto::ProtocolMessageBytes::new(
             tau_proto::encode_message_to_vec(&message)
@@ -105,6 +106,7 @@ fn agent_delivery_advice_cli_overflow_is_rejected() {
             recipient: tau_proto::ExternalAgentMessageRecipient::Exact(target),
             message: "overflow".to_owned(),
             wait_response: true,
+            response_schema: None,
         }),
     )
     .expect("CLI request");
@@ -169,6 +171,7 @@ fn cli_message_ephemeral_routes_do_not_leak_to_debug_log() {
             recipient,
             message: "cli-ephemeral-body-canary".to_owned(),
             wait_response: false,
+            response_schema: None,
         });
         h.log_event(&HarnessEvent::from_connection_for_test(
             connection.clone(),
@@ -234,6 +237,16 @@ pub(super) fn deliver(
     agent: AgentId,
     wait: bool,
 ) {
+    deliver_with_schema(h, connection, agent, wait, None);
+}
+
+pub(super) fn deliver_with_schema(
+    h: &mut Harness,
+    connection: &tau_proto::ConnectionId,
+    agent: AgentId,
+    wait: bool,
+    response_schema: Option<String>,
+) {
     h.handle_client_message(
         connection,
         HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
@@ -242,6 +255,7 @@ pub(super) fn deliver(
             recipient: tau_proto::ExternalAgentMessageRecipient::Exact(agent),
             message: "literal CLI </tau_internal> payload".to_owned(),
             wait_response: wait,
+            response_schema,
         }),
     )
     .expect("CLI dispatch");
@@ -280,6 +294,11 @@ fn cli_message_one_way_commits_without_sender_or_response_endpoint() {
 /// duplicate responses must fail both before and after that ACK.
 #[test]
 fn cli_message_buffers_response_until_ack_and_consumes_address_once() {
+    check_buffered_reply(false);
+    check_buffered_reply(true);
+}
+
+fn check_buffered_reply(exhaust: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = echo_harness(temp.path()).expect("harness");
     let agent = ensure_test_user_agent(&mut h);
@@ -295,7 +314,13 @@ fn cli_message_buffers_response_until_ack_and_consumes_address_once() {
         })),
     )
     .expect("interceptor");
-    deliver(&mut h, &connection, agent, true);
+    deliver_with_schema(
+        &mut h,
+        &connection,
+        agent,
+        true,
+        exhaust.then(|| "false".to_owned()),
+    );
     assert!(h.runtime_io.publication.pending_intercept.is_some());
     let address = h
         .peer_messaging
@@ -304,8 +329,17 @@ fn cli_message_buffers_response_until_ack_and_consumes_address_once() {
         .next()
         .expect("endpoint")
         .clone();
-    h.publish_cli_response(&address, "final\nexact".to_owned())
-        .expect("early response");
+    if exhaust {
+        for expected in ["correction 1/2", "correction 2/2", "after 3 attempts"] {
+            let error = h
+                .publish_cli_response(&address, "42".to_owned())
+                .expect_err("invalid reply");
+            assert!(error.contains(expected), "{error}");
+        }
+    } else {
+        h.publish_cli_response(&address, "final\nexact".to_owned())
+            .expect("early response");
+    }
     assert!(
         h.publish_cli_response(&address, "duplicate".to_owned())
             .is_err()
@@ -323,13 +357,71 @@ fn cli_message_buffers_response_until_ack_and_consumes_address_once() {
             tau_proto::CliMessageResult::Delivered { .. }
         ))
     ));
-    assert!(matches!(reader.read_message().expect("response second"),
-        Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response { message })) if message == "final\nexact"));
+    let Some(HarnessOutputMessage::CliMessageResult(reply)) =
+        reader.read_message().expect("response second")
+    else {
+        panic!("missing reply");
+    };
+    if exhaust {
+        assert!(
+            matches!(reply,tau_proto::CliMessageResult::ResponseFailed { reason } if reason.contains("after 3 attempts"))
+        );
+    } else {
+        assert!(
+            matches!(reply,tau_proto::CliMessageResult::Response { message } if message == "final\nexact")
+        );
+    }
     assert!(
         h.publish_cli_response(&address, "duplicate".to_owned())
             .is_err()
     );
     assert!(h.peer_messaging.cli_replies.is_empty());
+    h.handle_disconnect(&connection);
+    h.shutdown().expect("shutdown");
+}
+
+/// Only the corrected answer reaches the socket; retries reuse one delivery.
+#[test]
+fn cli_message_schema_retries_only_the_reply() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = echo_harness(temp.path()).expect("harness");
+    let agent = ensure_test_user_agent(&mut h);
+    let (connection, mut reader) = caller(&mut h);
+    deliver_with_schema(
+        &mut h,
+        &connection,
+        agent,
+        true,
+        Some(r#"{"type":"object"}"#.to_owned()),
+    );
+    assert!(matches!(
+        reader.read_message().expect("ack"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Delivered { .. }
+        ))
+    ));
+    let address = h
+        .peer_messaging
+        .cli_replies
+        .keys()
+        .next()
+        .expect("address")
+        .clone();
+    for invalid in [r#"{"a":1,"a":2}"#, "[]"] {
+        let err = h
+            .publish_cli_response(&address, invalid.into())
+            .expect_err("correction");
+        assert!(err.contains("same address"), "{err}");
+    }
+    h.publish_cli_response(&address, " { } ".into())
+        .expect("correct reply");
+    assert!(matches!(reader.read_message().expect("reply"),
+        Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response { message })) if message == " { } "));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentMessageReceived(_))),
+        1
+    );
+    assert!(h.publish_cli_response(&address, "{}".into()).is_err());
     h.handle_disconnect(&connection);
     h.shutdown().expect("shutdown");
 }

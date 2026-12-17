@@ -1219,7 +1219,6 @@ dependencies = [
  "dpc-tau-themes",
  "fs2",
  "jiff 0.2.28",
- "jsonschema",
  "libc",
  "proptest",
  "rand 0.8.6",
@@ -1278,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-client"
-version = "0.70.0"
+version = "0.71.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1557,6 +1556,7 @@ dependencies = [
  "image",
  "iroh",
  "json5",
+ "jsonschema",
  "libc",
  "listenfd",
  "proptest",
@@ -1588,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-proto"
-version = "0.70.0"
+version = "0.71.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-skills"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "blake3",
  "dpc-tau-proto",

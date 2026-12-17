@@ -108,6 +108,7 @@ assert isinstance(await tools.session_connect(operation="list"), ToolError)
 assert isinstance(await tools.route(), ToolError)
 reply = tools.message
 address = {address:?}
+assert isinstance(await reply(recipient_id=address, message="  "), ToolError)
 receipt = await reply(recipient_id=address, message="final")
 assert isinstance(receipt, str), receipt
 assert isinstance(await reply(recipient_id=address, message="duplicate"), ToolError)
@@ -126,6 +127,51 @@ assert isinstance(await reply(recipient_id=address, message="duplicate"), ToolEr
         matches!(reader.read_message().expect("response"), Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response { message })) if message == "final")
     );
     assert!(h.peer_messaging.cli_replies.is_empty());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn cli_schema_counts_blank_tool_replies_as_attempts() {
+    let td = TempDir::new().expect("state");
+    let mut h = messaging(&td);
+    let prompt = start_exec_prompt(&mut h, true);
+    let (connection, mut reader) = cli::caller(&mut h);
+    cli::deliver_with_schema(
+        &mut h,
+        &connection,
+        prompt.agent_id.clone(),
+        true,
+        Some("true".to_owned()),
+    );
+    let address = h
+        .peer_messaging
+        .cli_replies
+        .keys()
+        .next()
+        .expect("CLI address")
+        .clone();
+    assert_snippet(
+        &mut h,
+        &prompt,
+        &format!(
+            r#"
+for text in ["", " ", "\t"]:
+    error = await tools.message(recipient_id={address:?}, message=text)
+    assert isinstance(error, ToolError), error
+assert "after 3 attempts" in error.details, error
+"ok"
+"#
+        ),
+        "ok",
+    );
+    assert!(matches!(
+        reader.read_message().expect("ack"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Delivered { .. }
+        ))
+    ));
+    assert!(matches!(reader.read_message().expect("failure"),
+        Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::ResponseFailed { reason })) if reason.contains("after 3 attempts")));
     h.shutdown().expect("shutdown");
 }
 

@@ -52,6 +52,12 @@ echo '{"type":"object","properties":{"ready":{"type":"boolean"}},"required":["re
 answer=$(tau exec --require-response-schema review.json 'Is this patch ready?') && printf '%s\n' "$answer" | jq .ready
 ```
 
+Use the same flag when
+[sending a message to a running agent](cli-message.md#require-a-json-reply).
+Both commands use the same validation rules and correction limit, and we
+aim to keep them aligned. `tau exec` validates the settled answer;
+`tau message` validates the agent's explicit reply through the `message` tool.
+
 Pass a trusted UTF-8 JSON Schema file. Tau compiles the schema before
 startup and returns `invalid_input` if compilation fails. Tau appends the
 schema to the task, retains it like prompt text, and validates the settled

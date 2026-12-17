@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+## SDK 0.71.0 / skills 0.28.0 (source only)
+
+Protocol 29.61 adds optional schema validation for local CLI replies. Set
+`CliMessageRequest.response_schema` to `None` for ordinary messages. If you
+request validation, handle `CliMessageResult::ResponseFailed` after delivery.
+Configured extensions need no protocol changes.
+
 ## SDK 0.70.0 / skills 0.27.0
 
 Protocol 29.60 adds optional audio to extension Data prompts. Update exhaustive

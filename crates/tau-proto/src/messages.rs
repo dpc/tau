@@ -479,6 +479,9 @@ pub struct CliMessageRequest {
     pub message: String,
     /// Register a connection-owned single final-response address.
     pub wait_response: bool,
+    /// Optional JSON Schema source for explicit final replies (29.61+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<String>,
 }
 
 /// Ordered local CLI outcomes; delivery must precede any final response.
@@ -495,6 +498,11 @@ pub enum CliMessageResult {
     /// The request was rejected before delivery.
     Rejected {
         /// Fixed harness diagnostic rather than sender-controlled payload.
+        reason: String,
+    },
+    /// The delivered request exhausted its response attempts.
+    ResponseFailed {
+        /// Validation diagnostic without the rejected answer.
         reason: String,
     },
     /// One final response submitted through the recipient's message tool.

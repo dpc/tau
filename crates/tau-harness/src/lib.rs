@@ -25,6 +25,7 @@ pub mod message_arguments;
 mod message_tool_display;
 mod message_tool_receipt;
 pub mod papercut_storage;
+pub mod response_schema;
 pub mod runtime_dir;
 pub mod ui_alert;
 pub use discovery_tool_display::{DiscoveryKind, discovery_tool_display};

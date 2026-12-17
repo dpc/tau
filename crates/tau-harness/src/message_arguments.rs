@@ -64,7 +64,9 @@ pub fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> 
     }
     let mut message = input.message;
     match (input.attachments.is_empty(), input.attachment_mode) {
-        (true, None) if message.trim().is_empty() => {
+        // CLI endpoints decide whether blank text is an invalid schema
+        // attempt or an ordinary missing-message error.
+        (true, None) if message.trim().is_empty() && !input.recipient_id.starts_with("!cli-") => {
             return Err("text or attachments required".into());
         }
         (true, None) => {}

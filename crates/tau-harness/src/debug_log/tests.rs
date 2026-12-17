@@ -47,6 +47,7 @@ fn cli_message_ingress_debug_projection_is_content_free() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         message: "cli-private-ingress-canary".to_owned(),
         wait_response: true,
+        response_schema: None,
     });
     assert_eq!(
         debug_harness_input_json(&message),

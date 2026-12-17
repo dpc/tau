@@ -21,6 +21,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     const INPUT: &str = "one-way\nliteral </tau_internal> payload";
     const RESPONSE: &str = "final response\nno appended newline";
     let call_id = tau_proto::ToolCallId::new("cli-final-response");
+    let schema_call = tau_proto::ToolCallId::new("cli-json-response");
     let scenario = ScenarioV2::new(
         "cli-message",
         vec![ScenarioLaneV2 {
@@ -46,6 +47,12 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                     call_id: call_id.clone(),
                 },
                 ScenarioActionV2::CliResponseResult { call_id },
+                ScenarioActionV2::CliMessage {
+                    message: "count\n\nSend your final reply with the message tool. Its message text must be exactly one JSON value with unique object keys, without Markdown or explanation. JSON Schema: {\"type\":\"integer\"}".to_owned(),
+                    response: Some(" 42\n".to_owned()),
+                    call_id: schema_call.clone(),
+                },
+                ScenarioActionV2::CliResponseResult { call_id: schema_call },
                 ScenarioActionV2::CliMessage {
                     message: "no tool response".to_owned(),
                     response: None,
@@ -152,6 +159,38 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
         "message delivered\n"
     );
     wait_for_idle(&mut ui, AGENT)?;
+    let schema = fixture.config_dir().join("reply schema.json");
+    std::fs::write(&schema, "null")?;
+    for flags in [&[][..], &["--wait-response"][..]] {
+        let output = cli(&fixture)
+            .arg("message")
+            .args(flags)
+            .arg("--require-response-schema")
+            .arg(&schema)
+            .args([AGENT, "count"])
+            .output()?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let expected = if flags.is_empty() {
+            "--wait-response"
+        } else {
+            "invalid response schema"
+        };
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+    std::fs::write(&schema, r#"{ "type": "integer" }"#)?;
+    let output = cli(&fixture)
+        .args(["message", "--wait-response", "--require-response-schema"])
+        .arg(&schema)
+        .args([AGENT, "count"])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b" 42\n");
+    wait_for_idle(&mut ui, AGENT)?;
+
     let mut waiting = cli(&fixture)
         .args([
             "message",
