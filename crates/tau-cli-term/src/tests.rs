@@ -1515,19 +1515,19 @@ fn multiline_emoji_completion_opens_menu_and_inserts_glyph() {
         handle.output_snapshot().suggestion_ids(),
         [COMPLETION_MENU_BLOCK_ID]
     );
-    type_text(&mut term, &input_tx, "smile");
+    type_text(&mut term, &input_tx, "check");
     send_key(&input_tx, KeyCode::Down);
     assert!(matches!(
         term.get_next_event().expect("preview emoji completion"),
         Event::BufferChanged
     ));
-    assert_eq!(handle.get_cursor(), format!("{before}😄").len());
+    assert_eq!(handle.get_cursor(), format!("{before}✅").len());
 
     send_submit(&input_tx);
     send_submit(&input_tx);
     assert!(matches!(
         term.get_next_event().expect("submit completed draft"),
-        Event::Line(line, _) if line == format!("{before}😄 tail")
+        Event::Line(line, _) if line == format!("{before}✅ tail")
     ));
 }
 

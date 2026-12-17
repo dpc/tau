@@ -356,6 +356,61 @@ fn emoji_completion_preserves_command_and_configured_token_precedence() {
 }
 
 #[test]
+fn emoji_completion_finds_aliases_and_unicode_names() {
+    let data = CompletionData::new();
+    let complete = |token: &str| {
+        let draft = format!("first line\n{token}");
+        build_candidates(&[], &data, &draft, draft.len())
+    };
+
+    let prefix = complete(":che");
+    let position = |label| {
+        prefix
+            .iter()
+            .position(|candidate| candidate.label == label)
+            .expect("prefix match")
+    };
+    assert!(position("🧀 :cheese:") < position("✅ :check:"));
+
+    let check = complete(":check");
+    assert_eq!(check[0].label, "✅ :check:");
+    assert_eq!(
+        check
+            .iter()
+            .filter(|candidate| candidate.replacement == "first line\n✅")
+            .count(),
+        1
+    );
+    assert_eq!(complete(":check:")[0].replacement, "first line\n✅");
+    assert_eq!(
+        complete(":white_check_mark:")[0].replacement,
+        "first line\n✅"
+    );
+    assert!(
+        complete(":mark_button")
+            .iter()
+            .any(|candidate| candidate.label == "✅ :white_check_mark:")
+    );
+
+    // The catalog has this joined glyph and its name, but no GitHub shortcode.
+    let head_shake = complete(":shaking_horiz");
+    assert_eq!(head_shake[0].replacement, "first line\n🙂‍↔️");
+    assert_eq!(head_shake[0].description, "head shaking horizontally");
+
+    // A Unicode name may contain punctuation that an emoji token cannot.
+    assert!(complete(":flag:_andorra").is_empty());
+    assert!(
+        build_candidates(
+            &[],
+            &data,
+            "first line\n:flag:_andorra",
+            "first line\n:flag".len(),
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn non_slash_non_path_buffer_returns_nothing() {
     let cands = build_candidates(
         &[CommandCompletion::new(":model", "Switch model")],
