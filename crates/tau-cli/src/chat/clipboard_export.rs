@@ -146,9 +146,9 @@ impl ClipboardExport {
         {
             return Err("Clipboard export worker busy; retry after the previous request settles");
         }
-        let token = match term.reserve_clipboard_export(tau_cli_term::ClipboardExportLimit::new(
-            self.max_bytes.get(),
-        )) {
+        let token = match term.reserve_clipboard_export_with_status(
+            tau_cli_term::ClipboardExportLimit::new(self.max_bytes.get()),
+        ) {
             Ok(token) => token,
             Err(error) => {
                 self.exporting.store(false, Ordering::Release);

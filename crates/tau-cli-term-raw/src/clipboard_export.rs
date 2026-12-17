@@ -29,6 +29,8 @@ pub(super) struct ClipboardExport {
     id: String,
     /// Fixed operation deadline.
     pub(super) deadline: Instant,
+    /// Whether to report this export in the attachment's status row.
+    pub(super) show_status: bool,
     /// Original-byte ceiling captured with this reservation's authority.
     max_bytes: ClipboardExportLimit,
     /// Original bounded bytes, never logged.
@@ -82,6 +84,7 @@ impl ClipboardExport {
             token,
             id: format!("tau-write-{}-{nanos}-{token}", std::process::id()),
             deadline: now + LIFETIME,
+            show_status: false,
             max_bytes,
             bytes: Vec::new(),
             header: Vec::new(),
@@ -216,7 +219,7 @@ impl ClipboardExport {
     /// flight.
     pub(super) fn cancelled_notice(&self) -> &'static str {
         if self.phase == Phase::Acknowledgment {
-            "Clipboard export stopped; terminal outcome unknown (commit may have arrived)."
+            "Clipboard outcome unknown (cancelled)."
         } else {
             "Clipboard export cancelled before commit."
         }
@@ -249,15 +252,17 @@ impl ClipboardExport {
         }
         match *fields.get("status")? {
             "DONE" if self.phase == Phase::Acknowledgment => Some(if self.file {
-                "Terminal offered a copied file to the local clipboard (valid for one hour); destination paste not confirmed."
+                "File offered to clipboard (1h)"
+            } else if self.show_status {
+                "Clipboard export acknowledged"
             } else {
                 "Terminal acknowledged clipboard export."
             }),
-            "EPERM" => Some("Terminal denied clipboard export permission; no fallback attempted."),
-            "ENOSYS" => Some("Native clipboard export is unavailable in this terminal."),
-            "EBUSY" => Some("Terminal clipboard is busy; export stopped. Retry explicitly."),
-            "EINVAL" | "EFBIG" => Some("Terminal rejected clipboard export data."),
-            "EIO" => Some("Terminal clipboard I/O failed; export outcome unknown."),
+            "EPERM" => Some("Terminal denied clipboard permission."),
+            "ENOSYS" => Some("Terminal clipboard export unsupported."),
+            "EBUSY" => Some("Clipboard busy; try again."),
+            "EINVAL" | "EFBIG" => Some("Terminal rejected clipboard data."),
+            "EIO" => Some("Clipboard outcome unknown (I/O error)."),
             _ => None,
         }
     }

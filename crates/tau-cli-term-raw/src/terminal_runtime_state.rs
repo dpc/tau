@@ -7,6 +7,8 @@ use crate::{CursorShape, OutputFailure};
 pub(super) struct TerminalRuntimeState {
     /// One attachment-local clipboard reservation, including download and ACK.
     pub(super) clipboard_export: Option<crate::clipboard_export::ClipboardExport>,
+    /// Latest tracked export status, independent of agent output snapshots.
+    pub(super) clipboard_export_status: Option<String>,
     /// An admitted packet retains sole export ownership until its flush
     /// returns.
     pub(super) clipboard_export_inflight: bool,
@@ -70,10 +72,30 @@ pub(super) struct TerminalRuntimeState {
 }
 
 impl TerminalRuntimeState {
+    /// Retires the export and replaces its status row, or returns a standalone
+    /// notice for a caller that did not request a row.
+    pub(super) fn finish_clipboard_export(&mut self, notice: impl Into<String>) -> Option<String> {
+        let export = self.clipboard_export.take()?;
+        let notice = notice.into();
+        if export.show_status {
+            self.clipboard_export_status = Some(notice);
+            None
+        } else {
+            Some(notice)
+        }
+    }
+
+    /// Revokes the current export, preserving uncertainty after commit.
+    pub(super) fn stop_clipboard_export(&mut self) -> Option<String> {
+        let notice = self.clipboard_export.as_ref()?.cancelled_notice();
+        self.finish_clipboard_export(notice)
+    }
+
     /// Creates terminal runtime state for the supplied dimensions.
     pub(super) fn new(width: usize, height: usize) -> Self {
         Self {
             clipboard_export: None,
+            clipboard_export_status: None,
             clipboard_export_inflight: false,
             width,
             height,

@@ -135,11 +135,9 @@ fn file_replies_are_strict_and_raw_private_mime_stays_raw() {
     ] {
         assert!(export.receive(invalid.as_bytes()).is_none(), "{invalid}");
     }
-    assert!(
-        export
-            .receive(done.as_bytes())
-            .expect("file DONE after commit")
-            .contains("destination paste not confirmed")
+    assert_eq!(
+        export.receive(done.as_bytes()),
+        Some("File offered to clipboard (1h)")
     );
     assert!(export.cancelled_notice().contains("unknown"));
     for status in ["EPERM", "ENOSYS", "EBUSY", "EINVAL", "EFBIG", "EIO"] {
@@ -225,6 +223,119 @@ fn file_reservations_cancel_and_expire_without_raw_fallback() {
     assert!(!text.contains("type=write:"));
     assert!(!text.contains("type=wdata:"));
     assert!(!text.contains("type=walias:"));
+}
+
+/// The rendered status belongs to the attachment, survives transcript
+/// replacement, and updates in place only for the owning transfer.
+#[test]
+fn tracked_export_updates_one_terminal_row() {
+    const WIDTH: u16 = 32;
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let (term, handle, input) = Term::new_virtual(
+        usize::from(WIDTH),
+        24,
+        "> ",
+        Box::new(Capture(output.clone())),
+        CursorShape::Bar,
+    );
+    let screen = || {
+        handle.redraw_sync();
+        let mut parser = vt100::Parser::new(24, WIDTH, 0);
+        parser.process(&output.lock().expect("captured terminal output"));
+        parser.screen().rows(0, WIDTH).collect::<Vec<_>>()
+    };
+    native(&handle);
+    let reserve = || {
+        let token = handle
+            .reserve_clipboard_export_with_status(ClipboardExportLimit::default())
+            .expect("native reservation");
+        let id = handle
+            .lock()
+            .terminal
+            .clipboard_export
+            .as_ref()
+            .expect("live reservation")
+            .id
+            .clone();
+        (token, id)
+    };
+    let send_done = |id: &str| {
+        input
+            .send(RawEvent::Osc(
+                format!("5522;type=write-file:id={id}:status=DONE").into_bytes(),
+            ))
+            .expect("synthetic DONE");
+        input
+            .send(RawEvent::FocusChanged { focused: true })
+            .expect("sentinel after DONE");
+        assert!(matches!(next(&term), Event::FocusChanged { focused: true }));
+    };
+    let name = crate::ClipboardFileName::new("file".into()).expect("safe basename");
+    let commit_file = |token, id: &str| {
+        handle
+            .supply_clipboard_file_export(token, b"file".to_vec(), &name)
+            .expect("verified original");
+        let commit = format!("type=write-file-data:id={id}\x1b\\");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            handle.redraw_sync();
+            if output
+                .lock()
+                .expect("captured terminal output")
+                .windows(commit.len())
+                .any(|bytes| bytes == commit.as_bytes())
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "terminal did not send commit");
+            std::thread::yield_now();
+        }
+    };
+
+    let (token, id) = reserve();
+    let _old_transcript = handle.take_output_snapshot();
+    handle.print_output("new-transcript", "Another agent's transcript");
+    send_done(&id); // Too early to acknowledge.
+    let pending = screen();
+    let rows = pending
+        .iter()
+        .enumerate()
+        .filter_map(|(row, line)| line.starts_with("Copying to clipboard").then_some(row))
+        .collect::<Vec<_>>();
+    let [row] = rows[..] else {
+        panic!("one pending row survives transcript switch: {pending:?}");
+    };
+    commit_file(token, &id);
+    assert_eq!(screen(), pending, "commit is not acknowledgment");
+    send_done(&id);
+    let replace_row = |caption: String| {
+        let mut frame = pending.clone();
+        frame[row] = caption;
+        frame
+    };
+    assert_eq!(
+        screen(),
+        replace_row("File offered to clipboard (1h)".to_owned()),
+        "only the existing row should change"
+    );
+
+    let (new, _) = reserve();
+    send_done(&id); // An ACK from the retired reservation cannot replace the row.
+    handle.fail_clipboard_export(token, "Late worker failure");
+    assert_eq!(screen(), pending);
+    handle.fail_clipboard_export(new, "Blob exceeds size limit (16777217 > 16777216 bytes)");
+    let failed = screen();
+    assert!(failed[row].starts_with("Blob exceeds size limit"));
+    assert_eq!(failed, replace_row(failed[row].clone()));
+
+    let (token, id) = reserve();
+    commit_file(token, &id);
+    assert!(handle.cancel_clipboard_export());
+    let cancelled = screen();
+    assert!(cancelled[row].starts_with("Clipboard outcome unknown"));
+    assert_eq!(cancelled, replace_row(cancelled[row].clone()));
+    send_done(&id); // An admitted commit's late reply must not overwrite cancellation.
+    assert_eq!(screen(), cancelled);
 }
 
 /// Isolated terminal output collector, never connected to a real clipboard.
@@ -640,7 +751,7 @@ fn focus_changes_preserve_download_and_ack_ownership() {
             ))
             .expect("matching ACK");
         let expected = if file {
-            "offered a copied file"
+            "File offered to clipboard"
         } else {
             "acknowledged"
         };
@@ -811,7 +922,7 @@ fn done_before_flush(file: bool) {
         ))
         .expect("synthetic DONE");
     let expected = if file {
-        "offered a copied file"
+        "File offered to clipboard"
     } else {
         "acknowledged"
     };

@@ -17,6 +17,23 @@ impl TermHandle {
         &self,
         max_bytes: ClipboardExportLimit,
     ) -> Result<u64, &'static str> {
+        self.reserve_clipboard_export_inner(max_bytes, false)
+    }
+
+    /// Reserves an export and shows its progress and outcome in one
+    /// attachment-local status row.
+    pub fn reserve_clipboard_export_with_status(
+        &self,
+        max_bytes: ClipboardExportLimit,
+    ) -> Result<u64, &'static str> {
+        self.reserve_clipboard_export_inner(max_bytes, true)
+    }
+
+    fn reserve_clipboard_export_inner(
+        &self,
+        max_bytes: ClipboardExportLimit,
+        show_status: bool,
+    ) -> Result<u64, &'static str> {
         let mut st = self.lock();
         if st.terminal.external_paused
             || st.terminal.input_shutdown
@@ -35,11 +52,18 @@ impl TermHandle {
         {
             return Err("Clipboard busy; wait or press Ctrl-C before exporting");
         }
-        let export = ClipboardExport::new(Instant::now(), max_bytes);
+        let mut export = ClipboardExport::new(Instant::now(), max_bytes);
+        export.show_status = show_status;
+        if show_status {
+            st.terminal.clipboard_export_status = Some("Copying to clipboard… (Ctrl-C)".to_owned());
+        }
         let token = export.token;
         st.terminal.clipboard_export = Some(export);
         drop(st);
         self.request_completion_refresh(); // Wake the input owner's deadline wait.
+        if show_status {
+            self.notify_redraw();
+        }
         Ok(token)
     }
 
@@ -135,23 +159,29 @@ impl TermHandle {
         {
             return;
         }
-        st.terminal.clipboard_export = None;
+        let notice = st.terminal.finish_clipboard_export(notice);
         drop(st);
-        self.export_notice(notice);
+        if let Some(notice) = notice {
+            self.export_notice(notice);
+        } else {
+            self.notify_redraw();
+        }
     }
 
     /// Cancels locally without waiting for terminal output; admitted packets
     /// may finish.
     pub fn cancel_clipboard_export(&self) -> bool {
         let mut st = self.lock();
-        let Some(export) = st.terminal.clipboard_export.take() else {
+        if st.terminal.clipboard_export.is_none() {
             return false;
-        };
-        let notice = export.cancelled_notice();
+        }
+        let notice = st.terminal.stop_clipboard_export();
         st.editor.clipboard.probe(Instant::now());
         drop(st);
         self.queue_clipboard_control(b"\x1b[?5522l\x1b[?5522$p");
-        self.export_notice(notice);
+        if let Some(notice) = notice {
+            self.export_notice(notice);
+        }
         true
     }
 
@@ -166,11 +196,15 @@ impl TermHandle {
         {
             return false;
         }
-        st.terminal.clipboard_export = None;
+        let notice = st
+            .terminal
+            .finish_clipboard_export("Clipboard outcome unknown (timeout).");
         st.editor.clipboard.probe(Instant::now());
         drop(st);
         self.queue_clipboard_control(b"\x1b[?5522l\x1b[?5522$p");
-        self.export_notice("Clipboard export timed out; terminal outcome unknown.");
+        if let Some(notice) = notice {
+            self.export_notice(notice);
+        }
         true
     }
 

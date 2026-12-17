@@ -1620,7 +1620,7 @@ impl TermHandle {
         {
             let mut st = self.lock();
             st.terminal.input_shutdown = true;
-            st.terminal.clipboard_export = None;
+            st.terminal.stop_clipboard_export();
         }
         let _ = self.input_tx.send(InputMessage::Shutdown);
     }
@@ -2937,18 +2937,18 @@ impl Term {
                 RawEvent::Osc(body) => {
                     let notice = {
                         let mut st = self.handle.lock();
-                        let notice = st
-                            .terminal
+                        st.terminal
                             .clipboard_export
                             .as_ref()
-                            .and_then(|export| export.receive(&body));
-                        if notice.is_some() {
-                            st.terminal.clipboard_export = None;
-                        }
-                        notice
+                            .and_then(|export| export.receive(&body))
+                            .map(|notice| st.terminal.finish_clipboard_export(notice))
                     };
                     if let Some(notice) = notice {
-                        return Ok(Event::Notice(notice.into()));
+                        if let Some(notice) = notice {
+                            return Ok(Event::Notice(notice));
+                        }
+                        self.handle.notify_redraw();
+                        continue;
                     }
                     let effects = {
                         let mut st = self.handle.lock();
@@ -3640,10 +3640,7 @@ impl Term {
             st.terminal.exit_prepared = false;
             st.editor.clipboard.reset();
             st.terminal.clipboard_control.clear();
-            st.terminal
-                .clipboard_export
-                .take()
-                .map(|export| export.cancelled_notice())
+            st.terminal.stop_clipboard_export()
         };
         if let Some(notice) = export_notice {
             self.handle.export_notice(notice);
@@ -4606,7 +4603,7 @@ impl Term {
         {
             let mut st = self.handle.lock();
             st.terminal.shutdown = true;
-            st.terminal.clipboard_export = None;
+            st.terminal.stop_clipboard_export();
             st.editor.clipboard.reset();
         }
         self.handle.release_redraw_notification();
@@ -4794,6 +4791,8 @@ enum LineSource {
     InputScrollIndicator,
     /// Transient status derived from the editor's active paste upload.
     PasteUpload,
+    /// Attachment-local clipboard export status.
+    ClipboardExport,
 }
 
 /// Lays out blocks referenced by an id list, skipping missing ids
@@ -5417,6 +5416,11 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
             lines.push(line.into());
         }
     }
+    if let Some(status) = &st.terminal.clipboard_export_status {
+        let text = StyledText::from(truncate_to_width(status, width));
+        lines.push(text.to_cells().into());
+        sources.push(LineSource::ClipboardExport);
+    }
     layout_id_list(
         &st.layout.suggestions,
         &st.layout.blocks,
@@ -5731,7 +5735,7 @@ fn write_clipboard_export_packet(
             || st.terminal.shutdown
             || st.terminal.output_failure.is_some()
         {
-            st.terminal.clipboard_export = None;
+            st.terminal.stop_clipboard_export();
             return Ok(());
         }
         let Some(export) = st.terminal.clipboard_export.as_mut() else {
@@ -5751,7 +5755,8 @@ fn write_clipboard_export_packet(
         let mut st = state.lock().expect("term state mutex poisoned");
         st.terminal.clipboard_export_inflight = false;
         if result.is_err() {
-            st.terminal.clipboard_export = None;
+            st.terminal
+                .finish_clipboard_export("Clipboard outcome unknown (terminal output failed).");
         }
         result?;
     }
@@ -6346,7 +6351,8 @@ fn fail_terminal_output(
         st.terminal.output_failure = Some(OutputFailure::new(error));
     }
     st.terminal.input_shutdown = true;
-    st.terminal.clipboard_export = None;
+    st.terminal
+        .finish_clipboard_export("Clipboard outcome unknown (terminal output failed).");
     st.terminal.sync_completed = st.terminal.sync_requested;
     drop(st);
     sync_condvar.notify_all();
@@ -6413,6 +6419,7 @@ fn describe_line_source(source: Option<&LineSource>) -> String {
         Some(LineSource::Input { wrapped_row }) => format!("input row {wrapped_row}"),
         Some(LineSource::InputScrollIndicator) => "input scroll indicator".to_owned(),
         Some(LineSource::PasteUpload) => "paste upload status".to_owned(),
+        Some(LineSource::ClipboardExport) => "clipboard export status".to_owned(),
         None => "<missing>".to_owned(),
     }
 }

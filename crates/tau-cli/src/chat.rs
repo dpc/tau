@@ -3895,11 +3895,12 @@ impl<'a> TerminalInputSession<'a> {
         if !blob_rpc::supported(self.ctx.harness_protocol_version) {
             self.output
                 .command_feedback("Clipboard export requires harness protocol major 29.");
-        } else {
-            match self.ctx.clipboard_export.start(args, self.term.handle().clone()) {
-                Ok(()) => self.output.command_feedback("Preparing clipboard export; Ctrl-C cancels. Waiting for terminal acknowledgment."),
-                Err(error) => self.output.command_feedback(error),
-            }
+        } else if let Err(error) = self
+            .ctx
+            .clipboard_export
+            .start(args, self.term.handle().clone())
+        {
+            self.output.command_feedback(error);
         }
         true
     }

@@ -192,7 +192,7 @@ fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
                     .recv_timeout(Duration::from_secs(2))
                     .expect("result")
                     .expect_err("limit"),
-                "Blob size 16777217 bytes exceeds download limit of 16777216 bytes"
+                "Blob exceeds size limit (16777217 > 16777216 bytes)"
             );
         } else {
             for (index, chunk) in bytes.chunks(tau_proto::BLOB_CHUNK_BYTES).enumerate() {

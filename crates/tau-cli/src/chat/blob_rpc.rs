@@ -160,7 +160,7 @@ impl Rpc {
                 if let Err(error) = download.accept(value) {
                     if let Some(size) = exceeded {
                         return Err(format!(
-                            "Blob size {size} bytes exceeds download limit of {} bytes",
+                            "Blob exceeds size limit ({size} > {} bytes)",
                             max_bytes.get()
                         ));
                     }
