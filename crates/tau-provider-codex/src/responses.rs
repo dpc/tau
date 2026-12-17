@@ -2668,8 +2668,8 @@ struct ResponsesClientMetadata {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ResponsesInputItem {
-    /// Only typed tool output can participate in wire-size image omission.
-    ImageOutput(serde_json::Value),
+    /// Only typed tool output can participate in wire-size media omission.
+    MediaOutput(serde_json::Value),
     Raw(Box<RawValue>),
     Json(serde_json::Value),
 }
@@ -2682,9 +2682,9 @@ impl ResponsesInputItem {
     fn tool_output(value: serde_json::Value) -> Self {
         if value["output"]
             .as_array()
-            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "input_image"))
+            .is_some_and(|parts| parts.iter().any(|part| media_omission_text(part).is_some()))
         {
-            Self::ImageOutput(value)
+            Self::MediaOutput(value)
         } else {
             Self::Json(value)
         }
@@ -2694,6 +2694,15 @@ impl ResponsesInputItem {
         RawValue::from_string(raw_json.to_owned())
             .ok()
             .map(Self::Raw)
+    }
+}
+
+/// Identify the inline media that can be omitted from typed tool output.
+fn media_omission_text(part: &serde_json::Value) -> Option<&'static str> {
+    match part["type"].as_str()? {
+        "input_image" => Some("[image omitted: provider request size limit exceeded]"),
+        "input_audio" => Some("[audio omitted: provider request size limit exceeded]"),
+        _ => None,
     }
 }
 

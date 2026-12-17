@@ -1,6 +1,6 @@
 use tau_proto::{
-    AssistantResponseBlock, ContentPart, ContextBlock, ContextItem, ContextRole, ImageContent,
-    ImageDetail, ImageMediaType, MessageItem, ToolResultContentPart, ToolResultItem,
+    AssistantResponseBlock, AudioContent, ContentPart, ContextBlock, ContextItem, ContextRole,
+    ImageContent, ImageDetail, ImageMediaType, MessageItem, ToolResultContentPart, ToolResultItem,
     ToolResultStatus, ToolType, UserInputBlock,
 };
 
@@ -13,6 +13,25 @@ fn image(bytes: usize) -> ToolResultContentPart {
         width: 1,
         height: 1,
         detail: ImageDetail::High,
+    })
+}
+
+fn audio(bytes: usize) -> ToolResultContentPart {
+    // The wire converter only needs the format signature.
+    let signature = b"OggS\0OpusHead";
+    let mut data = vec![42; bytes];
+    data[..signature.len()].copy_from_slice(signature);
+    ToolResultContentPart::Audio(AudioContent { data: data.into() })
+}
+
+fn tool_result(call_id: &str, provider_content: Vec<ToolResultContentPart>) -> ContextItem {
+    ContextItem::ToolResult(ToolResultItem {
+        presentation: Default::default(),
+        call_id: call_id.into(),
+        tool_type: ToolType::Custom,
+        status: ToolResultStatus::Success,
+        output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text("caption".into())),
+        provider_content,
     })
 }
 
@@ -35,20 +54,59 @@ fn oversized() -> PromptFixture {
         .blocks
         .push(ContextBlock::UserInput(UserInputBlock {
             items: vec![
-                ContextItem::ToolResult(ToolResultItem {
-                    presentation: Default::default(),
-                    call_id: "call-image".into(),
-                    tool_type: ToolType::Custom,
-                    status: ToolResultStatus::Success,
-                    output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
-                        "caption".into(),
-                    )),
-                    provider_content: vec![image(6_000_000), image(6_000_000)],
-                }),
+                tool_result("call-image", vec![image(6_000_000), image(6_000_000)]),
                 background(100),
             ],
         }));
     fixture
+}
+
+/// Oversized audio-only input takes the fallback without an image to trigger
+/// it.
+#[test]
+fn oversized_audio_only_turn() {
+    let mut config = test_responses_config();
+    config.model_id = crate::GPT_6_3_ASTRA.into();
+    let mut fixture = PromptFixture::new();
+    fixture
+        .context
+        .blocks
+        .push(ContextBlock::UserInput(UserInputBlock {
+            items: vec![tool_result(
+                "call-audio",
+                vec![audio(6_000_000), audio(6_000_000)],
+            )],
+        }));
+    let (mut conn, tx, mut rx) = test_ws_conn();
+    complete(&tx);
+    conn.run_turn(
+        &config,
+        "ap-audio",
+        &fixture.payload(),
+        None,
+        None,
+        &mut NeverAbort,
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("audio-only replay");
+    let body = sent(&mut rx);
+    let result = &body["input"][0];
+    assert_eq!(result["call_id"], "call-audio");
+    assert!(
+        result["output"][0]["text"]
+            .as_str()
+            .expect("caption")
+            .contains("caption")
+    );
+    for part in [&result["output"][1], &result["output"][2]] {
+        assert_eq!(part["type"], "input_text");
+        assert_eq!(
+            part["text"],
+            "[audio omitted: provider request size limit exceeded]"
+        );
+    }
+    assert!(!body.to_string().contains("data:audio/"));
 }
 
 fn complete(tx: &InboundSender) {
@@ -185,22 +243,23 @@ fn oversized_images_lite_compact() {
     );
 }
 
-/// Count controls and escaped text at the exact frame boundary. Only typed
-/// pixels can be removed, even when opaque replay looks like a tool result.
+/// Count controls and escaped text at the exact frame boundary. Drop typed
+/// images and audio together, even when either one alone would restore fit.
+/// Opaque replay that resembles tool output remains byte-identical.
 #[test]
-fn oversized_images_exact_boundary_and_residual_rejection() {
+fn mixed_media_exact_boundary_and_residual_rejection() {
     let mut config = test_responses_config();
     config.model_id = crate::GPT_6_3_ASTRA.into();
     let mut fixture = PromptFixture::new();
-    let raw = r#"{ "type":"future", "output":[{"type":"input_image","image_url":"opaque"}] }"#;
+    let raw = concat!(
+        r#"{ "type":"function_call_output", "call_id":"call-opaque", "output":["#,
+        r#"{"type":"input_image","image_url":"data:image/png;base64,b3BhcXVl"},"#,
+        r#"{"type":"input_audio","audio_url":"data:audio/ogg;base64,b3BhcXVl"}] }"#,
+    );
     let ContextItem::Message(mut mixed) = background(300) else {
         unreachable!()
     };
-    mixed
-        .provider_content
-        .push(ToolResultContentPart::Audio(tau_proto::AudioContent {
-            data: b"OggS\0OpusHead".to_vec().into(),
-        }));
+    mixed.provider_content.push(audio(300));
     fixture
         .context
         .blocks
@@ -228,7 +287,7 @@ fn oversized_images_exact_boundary_and_residual_rejection() {
     for extra in [0, 1, 1000] {
         prompt.push_str(&"x".repeat(extra));
         let mut envelope = frame(&prompt);
-        omit_oversized_images(&mut envelope).expect("measure frame");
+        omit_oversized_media(&mut envelope).expect("measure frame");
         let mut dispatched = false;
         let result = serialize_and_enqueue_envelope(
             &envelope,
@@ -236,9 +295,11 @@ fn oversized_images_exact_boundary_and_residual_rejection() {
             &mut |_| dispatched = true,
             |text| {
                 assert!(text.contains(raw));
-                assert!(text.contains("data:audio/"));
-                assert_eq!(text.contains("data:image/"), extra == 0);
+                let urls_per_kind = if extra == 0 { 2 } else { 1 };
+                assert_eq!(text.matches("data:audio/").count(), urls_per_kind);
+                assert_eq!(text.matches("data:image/").count(), urls_per_kind);
                 assert_eq!(text.contains("image omitted"), extra != 0);
+                assert_eq!(text.contains("audio omitted"), extra != 0);
                 Ok(())
             },
         );

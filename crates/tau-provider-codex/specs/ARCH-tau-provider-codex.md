@@ -64,11 +64,12 @@ observation is rejected rather than falling back.
 
 ## Typed audio tool output
 
-Only `gpt-6.3-astra` advertises `tools:audio-results`. Tau follows the
-[Codex protocol](https://github.com/openai/codex/blob/cb44e038f36b16ccc2141c81b10e7dd42917e0da/codex-rs/protocol/src/models.rs):
-In native function, custom and background tool outputs, `input_audio` follows
-the text and carries an `audio_url` data URL for WAV, MP3, M4A, WebM or Ogg.
-Audio shares the image request budget and data URL redaction.
+Only `gpt-6.3-astra` advertises `tools:audio-results`. Following the
+[Codex protocol](https://github.com/openai/codex/blob/cb44e038f36b16ccc2141c81b10e7dd42917e0da/codex-rs/protocol/src/models.rs),
+Tau puts `input_audio` after the text in native function, custom, and background
+tool outputs. The `input_audio` item carries an `audio_url` data URL for WAV,
+MP3, M4A, WebM, or Ogg. Audio and images share the inline media request budgets
+and follow the same data URL redaction rules.
 
 ## Typed image tool output
 
@@ -143,9 +144,10 @@ The Terra 6.1 audit uses the same modality and native function-output evidence f
 `ultra` delegation for Terra.
 
 Normal inference, WebSocket, replay, and standalone compaction share this item
-converter. Each request admits at most 24 MiB of canonical image bytes and 32
-MiB of image-attributable data URLs. Debug request files and VCR matching
-fixtures replace data URLs with metadata before persistence.
+converter. When lowering a request, Tau caps images and audio together at
+24 MiB of canonical inline media bytes and 32 MiB of media-attributable data
+URLs. Tau replaces data URLs with metadata before saving debug request files
+and VCR matching fixtures.
 
 ## Transport
 
@@ -168,12 +170,12 @@ does not exempt a later full fallback. This conservative local limit is not a
 token limit or a claim about every server. A rejection preserves prior dispatch and
 accounting evidence if this logical attempt already reached the backend.
 
-If the selected frame exceeds this limit, Tau first replaces **all** typed
-tool images in that frame with inline omission markers, even images the model
-has not seen yet. This also applies to prewarm. The final size check still
-applies. Canonical history keeps the original images. An exact live anchor
-reuses the prefix as sent; full replay can change that projection and lose
-cache reuse from the first changed item.
+If the selected frame exceeds this limit, Tau replaces **all** typed inline
+media in that frame with omission markers before the final size check. This
+includes images and audio the model has not seen yet and applies to prewarm
+frames too. Tau leaves opaque items and canonical history intact. An exact live
+anchor reuses the prefix as sent. Full replay can change that projection and
+lose cache reuse from the first changed item.
 
 Typed local size rejection and peer 1009 can authorize harness-owned smaller
 prefixes only without semantic progress; neither authorizes retrying identical

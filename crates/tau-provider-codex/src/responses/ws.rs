@@ -830,7 +830,7 @@ impl WsConn {
             envelope.body.previous_response_id = Some(baseline.response_id);
             envelope.body.input.drain(..baseline.input_prefix.len());
         }
-        omit_oversized_images(&mut envelope)?;
+        omit_oversized_media(&mut envelope)?;
         if let (Some(trace), Some(started)) = (private_trace.as_mut(), lowering_started) {
             trace.lowering_finished_from(started);
         }
@@ -1030,7 +1030,7 @@ impl WsConn {
             .disable(&mut self.reported_window);
         let mut envelope = build_ws_envelope(config, request, None, Some(false));
         let baseline_shape = prewarm_shape(&envelope);
-        omit_oversized_images(&mut envelope)?;
+        omit_oversized_media(&mut envelope)?;
         let response_timeout = deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .unwrap_or(PREWARM_RESPONSE_TIMEOUT);
@@ -1811,16 +1811,17 @@ fn serialize_and_enqueue_envelope(
 const MAX_ENCODED_REQUEST_BYTES: usize = 16_000_000;
 
 /// Measure only the selected frame, after chaining but before capture or VCR
-/// matching. Keep opaque replay and other media intact. The final serializer
+/// matching. Omit all typed media together on overflow, leaving opaque replay
+/// intact. The final serializer
 /// still owns admission if the text and omission markers alone are too large.
-fn omit_oversized_images(envelope: &mut super::WsResponseCreate) -> Result<(), LlmError> {
-    use super::ResponsesInputItem::ImageOutput;
+fn omit_oversized_media(envelope: &mut super::WsResponseCreate) -> Result<(), LlmError> {
+    use super::ResponsesInputItem::MediaOutput;
 
     if !envelope
         .body
         .input
         .iter()
-        .any(|item| matches!(item, ImageOutput(_)))
+        .any(|item| matches!(item, MediaOutput(_)))
     {
         return Ok(());
     }
@@ -1837,12 +1838,12 @@ fn omit_oversized_images(envelope: &mut super::WsResponseCreate) -> Result<(), L
     }
 
     for item in &mut envelope.body.input {
-        let ImageOutput(output) = item else { continue };
-        for part in output["output"].as_array_mut().expect("typed image output") {
-            if part["type"] == "input_image" {
+        let MediaOutput(output) = item else { continue };
+        for part in output["output"].as_array_mut().expect("typed media output") {
+            if let Some(text) = super::media_omission_text(part) {
                 *part = serde_json::json!({
                     "type": "input_text",
-                    "text": "[image omitted: provider request size limit exceeded]",
+                    "text": text,
                 });
             }
         }
@@ -1939,7 +1940,7 @@ fn build_replay_request_body(
 ) -> Result<serde_json::Value, LlmError> {
     super::require_resolved_images(config, request.context)?;
     let mut envelope = build_ws_envelope(config, request, anchor, None);
-    omit_oversized_images(&mut envelope)?;
+    omit_oversized_media(&mut envelope)?;
     let mut request_body = serde_json::to_value(&envelope).map_err(LlmError::Json)?;
     super::redact_image_data_urls(&mut request_body);
     Ok(request_body)
