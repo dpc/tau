@@ -660,7 +660,8 @@ provider-visible input. See
 and
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md).
 
-ChatGPT v2 sends the full provider-visible compacted prefix plus a final
+ChatGPT v2 represents the exact compacted prefix by full replay or a matching
+live ordinary response plus the unsent suffix, then sends a final
 `compaction_trigger`, accepts exactly one provider compaction item followed by
 `response.completed`, and installs exactly that validated opaque item as the
 replacement window. It copies no item from the compacted prefix. The existing
@@ -668,7 +669,7 @@ harness cut remains the sole owner of the exact ordered suffix, including facts
 accepted while compaction runs. Invalid output or failed validation installs
 nothing.
 Outside the Tau-owned cache-aligned summary exception, a standalone provider
-request is stateless and its
+request is logically self-contained and its
 ordered provider output remains the canonical replacement window without
 pruning or reinterpretation. The default Tau-owned local compactor transforms one bounded assistant final text into exactly one synthetic user-role checkpoint message with no wrapper or supplement.
 

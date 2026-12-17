@@ -176,6 +176,26 @@ fn oversized_images_keep_live_chain() {
             .push(ContextBlock::UserInput(UserInputBlock {
                 items: vec![background(30)],
             }));
+        if !warm {
+            // A compact delta keeps its new pixels, while fresh replay of the
+            // same target must independently fit the entire oversized window.
+            let mut compact = fixture.context.clone();
+            compact.blocks.push(ContextBlock::UserInput(UserInputBlock {
+                items: vec![ContextItem::CompactionTrigger],
+            }));
+            let request = PromptPayload {
+                context: &compact,
+                ..fixture.payload()
+            };
+            let mut delta = conn.live_envelope(&config, &request, ResponseMode::Compact);
+            omit_oversized_media(&mut delta).expect("compact delta");
+            let delta = serde_json::to_value(delta).expect("delta frame");
+            assert_eq!(delta["previous_response_id"], "resp_next");
+            assert_eq!(delta["input"][0]["output"][1]["type"], "input_image");
+            assert_eq!(delta["input"][1]["type"], "compaction_trigger");
+            let full = build_replay_request_body(&config, &request, None).expect("full frame");
+            assert_eq!(full.to_string().matches("image omitted").count(), 4);
+        }
         complete(&tx);
         conn.run_turn(
             &config,

@@ -81,24 +81,6 @@ impl CodexRuntime {
             agent_id: request.agent_id,
             debug_provider_requests: request.debug_provider_requests,
         };
-        // Start a fresh chain with the exact ordinary prefix, not an anchor
-        // representing the native attempt or a discarded summary.
-        if let Err(error) = self.ws_pool.invalidate(config.wire(), request) {
-            let outcome = CompactOutcome::Terminal {
-                error: CodexError(error.into_llm_error()),
-                backend_reached: false,
-            };
-            finish_local_timing(
-                &mut trace,
-                agent_prompt_id,
-                logical_attempt,
-                config,
-                request,
-                None,
-                &outcome,
-            );
-            return outcome;
-        }
         let mut attempt = ProviderAttemptContext::new(AttemptOperation::Compact, logical_attempt);
         let metadata_enabled = self
             .cache_diagnostics

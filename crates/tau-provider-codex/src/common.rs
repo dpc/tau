@@ -1667,31 +1667,6 @@ impl StreamState {
         compaction
     }
 
-    /// Temporarily presents the sole validated compaction output as its
-    /// canonical context item without cloning the opaque provider sidecar.
-    pub(crate) fn with_single_compaction_context_item<R>(
-        &mut self,
-        inspect: impl FnOnce(&ContextItem) -> R,
-    ) -> Option<R> {
-        self.single_compaction_item()?;
-        let index = self
-            .output_items
-            .iter()
-            .position(|item| matches!(item, OutputItemAccumulator::Compaction(Some(_))))?;
-        let OutputItemAccumulator::Compaction(Some(item)) =
-            std::mem::replace(&mut self.output_items[index], OutputItemAccumulator::Empty)
-        else {
-            unreachable!("validated compaction slot changed before extraction");
-        };
-        let context_item = ContextItem::Compaction(item);
-        let result = inspect(&context_item);
-        let ContextItem::Compaction(item) = context_item else {
-            unreachable!("temporary compaction context item changed variant");
-        };
-        self.output_items[index] = OutputItemAccumulator::Compaction(Some(item));
-        Some(result)
-    }
-
     /// Returns the final assistant output items in provider item order.
     ///
     /// Tool-call accumulators with an empty `name` are dropped as stream

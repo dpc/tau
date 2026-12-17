@@ -1,3 +1,4 @@
+mod incremental_compaction;
 use std::sync::{Arc, atomic as path_std_sync_atomic, mpsc as path_std_sync_mpsc};
 use std::{io as path_std_io, net as path_std_net, sync as path_std_sync, time as path_std_time};
 
@@ -784,6 +785,7 @@ impl Drop for WsLoopbackServer {
 
 #[derive(Clone, Copy)]
 enum LoopbackResponseMode {
+    Chain(&'static [incremental_compaction::Reply]),
     /// A typed size close, optionally after one transient repair and output.
     MessageSizeClose {
         /// Fail the initial socket transiently before closing its replacement.
@@ -864,6 +866,10 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                 return;
             }
             let _ = stream.set_read_timeout(Some(path_std_time::Duration::from_secs(2)));
+            if let LoopbackResponseMode::Chain(script) = mode {
+                incremental_compaction::serve(stream, &thread_counts, script);
+                continue;
+            }
             if matches!(mode, LoopbackResponseMode::RepairThenUpgradeFailure) && 0 < request_index {
                 let _ = read_bounded_http_request_head(&mut stream);
                 thread_counts
@@ -1280,6 +1286,7 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                 LoopbackResponseMode::ContextWindowExceeded
                 | LoopbackResponseMode::MessageSizeClose { .. }
                 | LoopbackResponseMode::OrdinarySuccess
+                | LoopbackResponseMode::Chain(_)
                 | LoopbackResponseMode::RepairThenSuccess
                 | LoopbackResponseMode::RepairThenUpgradeFailure
                 | LoopbackResponseMode::DirectContextWindowExceeded

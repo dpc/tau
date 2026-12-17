@@ -2571,6 +2571,9 @@ fn bounded_remote_text(value: &str, max_chars: usize) -> String {
 
 #[derive(Serialize)]
 struct ResponsesRequest {
+    /// Compatibility of the lowered controls, including Lite's in-input tools.
+    #[serde(skip)]
+    compact_shape: Option<blake3::Hash>,
     // Serde emits declaration order, including when flattened into
     // response.create. Keep routing fields ahead of potentially multi-megabyte
     // input so incremental gateways need not buffer the prompt
@@ -2842,6 +2845,8 @@ fn borrowed_context_items<'a>(
 /// Connection-local response id plus proof of the exact context it represents.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CachedResponseAnchor {
+    /// Present only on live ordinary chains with consistent controls.
+    compact_shape: Option<blake3::Hash>,
     /// Provider response id valid on the socket that produced it.
     response_id: String,
     /// Digest of the length-framed durable prompt and ordered canonical
@@ -2897,6 +2902,7 @@ impl CachedResponseAnchor {
     ) -> Option<Self> {
         Some(Self {
             response_id,
+            compact_shape: None,
             represented_prefix_fingerprint: Self::fingerprint_items(
                 system_prompt,
                 item_count,
@@ -2904,27 +2910,6 @@ impl CachedResponseAnchor {
             )?,
             prompt_input_tokens,
         })
-    }
-
-    /// Captures an anchor from an owned canonical prefix and one borrowed
-    /// suffix item.
-    fn new_with_input_tokens_and_suffix(
-        system_prompt: &str,
-        response_id: String,
-        represented_prefix: &[ContextItem],
-        suffix: &ContextItem,
-        prompt_input_tokens: Option<u64>,
-    ) -> Option<Self> {
-        Self::new_with_input_tokens_from_items(
-            system_prompt,
-            response_id,
-            represented_prefix.len().checked_add(1)?,
-            represented_prefix
-                .iter()
-                .map(BorrowedContextItem::Context)
-                .chain(std::iter::once(BorrowedContextItem::Context(suffix))),
-            prompt_input_tokens,
-        )
     }
 
     /// Reconstructs the latest transcript-derived anchor for VCR matching.
@@ -3157,9 +3142,6 @@ fn build_request(
         }
         input.splice(0..0, prefix);
     }
-    if responses_lite {
-        tools.clear();
-    }
 
     let effort = if config.supports_reasoning_effort {
         request
@@ -3216,7 +3198,35 @@ fn build_request(
         None
     };
 
+    // Hash before removing Lite tools: the chain, not the latest caller,
+    // owns that developer item. Tool choice is intentionally per turn
+    // (local summary disables tools). Never serialize history for this test.
+    let mut shape = blake3::Hasher::new();
+    let compact_shape = serde_json::to_writer(
+        &mut shape,
+        &(
+            &config.model_id,
+            responses_lite,
+            &tools,
+            &reasoning,
+            &text,
+            &include,
+            &prompt_cache_key,
+            request
+                .params
+                .service_tier
+                .map(tau_proto::ServiceTier::as_wire),
+            &context_management,
+        ),
+    )
+    .ok()
+    .map(|()| shape.finalize());
+    if responses_lite {
+        tools.clear();
+    }
+
     ResponsesRequest {
+        compact_shape,
         model: config.model_id.clone(),
         input,
         // ChatGPT/Codex rejects `store: true`, even when chaining with a
@@ -3364,9 +3374,6 @@ pub(super) fn build_ws_envelope(
 
 /// Return the exact unchained WebSocket request size for one fully lowered
 /// prompt.
-///
-/// Compaction uses the unchained shape as the conservative bound: a valid
-/// response-chain anchor may make the actual frame smaller, but never larger.
 pub(crate) fn full_ws_request_bytes(
     config: &ResponsesConfig,
     request: &PromptPayload<'_>,
@@ -3382,10 +3389,7 @@ pub(crate) fn full_ws_request_bytes(
         })
 }
 
-/// Return the exact unchained WebSocket frame size for standalone compaction.
-///
-/// Compact dispatch invalidates any cached socket before sending this shape, so
-/// it has neither a response anchor nor the ordinary prewarm `generate` flag.
+/// Measure the unchained standalone fallback frame before media admission.
 #[cfg(test)]
 pub(crate) fn compact_ws_request_bytes(
     config: &ResponsesConfig,

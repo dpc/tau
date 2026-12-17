@@ -156,8 +156,8 @@ transport. There is no surface or transport selector and no HTTP/SSE inference
 fallback. Capability, connection-limit, and retryable WebSocket failures surface
 to the harness's logical retry scheduler rather than replaying the prompt over HTTP.
 HTTPS remains supported for OAuth and quota acquisition. Native standalone
-ChatGPT compaction uses the ordinary pooled Responses WebSocket route, starts a
-fresh chain, and sends the complete provider-visible window followed by one
+ChatGPT compaction uses the ordinary pooled Responses WebSocket route
+and ends the selected window with one
 `compaction_trigger`. Per-request metadata identifies Tau truthfully and carries
 the model/service-tier routing hint; Tau does not claim a Codex installation or
 attestation identity.
@@ -190,7 +190,7 @@ capability selects implementation, not configured policy eligibility. Known
 native absence selects Tau's local-summary lowerer; definitive native absence
 before semantic output permits one local request in the same transaction.
 Local summary replaces the exact trailing trigger with the shared summary
-instruction and uses ordinary fresh-chain lowering with tool choice disabled.
+instruction and uses ordinary lowering with tool choice disabled.
 It keeps semantic output private, rejects recognized tool/forbidden output, discards
 reasoning, and accepts one bounded narrative. The private Codex wire has no
 supported output-token cap; acceptance byte bounds do not cap remote generation.
@@ -209,10 +209,12 @@ Native compaction selects exactly one recognized compaction item at its original
 wire index, so ignored items may precede it. Known identity/lifecycle constraints
 and required completion remain unchanged in both live parsing and raw replay.
 
-Tau initially
-sends the exact normalized provider-closed target with the same mode, system
-prompt, tools, controls, and stable `prompt_cache_key`, then appends only
-`compaction_trigger`. It never claims a retreated prefix through
+For either implementation, Tau may send only the unsent suffix of the exact
+normalized provider-closed target on a matching live ordinary chain. The
+model, mode, system prompt, canonical prefix, tools, controls and
+`prompt_cache_key` must match, except for per-turn tool choice. Otherwise Tau
+replays the full target. Neither prewarm nor standalone results can anchor a
+compact request. Tau never claims a retreated prefix through
 `previous_response_id`; compatible provider prefix caching may still hit.
 Fixed system/tool material and provider-specific wire expansion are not
 compared with model token-window metadata. Canonical upstream context rejection

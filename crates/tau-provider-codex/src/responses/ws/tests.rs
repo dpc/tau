@@ -199,7 +199,6 @@ fn reader_completion_check_preserves_queued_owner_tail() {
 
 use std::cell::RefCell;
 use std::io::Read;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
@@ -209,7 +208,7 @@ use scripted_tcp_server::ScriptedTcpServer;
 use test_ca::TestCa;
 use test_server::{ServerScript, TestWsServer};
 
-use super::super::{BorrowedContextItem, build_ws_envelope};
+use super::super::build_ws_envelope;
 use super::*;
 
 /// A decoded event may establish association before application, but rejected
@@ -292,7 +291,8 @@ fn warm_anchor_does_not_synthesize_cache_read_ceiling() {
             "resp_prev".to_owned(),
             &[],
             Some(2_000),
-        );
+        )
+        .map(Box::new);
         let mut config = test_responses_config();
         config.model_id = "gpt-5.6-sol".to_owned();
         if compaction {
@@ -363,44 +363,28 @@ fn compact_turn_validates_shape_while_reporting_private_progress() {
     let fixture = PromptFixture::new();
     let mut observed_semantic_output = false;
     let mut observed_sidecar_pointer = None;
-    let fingerprint_sidecar_pointer = Rc::new(RefCell::new(None));
-    let observed_fingerprint_pointer = Rc::clone(&fingerprint_sidecar_pointer);
-    let result = super::super::with_fingerprint_item_observer(
-        move |item| {
-            if let BorrowedContextItem::Context(tau_proto::ContextItem::Compaction(item)) = item {
-                *observed_fingerprint_pointer.borrow_mut() = Some(item.raw_json().as_ptr());
-            }
-        },
-        || {
-            conn.run_compact(
-                &test_responses_config(),
-                "ap-compact-shape",
-                &fixture.payload(),
-                None,
-                None,
-                &mut NeverAbort,
-                &mut |_| {},
-                &mut |state| {
-                    if let Some(item) = state.single_compaction_item() {
-                        observed_semantic_output = true;
-                        observed_sidecar_pointer = Some(item.raw_json().as_ptr());
-                    }
-                },
-            )
-        },
-    )
-    .expect("valid compact response");
+    let result = conn
+        .run_compact(
+            &test_responses_config(),
+            "ap-compact-shape",
+            &fixture.payload(),
+            None,
+            None,
+            &mut NeverAbort,
+            &mut |_| {},
+            &mut |state| {
+                if let Some(item) = state.single_compaction_item() {
+                    observed_semantic_output = true;
+                    observed_sidecar_pointer = Some(item.raw_json().as_ptr());
+                }
+            },
+        )
+        .expect("valid compact response");
+    assert!(conn.cached_response_anchor.is_none());
 
     assert!(
         observed_semantic_output,
         "the pool needs private semantic progress to prohibit replay"
-    );
-    assert_eq!(
-        conn.cached_response_anchor
-            .as_ref()
-            .map(|anchor| anchor.response_id.as_str()),
-        Some("resp_compact"),
-        "a valid compact response must still publish its live-socket anchor"
     );
     assert_eq!(
         result
@@ -414,14 +398,9 @@ fn compact_turn_validates_shape_while_reporting_private_progress() {
         .into_single_compaction_item()
         .expect("validated compact item");
     assert_eq!(
-        *fingerprint_sidecar_pointer.borrow(),
-        observed_sidecar_pointer,
-        "production fingerprint serialization must borrow the original sidecar allocation"
-    );
-    assert_eq!(
         Some(item.raw_json().as_ptr()),
         observed_sidecar_pointer,
-        "anchor fingerprinting must return the original opaque sidecar allocation"
+        "compact validation must return the original opaque sidecar allocation"
     );
 }
 

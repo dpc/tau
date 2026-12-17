@@ -294,22 +294,6 @@ impl SharedWsPool {
         self.inner.lock().ok().map(|inner| inner.pool.stats())
     }
 
-    /// Drops the cached socket for one conversation after a transcript
-    /// boundary.
-    pub fn invalidate(
-        &self,
-        config: &ResponsesConfig,
-        request: &PromptPayload<'_>,
-    ) -> Result<(), WsTurnError> {
-        let key = PoolKey::for_request(config, request);
-        let mut inner = self.lock_inner()?;
-        inner.pool.conns.pop(&key);
-        if inner.busy.contains(&key) {
-            inner.invalidated_busy.insert(key);
-        }
-        Ok(())
-    }
-
     /// Assigns an exact generation to the current prewarm reservation.
     fn claim_prewarm(&self, key: &PoolKey) -> Result<PrewarmOwnerGeneration, WsTurnError> {
         let mut inner = self.lock_inner()?;

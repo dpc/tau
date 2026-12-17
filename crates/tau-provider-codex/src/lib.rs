@@ -1585,18 +1585,6 @@ impl CodexRuntime {
                 };
             }
         };
-        if let Err(error) = self.ws_pool.invalidate(config.wire(), request) {
-            return if abort.is_aborted() {
-                CompactOutcome::Canceled {
-                    backend_reached: false,
-                }
-            } else {
-                CompactOutcome::Terminal {
-                    error: CodexError(error.into_llm_error()),
-                    backend_reached: false,
-                }
-            };
-        }
         if abort.is_aborted() {
             return CompactOutcome::Canceled {
                 backend_reached: false,

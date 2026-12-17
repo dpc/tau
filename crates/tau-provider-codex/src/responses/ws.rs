@@ -481,7 +481,7 @@ pub struct WsConn {
     /// stale, so it gets dropped and reopened.
     pub bearer: String,
     /// Cached response id and exact represented prefix for this live socket.
-    cached_response_anchor: Option<CachedResponseAnchor>,
+    cached_response_anchor: Option<Box<CachedResponseAnchor>>,
     /// Successful cache-only response that may anchor one compatible real turn.
     prewarm_baseline: Option<Box<PrewarmBaseline>>,
     /// Bytes retained from the one discarded transport-repair attempt.
@@ -797,6 +797,40 @@ impl WsConn {
         )
     }
 
+    /// Select the physical input on the checked-out socket. The ordinary
+    /// builder already verifies the response ID, system and canonical history.
+    fn live_envelope(
+        &mut self,
+        config: &ResponsesConfig,
+        request: &PromptPayload<'_>,
+        response_mode: ResponseMode,
+    ) -> super::WsResponseCreate {
+        let anchor = self.cached_response_anchor.as_deref();
+        let mut envelope = build_ws_envelope(config, request, anchor, None);
+        let ordinary = response_mode == ResponseMode::Ordinary;
+        if envelope.body.previous_response_id.is_some()
+            && (envelope.body.compact_shape.is_none()
+                || envelope.body.compact_shape != anchor.and_then(|a| a.compact_shape))
+        {
+            if ordinary {
+                // Keep ordinary chaining unchanged, but a mixed chain cannot
+                // establish compact compatibility again until a full replay.
+                envelope.body.compact_shape = None;
+            } else {
+                envelope = build_ws_envelope(config, request, None, None);
+            }
+        }
+        if let Some(baseline) = self.prewarm_baseline.take()
+            && ordinary
+            && anchor.is_none()
+            && prewarm_compatible(&baseline, &envelope, request.system_prompt)
+        {
+            envelope.body.previous_response_id = Some(baseline.response_id);
+            envelope.body.input.drain(..baseline.input_prefix.len());
+        }
+        envelope
+    }
+
     /// Runs one response with an injected debug-capture sink for deterministic
     /// transport-boundary verification.
     #[expect(
@@ -821,15 +855,7 @@ impl WsConn {
         let lowering_started = private_trace::started(private_trace);
         let anchor_was_available =
             self.cached_response_anchor.is_some() || self.prewarm_baseline.is_some();
-        let mut envelope =
-            build_ws_envelope(config, request, self.cached_response_anchor.as_ref(), None);
-        if self.cached_response_anchor.is_none()
-            && let Some(baseline) = self.prewarm_baseline.take()
-            && prewarm_compatible(&baseline, &envelope, request.system_prompt)
-        {
-            envelope.body.previous_response_id = Some(baseline.response_id);
-            envelope.body.input.drain(..baseline.input_prefix.len());
-        }
+        let mut envelope = self.live_envelope(config, request, response_mode);
         omit_oversized_media(&mut envelope)?;
         if let (Some(trace), Some(started)) = (private_trace.as_mut(), lowering_started) {
             trace.lowering_finished_from(started);
@@ -966,33 +992,25 @@ impl WsConn {
                     .disable(&mut self.reported_window);
             }
         }
-        let mut state = result?;
-        let response_input_tokens = state.input_tokens;
-        self.cached_response_anchor = state.response_id.clone().and_then(|response_id| {
-            if response_mode == ResponseMode::Compact {
-                let represented_prefix = request.context.flatten();
-                state
-                    .with_single_compaction_context_item(|compaction| {
-                        CachedResponseAnchor::new_with_input_tokens_and_suffix(
-                            request.system_prompt,
-                            response_id,
-                            &represented_prefix,
-                            compaction,
-                            response_input_tokens,
-                        )
-                    })
-                    .flatten()
-            } else {
+        let state = result?;
+        // Neither a native replacement nor a private narrative represents
+        // the installed context. Even an unusable summary retires the anchor.
+        self.cached_response_anchor = state
+            .response_id
+            .as_ref()
+            .filter(|_| response_mode == ResponseMode::Ordinary)
+            .and_then(|response_id| {
                 let mut represented_prefix = request.context.flatten();
                 represented_prefix.extend(state.output_items_snapshot());
-                CachedResponseAnchor::new_with_input_tokens(
+                let mut anchor = CachedResponseAnchor::new_with_input_tokens(
                     request.system_prompt,
-                    response_id,
+                    response_id.clone(),
                     &represented_prefix,
-                    response_input_tokens,
-                )
-            }
-        });
+                    state.input_tokens,
+                )?;
+                anchor.compact_shape = envelope.body.compact_shape;
+                Some(Box::new(anchor))
+            });
         Ok(WsTurnResult {
             state,
             request_body,
