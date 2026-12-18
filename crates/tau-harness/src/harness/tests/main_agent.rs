@@ -15,6 +15,7 @@ use tau_proto::peer_lane::{
 
 use super::*;
 use crate::event::HarnessCommand;
+use crate::harness::AgentMessageRecipientStatus;
 use crate::harness::subagents_tool::ExternalMessageToolCompletion;
 
 /// A serialized candidate is not a receiving endpoint until membership
@@ -2695,6 +2696,124 @@ fn main_ui_demand_waits_for_session_readiness_before_replay() {
     assert_eq!(boundaries.len(), 1);
     assert_eq!(boundaries[0].main_agent_id.as_ref(), Some(&main));
     assert!(h.ui_runtime.main_demand_clients.is_empty());
+}
+
+/// Same-ID Initial hides the old runtime but cannot replace its main. Exercise
+/// both deferred demand with a winner and late attachment without a winner.
+#[test]
+fn same_id_initial_reports_hidden_main_without_replacing_it() {
+    for before_init in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let main = {
+            let mut h = quiet_provider_harness(td.path()).expect("first session");
+            configure_main_role(&mut h, "engineer");
+            let main = h.ensure_main_agent().expect("create").expect("main");
+            h.shutdown().expect("shutdown");
+            main
+        };
+        let mut h = quiet_provider_harness(td.path()).expect("same-ID Initial");
+        let session = h.session_runtime.current_session_id.clone();
+        if before_init {
+            configure_main_role(&mut h, "engineer");
+            h.prompt_coordination
+                .context_discovery
+                .initialized_sessions
+                .remove(&session);
+        } else {
+            assert_eq!(h.config.accepted_harness_settings.main_role(), None);
+        }
+        let sink = connect_test_client(&mut h, "main-ui", tau_proto::ClientKind::Ui);
+        let client = crate::test_connection_id("main-ui");
+        h.handle_client_message_disposition(&client, HarnessInputMessage::UiEnsureMainAgent)
+            .expect("demand");
+        h.complete_subscription(
+            &client,
+            vec![EventSelector::Prefix(String::new())],
+            vec![EventSelector::Prefix(String::new())],
+        )
+        .expect("subscribe");
+        if before_init {
+            assert!(h.ui_runtime.main_demand_clients.contains(&client));
+            h.prompt_coordination
+                .context_discovery
+                .initialized_sessions
+                .insert(session.clone());
+            h.catch_up_subscribers_after_session_init();
+        }
+        {
+            let frames = sink.lock().expect("sink");
+            let events = frames
+                .iter()
+                .filter_map(|f| peel_inner_event(&f.frame))
+                .collect::<Vec<_>>();
+            let boundaries = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::SessionReplayComplete(complete) => Some(complete),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(boundaries.len(), 1);
+            assert_eq!(boundaries[0].main_agent_id.as_ref(), Some(&main));
+            assert!(boundaries[0].error.is_none());
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::AgentRuntimeUnavailable(u) if u.agent_id == main))
+            );
+            assert!(events.iter().any(|e| matches!(e, Event::HarnessNotice(n) if n.message.contains(main.as_str()) && n.message.contains("unavailable"))));
+        }
+        assert!(h.ui_runtime.main_demand_clients.is_empty());
+        assert!(h.agent_runtime.agent_registry.roster_valid);
+        assert!(h.agent_runtime.agent_registry.agents.is_empty());
+        assert!(
+            h.session_runtime
+                .current_session_state
+                .main_candidate
+                .is_none()
+        );
+        assert!(h.main_agent_id().is_none());
+        assert!(
+            event_log_events(&h)
+                .iter()
+                .all(|e| !matches!(e, Event::AgentStarted(_) | Event::SessionAgentLoaded(_)))
+        );
+
+        let worker = h.create_durable_user_agent(session, "engineer");
+        assert_eq!(
+            h.agent_message_recipient_status(worker.as_str()),
+            AgentMessageRecipientStatus::Live
+        );
+        h.shutdown().expect("shutdown");
+        drop(h);
+        let mut resumed = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("resume");
+        assert_eq!(resumed.ensure_main_agent().expect("reuse main"), Some(main));
+        assert_eq!(
+            resumed.agent_message_recipient_status(worker.as_str()),
+            AgentMessageRecipientStatus::Live
+        );
+        resumed.shutdown().expect("shutdown");
+    }
+}
+
+/// Prior workers alone do not reserve main for a new runtime branch.
+#[test]
+fn same_id_initial_can_bind_first_main_after_workers() {
+    let td = TempDir::new().expect("tempdir");
+    {
+        let mut h = quiet_provider_harness(td.path()).expect("first session");
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+        h.shutdown().expect("shutdown");
+    }
+    let mut h = quiet_provider_harness(td.path()).expect("same-ID Initial");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("create").expect("main");
+    assert_eq!(h.main_agent_id(), Some(&main));
+    h.shutdown().expect("shutdown");
 }
 
 /// A retained binding, not today's role marker, determines main after restart;

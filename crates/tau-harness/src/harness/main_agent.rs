@@ -249,13 +249,19 @@ impl Harness {
         }
     }
 
-    /// Returns only the canonical retained binding, never a matching-role
-    /// agent.
+    /// Returns the main binding visible to the current runtime.
     pub(crate) fn main_agent_id(&self) -> Option<&AgentId> {
         self.session_runtime
             .store
             .session(self.session_runtime.current_session_id.as_str())
             .and_then(tau_core::SessionMembership::main_agent_id)
+    }
+
+    /// Demand and replay must also respect a binding hidden by same-ID New.
+    pub(super) fn retained_main_agent_id(&self) -> Option<&AgentId> {
+        self.session_runtime
+            .store
+            .retained_main_agent_id(&self.session_runtime.current_session_id)
     }
 
     /// Recognizes the canonical main or the one serialized live load candidate.
@@ -285,13 +291,13 @@ impl Harness {
                 "session main is unavailable during shutdown or failed restoration".to_owned(),
             );
         }
-        if let Some(main) = self.main_agent_id().cloned().or_else(|| {
+        if let Some(main) = self.retained_main_agent_id().cloned().or_else(|| {
             self.session_runtime
                 .current_session_state
                 .main_candidate
                 .clone()
         }) {
-            return if self.main_agent_is_eligible(&main) {
+            return if self.is_main_agent_load(&main) && self.main_agent_is_eligible(&main) {
                 Ok(Some(main))
             } else {
                 Err(format!("session main agent `{main}` is unavailable"))

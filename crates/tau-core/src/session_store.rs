@@ -1552,6 +1552,17 @@ impl SessionStore {
             .unwrap_or_default()
     }
 
+    /// Returns the canonical binding even when same-ID New hides prior
+    /// membership. Identity alone does not imply a loaded or authorized agent.
+    #[must_use]
+    pub fn retained_main_agent_id(&self, session_id: &SessionId) -> Option<&AgentId> {
+        self.managed
+            .get(session_id)
+            .map(|p| p.cumulative_membership.as_ref().unwrap_or(&p.membership))
+            .or_else(|| self.sessions.get(session_id))
+            .and_then(SessionMembership::main_agent_id)
+    }
+
     /// Returns one already-loaded session membership view.
     #[must_use]
     pub fn session(&self, session_id: &str) -> Option<&SessionMembership> {

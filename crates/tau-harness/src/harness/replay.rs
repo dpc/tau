@@ -489,8 +489,9 @@ impl Harness {
         client_id: &tau_proto::ConnectionId,
         error: Option<String>,
     ) {
-        if let Some(main) = self.main_agent_id().cloned()
-            && !self.main_agent_is_eligible(&main)
+        let main_agent_id = self.retained_main_agent_id().cloned();
+        if let Some(main) = &main_agent_id
+            && (self.main_agent_id() != Some(main) || !self.main_agent_is_eligible(main))
         {
             let _ = self.runtime_io.bus.send_to(
                 client_id,
@@ -498,7 +499,7 @@ impl Harness {
                 HarnessOutputMessage::deliver(Event::AgentRuntimeUnavailable(
                     tau_proto::AgentRuntimeUnavailable {
                         session_id: self.session_runtime.current_session_id.clone(),
-                        agent_id: main,
+                        agent_id: main.clone(),
                     },
                 )),
             );
@@ -508,7 +509,7 @@ impl Harness {
             None,
             HarnessOutputMessage::deliver(Event::SessionReplayComplete(
                 tau_proto::SessionReplayComplete {
-                    main_agent_id: self.main_agent_id().cloned(),
+                    main_agent_id,
                     session_id: self.session_runtime.current_session_id.clone(),
                     error,
                 },
