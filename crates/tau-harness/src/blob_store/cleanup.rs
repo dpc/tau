@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// Bound work in a single startup maintenance pass.
 const CLEANUP_LIMIT: usize = 1024;
 
@@ -111,31 +114,7 @@ impl BlobStore {
             return Ok(());
         }
         let _lock = self.lock(true)?;
-        let cleanup = self.root.join(".cleanup");
-        // Recover a detach whose process may have died before parent sync.
-        let operations = self.root.join("operations");
-        let legacy_operations = match fs::read_dir(&operations) {
-            Ok(entries) => {
-                sync_dir(&operations)?;
-                Some(entries)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io_error(error)),
-        };
-        sync_dir(&self.root.join("blake3"))?;
-        sync_dir(&cleanup)?;
-        for entry in fs::read_dir(&cleanup)
-            .map_err(io_error)?
-            .take(CLEANUP_LIMIT)
-        {
-            let entry = entry.map_err(io_error)?;
-            if entry.file_type().map_err(io_error)?.is_dir()
-                && blob_identifier(&entry.file_name().to_string_lossy())
-            {
-                fs::remove_dir_all(entry.path()).map_err(io_error)?;
-                sync_dir(&cleanup)?;
-            }
-        }
+        let legacy_operations = self.recover_detaches(report, sync_dir)?;
         // Respect the expiry of pre-existing private finalization data. Live
         // upload handling never reads or creates this directory.
         for entry in legacy_operations.into_iter().flatten().take(CLEANUP_LIMIT) {
@@ -227,6 +206,54 @@ impl BlobStore {
             }
         }
         Ok(())
+    }
+
+    /// Finish interrupted detaches under the exclusive lock, returning the
+    /// legacy directory iterator for receipt cleanup.
+    fn recover_detaches(
+        &self,
+        report: &mut BlobCleanupReport,
+        mut sync: impl FnMut(&Path) -> Result<(), BlobError>,
+    ) -> Result<Option<fs::ReadDir>, BlobError> {
+        let cleanup = self.root.join(".cleanup");
+        let operations = self.root.join("operations");
+        let legacy_operations = match fs::read_dir(&operations) {
+            Ok(entries) => {
+                sync(&operations)?;
+                Some(entries)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(io_error(error)),
+        };
+        sync(&self.root.join("blake3"))?;
+        // Staging doesn't identify the source. Even with empty staging, make
+        // any visible owner release durable before scanning candidates.
+        let mut sync_optional = |name: &str| {
+            let path = self.root.join(name);
+            if transcript_roots::path_present(&path)? {
+                transcript_roots::require_directory(&path)?;
+                sync(&path)?;
+            }
+            Ok(())
+        };
+        sync_optional("transcript-objects")?;
+        sync_optional("transcript-roots").inspect_err(|error| {
+            report.root_scan_failed = *error != BlobError::Busy;
+        })?;
+        sync(&cleanup)?;
+        for entry in fs::read_dir(&cleanup)
+            .map_err(io_error)?
+            .take(CLEANUP_LIMIT)
+        {
+            let entry = entry.map_err(io_error)?;
+            if entry.file_type().map_err(io_error)?.is_dir()
+                && blob_identifier(&entry.file_name().to_string_lossy())
+            {
+                fs::remove_dir_all(entry.path()).map_err(io_error)?;
+                sync(&cleanup)?;
+            }
+        }
+        Ok(legacy_operations)
     }
 
     pub(super) fn detach(&self, path: &Path) -> Result<(), BlobError> {
