@@ -11,6 +11,7 @@ use tungstenite::{Message, handshake as path_tungstenite_handshake};
 
 use super::*;
 use crate::attempt_failure::AttemptCaptureCorrelation;
+use crate::cache_diagnostic::tests as capture_tests;
 use crate::common::{PromptPayload, StreamState};
 use crate::responses::ResponsesMode;
 use crate::{NeverAbort, TurnAbort, TurnAbortWaker};
@@ -543,7 +544,6 @@ fn canceled_fresh_connect_releases_pool_reservation_at_every_boundary() {
 /// best-effort work skips without creating another socket.
 #[test]
 fn shared_prewarm_skips_busy_same_key_without_waiting() {
-    use crate::cache_diagnostic::tests as capture_tests;
     use crate::cache_diagnostic::warm::WarmObservation;
     let (addr, _server) = spawn_fake_codex_server();
     let config = Arc::new(make_config(
@@ -907,7 +907,7 @@ fn invalidated_prewarm_reports_failed_dispatch() {
                 .expect("invalidate");
                 gate.release_one();
             });
-            crate::cache_diagnostic::tests::capture(|| {
+            capture_tests::capture(|| {
                 runtime.prewarm(&config, session_id.as_str(), &request, &mut NeverAbort)
             })
         });

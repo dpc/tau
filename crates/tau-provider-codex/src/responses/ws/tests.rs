@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::{collections as path_std_collections, net as path_std_net};
@@ -1919,7 +1920,7 @@ fn ws_connect_wait_is_bounded() {
 fn ws_connect_rechecks_hints_without_restarting_the_upgrade() {
     for (cancel, ready) in [(false, true), (true, false), (true, true)] {
         let aborted = AtomicBool::new(false);
-        let wake = std::cell::OnceCell::new();
+        let wake = OnceCell::new();
         let mut abort = HintingAbort {
             aborted: &aborted,
             wake: &wake,
@@ -1958,7 +1959,7 @@ fn ws_connect_rechecks_hints_without_restarting_the_upgrade() {
 #[test]
 fn ws_connect_repeated_hints_do_not_extend_timeout() {
     let aborted = AtomicBool::new(false);
-    let wake = std::cell::OnceCell::new();
+    let wake = OnceCell::new();
     let mut abort = HintingAbort {
         aborted: &aborted,
         wake: &wake,
@@ -1983,7 +1984,7 @@ fn ws_connect_repeated_hints_do_not_extend_timeout() {
 
 struct HintingAbort<'a> {
     aborted: &'a AtomicBool,
-    wake: &'a std::cell::OnceCell<Arc<dyn Fn() + Send + Sync>>,
+    wake: &'a OnceCell<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl TurnAbort for HintingAbort<'_> {
