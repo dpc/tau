@@ -7,6 +7,22 @@ use super::super::dispatch::{
 };
 use super::*;
 
+fn drop_and_wait_for_compaction_replay(h: Harness, state: &Path, agent_id: &tau_proto::AgentId) {
+    let agents_dir = h.session_runtime.agent_store.agents_dir().to_path_buf();
+    drop(h);
+    wait_for_session_unlock(state, "s1");
+    // Resume preflights the loaded agent's journal too. The old writer can
+    // release the session lock before it releases the agent lock.
+    let started = Instant::now();
+    while tau_core::agent_is_locked(&agents_dir, agent_id.as_str()).expect("agent lock probe") {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timed out waiting for agent `{agent_id}` lock to clear"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Both durable dispatch cuts retain a cancellable output-length owner across
 /// repeated cold restores, without repeating paid work or replenishing its
 /// budget. Direct owners and reactive-compaction descendants must settle the
@@ -722,8 +738,7 @@ fn standalone_success_is_owed_until_compacted_admission() {
         live[0].parent,
         tau_core::AgentEventParent::from_head(boundary_parent)
     );
-    drop(h);
-    wait_for_session_unlock(&state, "s1");
+    drop_and_wait_for_compaction_replay(h, &state, &agent_id);
     let resumed =
         echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
             .expect("resume");
@@ -882,19 +897,7 @@ fn ui_compaction_satisfaction_is_owed_across_publication_failures() {
             live[0].parent,
             tau_core::AgentEventParent::from_head(satisfaction_parent)
         );
-        let agents_dir = h.session_runtime.agent_store.agents_dir().to_path_buf();
-        drop(h);
-        wait_for_session_unlock(&state, "s1");
-        // Resume preflights the loaded agent's journal too. The old writer can
-        // release the session lock before it releases the agent lock.
-        let started = Instant::now();
-        while tau_core::agent_is_locked(&agents_dir, agent_id.as_str()).expect("agent lock probe") {
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "timed out waiting for agent `{agent_id}` lock to clear (reject_append={reject_append})"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        drop_and_wait_for_compaction_replay(h, &state, &agent_id);
         let resumed =
             echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
                 .expect("resume");
@@ -1022,8 +1025,7 @@ fn interrupted_compaction_replay_repair_is_owed_across_publication_failures() {
             repaired[0].parent,
             tau_core::AgentEventParent::from_head(parent)
         );
-        drop(h);
-        wait_for_session_unlock(&state, "s1");
+        drop_and_wait_for_compaction_replay(h, &state, &agent_id);
         let resumed =
             echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
                 .expect("cold replay");
