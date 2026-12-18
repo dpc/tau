@@ -3,6 +3,7 @@
 //! Registry membership and publication commit authority remain separate.
 
 use super::*;
+use crate::agent::WorkWaitCut;
 
 /// Content of a new prompt notice. The watched input never enters fanout.
 pub(super) const DIRECT_USER_NOTICE: &str = "The user is communicating directly with this agent.";
@@ -25,6 +26,8 @@ pub(crate) struct AgentWatchState {
         VecDeque<subagents_tool::PendingLongWaitNotifications>,
     /// Remaining long-wait materialization budget in the active scheduler call.
     pub(super) long_wait_materialization_budget: Option<usize>,
+    /// Logical time and tie policy inherited by synchronous delivery callbacks.
+    pub(super) work_wait_cut: Option<WorkWaitCut>,
     /// Selected reason for an unexpected watched endpoint unload.
     pub(super) pending_unload_reasons: HashMap<String, tau_proto::AgentWatchLifecycleReason>,
     /// Endpoint ids whose pending unload is expected completion or cleanup.

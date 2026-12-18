@@ -39,7 +39,7 @@ use tau_proto::{
 };
 pub(crate) use turn_runtime_state::AgentTurnRuntimeState;
 pub use work_status::WorkStatusReport;
-pub(crate) use work_status::{CrossedWaitThresholds, FinalStatusDecision, WorkStatus};
+pub(crate) use work_status::{CrossedWaitThresholds, FinalStatusDecision, WorkStatus, WorkWaitCut};
 
 use crate::dedup::ResultDedupMap;
 use crate::harness::provider_retry_work::ProviderRetryWork;

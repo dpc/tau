@@ -4,6 +4,7 @@
 //! invokes them in order.
 
 use super::*;
+use crate::agent::WorkWaitCut;
 use crate::event::{ShutdownCause, StartupFrameKind};
 
 /// Result of waiting for the next runtime-loop event.
@@ -850,7 +851,13 @@ impl Harness {
             .agent_watch
             .long_wait_materialization_budget =
             Some(subagents_tool::MAX_WORK_WAIT_THRESHOLDS_PER_RUNTIME_CYCLE);
-        self.drain_pending_long_wait_notifications_for_scheduler();
+        if self.has_pending_long_wait_notifications() {
+            // Publishing the backlog can itself settle waits. Do not let
+            // callbacks overtake the first deadline still awaiting dispatch.
+            let first = self.next_runtime_deadline().unwrap_or(now).min(now);
+            self.agent_runtime.agent_watch.work_wait_cut = Some(WorkWaitCut::Before(first));
+            self.drain_pending_long_wait_notifications_for_scheduler();
+        }
         loop {
             // Drain one earliest deadline cohort at a time. Supplying that
             // cohort's deadline, rather than `now`, preserves deterministic
@@ -874,14 +881,13 @@ impl Harness {
                 .values()
                 .map(|pending| pending.deadline)
                 .min();
-            let next = [
+            let next_non_work = [
                 notification,
                 turn_release,
                 input,
                 background,
                 reminder,
                 cancellation,
-                work_wait,
                 extension,
                 cache,
                 preview,
@@ -892,11 +898,22 @@ impl Harness {
             .into_iter()
             .flatten()
             .min();
+            let next = next_non_work.into_iter().chain(work_wait).min();
             let Some(deadline) = next.filter(|deadline| *deadline <= now) else {
                 break;
             };
+            // Batch only crossings that would win individual dispatch.
+            // Delivery during any cohort can re-enter wait synchronization,
+            // so callbacks must inherit the same endpoint and tie policy.
+            let end = next_non_work.unwrap_or(now).min(now);
+            let cut = if notification == Some(end) || turn_release == Some(end) {
+                WorkWaitCut::Before(end)
+            } else {
+                WorkWaitCut::Through(end)
+            };
+            self.agent_runtime.agent_watch.work_wait_cut = Some(cut);
             if notification == Some(deadline) {
-                self.process_notification_delivery_deadlines_at(deadline);
+                self.process_notification_cohort_at(deadline);
                 // The notification processor owns a bounded cohort budget.
                 // Return to the central loop before admitting
                 // another due cohort.
@@ -909,21 +926,7 @@ impl Harness {
                     .agent_watch
                     .long_wait_materialization_budget
                     .unwrap_or_default();
-                let next_non_work = [
-                    input,
-                    background,
-                    reminder,
-                    cancellation,
-                    extension,
-                    cache,
-                    discovery,
-                    recall,
-                ]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap_or(now);
-                self.process_work_wait_threshold_deadlines(now.min(next_non_work), budget);
+                self.process_work_wait_threshold_deadlines(cut, budget);
             } else if input == Some(deadline) {
                 self.process_input_wait_deadlines(deadline);
             } else if background == Some(deadline) {
@@ -950,6 +953,7 @@ impl Harness {
         self.agent_runtime
             .agent_watch
             .long_wait_materialization_budget = None;
+        self.agent_runtime.agent_watch.work_wait_cut = None;
     }
 
     pub(super) fn next_runtime_deadline(&self) -> Option<Instant> {

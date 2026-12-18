@@ -359,6 +359,142 @@ fn compaction_rollback_timeout_counts_toward_repeated_wait_advice() {
     harness.shutdown().expect("shutdown");
 }
 
+/// Install a watched one-hour input wait two hours behind wall time.
+fn overdue_watched_wait() -> (TempDir, Harness, AgentId, Instant, ToolCallId) {
+    let td = TempDir::new().expect("tempdir");
+    let mut harness = echo_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut harness);
+    let watcher = harness.create_durable_user_agent(
+        harness.session_runtime.current_session_id.clone(),
+        &harness.config.selected_role.clone(),
+    );
+    harness
+        .report_agent_work_status(
+            &cid,
+            crate::WorkStatusReport::new(
+                tau_proto::AgentWorkStatusPhase::Working,
+                "waiting for input".to_owned(),
+            )
+            .expect("valid report"),
+        )
+        .expect("report status");
+    harness.set_agent_watch(
+        durable_agent_id_for_conversation(&harness, &watcher).as_str(),
+        durable_agent_id_for_conversation(&harness, &cid).as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    // Delivery can synchronously activate waits. Put real time after all
+    // deadlines to detect re-entry that bypasses the scheduler cut.
+    let start = Instant::now() - Duration::from_secs(120 * 60);
+    let mut call = input_wait_call("deadline-tie");
+    call.arguments = CborValue::Map(vec![(
+        CborValue::Text("timeout_minutes".to_owned()),
+        CborValue::Integer(60.into()),
+    )]);
+    seed_tools_running(&mut harness, &cid, vec![call.id.clone()]);
+    harness
+        .handle_wait_tool_call_at(&cid, &call, ToolName::new("wait"), start)
+        .expect("install input wait");
+    (td, harness, cid, start, call.id)
+}
+
+/// Queue an activating prompt with a deterministic delivery deadline.
+fn schedule_cohort(harness: &mut Harness, cohort_owner: &AgentId, notification: Instant) {
+    let mut prompt = PendingPrompt::internal("cohort".to_owned());
+    prompt.activation_observation = Some(tau_proto::ObservationId::from_bytes([42; 16]));
+    let policy = NotificationDeliveryPolicy::from_millis(0, 0, 0).expect("valid policy");
+    prompt.delivery_schedule =
+        Some(DeliverySchedule::new(notification, policy).expect("clock range"));
+    harness
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(cohort_owner)
+        .expect("cohort owner")
+        .dispatch
+        .pending_prompts
+        .push_back(prompt);
+}
+
+/// A late runtime pass must stop before the notification cohort, including
+/// its equal-time crossing. Input timeout at the next crossing loses the tie.
+#[test]
+fn work_wait_catchup_respects_notification_and_input_deadline_priority() {
+    let (_td, mut harness, cid, start, call_id) = overdue_watched_wait();
+    let notification = start + Duration::from_secs(30 * 60);
+    let timeout = start + Duration::from_secs(60 * 60);
+    let cohort_owner = harness.create_durable_user_agent(
+        harness.session_runtime.current_session_id.clone(),
+        &harness.config.selected_role.clone(),
+    );
+    let cohort_wait = input_wait_call("cohort-wait");
+    seed_tools_running(&mut harness, &cohort_owner, vec![cohort_wait.id.clone()]);
+    harness
+        .handle_wait_tool_call_at(&cohort_owner, &cohort_wait, ToolName::new("wait"), start)
+        .expect("install cohort wait");
+    schedule_cohort(&mut harness, &cohort_owner, notification);
+    assert_eq!(
+        harness.next_notification_delivery_deadline(),
+        Some(notification)
+    );
+    assert_eq!(harness.next_input_wait_deadline(), Some(timeout));
+
+    let late = start + Duration::from_secs(120 * 60);
+    assert_eq!(
+        harness.next_work_wait_threshold_deadline(),
+        Some(start + Duration::from_secs(15 * 60))
+    );
+    harness.process_runtime_deadlines_at(late);
+    assert_eq!(harness.next_notification_delivery_deadline(), None);
+    assert!(!harness.input_wait_pending_for(&cohort_owner));
+    assert_eq!(
+        harness.next_work_wait_threshold_deadline(),
+        Some(notification)
+    );
+    assert!(harness.input_wait_pending_for(&cid));
+
+    assert_eq!(long_wait_deliveries(&harness).len(), 1);
+    harness.process_runtime_deadlines_at(late);
+    harness.process_runtime_deadlines_at(late);
+    assert!(!harness.input_wait_pending_for(&cid));
+    assert_eq!(harness.next_work_wait_threshold_deadline(), None);
+    let events = event_log_events(&harness)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::AgentMessageReceived(message) => message
+                .watch_long_wait
+                .map(|wait| Some(wait.threshold_minutes)),
+            Event::ToolResult(result) if result.call_id == call_id => Some(None),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(events, [Some(15), Some(30), Some(60), None]);
+    harness.shutdown().expect("shutdown");
+}
+
+/// Admitting a delayed watch must not globally activate overdue prompts
+/// before an earlier input timeout has had its turn.
+#[test]
+fn delayed_long_wait_delivery_does_not_advance_later_activations() {
+    let (_td, mut harness, cid, start, call_id) = overdue_watched_wait();
+    harness
+        .config
+        .accepted_harness_settings
+        .notification_delivery
+        .status = NotificationDeliveryPolicy::from_millis(500, 500, 500).expect("valid policy");
+    schedule_cohort(&mut harness, &cid, start + Duration::from_secs(90 * 60));
+    harness.process_runtime_deadlines_at(start + Duration::from_secs(120 * 60));
+    assert!(event_log_events(&harness).iter().any(|event| matches!(
+        event,
+        Event::ToolResult(result) if result.call_id == call_id
+            && matches!(&result.result, CborValue::Map(entries)
+                if entries.contains(&(CborValue::Text("timed_out".to_owned()), CborValue::Bool(true))))
+    )));
+    assert_eq!(long_wait_deliveries(&harness).len(), 3);
+    harness.shutdown().expect("shutdown");
+}
+
 /// A real installed input wait contributes a semantic threshold deadline,
 /// while an immediately rejected bare wait contributes no duration.
 #[test]

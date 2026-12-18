@@ -392,8 +392,17 @@ impl Harness {
             .min()
     }
 
-    /// Mark one bounded due cohort ready before advancing ordinary scheduling.
+    /// Outside deadline dispatch, service notifications on admission. During
+    /// dispatch the scheduler owns the next cohort: scanning at wall time from
+    /// a delivery callback could activate input past an earlier timeout.
     pub(super) fn process_notification_delivery_deadlines_at(&mut self, now: Instant) {
+        if self.agent_runtime.agent_watch.work_wait_cut.is_none() {
+            self.process_notification_cohort_at(now);
+        }
+    }
+
+    /// Mark one bounded due cohort ready before advancing ordinary scheduling.
+    pub(super) fn process_notification_cohort_at(&mut self, now: Instant) {
         const MAX_READY_PER_CYCLE: usize = 256;
 
         let agent_ids: Vec<_> = self

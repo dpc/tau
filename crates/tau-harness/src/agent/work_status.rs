@@ -15,6 +15,24 @@ const REPEATED_WAIT_NUDGE_THRESHOLD: u8 = 3;
 /// Completed substantive tool rounds before advising a non-working agent.
 const WORKING_REMINDER_THRESHOLD: u8 = 3;
 
+/// Last instant considered for one batch of long-wait crossings.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WorkWaitCut {
+    /// Another runtime deadline wins ties.
+    Before(Instant),
+    /// Work waits win ties.
+    Through(Instant),
+}
+
+impl WorkWaitCut {
+    /// Return the clock synchronization point for either tie policy.
+    pub(crate) fn end(self) -> Instant {
+        match self {
+            Self::Before(end) | Self::Through(end) => end,
+        }
+    }
+}
+
 /// Compact ordered range of crossed long-wait thresholds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CrossedWaitThresholds {
@@ -308,23 +326,35 @@ impl WorkStatus {
         Some(threshold_minutes)
     }
 
-    /// Capture every threshold crossed by `now` as one compact ordered range.
+    /// Count whole minutes reached inside the scheduler cut.
+    fn wait_minutes_at(&self, cut: WorkWaitCut) -> u64 {
+        let end = cut.end();
+        let active = self
+            .wait_started_at
+            .map_or(Duration::ZERO, |start| end.saturating_duration_since(start));
+        let total = self.completed_wait.saturating_add(active);
+        let mut total_minutes = total.as_secs() / 60;
+        // Only exclude a whole minute reached *at* the cut. A paused wait
+        // may have reached the same total earlier and still be due.
+        if matches!(cut, WorkWaitCut::Before(_))
+            && (!active.is_zero() || self.wait_catchup_deadline == Some(end))
+            && total == Duration::from_secs(total_minutes * 60)
+        {
+            total_minutes = total_minutes.saturating_sub(1);
+        }
+        total_minutes
+    }
+
+    /// Capture every threshold inside the cut as one compact ordered range.
     pub(crate) fn take_all_crossed_wait_thresholds_at(
         &mut self,
-        now: Instant,
+        cut: WorkWaitCut,
     ) -> Option<CrossedWaitThresholds> {
         if self.phase != AgentWorkStatusPhase::Working {
             return None;
         }
         let first = self.next_wait_threshold_minutes?;
-        let total_minutes = self
-            .wait_started_at
-            .map_or(self.completed_wait, |started_at| {
-                self.completed_wait
-                    .saturating_add(now.saturating_duration_since(started_at))
-            })
-            .as_secs()
-            / 60;
+        let total_minutes = self.wait_minutes_at(cut);
         if total_minutes < u64::from(first) {
             return None;
         }
@@ -349,7 +379,10 @@ impl WorkStatus {
             cursor = u32::try_from(successor).ok();
         }
         self.next_wait_threshold_minutes = cursor;
-        self.wait_catchup_deadline = None;
+        // A wait settled at an exclusive endpoint can still owe that crossing.
+        if !self.next_wait_threshold_is_crossed_at(cut.end()) {
+            self.wait_catchup_deadline = None;
+        }
         Some(CrossedWaitThresholds {
             next_minutes: first,
             remaining,

@@ -253,3 +253,39 @@ fn new_working_epoch_resets_wait_accounting() {
         Some(start + Duration::from_secs(35 * 60))
     );
 }
+
+/// An exclusive cut is a bound on crossing time, not accumulated wait time.
+#[test]
+fn settled_wait_at_or_before_exclusive_cut_keeps_exact_crossings() {
+    let mut status = WorkStatus::default();
+    assert!(report(
+        &mut status,
+        AgentWorkStatusPhase::Working,
+        "waiting"
+    ));
+    let start = Instant::now();
+    let cut = start + Duration::from_secs(30 * 60);
+    status.synchronize_wait_at(true, start);
+    let mut earlier = status.clone();
+    earlier.synchronize_wait_at(false, start + Duration::from_secs(15 * 60));
+    let mut due = earlier
+        .take_all_crossed_wait_thresholds_at(WorkWaitCut::Before(cut))
+        .expect("earlier crossing");
+    assert_eq!(due.pop_next(), Some(15));
+    assert!(due.is_empty());
+    assert_eq!(earlier.next_wait_deadline(), None);
+
+    status.synchronize_wait_at(false, cut);
+    let mut due = status
+        .take_all_crossed_wait_thresholds_at(WorkWaitCut::Before(cut))
+        .expect("partial catch-up");
+    assert_eq!(due.pop_next(), Some(15));
+    assert!(due.is_empty());
+    assert_eq!(status.next_wait_deadline(), Some(cut));
+    let mut due = status
+        .take_all_crossed_wait_thresholds_at(WorkWaitCut::Through(cut))
+        .expect("deferred crossing");
+    assert_eq!(due.pop_next(), Some(30));
+    assert!(due.is_empty());
+    assert_eq!(status.next_wait_deadline(), None);
+}

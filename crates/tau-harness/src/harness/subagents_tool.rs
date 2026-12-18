@@ -9,7 +9,7 @@ use std::sync::{atomic as path_std_sync_atomic, mpsc as path_std_sync_mpsc};
 
 use path_crate_harness::start_coordinator::StartPhase;
 
-use crate::agent::DeliveryDeadlineKind;
+use crate::agent::{DeliveryDeadlineKind, WorkWaitCut};
 use crate::background_completion_outcome::BackgroundErrorOutcome;
 use crate::harness::SessionGeneration;
 use crate::{harness as path_crate_harness, runtime_dir as path_crate_runtime_dir};
@@ -1119,9 +1119,11 @@ impl Harness {
 
     /// Synchronize semantic wait accounting at a deterministic monotonic time.
     pub(crate) fn synchronize_work_waits_at(&mut self, now: Instant) {
-        self.synchronize_work_wait_clocks_at(now);
-        self.capture_crossed_work_wait_thresholds_at(now);
-        self.drain_pending_long_wait_notifications_with_budget(
+        self.process_work_wait_threshold_deadlines(
+            self.agent_runtime
+                .agent_watch
+                .work_wait_cut
+                .unwrap_or(WorkWaitCut::Through(now)),
             MAX_WORK_WAIT_THRESHOLDS_PER_RUNTIME_CYCLE,
         );
     }
@@ -1150,25 +1152,25 @@ impl Harness {
             .min()
     }
 
-    /// Process a bounded number of semantic wait thresholds due by `now`.
+    /// Capture the due range and materialize up to the remaining budget.
     pub(crate) fn process_work_wait_threshold_deadlines(
         &mut self,
-        now: Instant,
+        cut: WorkWaitCut,
         budget: usize,
     ) -> usize {
-        self.synchronize_work_wait_clocks_at(now);
-        self.capture_crossed_work_wait_thresholds_at(now);
+        self.synchronize_work_wait_clocks_at(cut.end());
+        self.capture_crossed_work_wait_thresholds_at(cut);
         self.drain_pending_long_wait_notifications_with_budget(budget)
     }
 
-    /// Capture all overdue cursors with the subscriptions present at `now`.
-    fn capture_crossed_work_wait_thresholds_at(&mut self, now: Instant) {
+    /// Capture all overdue cursors with the current subscriptions.
+    fn capture_crossed_work_wait_thresholds_at(&mut self, cut: WorkWaitCut) {
         let mut captured = Vec::new();
         for agent in self.agent_runtime.agent_registry.agents.values_mut() {
             let Some(thresholds) = agent
                 .turn
                 .work_status
-                .take_all_crossed_wait_thresholds_at(now)
+                .take_all_crossed_wait_thresholds_at(cut)
             else {
                 continue;
             };
