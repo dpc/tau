@@ -1775,6 +1775,7 @@ impl EventRenderer {
             }
             after_display_update();
             self.selection.awaiting_new_agent_selection = false;
+            self.drain_hidden_initial_discovery();
 
             if target_changed {
                 self.set_current_agent_id(
@@ -1862,6 +1863,7 @@ impl EventRenderer {
                     self.selection.displayed_agent_id = None;
                 }
                 after_display_update();
+                self.drain_hidden_initial_discovery();
 
                 if target_changed || update_intent {
                     self.set_current_agent_id(None, false, update_intent, target);
@@ -1922,6 +1924,54 @@ impl EventRenderer {
         )
     }
 
+    /// A terminal earlier in the same deferred queue may only become
+    /// known at replay. Recheck before metadata or activity can restart.
+    fn skip_provider_event(&mut self, event: &Event) -> bool {
+        let prompt_id = match event {
+            Event::ProviderResponseUpdated(update) => &update.agent_prompt_id,
+            Event::ProviderPromptSubmitted(submitted) => &submitted.agent_prompt_id,
+            Event::ProviderResponseFinished(finished) => {
+                return self.ignore_standalone_provider_terminal(finished);
+            }
+            _ => return false,
+        };
+        self.watches.finished_provider_prompts.contains(prompt_id)
+    }
+
+    /// Once the first display has adopted startup output, other agents can
+    /// no longer inherit it. Catch them up before newer hidden deliveries
+    /// consult prompt metadata, and before projecting the new target's status.
+    fn drain_hidden_initial_discovery(&mut self) {
+        if self.discovery.pending_initial_discovery.is_empty() {
+            return;
+        }
+        for (agent_id, events) in std::mem::take(&mut self.discovery.pending_initial_discovery) {
+            if self.selection.displayed_agent_id.as_ref() == Some(&agent_id) {
+                self.discovery
+                    .pending_initial_discovery
+                    .insert(agent_id, events);
+                continue;
+            }
+            self.with_hidden_agent(agent_id, |this| {
+                for deferred in events {
+                    deferred.with_prepared(|prepared, recorded_at| {
+                        if let Event::HarnessAgentContextInitialized(initialized) = prepared.event()
+                        {
+                            this.print_agent_context_initialized(initialized);
+                            return;
+                        }
+                        if this.skip_provider_event(prepared.event()) {
+                            return;
+                        }
+                        this.learn_agent_metadata(&prepared);
+                        this.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
+                    });
+                }
+            });
+        }
+        self.update_agent_in_progress();
+    }
+
     /// Render initialization summaries deferred while no first agent was
     /// selected.
     fn flush_pending_initial_discovery(&mut self) {
@@ -1933,6 +1983,9 @@ impl EventRenderer {
         };
         for deferred in events {
             deferred.with_prepared(|prepared, recorded_at| {
+                if self.skip_provider_event(prepared.event()) {
+                    return;
+                }
                 if let Event::HarnessAgentContextInitialized(initialized) = prepared.event() {
                     self.print_agent_context_initialized(initialized);
                 } else if prepared.finished().is_some() {
@@ -1963,9 +2016,6 @@ impl EventRenderer {
         let (finished, terminal_tool_calls) = prepared
             .finished()
             .expect("deferred provider terminal preserves projection");
-        if self.ignore_standalone_provider_terminal(finished) {
-            return;
-        }
         self.staged_finished_response =
             Some(self.stage_finished_response(finished, terminal_tool_calls, recorded_at));
         let handle = self.resources.handle.terminal_handle();
@@ -4904,25 +4954,7 @@ impl EventRenderer {
             }
             _ => {}
         }
-        if let Event::ProviderResponseFinished(finished) = event
-            && self.ignore_standalone_provider_terminal(finished)
-        {
-            return;
-        }
-        if let Event::ProviderResponseUpdated(update) = event
-            && self
-                .watches
-                .finished_provider_prompts
-                .contains(&update.agent_prompt_id)
-        {
-            return;
-        }
-        if let Event::ProviderPromptSubmitted(submitted) = event
-            && self
-                .watches
-                .finished_provider_prompts
-                .contains(&submitted.agent_prompt_id)
-        {
+        if self.skip_provider_event(event) {
             return;
         }
         let prepared = PreparedRendererEvent::new(event);
@@ -5194,6 +5226,7 @@ impl EventRenderer {
                     self.show_agent_transcript(target_agent_id.clone());
                 }
                 self.selection.awaiting_new_agent_selection = false;
+                self.drain_hidden_initial_discovery();
                 self.set_current_agent_id(
                     Some(target_agent_id.clone()),
                     true,
@@ -5472,7 +5505,31 @@ impl EventRenderer {
             event,
             Event::AgentCompacted(_) | Event::AgentStandaloneCompactionFailed(_)
         )
-        .then(|| self.side_agent_activity_input(&target_agent_id));
+        .then(|| {
+            (
+                target_agent_id.clone(),
+                self.side_agent_activity_input(&target_agent_id),
+            )
+        });
+        self.with_hidden_agent(target_agent_id, |this| {
+            this.handle_recorded_at_for_visible_agent(prepared, recorded_at);
+        });
+        if previous_activity
+            .is_some_and(|(id, before)| before != self.side_agent_activity_input(&id))
+        {
+            self.refresh_watched_agent_blocks();
+            self.render_model_status_if_present();
+        }
+        self.publish_editor_conversation_context();
+    }
+
+    /// Fold into a detached transcript without exposing its output or editor
+    /// context.
+    fn with_hidden_agent(
+        &mut self,
+        target_agent_id: tau_proto::AgentId,
+        fold: impl FnOnce(&mut Self),
+    ) {
         let visible_agent_id = self.selection.displayed_agent_id.clone();
         let visible_state =
             self.take_visible_agent_state_with_output(tau_cli_term::OutputSnapshot::default());
@@ -5487,23 +5544,16 @@ impl EventRenderer {
         self.with_editor_context_publish_suppressed(|this| {
             this.restore_renderer_bookkeeping(target_state);
             this.selection.displayed_agent_id = Some(target_agent_id.clone());
-            this.handle_recorded_at_for_visible_agent(prepared, recorded_at);
+            fold(this);
         });
         let target_output = self.resources.handle.take_detached();
         tracing::trace!(target: "tau_cli::frontend_progress", agent_id = %target_agent_id, blocks = target_output.block_count(), "hidden presentation updated");
         let target_state = self.take_visible_agent_state_with_output(target_output);
-        let activity_changed = previous_activity
-            .is_some_and(|before| before != self.side_agent_activity_input(&target_agent_id));
         self.selection
             .agents_ui_state
             .insert(target_agent_id, target_state);
         self.restore_renderer_bookkeeping(visible_state);
         self.selection.displayed_agent_id = visible_agent_id;
-        if activity_changed {
-            self.refresh_watched_agent_blocks();
-            self.render_model_status_if_present();
-        }
-        self.publish_editor_conversation_context();
     }
 
     fn handle_recorded_at_for_hidden_no_agent(

@@ -905,6 +905,135 @@ fn empty_and_output_length_finals_publish_complete_frames() {
     }
 }
 
+fn defer_worker_turn(renderer: &mut EventRenderer) {
+    renderer.apply_setting("notice-level", "debug");
+    renderer.handle(&Event::HarnessAgentContextInitialized(
+        tau_proto::HarnessAgentContextInitialized {
+            discovery_revision: 0,
+            discovery_refreshes: Vec::new(),
+            discovery_diagnostics: Vec::new(),
+            effective_skills: Vec::new(),
+            session_id: test_session_id("s1"),
+            agent_id: agent_id("worker"),
+            agent_initialization_id: tau_proto::AgentInitializationId::parse("worker-init")
+                .expect("initialization id"),
+            listed_skills: Vec::new(),
+            agents_files: Vec::new(),
+        },
+    ));
+    renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+        agent_id: agent_id("worker"),
+        ..agent_prompt_started("p1", "s1")
+    }));
+}
+
+fn worker_final(prompt: &str, text: &str) -> Event {
+    let mut finished = finished_response(prompt, vec![assistant_message_item(text)]);
+    finished.agent_id = agent_id("worker");
+    Event::ProviderResponseFinished(finished)
+}
+
+fn stale_worker_delta() -> Event {
+    let mut update = provider_response_delta_update(
+        test_agent_prompt_id("p1"),
+        "stale delta",
+        None,
+        tau_proto::PromptOriginator::User,
+    );
+    update.agent_id = agent_id("worker");
+    Event::ProviderResponseUpdated(update)
+}
+
+#[test]
+fn deferred_worker_start_precedes_hidden_final() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    defer_worker_turn(&mut renderer);
+    renderer.switch_agent(agent_id("main"));
+    assert!(
+        renderer
+            .agent_in_progress_state()
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    renderer.handle(&worker_final("p1", "done"));
+    renderer.switch_agent(agent_id("worker"));
+    renderer.handle(&stale_worker_delta());
+    sync(&handle);
+    let text = vt.screen_text(100).join("\n");
+    assert!(text.find("initialized worker").expect("init") < text.find("◆ done").expect("answer"));
+    assert!(!text.contains("stale delta"));
+    assert!(!renderer.main_agent_turn_active_for_test());
+    assert!(
+        !renderer
+            .agent_in_progress_state()
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn deferred_worker_final_precedes_later_hidden_turn() {
+    for exit in ["switch", "claim", "overview"] {
+        let (_term, handle, vt) = setup(100, 24);
+        let mut renderer = marker_test_renderer(handle.clone());
+        defer_worker_turn(&mut renderer);
+        renderer.handle(&worker_final("p1", "turn 1"));
+        renderer.handle(&stale_worker_delta());
+        match exit {
+            "switch" => renderer.switch_agent(agent_id("main")),
+            "claim" => renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+                "main-start",
+                "s1",
+            ))),
+            _ => renderer.clear_selected_agent(),
+        }
+        if exit != "claim" {
+            assert!(
+                !renderer
+                    .agent_in_progress_state()
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            );
+        }
+        sync(&handle);
+        let redraws = renderer.redraw_request_count_for_test();
+        renderer.handle(&stale_worker_delta());
+        assert_eq!(renderer.redraw_request_count_for_test(), redraws);
+        renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+            agent_id: agent_id("worker"),
+            ..agent_prompt_started("p2", "s1")
+        }));
+        let redraws = renderer.redraw_request_count_for_test();
+        renderer.handle(&worker_final("p2", "turn 2"));
+        assert_eq!(renderer.redraw_request_count_for_test(), redraws);
+        assert!(
+            renderer
+                .editor_context()
+                .lock()
+                .expect("editor")
+                .last_response
+                .is_none()
+        );
+        sync(&handle);
+        assert!(!vt.screen_contains(100, "turn 1"));
+        assert!(!vt.screen_contains(100, "turn 2"));
+        renderer.switch_agent(agent_id("worker"));
+        sync(&handle);
+        let text = vt.screen_text(100).join("\n");
+        assert_eq!(text.matches("◆ turn 1").count(), 1);
+        assert_eq!(text.matches("◆ turn 2").count(), 1);
+        assert!(text.find("◆ turn 1") < text.find("◆ turn 2"));
+        assert!(!text.contains("stale delta"));
+        assert_eq!(
+            renderer
+                .editor_context()
+                .lock()
+                .expect("editor")
+                .last_response
+                .as_deref(),
+            Some("turn 2")
+        );
+    }
+}
+
 /// Deferred discovery catch-up must keep its intermediate live response hidden
 /// until selection publishes the settled transcript atomically.
 #[test]
