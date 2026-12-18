@@ -394,6 +394,65 @@ impl Harness {
         );
     }
 
+    /// Preserve provider accounting but discard every uncommitted output and
+    /// continuation effect when cancellation wins admission.
+    fn mark_provider_response_cancelled(response: &mut ProviderResponseFinished) {
+        response.final_status_disposition = tau_proto::FinalStatusDisposition::Accepted;
+        response.stop_reason = ProviderStopReason::Error;
+        response.error = Some("cancelled".to_owned());
+        response.failure_kind = None;
+        response.output_items.clear();
+        response.accepted_trailer_text.clear();
+        response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
+        if let Some(telemetry) = response.context_limit_telemetry.as_mut() {
+            telemetry.recovery_eligible = false;
+            telemetry.action = tau_proto::ContextLimitAction::Terminal;
+        }
+    }
+
+    /// Replace the live reducer alongside the canonical terminal. Output-length
+    /// successors use their own cancellation reducer immediately afterward.
+    fn cancel_gated_final(
+        &mut self,
+        cid: &AgentId,
+        response: &mut ProviderResponseFinished,
+        disposition: &mut GatedFinalDisposition,
+        output_length_terminal: bool,
+    ) {
+        match disposition {
+            GatedFinalDisposition::Challenge { cancellation, .. } => {
+                // Consume the alternative exactly once. A rejected admission
+                // now retains a cancellation, never the abandoned challenge.
+                let automatic = std::mem::take(&mut cancellation.automatic);
+                response.automatic_compaction_decision = automatic.decision.clone();
+                self.apply_automatic_compaction_preparation(cid, automatic);
+                if !output_length_terminal {
+                    *disposition = GatedFinalDisposition::Accept {
+                        terminal: Box::new(CommittedGatedFinal {
+                            response: response.clone(),
+                            response_contains_compaction: false,
+                            input_tokens: response
+                                .usage
+                                .as_ref()
+                                .map(|usage| usage.prompt_sent_tokens),
+                            context_size_alerts: Default::default(),
+                            is_non_tool_ext_query: cancellation.is_non_tool_ext_query,
+                            source: cancellation.source.take(),
+                            tool_effect: CommittedOutputLengthToolEffect::None,
+                            reducer: CommittedGatedFinalReducer::Shared,
+                        }),
+                    };
+                }
+            }
+            GatedFinalDisposition::Accept { terminal } => {
+                if !output_length_terminal {
+                    terminal.response = response.clone();
+                    terminal.tool_effect = CommittedOutputLengthToolEffect::None;
+                }
+            }
+        }
+    }
+
     /// Lets a cancellation accepted before terminal write-complete own the one
     /// canonical prompt terminal, regardless of the response queued first.
     pub(super) fn arbitrate_prompt_terminal_cancellation(
@@ -427,121 +486,61 @@ impl Harness {
         else {
             return;
         };
-        let ordinary_gated_terminal = sync.as_ref().is_some_and(|sync| {
-            matches!(
-                sync.completion(),
-                Some(AgentPublishCompletion::GatedFinal {
-                    disposition: GatedFinalDisposition::Accept { .. },
-                    ..
-                })
-            )
-        });
-        let cancellation_owns_ordinary_terminal = ordinary_gated_terminal
-            && self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .is_some_and(|agent| {
-                    agent
-                        .dispatch
-                        .pending_cancel
-                        .as_ref()
-                        .is_some_and(|pending| {
-                            pending.agent_prompt_id.as_ref() == Some(&response.agent_prompt_id)
-                        })
-                });
-        if cancellation_owns_ordinary_terminal
-            && !matches!(
-                response.output_length_disposition,
-                tau_proto::OutputLengthDisposition::ContinuationTerminal { .. }
-            )
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(&cid) else {
+            return;
+        };
+        if agent
+            .dispatch
+            .pending_cancel
+            .as_ref()
+            .and_then(|pending| pending.agent_prompt_id.as_ref())
+            != Some(&response.agent_prompt_id)
         {
-            response.stop_reason = ProviderStopReason::Error;
-            response.error = Some("cancelled".to_owned());
-            response.failure_kind = None;
-            response.output_items.clear();
-            response.accepted_trailer_text.clear();
-            response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
-            if let Some(telemetry) = response.context_limit_telemetry.as_mut() {
-                telemetry.recovery_eligible = false;
-                telemetry.action = tau_proto::ContextLimitAction::Terminal;
-            }
-            if let Some(sync) = sync.as_mut() {
-                sync.notify_watchers = false;
-                if let Some(PostCommitContinuation::AgentPublish(completion)) =
-                    sync.continuation.as_mut()
-                    && let AgentPublishCompletion::GatedFinal {
-                        disposition: GatedFinalDisposition::Accept { terminal },
-                        ..
-                    } = completion.as_mut()
-                {
-                    terminal.response = response.clone();
-                    // Cancellation replaces the entire terminal, including its
-                    // deferred execution plan, not just the persisted output.
-                    terminal.tool_effect = CommittedOutputLengthToolEffect::None;
-                }
-            }
             return;
         }
-        let cancellation_owns_output_length_terminal = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(&cid)
-            .is_some_and(|agent| {
-                agent
-                    .dispatch
-                    .pending_cancel
-                    .as_ref()
-                    .is_some_and(|pending| {
-                        pending.agent_prompt_id.as_ref() == Some(&response.agent_prompt_id)
-                    })
-                    && matches!(
-                        &agent.turn.output_length_continuation,
-                        path_crate_agent::OutputLengthContinuationState::Active(continuation)
-                            if continuation.plan.agent_prompt_id == response.agent_prompt_id
-                    )
-            });
-        if cancellation_owns_output_length_terminal
+        let output_length_owner = match &agent.turn.output_length_continuation {
+            path_crate_agent::OutputLengthContinuationState::Active(continuation)
+                if continuation.plan.agent_prompt_id == response.agent_prompt_id =>
+            {
+                Some(&continuation.plan.owner)
+            }
+            _ => None,
+        };
+        if let Some(owner) = output_length_owner
             && response.recovery_disposition.plans_compaction()
             && response.output_length_disposition == tau_proto::OutputLengthDisposition::None
-            && let Some(owner) =
-                self.agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| match &agent.turn.output_length_continuation {
-                        path_crate_agent::OutputLengthContinuationState::Active(continuation)
-                            if continuation.plan.agent_prompt_id == response.agent_prompt_id =>
-                        {
-                            Some(continuation.plan.owner.clone())
-                        }
-                        _ => None,
-                    })
         {
-            response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
-            if let Some(telemetry) = response.context_limit_telemetry.as_mut() {
-                telemetry.recovery_eligible = false;
-                telemetry.action = tau_proto::ContextLimitAction::Terminal;
-            }
             response.output_length_disposition =
                 tau_proto::OutputLengthDisposition::ContinuationTerminal {
-                    outer_turn_id: owner.outer_turn_id,
-                    source_agent_prompt_id: owner.source_agent_prompt_id,
+                    outer_turn_id: owner.outer_turn_id.clone(),
+                    source_agent_prompt_id: owner.source_agent_prompt_id.clone(),
                     ordinal: owner.ordinal,
                     outcome: tau_proto::OutputLengthContinuationOutcome::Cancelled,
                     outer_turn_finish_owed: true,
                 };
         }
-        if !matches!(
+        let output_length_terminal = matches!(
             response.output_length_disposition,
             tau_proto::OutputLengthDisposition::ContinuationTerminal { .. }
-        ) {
+        );
+        if output_length_terminal && output_length_owner.is_none() {
             return;
         }
-        if !cancellation_owns_output_length_terminal {
-            return;
+        if let Some(sync) = sync.as_mut()
+            && let Some(PostCommitContinuation::AgentPublish(completion)) =
+                sync.continuation.as_mut()
+            && let AgentPublishCompletion::GatedFinal {
+                disposition,
+                response_trailers,
+                ..
+            } = completion.as_mut()
+        {
+            sync.notify_watchers = false;
+            response_trailers.clear();
+            Self::mark_provider_response_cancelled(response);
+            self.cancel_gated_final(&cid, response, disposition, output_length_terminal);
+        } else if output_length_terminal {
+            Self::mark_provider_response_cancelled(response);
         }
         let tau_proto::OutputLengthDisposition::ContinuationTerminal {
             outcome,
@@ -549,15 +548,10 @@ impl Harness {
             ..
         } = &mut response.output_length_disposition
         else {
-            unreachable!("terminal checked above");
+            return;
         };
         *outcome = tau_proto::OutputLengthContinuationOutcome::Cancelled;
         *outer_turn_finish_owed = true;
-        response.stop_reason = ProviderStopReason::Error;
-        response.error = Some("cancelled".to_owned());
-        response.failure_kind = None;
-        response.output_items.clear();
-        response.accepted_trailer_text.clear();
         self.prompt_coordination
             .prompt_runtime
             .local_route_failures
@@ -966,7 +960,7 @@ impl Harness {
                 .provider_terminal_timing
                 .start_stage(provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer);
             match disposition {
-                GatedFinalDisposition::Challenge(challenge) => {
+                GatedFinalDisposition::Challenge { challenge, .. } => {
                     for trailer in response_trailers {
                         trailer.apply(self, cid);
                     }

@@ -3072,7 +3072,7 @@ mod tool_runtime_reminders;
 mod ui_admission;
 
 /// Rewrites one test agent journal to an exact complete-record crash prefix.
-fn rewrite_agent_records(
+pub(super) fn rewrite_agent_records(
     state: &std::path::Path,
     agent_id: &tau_proto::AgentId,
     records: &[tau_core::PersistedAgentEvent],

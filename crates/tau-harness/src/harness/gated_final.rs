@@ -8,7 +8,12 @@ use tau_proto::{ConnectionId, ProviderResponseFinished};
 #[derive(Clone)]
 pub(crate) enum GatedFinalDisposition {
     /// Queue the next same-outer-turn reminder after the candidate commits.
-    Challenge(FinalChallenge),
+    Challenge {
+        /// Guidance to deliver only if the challenge commits.
+        challenge: FinalChallenge,
+        /// Alternate terminal inputs if cancellation wins before admission.
+        cancellation: Box<ChallengeCancellation>,
+    },
     /// Perform ordinary or delegated terminal projection, invalidating Working
     /// when it remains current.
     Accept {
@@ -58,4 +63,17 @@ pub(crate) enum CommittedGatedFinalReducer {
     AutomaticCompactionOrPendingMessageWake,
     /// Apply the reserved output-length successor terminal reducer.
     OutputLengthContinuationTerminal,
+}
+
+/// Inputs lost at prompt cleanup but needed to cancel a parked challenge.
+/// The publication already owns the response, including its usage.
+#[derive(Clone, Default)]
+pub(crate) struct ChallengeCancellation {
+    /// Deferred policy match for the unsuccessful, trailer-free terminal.
+    pub(super) automatic:
+        super::prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision,
+    /// Whether the prompt belongs to a non-tool extension query.
+    pub(super) is_non_tool_ext_query: bool,
+    /// Connection that reported the candidate.
+    pub(super) source: Option<ConnectionId>,
 }

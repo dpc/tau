@@ -926,7 +926,12 @@ impl Harness {
             agent.turn.terminal_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
             agent.turn.terminal_context_size_alerts = context_size_alerts.clone();
         }
-        self.apply_automatic_compaction_preparation(&cid, automatic);
+        let cancellation_automatic = if final_status_challenged {
+            automatic
+        } else {
+            self.apply_automatic_compaction_preparation(&cid, automatic);
+            Default::default()
+        };
         self.runtime_io
             .provider_terminal_timing
             .finish_stage_if_open(provider_terminal_timing::ProviderTerminalStage::Classification);
@@ -941,7 +946,14 @@ impl Harness {
                         .get(&cid)
                         .and_then(|agent| agent.identity.head)
                         .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                    disposition: GatedFinalDisposition::Challenge(challenge),
+                    disposition: GatedFinalDisposition::Challenge {
+                        challenge,
+                        cancellation: Box::new(gated_final::ChallengeCancellation {
+                            automatic: cancellation_automatic,
+                            is_non_tool_ext_query,
+                            source: source.cloned(),
+                        }),
+                    },
                     owned_publication: None,
                 })
             }

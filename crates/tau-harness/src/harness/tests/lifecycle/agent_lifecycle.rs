@@ -2744,6 +2744,11 @@ fn output_length_pre_delivery_failure_race_prefers_cancellation_once() {
 /// authority with one Cancelled terminal.
 #[test]
 fn output_length_real_terminal_race_cancels_with_exact_accounting() {
+    assert_output_length_terminal_cancelled(false);
+    assert_output_length_terminal_cancelled(true);
+}
+
+fn assert_output_length_terminal_cancelled(challenged: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path()).expect("start");
     h.submit_user_prompt(test_session_id("s1"), "cancel real terminal".to_owned())
@@ -2768,7 +2773,7 @@ fn output_length_real_terminal_race_cancels_with_exact_accounting() {
         .expect("working report"),
     )
     .expect("record working status");
-    let _interceptor = connect_test_tool(&mut h, "length-real-terminal-race");
+    let interceptor = connect_test_tool(&mut h, "length-real-terminal-race");
     h.handle_extension_event(
         "length-real-terminal-race",
         TestProtocolItem::Message(TestMessage::Intercept(Intercept {
@@ -2780,7 +2785,15 @@ fn output_length_real_terminal_race_cancels_with_exact_accounting() {
     )
     .expect("register terminal interceptor");
     let public_id = durable_agent_id_for_conversation(&h, &source_cid);
-    let mut terminal = reasoning_only_length_response(&successor, 7);
+    let mut terminal = if challenged {
+        provider_text_response(
+            &successor.agent_prompt_id,
+            successor.agent_id.clone(),
+            "must not become visible",
+        )
+    } else {
+        reasoning_only_length_response(&successor, 7)
+    };
     terminal.usage = Some(tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 19,
         prompt_cached_tokens: 2,
@@ -2789,6 +2802,10 @@ fn output_length_real_terminal_race_cancels_with_exact_accounting() {
     });
     h.handle_provider_response_finished(terminal)
         .expect("park real successor terminal");
+    assert!(
+        matches!(intercepted_payload(&interceptor).0, Event::ProviderResponseFinished(response)
+        if (response.final_status_disposition == tau_proto::FinalStatusDisposition::Challenged) == challenged)
+    );
     assert!(
         h.runtime_io.publication.pending_intercept.is_some(),
         "real terminal is parked"
@@ -2857,6 +2874,10 @@ fn output_length_real_terminal_race_cancels_with_exact_accounting() {
     assert_eq!(cancelled.len(), 1);
     let cancelled = cancelled[0];
     assert!(cancelled.output_items.is_empty());
+    assert_eq!(
+        cancelled.final_status_disposition,
+        tau_proto::FinalStatusDisposition::Accepted
+    );
     assert!(matches!(
         cancelled.output_length_disposition,
         tau_proto::OutputLengthDisposition::ContinuationTerminal {
@@ -2934,6 +2955,10 @@ fn output_length_real_terminal_race_cancels_with_exact_accounting() {
         Event::AgentMessageReceived(message)
             if message.kind == tau_proto::AgentMessageKind::WatchResponse
     )));
+    h.submit_user_prompt(test_session_id("s1"), "next prompt".to_owned())
+        .expect("dispatch after cancellation");
+    let next = read_nth_prompt_created(&h, 2);
+    assert_ne!(next.agent_prompt_id, successor.agent_prompt_id);
     h.shutdown().expect("shutdown");
 }
 
@@ -3565,12 +3590,23 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
 /// cold replay preserves each fact exactly once.
 #[test]
 fn parked_provider_terminal_cancellation_arbitrates_once() {
-    for post_tool in [false, true] {
+    for (post_tool, challenged, output_length) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, true, true),
+    ] {
         let td = TempDir::new().expect("tempdir");
         let state = td
             .path()
             .join(if post_tool { "post-tool" } else { "initial" });
         let mut h = quiet_provider_harness(&state).expect("start");
+        if challenged {
+            h.install_internal_tool_handlers(vec![std::sync::Arc::new(
+                super::super::dispatch::RejectingStatusTool,
+            )]);
+        }
         enable_remote_compaction_for_test_model(&mut h);
         h.provider_runtime
             .model_info
@@ -3591,7 +3627,11 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                     when: tau_config::settings::ContextPolicyWhen {
                         idle: None,
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
-                        statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
+                        statuses: Some(vec![if challenged {
+                            tau_proto::AgentWorkStatusPhase::Unreported
+                        } else {
+                            tau_proto::AgentWorkStatusPhase::Done
+                        }]),
                     },
                 },
             );
@@ -3614,7 +3654,11 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         )
         .expect("dispatch initial prompt");
         let initial = read_nth_prompt_created(&h, 0);
-        let terminal_prompt = if post_tool {
+        let terminal_prompt = if output_length {
+            h.handle_provider_response_finished(reasoning_only_length_response(&initial, 3))
+                .expect("length source");
+            read_nth_prompt_created(&h, 1)
+        } else if post_tool {
             h.handle_provider_response_finished(provider_tool_response(
                 &initial,
                 "terminal-race-tool",
@@ -3634,7 +3678,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         } else {
             "initial-terminal-race"
         };
-        connect_test_tool(&mut h, interceptor);
+        let frames = connect_test_tool(&mut h, interceptor);
         h.handle_extension_event(
             interceptor,
             TestProtocolItem::Message(TestMessage::Intercept(Intercept {
@@ -3648,7 +3692,11 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         let mut response = provider_text_response(
             &terminal_prompt.agent_prompt_id,
             terminal_prompt.agent_id.clone(),
-            "provider won before durable admission",
+            if challenged {
+                "candidate\ntau-status: working - Checking"
+            } else {
+                "provider won before durable admission"
+            },
         );
         response.usage = Some(tau_proto::ProviderTokenUsage {
             prompt_sent_tokens: 250,
@@ -3657,6 +3705,38 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         });
         h.handle_provider_response_finished(response)
             .expect("park provider terminal");
+        if challenged {
+            let Event::ProviderResponseFinished(candidate) = intercepted_payload(&frames).0 else {
+                panic!("expected provider terminal");
+            };
+            assert_eq!(
+                candidate.final_status_disposition,
+                tau_proto::FinalStatusDisposition::Challenged
+            );
+            assert!(!candidate.accepted_trailer_text.is_empty());
+            assert!(candidate.automatic_compaction_decision.is_none());
+        }
+        let cancel = |h: &mut Harness| {
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(terminal_prompt.agent_id.clone()),
+                    agent_prompt_id: None,
+                },
+            );
+            assert!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_cancel
+                    .is_some(),
+                "post_tool={post_tool}"
+            );
+        };
+        let cancel_before_pass = challenged && !post_tool;
+        if cancel_before_pass {
+            cancel(&mut h);
+        }
         reject_next_semantic_admission(&h);
         h.handle_extension_event(
             interceptor,
@@ -3675,21 +3755,9 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                 }),
             "post_tool={post_tool}"
         );
-        h.handle_cancel_prompt(
-            crate::harness::harness_connection_id(),
-            &tau_proto::UiCancelPrompt {
-                session_id: h.session_runtime.current_session_id.clone(),
-                target_agent_id: Some(terminal_prompt.agent_id.clone()),
-                agent_prompt_id: None,
-            },
-        );
-        assert!(
-            h.agent_runtime.agent_registry.agents[&cid]
-                .dispatch
-                .pending_cancel
-                .is_some(),
-            "post_tool={post_tool}"
-        );
+        if !cancel_before_pass {
+            cancel(&mut h);
+        }
         h.retry_pending_agent_publish_completion(&cid);
         assert!(
             h.runtime_io.publication.pending_intercept.is_none(),
@@ -3743,6 +3811,37 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         let Event::ProviderResponseFinished(response) = &live[0].event else {
             unreachable!("filtered cancellation terminal");
         };
+        assert_eq!(
+            response.final_status_disposition,
+            tau_proto::FinalStatusDisposition::Accepted
+        );
+        assert!(response.accepted_trailer_text.is_empty());
+        assert_eq!(
+            response
+                .usage
+                .as_ref()
+                .expect("retained accounting")
+                .prompt_sent_tokens,
+            250
+        );
+        let agent = &h.agent_runtime.agent_registry.agents[&cid];
+        assert!(agent.dispatch.pending_prompts.is_empty());
+        if challenged {
+            assert_eq!(
+                agent.turn.work_status.phase(),
+                tau_proto::AgentWorkStatusPhase::Unreported
+            );
+        }
+        if output_length {
+            assert!(matches!(
+                response.output_length_disposition,
+                tau_proto::OutputLengthDisposition::ContinuationTerminal {
+                    outcome: tau_proto::OutputLengthContinuationOutcome::Cancelled,
+                    outer_turn_finish_owed: true,
+                    ..
+                }
+            ));
+        }
         let decision = response
             .automatic_compaction_decision
             .as_ref()
@@ -3758,7 +3857,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                 .filter(|record| matches!(
                     &record.event,
                     Event::AgentOuterTurnFinished(finished)
-                        if finished.outer_turn_id == decision.outer_turn_id
+                        if finished.outer_turn_id == decision.outer_turn_id && finished.automatic_compaction_decision.as_ref() == Some(&decision.transaction_id)
                 ))
                 .count(),
             1,
@@ -3789,6 +3888,18 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         );
         drop(h);
         wait_for_session_unlock(&state, "s1");
+        if challenged {
+            // Crash before either finish-repair path has run. In particular,
+            // output length and automatic policy must not each close the turn.
+            let cut = records.iter().position(|record| matches!(
+                &record.event, Event::ProviderResponseFinished(response) if response.agent_prompt_id == terminal_prompt.agent_prompt_id
+            )).expect("terminal");
+            super::super::dispatch::rewrite_agent_records(
+                &state,
+                &terminal_prompt.agent_id,
+                &records[..=cut],
+            );
+        }
         let resumed =
             echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
                 .expect("resume");
@@ -3801,10 +3912,24 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         assert_eq!(
             resumed_records
                 .iter()
+                .filter(|r| matches!(r.event, Event::AgentOuterTurnFinished(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            resumed_records
+                .iter()
+                .filter(|r| matches!(&r.event, Event::AgentInferenceDispatchStarted(_)))
+                .count(),
+            1 + usize::from(output_length || post_tool)
+        );
+        assert_eq!(
+            resumed_records
+                .iter()
                 .filter(|record| matches!(
                     &record.event,
                     Event::AgentOuterTurnFinished(finished)
-                        if finished.outer_turn_id == decision.outer_turn_id
+                        if finished.outer_turn_id == decision.outer_turn_id && finished.automatic_compaction_decision.as_ref() == Some(&decision.transaction_id)
                 ))
                 .count(),
             1,

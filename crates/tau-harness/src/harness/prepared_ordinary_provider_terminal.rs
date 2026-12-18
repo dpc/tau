@@ -151,8 +151,10 @@ impl Harness {
                 requested_tool_calls,
                 is_non_tool_ext_query,
             );
-        let eager_decision_eligible = !final_status_challenged
-            && response.failure_kind != Some(tau_proto::ProviderFailureKind::OutputTooLarge)
+        // A challenge only needs a decision if cancellation replaces it.
+        // Project that unsuccessful terminal without the candidate's trailer.
+        let eager_decision_eligible = response.failure_kind
+            != Some(tau_proto::ProviderFailureKind::OutputTooLarge)
             && response.stop_reason != ProviderStopReason::Continue
             && !requested_tool_calls
             && !projection.contains_compaction
@@ -191,7 +193,11 @@ impl Harness {
                     .unwrap_or(&BTreeMap::new()),
                 terminal_policy_projection::TerminalPolicyProjection {
                     status_was_available,
-                    reported_phase: report.map(crate::WorkStatusReport::phase),
+                    reported_phase: if final_status_challenged {
+                        None
+                    } else {
+                        report.map(crate::WorkStatusReport::phase)
+                    },
                     preserve_working: successful
                         && matches!(final_status_plan, ProviderTerminalPlan::Other),
                     next_prompt_index: output_length.next_prompt_index,
@@ -200,7 +206,9 @@ impl Harness {
         } else {
             prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision::default()
         };
-        response.automatic_compaction_decision = automatic.decision.clone();
+        if !final_status_challenged {
+            response.automatic_compaction_decision = automatic.decision.clone();
+        }
         PreparedOrdinaryProviderTerminal {
             requested_tool_calls,
             missing_tool_calls,

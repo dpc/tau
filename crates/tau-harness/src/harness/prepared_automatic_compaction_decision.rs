@@ -1,7 +1,7 @@
 //! Read-only eager-compaction enrichment and deferred diagnostics.
 
 /// Prepared eager-compaction decision without identity allocation or logging.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct PreparedAutomaticCompactionDecision {
     /// Canonical authority, absent when any existing eligibility check rejects
     /// it.
@@ -12,6 +12,7 @@ pub(super) struct PreparedAutomaticCompactionDecision {
 }
 
 /// Content-free values for the existing policy-coalescing diagnostic.
+#[derive(Clone)]
 pub(super) struct MatchedCompactionPolicies {
     /// Comma-separated matching names in policy iteration order.
     pub(super) names: String,

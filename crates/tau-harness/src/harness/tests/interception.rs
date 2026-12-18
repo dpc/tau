@@ -704,7 +704,7 @@ fn challenged_working_final_append_failure_retains_retry_owner() {
         AgentPublishCompletion::GatedFinal {
             response_trailers,
             batch_parent,
-            disposition: GatedFinalDisposition::Challenge(_),
+            disposition: GatedFinalDisposition::Challenge { .. },
             owned_publication: Some(publication),
         } if response_trailers.is_empty() && *batch_parent == owning_head
             && publication.semantic_parent
@@ -947,10 +947,13 @@ fn retained_working_final_rejects_root_and_descendant_head_drift() {
     let make_completion = |batch_parent, suffix: &str| AgentPublishCompletion::GatedFinal {
         response_trailers: Vec::new(),
         batch_parent,
-        disposition: GatedFinalDisposition::Challenge(FinalChallenge {
-            status: true,
-            replies: Vec::new(),
-        }),
+        disposition: GatedFinalDisposition::Challenge {
+            cancellation: Default::default(),
+            challenge: FinalChallenge {
+                status: true,
+                replies: Vec::new(),
+            },
+        },
         owned_publication: Some(OwnedPublication {
             approved_event: Box::new(Event::ProviderResponseFinished(provider_text_response(
                 &tau_proto::AgentPromptId::parse(format!("retry-{suffix}"))
