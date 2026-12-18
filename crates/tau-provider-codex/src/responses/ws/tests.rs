@@ -3579,42 +3579,54 @@ impl futures_util::Sink<Message> for PingFailSink {
     }
 }
 
+impl WsConn {
+    /// Keeps the reader open while the writer fails its first ping.
+    pub(in crate::responses) fn with_failing_ping(bearer: String) -> Self {
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, inbound_rx) = mpsc::channel(1);
+        let inbound_control = Arc::new(InboundControl::new());
+        let runtime = ws_runtime::handle();
+        let reader_abort = runtime
+            .spawn(async move {
+                let _sender = inbound_tx;
+                std::future::pending::<()>().await;
+            })
+            .abort_handle();
+        let writer_abort = runtime
+            .spawn(write_loop(
+                PingFailSink,
+                outbound_rx,
+                Arc::clone(&inbound_control),
+                Duration::from_millis(10),
+                Some(1001),
+                None,
+                |_| {},
+            ))
+            .abort_handle();
+        Self {
+            reported_window: None,
+            message_read_timing: Arc::default(),
+            diagnostic_epoch: Some(1001),
+            outbound_tx,
+            inbound_rx,
+            inbound_control,
+            reader_abort,
+            writer_abort,
+            opened_at: Instant::now(),
+            bearer,
+            cached_response_anchor: None,
+            prewarm_baseline: None,
+            carried_response_bytes: 0,
+        }
+    }
+}
+
 /// The real asynchronous writer-loop ping failure must wake a synchronous turn
 /// owner blocked on an otherwise silent response lane, rather than consuming
 /// the provider-frame idle timeout.
 #[test]
 fn async_control_ping_write_failure_wakes_blocked_response_reader() {
-    let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
-    let (_inbound_tx, inbound_rx) = mpsc::channel(1);
-    let inbound_control = Arc::new(InboundControl::new());
-    let runtime = ws_runtime::handle();
-    let reader_abort = runtime.spawn(std::future::pending::<()>()).abort_handle();
-    let writer_abort = runtime
-        .spawn(write_loop(
-            PingFailSink,
-            outbound_rx,
-            Arc::clone(&inbound_control),
-            Duration::from_millis(10),
-            Some(1001),
-            None,
-            |_| {},
-        ))
-        .abort_handle();
-    let mut conn = WsConn {
-        reported_window: None,
-        message_read_timing: Arc::default(),
-        diagnostic_epoch: Some(1001),
-        outbound_tx,
-        inbound_rx,
-        inbound_control,
-        reader_abort,
-        writer_abort,
-        opened_at: Instant::now(),
-        bearer: "test-token".to_owned(),
-        cached_response_anchor: None,
-        prewarm_baseline: None,
-        carried_response_bytes: 0,
-    };
+    let mut conn = WsConn::with_failing_ping("test-token".to_owned());
     let config = test_responses_config();
     let fixture = PromptFixture::new();
     let started = Instant::now();

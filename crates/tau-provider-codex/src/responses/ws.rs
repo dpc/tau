@@ -540,6 +540,11 @@ impl WsConn {
         self.reader_abort.is_finished()
     }
 
+    /// An idle ping can fail before the reader observes closure.
+    pub(super) fn writer_is_finished(&self) -> bool {
+        self.writer_abort.is_finished()
+    }
+
     /// Drains local controls before provider data, preserving coalesced
     /// failures.
     fn check_inbound_control(&self, abort: &mut impl TurnAbort) -> Result<(), LlmError> {

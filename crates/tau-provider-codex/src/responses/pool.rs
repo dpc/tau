@@ -162,7 +162,7 @@ impl WsPool {
     }
 
     /// Look up an existing connection for `key`, validating its
-    /// bearer/age and reader completion against the current request. Returns:
+    /// bearer, age and transport task completion. Returns:
     ///
     /// - `Some(conn)` — caller owns it for the turn, must call
     ///   [`Self::release`] on success or drop on failure.
@@ -170,9 +170,9 @@ impl WsPool {
     ///   insert it via [`Self::release`] after the turn.
     ///
     /// Drops the entry if its bearer has rotated (OAuth refresh) or
-    /// the connection is approaching the server-side age limit, or its reader
-    /// has already finished. Admission never consumes queued provider events
-    /// and does not prove that a still-running reader is healthy.
+    /// the connection is approaching the server-side age limit, or either
+    /// transport task has finished. Admission never consumes queued provider
+    /// events and does not prove that running tasks are healthy.
     pub fn checkout(&mut self, key: &PoolKey, current_bearer: &str) -> Option<WsConn> {
         let conn = self.conns.pop(key)?;
         // Bearer rotation: refreshed access token means upstream
@@ -186,10 +186,10 @@ impl WsPool {
         if MAX_CONNECTION_AGE <= conn.opened_at.elapsed() {
             return None;
         }
-        // Known-finished readers cannot serve a new turn or prewarm. Reject
+        // Both tasks must be running to serve a new turn or prewarm. Reject
         // before enqueueing an envelope, without spending turn-time repair.
         // Closure after this observation still belongs to the existing owner.
-        if conn.reader_is_finished() {
+        if conn.reader_is_finished() || conn.writer_is_finished() {
             return None;
         }
         Some(conn)

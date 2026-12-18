@@ -16,6 +16,7 @@ use crate::responses::ResponsesMode;
 use crate::{NeverAbort, TurnAbort, TurnAbortWaker};
 
 mod finished_reader;
+mod finished_writer;
 
 type TestAbortWakerSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync + 'static>>>>;
 
