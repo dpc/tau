@@ -2318,8 +2318,31 @@ fn filesystem_backend_error_after_enqueue_cleans_up_waiter() {
 /// if the configure wins, old-backend shutdown cancels the queued waiter.
 #[test]
 fn filesystem_queued_auto_grant_serializes_with_backend_reconfigure() {
+    queued_auto_grant_serializes_with_backend_reconfigure(true);
+}
+
+/// A queued memory grant must not slip past the active-lock check either.
+#[test]
+fn memory_queued_auto_grant_serializes_with_backend_reconfigure() {
+    queued_auto_grant_serializes_with_backend_reconfigure(false);
+}
+
+fn queued_auto_grant_serializes_with_backend_reconfigure(from_filesystem: bool) {
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let manager = filesystem_lock_manager(tempdir.path());
+    let (manager, config) = if from_filesystem {
+        (
+            filesystem_lock_manager(tempdir.path()),
+            DirLockConfig {
+                enable: true,
+                ..Default::default()
+            },
+        )
+    } else {
+        (
+            DirLockManager::default(),
+            filesystem_lock_config(&tempdir.path().join("locks")),
+        )
+    };
     manager
         .acquire_manual(
             "manual-blocker".into(),
@@ -2329,6 +2352,8 @@ fn filesystem_queued_auto_grant_serializes_with_backend_reconfigure() {
         )
         .expect("blocking manual lock");
 
+    let (queued, queued_rx) = path_std_sync::mpsc::channel();
+    let timeout = Duration::from_secs(5);
     let waiter = std::thread::spawn({
         let manager = manager.clone();
         move || {
@@ -2336,50 +2361,190 @@ fn filesystem_queued_auto_grant_serializes_with_backend_reconfigure() {
                 "auto-waiter".into(),
                 agent_id("agent-waiter"),
                 vec![path("/repo")],
-                || {},
+                || queued.send(()).expect("queue observer"),
             )
         }
     });
-    wait_until(|| registry_waiter_count(tempdir.path()).expect("registry") == 1);
+    queued_rx.recv_timeout(timeout).expect("queued");
 
-    let pause = install_configure_pause_for_test();
+    let (reached, reached_rx) = path_std_sync::mpsc::channel();
+    let (resume_tx, resume) = path_std_sync::mpsc::channel();
+    *manager.inner.configure_pause.lock().expect("test hook") =
+        Some(ConfigurePauseForTest { reached, resume });
     let configure = std::thread::spawn({
         let manager = manager.clone();
-        move || {
-            manager.configure(&DirLockConfig {
-                enable: true,
-                backend: DirLockBackendConfig::Memory,
-                state_dir: None,
-                enforce_ro_bind: true,
-            })
-        }
+        move || manager.configure(&config)
     });
-    pause.wait_until_reached();
-
+    reached_rx.recv_timeout(timeout).expect("active check");
+    let (attempt, attempt_rx) = path_std_sync::mpsc::channel();
+    *manager.inner.observe_admission.lock().expect("test hook") = Some(attempt);
     manager
         .unlock_manual(&agent_id("agent-blocker"), Path::new("/repo"))
         .expect("release blocker");
-    std::thread::sleep(Duration::from_millis(100));
+    attempt_rx
+        .recv_timeout(timeout)
+        .expect("waiter returning to gate");
     assert!(
         !waiter.is_finished(),
         "queued waiter must block on backend admission while configure is paused"
     );
 
-    pause.release();
-    clear_configure_pause_for_test();
+    resume_tx.send(()).expect("resume configure");
     configure.join().expect("configure").expect("configure");
     assert!(matches!(
         waiter.join().expect("waiter"),
         Err(LockAcquireError::Cancelled)
     ));
 
+    assert!(
+        manager
+            .inner
+            .state
+            .lock()
+            .expect("lock state")
+            .automatic
+            .is_empty()
+    );
+    assert_eq!(manager.fs_backend().is_some(), !from_filesystem);
     let guard = manager
         .acquire_auto(
-            "auto-memory".into(),
-            agent_id("agent-memory"),
+            "auto-new".into(),
+            agent_id("agent-new"),
             vec![path("/repo")],
             || {},
         )
-        .expect("new memory backend auto lock");
+        .expect("new backend auto lock");
     drop(guard);
+}
+
+/// Losing coverage for Z prevents same-owner reentry against the active X+Z
+/// guard. Change the remaining coverage while a second call is queued.
+#[test]
+fn queued_auto_revalidates_coverage_and_cancellation() {
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        Keep,
+        Unlock,
+        ReleaseOwner,
+        Disable,
+        Shutdown,
+        Partial,
+    }
+    for filesystem in [false, true] {
+        for change in [
+            Change::Keep,
+            Change::Unlock,
+            Change::ReleaseOwner,
+            Change::Disable,
+            Change::Shutdown,
+            Change::Partial,
+        ] {
+            let tempdir = tempfile::tempdir().expect("tempdir");
+            let manager = if filesystem {
+                filesystem_lock_manager(tempdir.path())
+            } else {
+                DirLockManager::default()
+            };
+            let owner = agent_id("owner");
+            for dir in ["/x", "/y", "/z"] {
+                manager
+                    .acquire_manual(dir.into(), owner.clone(), path(dir), || {
+                        panic!("unexpected blocker")
+                    })
+                    .expect("manual lock");
+            }
+            let active = manager
+                .acquire_auto(
+                    "first".into(),
+                    owner.clone(),
+                    vec![path("/x"), path("/z")],
+                    || panic!("fully covered"),
+                )
+                .expect("first guard");
+            manager
+                .unlock_manual(&owner, Path::new("/z"))
+                .expect("unlock z");
+            let mut waited = false;
+            let on_wait = || {
+                waited = true;
+                match change {
+                    Change::Keep => {}
+                    Change::Unlock => manager
+                        .unlock_manual(&owner, Path::new("/x"))
+                        .expect("unlock x"),
+                    Change::ReleaseOwner => {
+                        manager.release_agent(&owner);
+                    }
+                    Change::Disable => {
+                        manager.disable();
+                    }
+                    Change::Shutdown => {
+                        manager.shutdown();
+                    }
+                    Change::Partial => manager
+                        .unlock_manual(&owner, Path::new("/y"))
+                        .expect("unlock y"),
+                }
+                drop(active);
+            };
+            let result = if matches!(change, Change::Partial) {
+                manager.acquire_auto(
+                    "patch".into(),
+                    owner.clone(),
+                    vec![path("/x"), path("/y")],
+                    on_wait,
+                )
+            } else {
+                manager.acquire_auto_if_manual_covers(
+                    "shell".into(),
+                    owner.clone(),
+                    vec![path("/x")],
+                    on_wait,
+                )
+            };
+            assert!(waited, "{change:?}, filesystem={filesystem}");
+            let remaining = if filesystem {
+                registry_waiter_count(tempdir.path()).expect("registry")
+            } else {
+                manager
+                    .inner
+                    .state
+                    .lock()
+                    .expect("lock state")
+                    .waiters
+                    .len()
+            };
+            assert_eq!(remaining, 0, "{change:?}, filesystem={filesystem}");
+            match change {
+                Change::Keep => drop(result.expect("still covered")),
+                Change::Unlock => assert_eq!(
+                    result.expect_err("unexpected queued grant"),
+                    LockAcquireError::NotCovered
+                ),
+                Change::ReleaseOwner | Change::Disable | Change::Shutdown => {
+                    assert_eq!(
+                        result.expect_err("unexpected queued grant"),
+                        LockAcquireError::Cancelled
+                    )
+                }
+                Change::Partial => {
+                    assert_eq!(
+                        result.expect_err("unexpected queued grant"),
+                        LockAcquireError::SelfConflict {
+                            held_dir: path("/x"),
+                            uncovered_dir: path("/y")
+                        }
+                    );
+                    manager
+                        .unlock_manual(&owner, Path::new("/x"))
+                        .expect("unlock x");
+                    manager
+                        .acquire_manual("next".into(), agent_id("other"), path("/x"), || {
+                            panic!("orphan waiter")
+                        })
+                        .expect("next lock");
+                }
+            }
+        }
+    }
 }

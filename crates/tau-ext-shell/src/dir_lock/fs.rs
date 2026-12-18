@@ -261,15 +261,30 @@ impl FsLockBackend {
                     wake_waiters = true;
                     return Ok(FsAcquireOutcome::Cancelled);
                 }
-                if request.require_manual_cover && !registry.manual_covers(&owner, &dirs) {
+                let position = if let Some(id) = waiter_id {
+                    let Some(pos) = registry.waiters.iter().position(|queued| queued.id == id)
+                    else {
+                        // Cleanup can remove both the waiter and its coverage.
+                        // Cancellation takes precedence over read-only
+                        // fallback.
+                        return Ok(FsAcquireOutcome::Cancelled);
+                    };
+                    Some(pos)
+                } else {
+                    None
+                };
+                let covered = registry.manual_covers(&owner, &dirs);
+                if request.require_manual_cover && !covered {
                     registry.remove_waiter(waiter_id);
                     wake_waiters = waiter_id.is_some();
                     return Ok(FsAcquireOutcome::NotCovered);
                 }
-                if !registry.manual_covers(&owner, &dirs)
+                if !covered
                     && let Some(held_dir) = registry.manual_lock_owned_overlapping(&owner, &dirs)
                     && let Some(uncovered_dir) = registry.first_uncovered_manual_dir(&owner, &dirs)
                 {
+                    registry.remove_waiter(waiter_id);
+                    wake_waiters = waiter_id.is_some();
                     return Ok(FsAcquireOutcome::SelfConflict {
                         uncovered_dir,
                         held_dir,
@@ -280,17 +295,15 @@ impl FsLockBackend {
                     let id = registry.add_auto(owner.clone(), dirs.clone(), now_ms());
                     return Ok(FsAcquireOutcome::Granted(id));
                 }
-                let id = *waiter_id.get_or_insert_with(|| {
-                    registry.push_waiter(
+                let pos = position.unwrap_or_else(|| {
+                    waiter_id = Some(registry.push_waiter(
                         request.call_id.clone(),
                         owner.clone(),
                         dirs.clone(),
                         WaitKind::Automatic,
-                    )
+                    ));
+                    registry.waiters.len() - 1
                 });
-                let Some(pos) = registry.waiters.iter().position(|queued| queued.id == id) else {
-                    return Ok(FsAcquireOutcome::Cancelled);
-                };
                 if registry.can_grant_waiter_at(pos) {
                     if admission_guard.is_none() {
                         return Ok(FsAcquireOutcome::NeedsAdmission);
@@ -308,17 +321,6 @@ impl FsLockBackend {
                         .waiters
                         .get(pos)
                         .expect("position says waiter exists");
-                    if request.require_manual_cover
-                        && !registry.manual_covers(&queued.owner, &queued.dirs)
-                    {
-                        registry
-                            .waiters
-                            .remove(pos)
-                            .expect("position says waiter exists");
-                        registry.bump();
-                        wake_waiters = true;
-                        return Ok(FsAcquireOutcome::NotCovered);
-                    }
                     if next_liveness_check <= Instant::now()
                         && let Some(blocker) = registry.abandoned_blocker(
                             &queued.owner,

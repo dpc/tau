@@ -92,6 +92,10 @@ path. Use this best-effort snapshot as a contact hint; it may become stale and
 does not establish current lock ownership. Check that a blocked patch shows
 its byte size in the UI and requested paths in the diagnostic. Cancellation
 must release its queue position even if it races waiter registration.
+On both backends, check that a queued shell losing manual coverage falls
+back to read-only, but removing the waiter too cancels it before dispatch.
+Check that partial coverage of a queued patch fails without blocking later
+locks and that a backend swap cancels old automatic waiters.
 
 Your goal is to verify if basic Tau harness tools still work as expected,
 and conform to our standards and guidelines.

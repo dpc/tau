@@ -22,7 +22,8 @@ Unsafe filesystem-backend initialization fails closed.
 
 Backend reconfiguration initializes the replacement before swapping it in.
 Swaps are rejected while automatic locks are active because those guards must
-release through the backend that granted them.
+release through the backend that granted them. A swap that wins before a
+queued automatic grant cancels the old waiter.
 
 The top-level `workdir(path)` setter completes only after the matching committed
 per-agent cwd fact. Call-local shell cwd arguments never update that metadata.
@@ -88,9 +89,12 @@ execution:
 
 Automatic calls under one covering same-owner manual lock may run concurrently.
 Other owners remain blocked until the manual lock is released and its active
-automatic calls finish. A queued shell call revalidates covering ownership when
-its automatic lock would be granted; stale ownership falls back to read-only
-execution.
+automatic calls finish. Both backends revalidate manual coverage while a
+shell call waits and before granting its automatic lock. Lost coverage triggers read-only
+execution. If cleanup removed the waiter too, cancellation takes precedence
+over read-only fallback. A queued filesystem mutation that now overlaps its
+owner's manual locks without full coverage fails with a self-conflict and
+releases its queue position.
 
 Read-only filesystem tools and inferred read-only shell calls remain runnable
 while update locks are held. Filesystem-backend waiters preserve FIFO and

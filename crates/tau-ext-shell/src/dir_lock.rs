@@ -135,37 +135,10 @@ impl FsRegistryGeneration {
 }
 
 #[cfg(test)]
-static CONFIGURE_PAUSE_FOR_TEST: std::sync::LazyLock<Mutex<Option<Arc<ConfigurePauseForTest>>>> =
-    path_std_sync::LazyLock::new(|| Mutex::new(None));
-
-#[cfg(test)]
 #[derive(Debug)]
 struct ConfigurePauseForTest {
-    state: Mutex<ConfigurePauseStateForTest>,
-    changed: Condvar,
-}
-
-#[cfg(test)]
-#[derive(Debug, Default)]
-struct ConfigurePauseStateForTest {
-    reached: bool,
-    release: bool,
-}
-
-#[cfg(test)]
-impl ConfigurePauseForTest {
-    fn wait_until_reached(&self) {
-        let mut state = self.state.lock().expect("configure pause state");
-        while !state.reached {
-            state = self.changed.wait(state).expect("configure pause state");
-        }
-    }
-
-    fn release(&self) {
-        let mut state = self.state.lock().expect("configure pause state");
-        state.release = true;
-        self.changed.notify_all();
-    }
+    reached: path_std_sync::mpsc::Sender<()>,
+    resume: path_std_sync::mpsc::Receiver<()>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +243,10 @@ struct DirLockInner {
     changed: Condvar,
     fs_backend: Mutex<Option<FsLockBackend>>,
     backend_gate: Mutex<()>,
+    #[cfg(test)]
+    configure_pause: Mutex<Option<ConfigurePauseForTest>>,
+    #[cfg(test)]
+    observe_admission: Mutex<Option<path_std_sync::mpsc::Sender<()>>>,
 }
 
 #[derive(Debug, Default)]
@@ -439,7 +416,8 @@ impl DirLockManager {
         match config.backend {
             DirLockBackendConfig::Memory => {
                 self.reject_backend_change_with_active_automatic_locks("memory")?;
-                pause_configure_after_active_check_for_test();
+                #[cfg(test)]
+                self.pause_configure_after_active_check_for_test();
                 let removed_backend = self
                     .inner
                     .fs_backend
@@ -469,7 +447,8 @@ impl DirLockManager {
                     return Ok(());
                 }
                 self.reject_backend_change_with_active_automatic_locks("filesystem")?;
-                pause_configure_after_active_check_for_test();
+                #[cfg(test)]
+                self.pause_configure_after_active_check_for_test();
                 let new_backend = FsLockBackend::initialize(
                     &requested,
                     if config.state_dir.is_some() {
@@ -528,7 +507,25 @@ impl DirLockManager {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn pause_configure_after_active_check_for_test(&self) {
+        if let Some(pause) = self.inner.configure_pause.lock().expect("test hook").take() {
+            pause.reached.send(()).expect("configure observer");
+            pause.resume.recv().expect("configure resume");
+        }
+    }
+
     fn backend_admission_gate(&self) -> MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if let Some(observer) = self
+            .inner
+            .observe_admission
+            .lock()
+            .expect("test hook")
+            .take()
+        {
+            observer.send(()).expect("admission observer");
+        }
         self.inner
             .backend_gate
             .lock()
@@ -651,18 +648,7 @@ impl DirLockManager {
         let dirs = normalize_lock_dirs(dirs);
         let mut on_wait = Some(on_wait);
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
-        if require_manual_cover && !state.manual_covers(&owner, &dirs) {
-            return Err(LockAcquireError::NotCovered);
-        }
-        if !state.manual_covers(&owner, &dirs)
-            && let Some(held_dir) = state.manual_lock_owned_overlapping(&owner, &dirs)
-            && let Some(uncovered_dir) = state.first_uncovered_manual_dir(&owner, &dirs)
-        {
-            return Err(LockAcquireError::SelfConflict {
-                uncovered_dir,
-                held_dir,
-            });
-        }
+        state.validate_auto(&owner, &dirs, require_manual_cover)?;
         if state.can_grant_now(&owner, &dirs, WaitKind::Automatic) {
             let id = state.add_auto(owner, dirs);
             drop(admission_guard);
@@ -679,12 +665,31 @@ impl DirLockManager {
             on_wait();
         }
         let mut next_liveness_check = Instant::now() + policy.liveness_interval;
+        let mut admission = None;
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
         loop {
             let Some(pos) = state.waiters.iter().position(|queued| queued.id == waiter) else {
                 return Err(LockAcquireError::Cancelled);
             };
+            let queued = &state.waiters[pos];
+            if let Err(error) =
+                state.validate_auto(&queued.owner, &queued.dirs, require_manual_cover)
+            {
+                state.waiters.remove(pos);
+                state.record_wake();
+                self.inner.changed.notify_all();
+                return Err(error);
+            }
             if state.can_grant_waiter_at(pos) {
+                if admission.is_none() {
+                    // Configure takes the gate before state. A successful swap
+                    // clears memory waiters, so re-find and revalidate under
+                    // both.
+                    drop(state);
+                    admission = Some(self.backend_admission_gate());
+                    state = self.inner.state.lock().expect("dir lock state poisoned");
+                    continue;
+                }
                 let queued = state
                     .waiters
                     .remove(pos)
@@ -697,17 +702,8 @@ impl DirLockManager {
                     token: AutoLockToken::Memory(id),
                 });
             }
+            drop(admission.take());
             if !state.has_earlier_overlapping_waiter(pos) {
-                let queued = state.waiters.get(pos).expect("position says waiter exists");
-                if require_manual_cover && !state.manual_covers(&queued.owner, &queued.dirs) {
-                    state
-                        .waiters
-                        .remove(pos)
-                        .expect("position says waiter exists");
-                    state.record_wake();
-                    self.inner.changed.notify_all();
-                    return Err(LockAcquireError::NotCovered);
-                }
                 let now = Instant::now();
                 if next_liveness_check <= now {
                     if let Some(blocker) = state.abandoned_blocker(
@@ -1106,45 +1102,6 @@ impl DirLockManager {
     }
 }
 
-#[cfg(test)]
-fn install_configure_pause_for_test() -> Arc<ConfigurePauseForTest> {
-    let pause = Arc::new(ConfigurePauseForTest {
-        state: Mutex::new(ConfigurePauseStateForTest::default()),
-        changed: Condvar::new(),
-    });
-    *CONFIGURE_PAUSE_FOR_TEST
-        .lock()
-        .expect("configure pause hook") = Some(pause.clone());
-    pause
-}
-
-#[cfg(test)]
-fn clear_configure_pause_for_test() {
-    *CONFIGURE_PAUSE_FOR_TEST
-        .lock()
-        .expect("configure pause hook") = None;
-}
-
-#[cfg(test)]
-fn pause_configure_after_active_check_for_test() {
-    let pause = CONFIGURE_PAUSE_FOR_TEST
-        .lock()
-        .expect("configure pause hook")
-        .clone();
-    let Some(pause) = pause else {
-        return;
-    };
-    let mut state = pause.state.lock().expect("configure pause state");
-    state.reached = true;
-    pause.changed.notify_all();
-    while !state.release {
-        state = pause.changed.wait(state).expect("configure pause state");
-    }
-}
-
-#[cfg(not(test))]
-fn pause_configure_after_active_check_for_test() {}
-
 impl LockState {
     /// Describe one actual admission blocker, preferring a current holder.
     fn wait_blocker(&self, pos: usize) -> Option<WaitBlocker> {
@@ -1233,6 +1190,30 @@ impl LockState {
                     .any(|lock| &lock.owner == owner && dir.starts_with(&lock.dir))
             })
             .cloned()
+    }
+
+    /// Check coverage both at admission and after any change while queued.
+    fn validate_auto(
+        &self,
+        owner: &AgentId,
+        dirs: &[PathBuf],
+        require_manual_cover: bool,
+    ) -> Result<(), LockAcquireError> {
+        if self.manual_covers(owner, dirs) {
+            return Ok(());
+        }
+        if require_manual_cover {
+            return Err(LockAcquireError::NotCovered);
+        }
+        if let Some(held_dir) = self.manual_lock_owned_overlapping(owner, dirs)
+            && let Some(uncovered_dir) = self.first_uncovered_manual_dir(owner, dirs)
+        {
+            return Err(LockAcquireError::SelfConflict {
+                uncovered_dir,
+                held_dir,
+            });
+        }
+        Ok(())
     }
 
     fn can_grant_now(&self, owner: &AgentId, dirs: &[PathBuf], kind: WaitKind) -> bool {

@@ -226,7 +226,10 @@ Windows-only changes are compiled for Windows when practical. See
 Directory-lock tests cover manual and automatic lifecycle, ancestry conflicts,
 path-local FIFO fairness, same-owner rules, cancellation, cleanup, force unlock,
 backend parity, lease reaping, reconfiguration, cross-instance identity, adaptive
-polling, and predicate-backed same-process wakeups. See
+polling, and predicate-backed same-process wakeups. Both backends exercise
+coverage loss, partial self-conflict, cancellation and backend swaps while
+automatic calls wait. A runtime test checks that disabling filesystem locks
+cancels a queued shell before dispatch. See
 [`SPEC-tau-ext-shell-directory-locking`](specs/SPEC-tau-ext-shell-directory-locking.md).
 The harness cold-repair regression runs the real shell. It cuts the journal at
 a foreground shell call with a manual grant outstanding, then checks the first

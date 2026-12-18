@@ -1146,3 +1146,87 @@ fn initialization_output_failure_fails_event_dispatch() {
         .expect_err("mandatory output failure must fail dispatch");
     assert!(matches!(error, tau_client::ClientError::WriterClosed));
 }
+
+/// Removing the filesystem waiter along with its manual coverage cancels
+/// the call before even read-only shell dispatch can attempt a spawn.
+#[test]
+fn config_disable_cancels_queued_filesystem_shell_before_dispatch() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let root = tempdir.path().canonicalize().expect("root");
+    let x = root.join("x");
+    let z = root.join("z");
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = ShellRuntime::new(
+        Output::channel(tx),
+        ExtConfig::default(),
+        DiscoverySourcePolicy::Environment,
+    );
+    let mut config = ExtConfig::default();
+    config.dir_lock.enable = true;
+    config.dir_lock.backend = crate::config::DirLockBackendConfig::Filesystem;
+    config.dir_lock.state_dir = Some(root.join("locks"));
+    runtime
+        .apply_config(
+            tau_proto::ExtensionName::parse("core-shell").expect("name"),
+            None,
+            config,
+        )
+        .expect("enable locks");
+
+    let owner = tau_proto::AgentId::parse("owner").expect("agent id");
+    for dir in [&x, &z] {
+        std::fs::create_dir(dir).expect("directory");
+        runtime
+            .lock_manager
+            .acquire_manual(
+                dir.display().to_string().into(),
+                owner.clone(),
+                dir.clone(),
+                || panic!("unexpected blocker"),
+            )
+            .expect("manual lock");
+    }
+    let active = runtime
+        .lock_manager
+        .acquire_auto(
+            "first".into(),
+            owner.clone(),
+            vec![x.clone(), z.clone()],
+            || panic!("fully covered"),
+        )
+        .expect("first guard");
+    runtime
+        .lock_manager
+        .unlock_manual(&owner, &z)
+        .expect("unlock z");
+    runtime.cwd_state.set(owner.clone(), x);
+
+    // This hook is the first step of dispatch_cancellable_shell_tool.
+    let (dispatch, dispatch_rx) = mpsc::sync_channel(1);
+    let (resume, resume_rx) = mpsc::channel();
+    resume
+        .send(())
+        .expect("allow unexpected dispatch to finish");
+    runtime
+        .cancellation
+        .lifecycles
+        .pause_before_active_registration(dispatch, resume_rx);
+    let call_id = tau_proto::ToolCallId::new("queued-shell");
+    schedule_runtime_tool(
+        &mut runtime,
+        call_id.clone(),
+        crate::tools::SHELL_TOOL_NAME,
+        CborValue::Map(vec![(
+            CborValue::Text("command".to_owned()),
+            CborValue::Text("true".to_owned()),
+        )]),
+        owner,
+    );
+    wait_for_tool_progress(&rx, &call_id);
+    configure_runtime_dir_lock(&mut runtime, false);
+    assert_cancelled_report(&rx, &call_id);
+    drop(active);
+    runtime.final_shutdown();
+    assert!(dispatch_rx.try_recv().is_err(), "shell reached dispatch");
+    assert_no_second_terminal_for(&rx, &call_id);
+}
