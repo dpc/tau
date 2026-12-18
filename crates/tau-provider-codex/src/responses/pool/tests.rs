@@ -1810,10 +1810,10 @@ fn cold_canonical_replay_omits_historical_anchor_then_reuses_new_ws_anchor() {
     );
 }
 
-/// Cold replay must retain a historical opaque compaction replacement exactly
-/// and in order while omitting its unavailable historical response anchor.
+/// Cold replay starts history at the exact inline compaction item without
+/// using its historical response anchor.
 #[test]
-fn cold_canonical_replay_preserves_compaction_replacement_item() {
+fn cold_canonical_replay_preserves_inline_compaction_item() {
     let (addr, server) = spawn_fake_codex_server();
     let config = make_config(&format!("http://{addr}/backend-api"), Some("acc"));
     let mut pool = WsPool::new();
@@ -1855,10 +1855,6 @@ fn cold_canonical_replay_preserves_compaction_replacement_item() {
         request["input"],
         serde_json::json!([
             {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"sys"}]},
-            {
-                "role": "user",
-                "content": [{"type": "input_text", "text": "before compaction"}],
-            },
             {
                 "type": "compaction",
                 "id": "cmp-historical",

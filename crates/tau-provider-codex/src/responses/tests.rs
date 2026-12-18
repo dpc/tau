@@ -1669,51 +1669,131 @@ fn response_anchor_large_prefix_work_is_bounded_to_hash_depth_and_suffix_lowerin
 /// the established workaround for Codex rebuilding compaction history wrongly.
 #[test]
 fn build_request_compaction_response_anchor_falls_back_to_full_replay() {
-    let config = chain_test_config();
-    let compaction = ContextItem::Compaction(
-        OpaqueProviderItem::from_raw_json(r#"{"type":"compaction","summary":"older context"}"#)
-            .expect("valid compaction item"),
-    );
-    let request = PromptPayload {
-        system_prompt: "sys",
-        context: Box::leak(Box::new(tau_proto::PromptContext {
-            blocks: vec![
-                tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
-                    items: vec![user_text("first turn")],
-                }),
-                tau_proto::ContextBlock::AssistantResponse(tau_proto::AssistantResponseBlock {
-                    provider_response_id: Some("resp_compacted".to_owned()),
-                    backend: None,
-                    output_items: vec![compaction],
-                    usage: None,
-                }),
-                tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
-                    items: vec![user_text("after compaction")],
-                }),
-            ],
-        })),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::default(),
-        compaction: None,
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("test-session")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
+    const LATEST: &str = r#"{ "type":"compaction", "summary":"latest" }"#;
+    let opaque = |raw: &str| {
+        ContextItem::Compaction(
+            OpaqueProviderItem::from_raw_json(raw.to_owned()).expect("valid compaction"),
+        )
     };
-    let anchor = response_anchor_from_context(&request, "resp_compacted")
-        .expect("compaction response anchor");
-
-    let body =
-        serde_json::to_value(build_request(&config, &request, Some(&anchor))).expect("serialize");
-    assert!(body.get("previous_response_id").is_none());
+    let mut history = context_with_response_id(
+        "resp_old",
+        vec![user_text("obsolete")],
+        vec![opaque(r#"{"type":"compaction","summary":"old"}"#)],
+        vec![user_text("middle")],
+    )
+    .clone();
+    history.blocks.extend([
+        tau_proto::ContextBlock::AssistantResponse(tau_proto::AssistantResponseBlock {
+            provider_response_id: Some("resp_compacted".to_owned()),
+            backend: None,
+            output_items: vec![opaque(LATEST), assistant_text("after")],
+            usage: None,
+        }),
+        tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
+            items: vec![user_text("next")],
+        }),
+    ]);
+    let request = PromptPayload {
+        context: &history,
+        compaction: Some(tau_proto::PromptCompactionContext {
+            compact_threshold: None,
+        }),
+        ..basic_prompt_payload()
+    };
+    let anchor = response_anchor_from_context(&request, "resp_compacted").expect("anchor");
+    let count = history.flatten().len() - 1;
     assert_eq!(
-        body["input"].as_array().map(Vec::len),
-        Some(4),
-        "compaction response must force the complete transcript onto the wire",
+        CachedResponseAnchor::fingerprint_items(
+            request.system_prompt,
+            count,
+            borrowed_context_items(&history).take(count)
+        ),
+        Some(anchor.represented_prefix_fingerprint)
     );
+
+    for (model, mode) in [
+        ("gpt-5.6-sol", ResponsesMode::Standard),
+        ("gpt-5.6-sol", ResponsesMode::LiteCompatibility),
+        ("gpt-6.1-sol", ResponsesMode::Standard),
+    ] {
+        let config = crate::config_for_model_mode(
+            &tau_proto::ModelName::new(model),
+            "test-token".into(),
+            None,
+            mode,
+        );
+        let replay = build_request(&config, &request, None);
+        let wire = serde_json::to_string(&replay).expect("serialize replay");
+        assert_eq!(wire.matches(LATEST).count(), 1);
+        assert_eq!(
+            serde_json::to_string(&build_request(&config, &request, Some(&anchor)))
+                .expect("serialize anchor fallback"),
+            wire
+        );
+        let body: serde_json::Value = serde_json::from_str(&wire).expect("wire body");
+        assert!(body.get("previous_response_id").is_none());
+        assert!(body.get("context_management").is_none());
+        let input = body["input"].as_array().expect("input");
+        let lite = mode.is_lite_compatibility();
+        if lite {
+            assert_eq!(input[0]["type"], "additional_tools");
+        }
+        let prefix = usize::from(lite);
+        assert_eq!(input.len(), prefix + 4);
+        assert_eq!(input[prefix]["role"], "developer");
+        assert_eq!(input[prefix]["content"][0]["text"], "system");
+        assert_eq!(input[prefix + 1]["type"], "compaction");
+        assert_eq!(input[prefix + 2]["content"][0]["text"], "after");
+        assert_eq!(input[prefix + 3]["content"][0]["text"], "next");
+
+        let mut compact = history.clone();
+        compact.blocks.push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::CompactionTrigger],
+            },
+        ));
+        let mut compact_request = PromptPayload {
+            context: &compact,
+            compaction: None,
+            ..basic_prompt_payload()
+        };
+        let bytes = compaction_input_bytes(&config, &compact_request, &[opaque(LATEST)])
+            .expect("input bytes");
+        assert_eq!(
+            bytes.before,
+            serde_json::to_vec(&replay.input[prefix + 1..])
+                .expect("serialize history")
+                .len() as u64
+        );
+        assert_eq!(bytes.after, (LATEST.len() + 2) as u64);
+
+        let local = model == "gpt-6.1-sol";
+        let mut summary = compact.clone();
+        if local {
+            tau_provider::local_summary_compaction::replace_trailing_trigger(&mut summary)
+                .expect("replace trigger");
+            compact_request.context = &summary;
+            compact_request.tool_choice = tau_proto::ToolChoice::None;
+        }
+        let fresh = serde_json::to_value(build_request(&config, &compact_request, None))
+            .expect("compact request");
+        let (last, history) = fresh["input"]
+            .as_array()
+            .expect("compact input")
+            .split_last()
+            .expect("final item");
+        assert_eq!(history, input);
+        if local {
+            assert!(
+                last["content"][0]["text"]
+                    .as_str()
+                    .expect("summary instruction")
+                    .contains("continuation brief")
+            );
+        } else {
+            assert_eq!(last["type"], "compaction_trigger");
+        }
+    }
 }
 
 /// Defensive: a cached response id missing from the prompt context must NOT
@@ -3485,29 +3565,20 @@ fn build_request_trims_full_replay_before_latest_compaction_item() {
         "type": "compaction",
         "summary": "old history",
     });
-    let items = [
-        user_text("obsolete"),
-        ContextItem::Compaction(
-            OpaqueProviderItem::from_raw_json(compaction_item.to_string())
-                .expect("valid compaction item"),
-        ),
-        user_text("new"),
-    ];
     let request = PromptPayload {
-        system_prompt: "system",
-        context: context(&items),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::default(),
+        context: context_with_response_id(
+            "resp_compacted",
+            vec![user_text("obsolete")],
+            vec![ContextItem::Compaction(
+                OpaqueProviderItem::from_raw_json(compaction_item.to_string())
+                    .expect("valid compaction item"),
+            )],
+            vec![user_text("new")],
+        ),
         compaction: Some(tau_proto::PromptCompactionContext {
             compact_threshold: None,
         }),
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("test-session")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
+        ..basic_prompt_payload()
     };
 
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
@@ -3517,6 +3588,34 @@ fn build_request_trims_full_replay_before_latest_compaction_item() {
     assert_eq!(input[1]["type"], "compaction");
     assert_eq!(input[2]["content"][0]["text"], "new");
     assert_eq!(body["context_management"][0]["compact_threshold"], 232560);
+}
+
+#[test]
+fn standalone_compaction_preserves_mixed_replacement_items() {
+    let raw = r#"{"type":"compaction","summary":"old history"}"#;
+    let items = [
+        user_text("retained"),
+        ContextItem::Compaction(OpaqueProviderItem::from_raw_json(raw).expect("valid compaction")),
+    ];
+    let request = request_for_items(&items);
+    for supports_compaction in [true, false] {
+        let config = ResponsesConfig {
+            supports_compaction,
+            ..chain_test_config()
+        };
+        let replay = build_request(&config, &request, None);
+        let body = serde_json::to_value(&replay).expect("serialize replay");
+        assert_eq!(body["input"][1]["content"][0]["text"], "retained");
+        assert_eq!(body["input"][2]["type"], "compaction");
+        let bytes = compaction_input_bytes(&config, &request, &items).expect("input bytes");
+        assert_eq!(
+            bytes.before,
+            serde_json::to_vec(&replay.input[1..])
+                .expect("serialize history")
+                .len() as u64
+        );
+        assert_eq!(bytes.after, bytes.before);
+    }
 }
 
 fn chain_test_config() -> ResponsesConfig {

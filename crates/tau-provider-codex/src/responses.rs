@@ -2748,16 +2748,21 @@ struct ContextManagementRequest {
 /// One borrowed item in the canonical provider-visible context timeline.
 #[derive(Clone, Copy)]
 enum BorrowedContextItem<'a> {
-    /// An item already stored in a user-input or assistant-response block.
+    /// An ordinary item, including standalone replacement window members.
     Context(&'a ContextItem),
+    /// An inline boundary from assistant output, serialized like any context
+    /// item.
+    InlineCompaction(&'a ContextItem),
     /// A tool-result block item viewed through its canonical context wrapper.
     ToolResult(&'a ToolResultItem),
 }
 
 impl BorrowedContextItem<'_> {
-    /// Returns whether this item is an opaque provider compaction item.
-    fn is_compaction(self) -> bool {
-        matches!(self, Self::Context(ContextItem::Compaction(_)))
+    fn assistant_output(item: &ContextItem) -> BorrowedContextItem<'_> {
+        match item {
+            ContextItem::Compaction(_) => BorrowedContextItem::InlineCompaction(item),
+            _ => BorrowedContextItem::Context(item),
+        }
     }
 
     /// Returns whether this item is a harness compaction trigger.
@@ -2779,7 +2784,7 @@ impl Serialize for BorrowedContextItem<'_> {
         }
 
         match self {
-            Self::Context(item) => item.serialize(serializer),
+            Self::Context(item) | Self::InlineCompaction(item) => item.serialize(serializer),
             Self::ToolResult(item) => {
                 ToolResultContextItemRef::ToolResult(item).serialize(serializer)
             }
@@ -2790,8 +2795,10 @@ impl Serialize for BorrowedContextItem<'_> {
 /// Iterator over the items borrowed from one semantic context block.
 #[derive(Clone)]
 enum BorrowedBlockItems<'a> {
-    /// User-input or assistant-response context items.
+    /// User-input context items.
     Context(std::slice::Iter<'a, ContextItem>),
+    /// Assistant output may contain inline compaction boundaries.
+    Assistant(std::slice::Iter<'a, ContextItem>),
     /// Tool-result items that need a borrowed `ContextItem` view.
     ToolResults(std::slice::Iter<'a, ToolResultItem>),
 }
@@ -2802,13 +2809,14 @@ impl<'a> Iterator for BorrowedBlockItems<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Context(items) => items.next().map(BorrowedContextItem::Context),
+            Self::Assistant(items) => items.next().map(BorrowedContextItem::assistant_output),
             Self::ToolResults(items) => items.next().map(BorrowedContextItem::ToolResult),
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         match self {
-            Self::Context(items) => items.size_hint(),
+            Self::Context(items) | Self::Assistant(items) => items.size_hint(),
             Self::ToolResults(items) => items.size_hint(),
         }
     }
@@ -2818,6 +2826,7 @@ impl DoubleEndedIterator for BorrowedBlockItems<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Self::Context(items) => items.next_back().map(BorrowedContextItem::Context),
+            Self::Assistant(items) => items.next_back().map(BorrowedContextItem::assistant_output),
             Self::ToolResults(items) => items.next_back().map(BorrowedContextItem::ToolResult),
         }
     }
@@ -2834,7 +2843,7 @@ fn borrowed_context_items<'a>(
             BorrowedBlockItems::Context(block.items.iter())
         }
         tau_proto::ContextBlock::AssistantResponse(block) => {
-            BorrowedBlockItems::Context(block.output_items.iter())
+            BorrowedBlockItems::Assistant(block.output_items.iter())
         }
         tau_proto::ContextBlock::ToolResults(block) => {
             BorrowedBlockItems::ToolResults(block.items.iter())
@@ -3307,16 +3316,16 @@ fn build_input_items<'a>(
     responses_lite: bool,
     preserve_compaction_trigger: bool,
 ) -> Vec<ResponsesInputItem> {
-    let input_start = if config.supports_compaction {
-        input_items
-            .clone()
-            .enumerate()
-            .filter_map(|(index, item)| item.is_compaction().then_some(index))
-            .last()
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    // A model switch can disable new inline compactions without undoing
+    // earlier ones. Standalone windows already replaced their prefix.
+    let input_start = input_items
+        .clone()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            matches!(item, BorrowedContextItem::InlineCompaction(_)).then_some(index)
+        })
+        .last()
+        .unwrap_or(0);
     let mut input = Vec::new();
     let mut image_budget = ImageRequestBudget {
         supported: crate::supports_image_tool_results(&config.model_id),
@@ -3562,12 +3571,11 @@ fn convert_borrowed_context_item(
     image_budget: &mut ImageRequestBudget,
     out: &mut Vec<ResponsesInputItem>,
 ) {
-    let BorrowedContextItem::Context(item) = item else {
-        let BorrowedContextItem::ToolResult(result) = item else {
-            unreachable!("borrowed context item variants are exhaustive")
-        };
-        convert_tool_result_item(result, image_budget, out);
-        return;
+    let item = match item {
+        BorrowedContextItem::Context(item) | BorrowedContextItem::InlineCompaction(item) => item,
+        BorrowedContextItem::ToolResult(result) => {
+            return convert_tool_result_item(result, image_budget, out);
+        }
     };
     match item {
         ContextItem::Message(msg) if msg.role != ContextRole::Assistant => {
