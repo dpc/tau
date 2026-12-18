@@ -229,7 +229,7 @@ where
         let mut writer = handle_report_sink(handle);
         write_prompt_submitted(&prompt.agent_prompt_id, &prompt.originator, &mut writer)
             .map_err(|error| ClientError::handler(error.to_string()))?;
-        let job = PromptJob {
+        let mut job = PromptJob {
             dispatch_to_first_semantic_us: None,
             agent_prompt_id: prompt.agent_prompt_id.clone(),
             debug_provider_requests: debug_provider_requests_for(
@@ -251,6 +251,21 @@ where
         self.provider_admission
             .executing
             .insert(job.agent_prompt_id.clone(), request);
+        // A local RPC timeout precedes all remote work. Report it at the
+        // normal Execute boundary so the harness owns retry and backoff.
+        if matches!(
+            job.backend,
+            PromptBackend::Unavailable {
+                reason: UnavailableReason::CredentialTimeout
+            }
+        ) {
+            return self.report_finite_failure(
+                &mut job,
+                &RetryDecision::new(RetryClass::Transport),
+                Some("provider credential read timed out"),
+                handle,
+            );
+        }
         let context = self.prompt_worker_context();
         start_prompt_job(job, &mut self.active_prompts, &context);
         Ok(())
@@ -285,7 +300,7 @@ where
         let accounting = job.terminal_accounting.take().unwrap_or_default();
         let error = detail.map(str::to_owned).or_else(|| match &job.backend {
             PromptBackend::Unavailable {
-                login_required: Some(provider),
+                reason: UnavailableReason::LoginRequired(provider),
             } => Some(match self.configuration.extension_instance.as_ref() {
                 Some(instance) => format!(
                     "provider {provider} is not logged in; run {}",
@@ -339,6 +354,19 @@ where
         let backend = self.resolve_admitted_backend_with_quota(&request.model, profiles, handle)?;
         if let (Some(observation), Some(started)) = (receipt_observation.as_mut(), quota_started) {
             observation.quota_resolved(started.elapsed());
+        }
+        self.queue_provider_preparation(request, backend, receipt_observation, handle)
+    }
+
+    /// Queue a resolved or unavailable attempt in preparation order.
+    pub(super) fn queue_provider_preparation(
+        &mut self,
+        request: tau_proto::ProviderAttemptPreparation,
+        backend: PromptBackend,
+        mut receipt_observation: Option<ReceiptObservation>,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        if let Some(observation) = receipt_observation.as_mut() {
             observation.queued(self.provider_admission.queued.len().saturating_add(1));
         }
         self.provider_admission.publish_epochs(handle)?;

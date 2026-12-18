@@ -931,7 +931,7 @@ fn inference_profile_identity_tracks_chat_completions_rotation() {
     }
     assert_eq!(
         backend_profile_identity(&PromptBackend::Unavailable {
-            login_required: None,
+            reason: UnavailableReason::Unknown,
         }),
         None,
         "removed profiles carry no stale identity"
@@ -1828,7 +1828,7 @@ fn finite_successors_reload_repaired_and_deleted_profile_state() {
             (
                 2,
                 PromptBackend::Unavailable {
-                    login_required: None,
+                    reason: UnavailableReason::Unknown,
                 },
             ) => {
                 *profiles_for_executor.lock().expect("mutable profiles") =

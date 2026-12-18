@@ -3579,7 +3579,7 @@ fn automatic_retry_refuses_cross_account_backend_rotation() {
     assert!(automatic_retry_identity_matches(
         Some(&anchor),
         &PromptBackend::Unavailable {
-            login_required: None,
+            reason: UnavailableReason::Unknown,
         }
     ));
     assert!(!automatic_retry_identity_matches(

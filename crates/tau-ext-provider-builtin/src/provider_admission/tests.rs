@@ -332,3 +332,107 @@ fn executing_cancel_wakes_worker_and_wins_at_commit() {
         .collect();
     assert_eq!(errors, [Some("(cancelled by harness)")]);
 }
+
+/// A slow Secret reply must fail only its admission. Removing the model
+/// would keep the harness from ever requesting a fresh preparation.
+#[test]
+fn credential_timeout_preserves_model_and_quota_until_confirmed_loss() {
+    let frames = with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let state = runtime.state_mut();
+        state.prompt_concurrency_limit = 0;
+        let provider = prompt().model.provider;
+        let epoch = state.quota.profile_epoch(&provider).expect("quota");
+        let valid = reply(String::new(), false).result;
+        for id in ["initial", "timeout", "recovered", "missing"] {
+            let mut request = test_preparation(&prompt(), id);
+            if id == "recovered" {
+                request.mode = tau_proto::ProviderAttemptPreparationMode::Automatic {
+                    previous_agent_prompt_id: request.agent_prompt_id.clone(),
+                };
+                request.attempt = tau_proto::ProviderAttempt::new(2).expect("attempt");
+                request.agent_prompt_id = "retry".parse().expect("id");
+            }
+            state.prepare_provider_attempt(request).expect("prepare");
+            let request_id = state.credential_admission.admissions[0]
+                .request_id
+                .clone()
+                .expect("read");
+            let mut response = tau_proto::ExtensionDataResult {
+                request_id: request_id.clone(),
+                result: valid.clone(),
+            };
+            if id == "timeout" {
+                state
+                    .worker_tx
+                    .send(WorkerMessage::PromptCredentialRpcTimedOut { request_id })
+                    .expect("timeout");
+                state.drain_worker_messages(&handle).expect("expire");
+                // Deliver the late success before the failed admission leaves
+                // the FIFO.
+            } else if id == "missing" {
+                response.result = tau_proto::ExtensionDataResultPayload::Error {
+                    kind: tau_proto::ExtensionDataErrorKind::NotFound,
+                    message: "absent".into(),
+                };
+            }
+            state.handle_extension_data_result(response).expect("reply");
+            state
+                .drain_workers_and_start_prompts(&handle)
+                .expect("finish");
+            let prepared = state.provider_admission.queued.back().expect("prepared");
+            assert_eq!(prepared.request.admission_id, id);
+            assert!(prepared.refusal.is_none());
+            assert_eq!(
+                matches!(prepared.backend, PromptBackend::Responses(_)),
+                matches!(id, "initial" | "recovered")
+            );
+            assert_eq!(
+                state.quota.epoch_matches(&provider, &epoch),
+                id != "missing"
+            );
+            assert_eq!(
+                state
+                    .declared
+                    .models
+                    .as_ref()
+                    .expect("declaration")
+                    .iter()
+                    .any(|m| m.id == prompt().model),
+                id != "missing"
+            );
+            if id == "timeout" {
+                state.prompt_concurrency_limit = 1;
+                state.grant_provider_attempts(&handle).expect("grant");
+                state
+                    .execute_provider_attempt(
+                        tau_proto::ProviderAttemptExecute {
+                            admission_id: id.into(),
+                            prompt: prompt(),
+                        },
+                        &handle,
+                    )
+                    .expect("execute");
+                state.prompt_concurrency_limit = 0;
+            } else {
+                state.release_provider_attempt(id);
+            }
+        }
+    });
+    let failures: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match input_event(frame) {
+            Some(Event::ProviderAttemptFailedReported(report)) => Some(report.category),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failures, [tau_proto::ProviderRetryCategory::Transport]);
+    let epochs: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match input_event(frame) {
+            Some(Event::ProviderAttemptAdmissionReported(report)) => Some(report.profile_epoch),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(epochs, [1, 1, 1, 1, 2]);
+}

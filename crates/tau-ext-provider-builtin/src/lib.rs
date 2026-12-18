@@ -2430,6 +2430,8 @@ fn hydrate_profile_credentials(
 /// Secret-free evidence used to detect a changed credential generation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum CredentialObservation {
+    /// Admission expired without observing a generation. Never publish this.
+    TimedOut,
     /// Secret storage did not return credential bytes for this profile.
     Unavailable,
     /// Secret storage returned this opaque content generation.
@@ -3547,9 +3549,11 @@ where
             &mut self.oauth_refresh_rejections,
         )
         .unwrap_or_else(|| PromptBackend::Unavailable {
-            login_required: profiles
-                .missing_login(&model.provider)
-                .then(|| model.provider.clone()),
+            reason: if profiles.missing_login(&model.provider) {
+                UnavailableReason::LoginRequired(model.provider.clone())
+            } else {
+                UnavailableReason::Unknown
+            },
         });
         self.attach_chatgpt_plan_session(&mut backend, profiles, &model.provider);
         self.reconcile_provider_profile(&model.provider, provider_generation(&backend));
@@ -4633,7 +4637,8 @@ where
     ) -> ClientResult<()> {
         let provider = admission.kind.model().provider.clone();
         let observations = admission.observations.unwrap_or_default();
-        if !matches!(admission.kind, PendingPromptAdmissionKind::Forward(_)) {
+        let timed_out = observations.get(&provider) == Some(&CredentialObservation::TimedOut);
+        if !timed_out && !matches!(admission.kind, PendingPromptAdmissionKind::Forward(_)) {
             self.publish_selected_models_if_changed(
                 &provider,
                 &admission.profiles,
@@ -4657,6 +4662,19 @@ where
             PendingPromptAdmissionKind::Forward(request) => {
                 request.finish(&admission.profiles, &observations);
                 Ok(())
+            }
+            PendingPromptAdmissionKind::Preparation(request) if timed_out => {
+                // Fail this attempt without reconciling a fictitious profile
+                // removal. Even the first preparation needs an epoch.
+                self.provider_admission.observe_profile(&provider, false);
+                self.queue_provider_preparation(
+                    request,
+                    PromptBackend::Unavailable {
+                        reason: UnavailableReason::CredentialTimeout,
+                    },
+                    admission.receipt_observation.take(),
+                    handle,
+                )
             }
             PendingPromptAdmissionKind::Preparation(request) => self.finish_provider_preparation(
                 request,
@@ -5210,7 +5228,7 @@ fn take_next_initial_quota_profile(
 }
 
 /// Invalidates one expired Secret correlation. OAuth continuations return their
-/// shared key to the caller; initial/retry reads become credential-missing and
+/// shared key to the caller; initial/retry reads become timed out and
 /// ready. Repeated or late notifications are no-ops.
 fn apply_prompt_credential_timeout(
     request_id: &str,
@@ -5229,10 +5247,12 @@ fn apply_prompt_credential_timeout(
         if let Some(observation) = admission.receipt_observation.as_mut() {
             observation.secret_finished(0);
         }
-        let observations = hydrate_profile_credentials_with(&mut admission.profiles, |_| {
-            Err(tau_client::ExtensionDataRpcError::Timeout)
-        });
-        admission.observations = Some(observations);
+        tracing::warn!(target: LOG_TARGET, "provider credential read timed out");
+        admission.profiles = BuiltinProviderProfiles::default();
+        admission.observations = Some(BTreeMap::from([(
+            admission.kind.model().provider.clone(),
+            CredentialObservation::TimedOut,
+        )]));
         admission.request_id = None;
     }
     None
@@ -5761,6 +5781,14 @@ fn run_prompt_credential_deadline_scheduler(
     }
 }
 
+/// Distinguish a transient local RPC failure from rejected credentials.
+#[derive(Clone)]
+enum UnavailableReason {
+    CredentialTimeout,
+    LoginRequired(ProviderName),
+    Unknown,
+}
+
 #[derive(Clone)]
 enum PromptBackend {
     /// Public ChatGPT plan provider with a separately selected registration.
@@ -5779,8 +5807,8 @@ enum PromptBackend {
     },
     /// Mutable provider profile/model state was unavailable at this attempt.
     Unavailable {
-        /// Selected provider whose missing OAuth Secret requires a fresh login.
-        login_required: Option<ProviderName>,
+        /// Evidence available at the credential boundary.
+        reason: UnavailableReason,
     },
     Responses(ResolvedConfig),
     /// Native Responses without account or quota ownership.
