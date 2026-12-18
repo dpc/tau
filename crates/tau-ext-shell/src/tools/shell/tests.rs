@@ -275,7 +275,11 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
             output_users: None,
         };
         let (cancel_tx, cancel_rx) = mpsc::channel();
+        let pid = process.child.id();
         let (poll_tx, poll_rx) = mpsc::sync_channel(1);
+        let (entered, at_reap) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (signals, observed_signals) = mpsc::channel();
         // Inject failure/absence of the optional child wake allocation. No
         // stdout/stderr descriptor can accidentally deliver the terminal wake.
         let mut state = ShellWaitState::start_with_wake_pipe(
@@ -283,6 +287,11 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
             Some(cancel_rx),
             Some(stream.lifecycle_waker()),
             None,
+            foreground::Hooks {
+                signals: Some(signals),
+                before_reap: Some((entered, gate)),
+                ..Default::default()
+            },
         );
         state.closed_output_poll = Some(poll_tx);
         let (done_tx, done_rx) = mpsc::channel();
@@ -302,9 +311,27 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
         } else {
             input.write_all(b"exit\n").expect("release child to exit");
         }
+        at_reap
+            .recv_timeout(path_std_time::Duration::from_secs(5))
+            .expect("before foreground reap");
+        assert!(foreground::waitable(pid, libc::WNOHANG).expect("waitable until reap"));
+        let expected = if cancel {
+            vec![-(pid as i32), pid as i32]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(observed_signals.try_iter().collect::<Vec<_>>(), expected);
+        assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        release.send(()).expect("release reap");
         let outcome = done_rx
             .recv_timeout(path_std_time::Duration::from_secs(5))
             .expect("terminal must wake before deadline");
+        assert_eq!(
+            foreground::waitable(pid, libc::WNOHANG)
+                .expect_err("child already reaped")
+                .raw_os_error(),
+            Some(libc::ECHILD)
+        );
         assert_eq!(outcome.cancelled, cancel);
         assert!(!outcome.timed_out);
         if !cancel {
@@ -313,6 +340,186 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
         }
         worker.join().expect("worker");
     }
+}
+
+/// One wake can cover both events, in either order.
+#[cfg(unix)]
+#[test]
+fn queued_cancellation_does_not_mask_foreground_observation() {
+    use ShellWaitEvent::{Cancelled, Observed};
+
+    for events in [[Cancelled, Observed], [Observed, Cancelled]] {
+        let (tx, rx) = mpsc::channel();
+        for event in events {
+            tx.send(event).expect("queue event");
+        }
+        assert_eq!(ShellWaitEvent::collect(&rx, None), Some(Observed));
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+/// A group kill can reach only a descendant. Simulate both a live,
+/// unsignalable leader and one that exits before the direct signal.
+#[cfg(unix)]
+#[test]
+fn partial_group_kill_requires_foreground_confirmation() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    for (exits, errno) in [
+        (false, libc::EPERM),
+        (true, libc::EPERM),
+        (true, libc::ESRCH),
+        (true, 0),
+    ] {
+        let mut child = Command::new("sh")
+            .args(["-c", "read line"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("controlled child");
+        let pid = child.id();
+        let mut input = child.stdin.take();
+        let (events, _rx) = mpsc::channel();
+        let (signals, calls) = mpsc::channel();
+        let (joining, joined) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (probes, attempts) = mpsc::channel();
+        let mut n = 0;
+        let hooks = foreground::Hooks {
+            before_observe: Some(gate),
+            before_join: Some(joining),
+            signals: Some(signals),
+            before_probe: Some(Box::new(move || {
+                probes.send(()).expect("trace probe");
+                n += 1;
+                if n == 2 {
+                    return Err(path_std_io::Error::from_raw_os_error(libc::EINTR));
+                }
+                Ok(())
+            })),
+            fake_signal: Some(Box::new(move |target| {
+                if target < 0 {
+                    return Ok(());
+                }
+                if exits {
+                    drop(input.take());
+                    assert!(foreground::waitable(pid, 0).expect("exit before direct signal"));
+                }
+                if errno == 0 {
+                    Ok(())
+                } else {
+                    Err(path_std_io::Error::from_raw_os_error(errno))
+                }
+            })),
+            ..Default::default()
+        };
+        let fg = Foreground::start(child, events, || {}, hooks);
+        let worker = std::thread::spawn(move || {
+            let _ = done.send(fg.finish(ShellWaitEvent::TimedOut));
+        });
+        let timeout = path_std_time::Duration::from_secs(5);
+        if exits {
+            joined.recv_timeout(timeout).expect("safe join");
+            assert!(foreground::waitable(pid, libc::WNOHANG).expect("exit still pinned"));
+            release.send(()).expect("start observer");
+            let (_, event) = result
+                .recv_timeout(timeout)
+                .expect("completion")
+                .expect("reaped");
+            assert_eq!(event, ShellWaitEvent::TimedOut);
+            assert_eq!(
+                foreground::waitable(pid, 0)
+                    .expect_err("already reaped")
+                    .raw_os_error(),
+                Some(libc::ECHILD)
+            );
+        } else {
+            let error = result
+                .recv_timeout(timeout)
+                .expect("no foreground join")
+                .expect_err("signal failed");
+            assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+            assert!(joined.try_recv().is_err());
+            release.send(()).expect("permit background cleanup");
+            let deadline = path_std_time::Instant::now() + timeout;
+            while foreground::waitable(pid, libc::WNOHANG).is_ok() {
+                assert!(
+                    path_std_time::Instant::now() < deadline,
+                    "unreaped after failure"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                foreground::waitable(pid, libc::WNOHANG)
+                    .expect_err("eventual reap")
+                    .raw_os_error(),
+                Some(libc::ECHILD)
+            );
+        }
+        worker.join().expect("coordinator");
+        assert_eq!(attempts.try_iter().count(), if errno == 0 { 1 } else { 3 });
+        assert_eq!(
+            calls.try_iter().collect::<Vec<_>>(),
+            [-(pid as i32), pid as i32]
+        );
+    }
+}
+
+/// Cancellation must neither signal nor free an exited child's PID before
+/// the late observer starts. Exercise the no-fd channel fallback as well.
+#[cfg(unix)]
+#[test]
+fn cancellation_before_first_observation_preserves_real_exit() {
+    use std::os::unix::process::CommandExt;
+    let child = Command::new("sh")
+        .args(["-c", "exit 37"])
+        .process_group(0)
+        .spawn()
+        .expect("spawn child");
+    let pid = child.id();
+    let (cancel, cancel_rx) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let (joining, joining_rx) = mpsc::channel();
+    let (signals, observed_signals) = mpsc::channel();
+    let state = ShellWaitState::start_with_wake_pipe(
+        ShellProcess {
+            child,
+            stdout: None,
+            stderr: None,
+            #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+            output_users: None,
+        },
+        Some(cancel_rx),
+        None,
+        None,
+        foreground::Hooks {
+            before_observe: Some(gate),
+            before_join: Some(joining),
+            signals: Some(signals),
+            ..Default::default()
+        },
+    );
+    let worker = std::thread::spawn(move || state.wait(CapturedOutput::default()));
+    assert!(foreground::waitable(pid, 0).expect("child exit"));
+    cancel.send(()).expect("cancel");
+    joining_rx
+        .recv_timeout(path_std_time::Duration::from_secs(5))
+        .expect("coordinator before join");
+    assert!(foreground::waitable(pid, libc::WNOHANG).expect("pinned exit"));
+    assert!(!worker.is_finished());
+    release.send(()).expect("release observer");
+    let result = worker.join().expect("wait worker");
+    assert_eq!(observed_signals.try_iter().count(), 0);
+    assert_eq!(result.termination_reason, ShellTerminationReason::Exit);
+    assert_eq!(result.status_code, Some(37));
+    assert_eq!(
+        foreground::waitable(pid, libc::WNOHANG)
+            .expect_err("child already reaped")
+            .raw_os_error(),
+        Some(libc::ECHILD)
+    );
 }
 
 /// Exercise the real pipe/PTY coordinator, not only the capture clock: a

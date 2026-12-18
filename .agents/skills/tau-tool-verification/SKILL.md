@@ -237,6 +237,8 @@ until the producer reports its actual terminal. User-shell timeouts remain
 independent and expose `termination_reason: timeout`, not a duplicate `timed_out`.
 On Unix, verify cancellation while stdout is continuously writing, and verify
 that foreground exit settles even when an escaped descendant keeps writing.
+Check that cancellation waits for the foreground reap even with closed output.
+If the child is already waitable, expect its real status and no group signal.
 Give each test writer a finite watchdog.
 Routine watch and directory-lock mutations return no echoed boolean flags.
 

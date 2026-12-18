@@ -10,11 +10,17 @@ For the barriers in [SPEC-tau-ext-shell-directory-locking](SPEC-tau-ext-shell-di
 settlement waits for the foreground process and its output coordinator.
 Detached descendants do not extend the barrier.
 
-On Unix, shell execution transfers the foreground `Child` to one dedicated
-waiter, which reaps it and reports process exit. The result coordinator retains
-the process-group identity, handles cancellation and user-shell deadlines, initiates group
-termination, drains bounded output, and reports the result. Non-Unix
-coordinators retain and reap the child directly. Model shell execution has no
+The result coordinator owns and reaps the foreground child. On Unix, a
+separate observer reports exit without reaping. On cancellation or user-shell
+timeout, the coordinator checks for an already waitable exit without reaping
+and preserves that status without signalling. Otherwise it targets the group
+while the child still pins its ID. Group success may cover only a descendant,
+so the coordinator also signals the foreground child directly and checks for
+exit if signalling fails. The coordinator joins the observer before
+reaping, then starts the bounded output drain. A failed observation or signal
+reports wait failure rather than blocking on a possibly live child.
+
+Model shell execution has no
 local execution timer; the harness sends an immediate cooperative request when
 its live cancellation schedule expires. The extension does not cancel work in response to informational schedule events. See
 [SPEC-tool-cancellation-scheduling](../../../specs/SPEC-tool-cancellation-scheduling.md).
@@ -29,7 +35,7 @@ supported allocators create Tau's PTY endpoints atomically close-on-exec; this
 guarantee does not cover independent descriptors allocated inside the
 platform's process-spawn implementation. On all Unix targets,
 commands run in a separate session/process group and cancellation or timeout
-kills that process group. On
+targets that process group while the foreground child is running. On
 non-Unix/Windows, cancellation and timeout use direct-child termination and a
 bounded post-terminal pipe drain; descendants outside the direct child may still
 survive, but they must not make the shell result wait indefinitely for pipe EOF.

@@ -5,6 +5,10 @@ use std::{io as path_std_io, os as path_std_os, sync as path_std_sync, time as p
 use crate::tools as path_crate_tools;
 
 mod decoded_capture;
+#[cfg(unix)]
+mod foreground;
+#[cfg(unix)]
+use foreground::{Foreground, ShellWaitEvent};
 mod output_stream;
 #[cfg(all(test, unix))]
 mod streaming_control_tests;
@@ -874,17 +878,6 @@ const SHELL_READ_ATTEMPTS_PER_PASS: usize = 32;
 const USER_SHELL_DRAIN_AFTER_DONE: std::time::Duration = path_std_time::Duration::from_millis(50);
 
 #[cfg(unix)]
-fn set_user_shell_nonblocking(fd: path_std_os::fd::RawFd) {
-    #[allow(unsafe_code)]
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if 0 <= flags {
-            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
-    }
-}
-
-#[cfg(unix)]
 fn read_available_user_shell<R: std::io::Read>(
     pipe: &mut Option<R>,
     stream: tau_proto::ShellStream,
@@ -930,369 +923,37 @@ fn read_available_user_shell<R: std::io::Read>(
 }
 
 #[cfg(unix)]
-enum UserShellEvent {
-    Exited(std::process::ExitStatus),
-    WaitFailed,
-    Cancelled,
-}
-
-#[cfg(unix)]
-fn apply_user_shell_event(
-    event: UserShellEvent,
-    status: &mut Option<std::process::ExitStatus>,
-    wait_failed: &mut bool,
-    cancelled: &mut bool,
-) -> bool {
-    match event {
-        UserShellEvent::Exited(received) => {
-            *status = Some(received);
-            true
-        }
-        UserShellEvent::WaitFailed => {
-            *wait_failed = true;
-            true
-        }
-        UserShellEvent::Cancelled => {
-            *cancelled = true;
-            false
-        }
-    }
-}
-
-#[cfg(unix)]
-fn collect_user_shell_status(
-    event_rx: &mpsc::Receiver<UserShellEvent>,
-    status: &mut Option<std::process::ExitStatus>,
-    wait_failed: &mut bool,
-    cancelled: &mut bool,
-) -> bool {
-    use std::sync::mpsc::TryRecvError;
-
-    if status.is_some() || *wait_failed {
-        return true;
-    }
-    match event_rx.try_recv() {
-        Ok(event) => apply_user_shell_event(event, status, wait_failed, cancelled),
-        Err(TryRecvError::Disconnected) => {
-            *wait_failed = true;
-            true
-        }
-        Err(TryRecvError::Empty) => false,
-    }
-}
-
-#[cfg(unix)]
-fn wait_for_user_shell_event_until(
-    event_rx: &mpsc::Receiver<UserShellEvent>,
-    deadline: std::time::Instant,
-    status: &mut Option<std::process::ExitStatus>,
-    wait_failed: &mut bool,
-    cancelled: &mut bool,
-) {
-    let timeout = deadline.saturating_duration_since(path_std_time::Instant::now());
-    match event_rx.recv_timeout(timeout) {
-        Ok(event) => {
-            let _ = apply_user_shell_event(event, status, wait_failed, cancelled);
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            *wait_failed = true;
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {}
-    }
-}
-
-#[cfg(unix)]
-fn user_shell_poll_timeout_ms(deadline: std::time::Instant) -> i32 {
-    let now = path_std_time::Instant::now();
-    if deadline <= now {
-        return 0;
-    }
-    let remaining = deadline - now;
-    i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX)
-}
-
-#[cfg(unix)]
-fn drain_user_shell_wake_fd(wake_read: &path_std_os::fd::OwnedFd) {
-    use std::os::fd::AsRawFd;
-
-    let mut buf = [0u8; 16];
-    loop {
-        #[allow(unsafe_code)]
-        let n = unsafe {
-            libc::read(
-                wake_read.as_raw_fd(),
-                buf.as_mut_ptr().cast::<libc::c_void>(),
-                buf.len(),
-            )
-        };
-        if 0 < n {
-            continue;
-        }
-        break;
-    }
-}
-
-#[cfg(unix)]
-fn push_user_shell_poll_fd(poll_fds: &mut Vec<libc::pollfd>, fd: path_std_os::fd::RawFd) {
-    poll_fds.push(libc::pollfd {
-        fd,
-        events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
-        revents: 0,
-    });
-}
-
-#[cfg(unix)]
-fn user_shell_poll_fds(
-    stdout_pipe: Option<&ShellStdout>,
-    stderr_pipe: Option<&ShellStderr>,
-    wake_read: Option<&path_std_os::fd::OwnedFd>,
-) -> Vec<libc::pollfd> {
-    use std::os::fd::AsRawFd;
-
-    let mut poll_fds = Vec::new();
-    if let Some(pipe) = stdout_pipe {
-        push_user_shell_poll_fd(&mut poll_fds, pipe.as_raw_fd());
-    }
-    if let Some(pipe) = stderr_pipe {
-        push_user_shell_poll_fd(&mut poll_fds, pipe.as_raw_fd());
-    }
-    if let Some(wake_read) = wake_read {
-        push_user_shell_poll_fd(&mut poll_fds, wake_read.as_raw_fd());
-    }
-    poll_fds
-}
-
-#[cfg(unix)]
 fn dispatch_user_shell_command_unix(
     cmd: tau_proto::UiShellCommand,
-    mut process: ShellProcess,
+    process: ShellProcess,
     timeout: path_std_time::Duration,
     tx: &Output,
     cancel_rx: mpsc::Receiver<()>,
 ) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    let pid = process.child.id();
-    debug!(
-        pid,
-        timeout_ms = timeout.as_millis(),
-        "waiting for user shell child"
-    );
-
-    let mut stdout_pipe = process.stdout.take();
-    let mut stderr_pipe = process.stderr.take();
-    #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-    let mut output_users = process.output_users.take();
-    if let Some(pipe) = stdout_pipe.as_ref() {
-        set_user_shell_nonblocking(pipe.as_raw_fd());
-    }
-    if let Some(pipe) = stderr_pipe.as_ref() {
-        set_user_shell_nonblocking(pipe.as_raw_fd());
-    }
-
-    let mut wake_fds = [0; 2];
-    #[allow(unsafe_code)]
-    let wake_pipe_ok = unsafe { libc::pipe(wake_fds.as_mut_ptr()) == 0 };
-    let (wake_read, wake_write) = if wake_pipe_ok {
-        #[allow(unsafe_code)]
-        unsafe {
-            (
-                Some(OwnedFd::from_raw_fd(wake_fds[0])),
-                Some(OwnedFd::from_raw_fd(wake_fds[1])),
-            )
-        }
-    } else {
-        (None, None)
-    };
-    if let Some(wake_read) = wake_read.as_ref() {
-        set_user_shell_nonblocking(wake_read.as_raw_fd());
-    }
-    let waiter_wake_read = wake_read.as_ref().and_then(|wake_read| {
-        #[allow(unsafe_code)]
-        let fd = unsafe { libc::dup(wake_read.as_raw_fd()) };
-        if 0 <= fd {
-            #[allow(unsafe_code)]
-            unsafe {
-                Some(OwnedFd::from_raw_fd(fd))
-            }
-        } else {
-            None
-        }
-    });
-    let cancel_wake_write = wake_write.as_ref().and_then(|wake_write| {
-        #[allow(unsafe_code)]
-        let fd = unsafe { libc::dup(wake_write.as_raw_fd()) };
-        if 0 <= fd {
-            #[allow(unsafe_code)]
-            unsafe {
-                Some(OwnedFd::from_raw_fd(fd))
-            }
-        } else {
-            None
-        }
-    });
-    let (event_tx, event_rx) = mpsc::channel::<UserShellEvent>();
-    let cancel_event_tx = event_tx.clone();
-    let cancelled_by_request = Arc::new(AtomicBool::new(false));
-    let cancel_flag = Arc::clone(&cancelled_by_request);
-    let _cancel_waiter = std::thread::spawn(move || {
-        if cancel_rx.recv().is_ok() {
-            cancel_flag.store(true, Ordering::SeqCst);
-            let _ = cancel_event_tx.send(UserShellEvent::Cancelled);
-            if let Some(wake_write) = cancel_wake_write {
-                let byte = [1u8];
-                #[allow(unsafe_code)]
-                unsafe {
-                    let _ = libc::write(
-                        wake_write.as_raw_fd(),
-                        byte.as_ptr().cast::<libc::c_void>(),
-                        byte.len(),
-                    );
-                }
-            }
-        }
-    });
-
-    let _waiter = std::thread::spawn(move || {
-        let _wake_read_guard = waiter_wake_read;
-        let status = process.child.wait();
-        debug!(pid, status = ?status, "user shell child waiter finished");
-        match status {
-            Ok(status) => {
-                let _ = event_tx.send(UserShellEvent::Exited(status));
-            }
-            Err(_) => {
-                let _ = event_tx.send(UserShellEvent::WaitFailed);
-            }
-        }
-        if let Some(wake_write) = wake_write {
-            let byte = [1u8];
-            #[allow(unsafe_code)]
-            unsafe {
-                let _ = libc::write(
-                    wake_write.as_raw_fd(),
-                    byte.as_ptr().cast::<libc::c_void>(),
-                    byte.len(),
-                );
-            }
-        }
-    });
-
+    let mut state = ShellWaitState::start(process, Some(cancel_rx), None);
     let mut capture = UserCapture::new(cmd.include_in_context);
-    let mut status = None;
-    let mut wait_failed = false;
-    let mut timed_out = false;
-    let mut cancelled = false;
     let deadline = path_std_time::Instant::now() + timeout;
+    let mut pending = None;
+    let event = loop {
+        state.read_user_output(&cmd, &mut capture, tx);
+        if let Some(event) = ShellWaitEvent::collect(&state.event_rx, pending.take()) {
+            break event;
+        }
+        if path_std_time::Instant::now() >= deadline {
+            break ShellWaitEvent::TimedOut;
+        }
+        pending = state.wait_for_io_or_wake(Some(deadline), None);
+    };
+    let (status, cancelled, timed_out) = state.finish_child(event);
 
-    loop {
-        read_available_user_shell(
-            &mut stdout_pipe,
-            tau_proto::ShellStream::Stdout,
-            &cmd.command_id,
-            &cmd.target_agent_id,
-            &mut capture,
-            tx,
-        );
-        read_available_user_shell(
-            &mut stderr_pipe,
-            tau_proto::ShellStream::Stderr,
-            &cmd.command_id,
-            &cmd.target_agent_id,
-            &mut capture,
-            tx,
-        );
-        if collect_user_shell_status(&event_rx, &mut status, &mut wait_failed, &mut cancelled) {
-            break;
-        }
-        if cancelled_by_request.load(Ordering::SeqCst) {
-            cancelled = true;
-            kill_process_group_by_pid(pid);
-            break;
-        }
-        let now = path_std_time::Instant::now();
-        if deadline <= now {
-            timed_out = true;
-            kill_process_group_by_pid(pid);
-            break;
-        }
-
-        let mut poll_fds = user_shell_poll_fds(
-            stdout_pipe.as_ref(),
-            stderr_pipe.as_ref(),
-            wake_read.as_ref(),
-        );
-
-        if poll_fds.is_empty() {
-            wait_for_user_shell_event_until(
-                &event_rx,
-                deadline,
-                &mut status,
-                &mut wait_failed,
-                &mut cancelled,
-            );
-            continue;
-        }
-
-        #[allow(unsafe_code)]
-        unsafe {
-            let _ = libc::poll(
-                poll_fds.as_mut_ptr(),
-                poll_fds.len() as libc::nfds_t,
-                user_shell_poll_timeout_ms(deadline),
-            );
-        }
-        if let Some(wake_read) = wake_read.as_ref() {
-            drain_user_shell_wake_fd(wake_read);
-        }
-        if cancelled_by_request.load(Ordering::SeqCst) {
-            cancelled = true;
-            kill_process_group_by_pid(pid);
-            break;
-        }
-    }
-
-    #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-    drop(output_users.take());
     let drain_deadline = path_std_time::Instant::now() + USER_SHELL_DRAIN_AFTER_DONE;
     loop {
-        read_available_user_shell(
-            &mut stdout_pipe,
-            tau_proto::ShellStream::Stdout,
-            &cmd.command_id,
-            &cmd.target_agent_id,
-            &mut capture,
-            tx,
-        );
-        read_available_user_shell(
-            &mut stderr_pipe,
-            tau_proto::ShellStream::Stderr,
-            &cmd.command_id,
-            &cmd.target_agent_id,
-            &mut capture,
-            tx,
-        );
-        let _ = collect_user_shell_status(&event_rx, &mut status, &mut wait_failed, &mut cancelled);
-        if (stdout_pipe.is_none() && stderr_pipe.is_none())
-            || drain_deadline <= path_std_time::Instant::now()
-        {
+        state.read_user_output(&cmd, &mut capture, tx);
+        let mut poll_fds = state.output_poll_fds();
+        if poll_fds.is_empty() || drain_deadline <= path_std_time::Instant::now() {
             break;
         }
-
-        let mut poll_fds = user_shell_poll_fds(stdout_pipe.as_ref(), stderr_pipe.as_ref(), None);
-        if poll_fds.is_empty() {
-            break;
-        }
-        #[allow(unsafe_code)]
-        unsafe {
-            let _ = libc::poll(
-                poll_fds.as_mut_ptr(),
-                poll_fds.len() as libc::nfds_t,
-                user_shell_poll_timeout_ms(drain_deadline),
-            );
-        }
+        shell_wait_poll_fds_until(&mut poll_fds, Some(drain_deadline));
     }
 
     let status_note = if timed_out {
@@ -1302,7 +963,7 @@ fn dispatch_user_shell_command_unix(
         ))
     } else if cancelled {
         Some("command cancelled".to_owned())
-    } else if wait_failed {
+    } else if status.is_none() {
         Some("wait failed".to_owned())
     } else {
         None
@@ -1518,48 +1179,6 @@ fn shell_wait_read_available<R: std::io::Read>(
 }
 
 #[cfg(unix)]
-enum ShellWaitEvent {
-    Exited(std::process::ExitStatus),
-    WaitFailed,
-    Cancelled,
-}
-
-#[cfg(unix)]
-fn shell_wait_apply_event(
-    event: ShellWaitEvent,
-    status: &mut Option<std::process::ExitStatus>,
-) -> bool {
-    match event {
-        ShellWaitEvent::Exited(received) => {
-            *status = Some(received);
-            true
-        }
-        ShellWaitEvent::WaitFailed => {
-            *status = None;
-            true
-        }
-        ShellWaitEvent::Cancelled => false,
-    }
-}
-
-#[cfg(unix)]
-fn shell_wait_collect_status(
-    event_rx: &mpsc::Receiver<ShellWaitEvent>,
-    status: &mut Option<std::process::ExitStatus>,
-) -> bool {
-    use std::sync::mpsc::TryRecvError;
-
-    if status.is_some() {
-        return true;
-    }
-    match event_rx.try_recv() {
-        Ok(event) => shell_wait_apply_event(event, status),
-        Err(TryRecvError::Empty) => false,
-        Err(TryRecvError::Disconnected) => true,
-    }
-}
-
-#[cfg(unix)]
 fn shell_wait_recv_event_until(
     event_rx: &mpsc::Receiver<ShellWaitEvent>,
     deadline: Option<std::time::Instant>,
@@ -1685,13 +1304,6 @@ impl ShellWaitWakePipe {
 }
 
 #[cfg(unix)]
-enum ShellWaitPoll {
-    Continue,
-    Finished,
-    Cancelled,
-}
-
-#[cfg(unix)]
 struct ShellWaitState {
     /// Child process id used as process-group id for termination.
     pid: u32,
@@ -1706,8 +1318,8 @@ struct ShellWaitState {
     wake_read: Option<path_std_os::fd::OwnedFd>,
     /// Receiver for child-exit and cancellation events.
     event_rx: mpsc::Receiver<ShellWaitEvent>,
-    /// Cross-thread cancellation flag set by the cancellation waiter.
-    cancelled_by_request: std::sync::Arc<path_std_sync::atomic::AtomicBool>,
+    /// Consumed once, before either output drain begins.
+    foreground: Option<Foreground>,
     /// Bounded test notification at a closed-output poll boundary.
     #[cfg(test)]
     closed_output_poll: Option<mpsc::SyncSender<()>>,
@@ -1725,7 +1337,14 @@ impl ShellWaitState {
         } else {
             ShellWaitWakePipe::open()
         };
-        Self::start_with_wake_pipe(process, cancel_rx, lifecycle_wake, wake_pipe)
+        Self::start_with_wake_pipe(
+            process,
+            cancel_rx,
+            lifecycle_wake,
+            wake_pipe,
+            #[cfg(test)]
+            Default::default(),
+        )
     }
 
     fn start_with_wake_pipe(
@@ -1733,10 +1352,9 @@ impl ShellWaitState {
         cancel_rx: Option<mpsc::Receiver<()>>,
         lifecycle_wake: Option<path_std_task::Waker>,
         wake_pipe: Option<ShellWaitWakePipe>,
+        #[cfg(test)] hooks: foreground::Hooks,
     ) -> Self {
         use std::os::fd::AsRawFd;
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
 
         let pid = process.child.id();
         debug!(
@@ -1757,15 +1375,10 @@ impl ShellWaitState {
         let cancel_wake_write = wake_pipe
             .as_ref()
             .and_then(|wake_pipe| shell_wait_dup_owned_fd(&wake_pipe.write));
-        let waiter_wake_read = wake_pipe
-            .as_ref()
-            .and_then(|wake_pipe| shell_wait_dup_owned_fd(&wake_pipe.read));
         let (event_tx, event_rx) = mpsc::channel::<ShellWaitEvent>();
-        let cancelled_by_request = Arc::new(AtomicBool::new(false));
         spawn_shell_cancel_waiter(
             pid,
             cancel_rx,
-            Arc::clone(&cancelled_by_request),
             cancel_wake_write,
             event_tx.clone(),
             lifecycle_wake.clone(),
@@ -1774,13 +1387,19 @@ impl ShellWaitState {
         let (wake_read, wake_write) = wake_pipe
             .map(|wake_pipe| (Some(wake_pipe.read), Some(wake_pipe.write)))
             .unwrap_or((None, None));
-        spawn_shell_child_waiter(
-            pid,
+        let foreground = Foreground::start(
             process.child,
-            wake_write,
-            waiter_wake_read,
             event_tx,
-            lifecycle_wake,
+            move || {
+                if let Some(wake) = lifecycle_wake {
+                    wake.wake();
+                }
+                if let Some(write) = wake_write {
+                    shell_wait_write_wake_byte(&write);
+                }
+            },
+            #[cfg(test)]
+            hooks,
         );
         Self {
             pid,
@@ -1790,102 +1409,86 @@ impl ShellWaitState {
             output_users: process.output_users,
             wake_read,
             event_rx,
-            cancelled_by_request,
+            foreground: Some(foreground),
             #[cfg(test)]
             closed_output_poll: None,
         }
     }
 
     fn wait(mut self, mut output: CapturedOutput) -> WaitResult {
-        debug!(pid = self.pid, "waiting for shell child");
-        let mut status = None;
-        let mut cancelled = false;
-
-        loop {
-            match self.poll_until_terminal(&mut output, &mut status) {
-                ShellWaitPoll::Continue => {}
-                ShellWaitPoll::Finished => break,
-                ShellWaitPoll::Cancelled => {
-                    cancelled = true;
-                    break;
-                }
+        let mut pending = None;
+        let event = loop {
+            if let Some(stream) = output.stream.as_ref() {
+                stream.drain_wake();
             }
-        }
+            self.read_available_output(&mut output);
+            if let Some(event) = ShellWaitEvent::collect(&self.event_rx, pending.take()) {
+                break event;
+            }
+            if let Some(stream) = output.stream.as_mut() {
+                stream.poll(path_std_time::Instant::now());
+            }
+            let stream = output.stream.as_ref();
+            pending =
+                self.wait_for_io_or_wake(stream.and_then(OutputStreamCapture::deadline), stream);
+        };
 
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-        drop(self.output_users.take());
-        self.drain_after_terminal(&mut output, &mut status);
+        let (status, cancelled, timed_out) = self.finish_child(event);
+        self.drain_after_terminal(&mut output);
         output.finish();
         debug!(pid = self.pid, status = ?status, cancelled, "shell wait completed");
-        wait_result_from_parts(status, false, cancelled, output)
+        wait_result_from_parts(status, timed_out, cancelled, output)
     }
 
-    fn poll_until_terminal(
+    fn finish_child(
         &mut self,
-        output: &mut CapturedOutput,
-        status: &mut Option<std::process::ExitStatus>,
-    ) -> ShellWaitPoll {
-        use std::sync::atomic::Ordering;
-
-        if let Some(stream) = output.stream.as_ref() {
-            stream.drain_wake();
-        }
-        self.read_available_output(output);
-        if shell_wait_collect_status(&self.event_rx, status) {
-            debug!(pid = self.pid, status = ?status, "shell wait loop observed child status");
-            return ShellWaitPoll::Finished;
-        }
-        if self.cancelled_by_request.load(Ordering::SeqCst) {
-            debug!(
-                pid = self.pid,
-                "shell wait loop observed cancellation; killing process group"
-            );
-            kill_process_group_by_pid(self.pid);
-            return ShellWaitPoll::Cancelled;
-        }
-
-        let now = path_std_time::Instant::now();
-        if let Some(stream) = output.stream.as_mut() {
-            stream.poll(now);
-        }
-        let wake_deadline = output
-            .stream
-            .as_ref()
-            .and_then(OutputStreamCapture::deadline);
-        if let Some(event) = self.wait_for_io_or_wake(wake_deadline, output) {
-            match event {
-                ShellWaitEvent::Exited(received) => {
-                    *status = Some(received);
-                    debug!(pid = self.pid, status = ?status, "shell wait loop observed child status");
-                    return ShellWaitPoll::Finished;
-                }
-                ShellWaitEvent::WaitFailed => {
-                    *status = None;
-                    debug!(pid = self.pid, status = ?status, "shell wait loop observed child status");
-                    return ShellWaitPoll::Finished;
-                }
-                ShellWaitEvent::Cancelled => {
-                    debug!(
-                        pid = self.pid,
-                        "shell wait loop observed cancellation; killing process group"
-                    );
-                    kill_process_group_by_pid(self.pid);
-                    return ShellWaitPoll::Cancelled;
-                }
+        event: ShellWaitEvent,
+    ) -> (Option<std::process::ExitStatus>, bool, bool) {
+        let child = self.foreground.take().expect("single foreground wait");
+        let result = child.finish(event);
+        #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+        drop(self.output_users.take());
+        match result {
+            Ok((status, reason)) => (
+                Some(status),
+                matches!(reason, ShellWaitEvent::Cancelled),
+                matches!(reason, ShellWaitEvent::TimedOut),
+            ),
+            Err(error) => {
+                tracing::warn!(pid = self.pid, %error, "shell child wait failed");
+                (None, false, false)
             }
         }
-        ShellWaitPoll::Continue
     }
 
-    fn drain_after_terminal(
+    fn read_user_output(
         &mut self,
-        output: &mut CapturedOutput,
-        status: &mut Option<std::process::ExitStatus>,
+        cmd: &tau_proto::UiShellCommand,
+        capture: &mut UserCapture,
+        tx: &Output,
     ) {
+        read_available_user_shell(
+            &mut self.stdout_pipe,
+            tau_proto::ShellStream::Stdout,
+            &cmd.command_id,
+            &cmd.target_agent_id,
+            capture,
+            tx,
+        );
+        read_available_user_shell(
+            &mut self.stderr_pipe,
+            tau_proto::ShellStream::Stderr,
+            &cmd.command_id,
+            &cmd.target_agent_id,
+            capture,
+            tx,
+        );
+    }
+
+    fn drain_after_terminal(&mut self, output: &mut CapturedOutput) {
         let drain_deadline = path_std_time::Instant::now() + SHELL_WAIT_DRAIN_AFTER_DONE;
         loop {
             self.read_available_output(output);
-            let _ = shell_wait_collect_status(&self.event_rx, status);
             if self.stdout_pipe.is_none() && self.stderr_pipe.is_none() {
                 trace!(pid = self.pid, "shell output drain completed");
                 break;
@@ -1911,10 +1514,10 @@ impl ShellWaitState {
     fn wait_for_io_or_wake(
         &self,
         deadline: Option<std::time::Instant>,
-        output: &CapturedOutput,
+        stream: Option<&OutputStreamCapture>,
     ) -> Option<ShellWaitEvent> {
         let mut poll_fds = self.output_and_wake_poll_fds();
-        if let Some(stream) = output.stream.as_ref() {
+        if let Some(stream) = stream {
             poll_fds.push(libc::pollfd {
                 fd: stream.capacity_fd(),
                 events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
@@ -1979,22 +1582,16 @@ impl ShellWaitState {
 fn spawn_shell_cancel_waiter(
     pid: u32,
     cancel_rx: Option<mpsc::Receiver<()>>,
-    cancelled_by_request: std::sync::Arc<path_std_sync::atomic::AtomicBool>,
     cancel_wake_write: Option<path_std_os::fd::OwnedFd>,
     event_tx: mpsc::Sender<ShellWaitEvent>,
     lifecycle_wake: Option<path_std_task::Waker>,
 ) {
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
-
     let Some(cancel_rx) = cancel_rx else {
         return;
     };
-    let cancelled_by_request = Arc::clone(&cancelled_by_request);
     std::thread::spawn(move || {
         if cancel_rx.recv().is_ok() {
             debug!(pid, "shell cancellation signal received");
-            cancelled_by_request.store(true, Ordering::SeqCst);
             let _ = event_tx.send(ShellWaitEvent::Cancelled);
             if let Some(wake) = lifecycle_wake {
                 wake.wake();
@@ -2003,40 +1600,6 @@ fn spawn_shell_cancel_waiter(
                 trace!(pid, "waking shell wait loop after cancellation");
                 shell_wait_write_wake_byte(&cancel_wake_write);
             }
-        }
-    });
-}
-
-#[cfg(unix)]
-fn spawn_shell_child_waiter(
-    pid: u32,
-    mut child: std::process::Child,
-    wake_write: Option<path_std_os::fd::OwnedFd>,
-    waiter_wake_read: Option<path_std_os::fd::OwnedFd>,
-    event_tx: mpsc::Sender<ShellWaitEvent>,
-    lifecycle_wake: Option<path_std_task::Waker>,
-) {
-    let _waiter = std::thread::spawn(move || {
-        // Keep a duplicate read end alive until the waiter publishes status and
-        // writes the final wake byte. Otherwise a foreground loop that returns
-        // early after timeout/cancellation could drop the last reader first,
-        // turning this best-effort wake into an avoidable no-reader write.
-        let _wake_read_guard = waiter_wake_read;
-        let status = child.wait();
-        debug!(pid, status = ?status, "shell child waiter finished");
-        match status {
-            Ok(status) => {
-                let _ = event_tx.send(ShellWaitEvent::Exited(status));
-            }
-            Err(_) => {
-                let _ = event_tx.send(ShellWaitEvent::WaitFailed);
-            }
-        }
-        if let Some(wake) = lifecycle_wake {
-            wake.wake();
-        }
-        if let Some(wake_write) = wake_write {
-            shell_wait_write_wake_byte(&wake_write);
         }
     });
 }
@@ -2420,14 +1983,6 @@ fn exit_status_signal(status: &std::process::ExitStatus) -> Option<i32> {
 #[cfg(not(unix))]
 fn exit_status_signal(_status: &std::process::ExitStatus) -> Option<i32> {
     None
-}
-
-#[cfg(unix)]
-fn kill_process_group_by_pid(pid: u32) {
-    #[allow(unsafe_code)]
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
 }
 
 fn process_facts(

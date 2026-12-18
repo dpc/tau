@@ -54,7 +54,9 @@ as a barrier within one provider response for the same agent and shell instance.
 Calls between barriers can overlap. A barrier waits for earlier direct calls to
 settle, including calls the harness moved to the background. Later calls wait
 for the barrier to succeed. Progress and cancellation requests do not count as
-settlement.
+settlement. A successfully cancelled Unix shell call retains its automatic
+guard and barrier position through the foreground reap and bounded drain
+described in [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md).
 
 If a barrier fails, is rejected, is missing, or is canceled, the shell skips
 the remaining calls in the scope, including unlocks. Earlier work still drains.

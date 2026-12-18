@@ -161,7 +161,8 @@ this does not strengthen independent descriptor allocation in Rust's macOS
 fork/exec implementation, whose exec-status pipe retains a small inheritance
 race. The child still starts in its own session without gaining the harness
 terminal as a controlling terminal. Other targets, including unvalidated BSD
-targets, retain pipe capture and closed stdin.
+targets, retain pipe capture and closed stdin. On Unix, both command paths
+share foreground observation, cancellation and reaping.
 See
 [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md).
 
