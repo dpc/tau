@@ -7908,6 +7908,12 @@ fn disconnect_with_multiple_inflight_tools_cleans_up_all_calls() {
         1,
         "first foreground commit must not drain work before the batch completes"
     );
+    let agent = &h.agent_runtime.agent_registry.agents[&cid];
+    assert!(agent.dispatch.in_flight_prompt.is_none());
+    assert!(
+        matches!(&agent.turn.turn_state, AgentTurnState::ToolsRunning { remaining_calls }
+        if remaining_calls.sole_remaining().is_some_and(|call| call.as_str() == "running-call"))
+    );
     h.handle_extension_event(
         "disconnect-terminal-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
@@ -8339,4 +8345,117 @@ fn shown_tool_failure_examples_are_agent_scoped() {
             .is_empty()
     );
     h.shutdown().expect("shutdown");
+}
+/// A stream-local rejection may never recover. Its pending terminal must not
+/// prevent another agent's committed error from resuming that agent, even
+/// when both calls used one provider. Only that provider's scheduler drain
+/// waits for every foreground terminal in the disconnect.
+#[test]
+fn disconnect_settles_each_committed_agent_before_unrelated_retry() {
+    for provider in ["conn-owner", "conn-wrong"] {
+        let (_td, mut h) = setup_routed_test_tool_call("disconnect-a", "owned_tool");
+        let a = test_user_agent(&h);
+        h.tool_routing.registry.register(
+            &crate::test_connection_id(provider),
+            shared_test_tool_spec("second_tool"),
+        );
+        let side_cid = h.create_durable_user_agent(
+            h.session_runtime.current_session_id.clone(),
+            &h.config.selected_role.clone(),
+        );
+        let first_prompt_id = test_agent_prompt_id("sp-b");
+        seed_agent_thinking(&mut h, &side_cid, first_prompt_id.as_str());
+        h.prompt_coordination
+            .prompt_runtime
+            .agents
+            .insert(first_prompt_id.clone(), side_cid.clone());
+        let mut response = provider_text_response(
+            &first_prompt_id,
+            durable_agent_id_for_conversation(&h, &side_cid),
+            "",
+        );
+        response.output_items = vec![ContextItem::ToolCall(ToolCallItem {
+            call_id: "disconnect-b".into(),
+            name: ToolName::new("second_tool"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: CborValue::Map(Vec::new()),
+            raw_arguments_json: None,
+            responses_envelope: None,
+        })];
+        response.stop_reason = tau_proto::ProviderStopReason::ToolCalls;
+        h.handle_provider_response_finished(response)
+            .expect("route second tool");
+
+        assert_eq!(
+            h.tool_routing.tool_runtime.pending_tool_providers["disconnect-b"].as_str(),
+            provider
+        );
+        let errors = |h: &Harness, id: &str| {
+            event_log_count(
+                h,
+                |event| matches!(event, Event::ProviderToolError(e) if e.call_id.as_str() == id),
+            )
+        };
+
+        // A synthetic FIFO sentinel, outside both provider rounds.
+        let queued = connect_test_tool(&mut h, "conn-queue");
+        h.tool_routing.registry.register(
+            &crate::test_connection_id("conn-queue"),
+            shared_test_tool_spec("queued_tool"),
+        );
+        h.tool_routing.tool_runtime.tool_turn.push(
+            a.clone(),
+            AgentToolCall {
+                call_ref: None,
+                id: "queued-sentinel".into(),
+                name: ToolName::new("queued_tool"),
+                tool_type: tau_proto::ToolType::Function,
+                arguments: CborValue::Map(Vec::new()),
+            },
+            tau_proto::BackgroundSupport::Never,
+        );
+
+        // Reject the first terminal's admission, then leave capacity for B.
+        reject_semantic_admissions(&h, 2);
+        h.handle_disconnect(&crate::test_connection_id("conn-owner"));
+        if provider != "conn-owner" {
+            h.handle_disconnect(&crate::test_connection_id(provider));
+        }
+        assert_eq!(errors(&h, "disconnect-a"), 0);
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key("disconnect-a")
+        );
+        assert!(matches!(
+            h.agent_runtime.agent_registry.agents[&a].turn.turn_state,
+            AgentTurnState::ToolsRunning { .. }
+        ));
+        assert_eq!(errors(&h, "disconnect-b"), 1);
+        let continuation = active_prompt_for(&h, &side_cid);
+        assert_ne!(continuation, first_prompt_id);
+        assert_eq!(
+            tool_invoke_call_ids(&queued).is_empty(),
+            provider == "conn-owner"
+        );
+        h.handle_publication_capacity_ready();
+        h.retry_pending_agent_publications();
+        assert_eq!(errors(&h, "disconnect-a"), 1);
+        assert!(
+            !h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key("disconnect-a")
+        );
+        assert!(
+            h.agent_runtime.agent_registry.agents[&a]
+                .dispatch
+                .in_flight_prompt
+                .is_some()
+        );
+        assert_eq!(errors(&h, "disconnect-b"), 1);
+        assert_eq!(active_prompt_for(&h, &side_cid), continuation);
+        assert_eq!(tool_invoke_call_ids(&queued), ["queued-sentinel"]);
+    }
 }

@@ -2912,7 +2912,7 @@ impl Harness {
             let disconnect_batch_pending = self
                 .runtime_io
                 .publication
-                .disconnect_terminal_batch_pending
+                .disconnect_terminals
                 .contains(call_id);
             let runtime_cid = runtime_only_cid.clone().or_else(|| {
                 self.tool_routing
@@ -3169,7 +3169,7 @@ impl Harness {
         if self
             .runtime_io
             .publication
-            .disconnect_terminal_batch_pending
+            .disconnect_terminals
             .contains(call_id)
         {
             self.finish_tool_call_runtime_state(call_id.as_str());
@@ -3264,41 +3264,27 @@ impl Harness {
         call_id: &ToolCallId,
         cid: Option<AgentId>,
     ) {
-        if !self
+        let Some(last) = self
             .runtime_io
             .publication
-            .disconnect_terminal_batch_pending
+            .disconnect_terminals
             .remove(call_id)
-        {
+        else {
             return;
+        };
+        if last {
+            self.drain_pending_tool_invocations_or_report();
         }
+        // The round tracks its own remaining calls. A rejected terminal on
+        // another agent's journal might never commit, even in this batch.
         if let Some(cid) = cid {
-            self.runtime_io
-                .publication
-                .disconnect_terminal_batch_completed
-                .push((call_id.clone(), cid));
+            self.maybe_complete_agent_turn_for(&cid, call_id.as_str());
+            self.repair_closed_foreground_tool_turn(&cid, call_id);
         }
-        if !self
-            .runtime_io
-            .publication
-            .disconnect_terminal_batch_pending
-            .is_empty()
-        {
-            return;
+        if last {
+            self.drain_publish_idle_dispatches();
+            self.try_advance_queue();
         }
-        let completed = std::mem::take(
-            &mut self
-                .runtime_io
-                .publication
-                .disconnect_terminal_batch_completed,
-        );
-        self.drain_pending_tool_invocations_or_report();
-        for (completed_call_id, completed_cid) in completed {
-            self.maybe_complete_agent_turn_for(&completed_cid, completed_call_id.as_str());
-            self.repair_closed_foreground_tool_turn(&completed_cid, &completed_call_id);
-        }
-        self.drain_publish_idle_dispatches();
-        self.try_advance_queue();
     }
 
     /// Clear one non-durable disconnect terminal without draining scheduler

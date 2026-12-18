@@ -241,7 +241,7 @@ impl Harness {
         self.ui_runtime
             .pending_retry_prompts
             .retain(|_, pending| &pending.requester_client_id != connection_id);
-        let completed_foreground_calls = self.fail_pending_tool_calls_for_connection(connection_id);
+        self.fail_pending_tool_calls_for_connection(connection_id);
         self.fail_outbound_on_disconnect(connection_id);
         let lost_provider_prompts = self
             .provider_runtime
@@ -415,16 +415,13 @@ impl Harness {
             self.refresh_provider_models_and_publish_state();
         }
         if !self.extensions.resolving_initial_collisions {
-            if self
+            if !self
                 .runtime_io
                 .publication
-                .disconnect_terminal_batch_pending
-                .is_empty()
+                .disconnect_terminals
+                .pending_for(connection_id)
             {
                 self.drain_pending_tool_invocations_or_report();
-                for (call_id, cid) in completed_foreground_calls {
-                    self.maybe_complete_agent_turn_for(&cid, call_id.as_str());
-                }
                 self.drain_publish_idle_dispatches();
                 self.try_advance_queue();
             }
@@ -693,7 +690,7 @@ impl Harness {
     pub(super) fn fail_pending_tool_calls_for_connection(
         &mut self,
         connection_id: &tau_proto::ConnectionId,
-    ) -> Vec<(ToolCallId, AgentId)> {
+    ) {
         let mut failed_call_ids: Vec<ToolCallId> = self
             .tool_routing
             .tool_runtime
@@ -720,23 +717,18 @@ impl Harness {
                 call_id.clone(),
             )
         });
-        let foreground_batch = failed_call_ids
-            .iter()
-            .filter(|call_id| {
-                !self
-                    .tool_routing
-                    .tool_runtime
-                    .tool_turn
-                    .background_selected(call_id)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        self.runtime_io
-            .publication
-            .disconnect_terminal_batch_pending
-            .extend(foreground_batch);
-
-        let completed_foreground_calls: Vec<(ToolCallId, AgentId)> = Vec::new();
+        // Register every live foreground call before any synchronous commit.
+        for call_id in &failed_call_ids {
+            let runtime = &self.tool_routing.tool_runtime;
+            if runtime.pending_tools.contains_key(call_id)
+                && !runtime.tool_turn.background_selected(call_id)
+            {
+                self.runtime_io
+                    .publication
+                    .disconnect_terminals
+                    .register(connection_id, call_id);
+            }
+        }
 
         for call_id in failed_call_ids {
             let Some(tool) = self
@@ -746,6 +738,11 @@ impl Harness {
                 .get(&call_id)
                 .cloned()
             else {
+                // An earlier synchronous publication already retired this call.
+                self.runtime_io
+                    .publication
+                    .disconnect_terminals
+                    .remove(&call_id);
                 continue;
             };
             let mut error = ToolError {
@@ -789,15 +786,9 @@ impl Harness {
                 continue;
             }
 
-            // Publish on the owning agent's branch so the
-            // synthesized failure folds onto the right node. Without
-            // the snap, sibling side agents could leave
-            // `tree.head` on the wrong branch and the fold would land
-            // there instead. Complete the failed in-flight calls without
-            // draining queued calls or advancing prompts yet; disconnect
-            // handling unregisters the dead provider first, then drains
-            // the scheduler and completes turns after all interrupted calls
-            // have been terminalized.
+            // Publish on the owning branch, independent of the last sibling's
+            // tree head. Each commit can resume its agent; the last foreground
+            // commit for this connection also drains queued tools.
             let owner = self
                 .tool_routing
                 .tool_runtime
@@ -822,8 +813,6 @@ impl Harness {
                 );
             }
         }
-
-        completed_foreground_calls
     }
 
     pub(super) fn send_action_error_to_client(

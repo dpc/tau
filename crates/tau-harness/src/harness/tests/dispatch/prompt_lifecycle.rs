@@ -4661,22 +4661,43 @@ fn disconnect_append_fault_retains_batch_without_draining_queued_work() {
         tau_proto::BackgroundSupport::Never,
     );
 
-    reject_semantic_admissions(&h, 2);
-    h.handle_disconnect(&crate::test_connection_id("conn-owner"));
+    reject_semantic_admissions(&h, 1000);
+    let owner = crate::test_connection_id("conn-owner");
+    h.handle_disconnect(&owner);
+    h.handle_disconnect(&owner);
 
     assert_eq!(h.tool_routing.tool_runtime.tool_turn.pending_len(), 1);
     assert!(tool_invoke_call_ids(&live_events).is_empty());
     assert!(
-        !h.runtime_io
+        h.runtime_io
             .publication
-            .disconnect_terminal_batch_pending
-            .is_empty()
+            .disconnect_terminals
+            .pending_for(&owner)
     );
+
+    // An unrelated disconnect has no foreground barrier of its own.
+    reject_semantic_admissions(&h, 0);
+    h.handle_disconnect(&crate::test_connection_id("conn-wrong"));
+    assert_eq!(tool_invoke_call_ids(&live_events), ["queued-after-fault"]);
     assert!(
         h.runtime_io
             .publication
-            .disconnect_terminal_batch_completed
-            .is_empty()
+            .disconnect_terminals
+            .pending_for(&owner)
+    );
+    h.handle_publication_capacity_ready();
+    assert!(
+        !h.runtime_io
+            .publication
+            .disconnect_terminals
+            .pending_for(&owner)
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |event| matches!(event, Event::ProviderToolError(error) if error.call_id.as_str() == "disconnect-fault")
+        ),
+        1
     );
 }
 

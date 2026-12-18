@@ -1,8 +1,8 @@
 //! Owns publication interception and deferred commit continuations.
 //!
 //! Publication preserves one serial enqueue, intercept, commit, and post-commit
-//! pipeline. Disconnect settlement remains in this owner because it resumes
-//! only after the complete synthesized terminal batch commits.
+//! pipeline. Each committed disconnect terminal settles its own turn. The
+//! scheduler drain waits for the entire disconnected connection's batch.
 
 use super::*;
 
@@ -22,10 +22,8 @@ pub(crate) struct PublicationState {
     pub(crate) pending_intercept: Option<PendingIntercept>,
     /// Fatal error raised while a parked publish commits downstream.
     pub(crate) pending_error: Option<HarnessError>,
-    /// Foreground terminals synthesized as one disconnect batch.
-    pub(crate) disconnect_terminal_batch_pending: HashSet<ToolCallId>,
-    /// Calls whose runtime settlement waits for the whole disconnect batch.
-    pub(crate) disconnect_terminal_batch_completed: Vec<(ToolCallId, AgentId)>,
+    /// Foreground terminals awaiting canonical commit after disconnect.
+    pub(super) disconnect_terminals: DisconnectTerminals,
     /// Publishes deferred behind the currently in-flight interception.
     pub(crate) deferred: VecDeque<DeferredPublish>,
     /// Publish-idle dispatch and committed activation obligations.
@@ -41,4 +39,51 @@ pub(crate) struct PublicationState {
     /// Deterministic one-shot live-log admission rejection for startup tests.
     #[cfg(test)]
     pub(crate) reject_next_start_terminal_live_admission_for_test: bool,
+}
+
+/// One scheduler barrier per disconnected connection generation.
+#[derive(Default)]
+pub(super) struct DisconnectTerminals {
+    /// A commit identifies its batch by call ID after routing has been cleared.
+    owners: HashMap<ToolCallId, ConnectionId>,
+    /// Pending members of each live barrier.
+    batches: HashMap<ConnectionId, HashSet<ToolCallId>>,
+}
+
+impl DisconnectTerminals {
+    /// Register once, even if disconnect cleanup runs again during publication.
+    pub(super) fn register(&mut self, connection: &ConnectionId, call: &ToolCallId) {
+        self.owners.entry(call.clone()).or_insert_with(|| {
+            self.batches
+                .entry(connection.clone())
+                .or_default()
+                .insert(call.clone());
+            connection.clone()
+        });
+    }
+
+    /// Check terminal ownership before removing live tool routing.
+    pub(super) fn contains(&self, call: &ToolCallId) -> bool {
+        self.owners.contains_key(call)
+    }
+
+    /// Check whether this disconnect must defer its scheduler drain.
+    pub(super) fn pending_for(&self, connection: &ConnectionId) -> bool {
+        self.batches.contains_key(connection)
+    }
+
+    /// Return whether this was the last member, or None for an unrelated call.
+    pub(super) fn remove(&mut self, call: &ToolCallId) -> Option<bool> {
+        let connection = self.owners.remove(call)?;
+        let batch = self
+            .batches
+            .get_mut(&connection)
+            .expect("registered disconnect batch");
+        batch.remove(call);
+        if !batch.is_empty() {
+            return Some(false);
+        }
+        self.batches.remove(&connection);
+        Some(true)
+    }
 }

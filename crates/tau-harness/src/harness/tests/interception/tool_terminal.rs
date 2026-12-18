@@ -600,7 +600,7 @@ fn parked_ownerless_disconnect_error_defers_teardown_until_canonical_commit() {
             harness
                 .runtime_io
                 .publication
-                .disconnect_terminal_batch_pending
+                .disconnect_terminals
                 .contains(call_id)
         );
         assert!(committed_terminal_events(&harness, call_id.as_str()).is_empty());
@@ -631,14 +631,14 @@ fn parked_ownerless_disconnect_error_defers_teardown_until_canonical_commit() {
         !harness
             .runtime_io
             .publication
-            .disconnect_terminal_batch_pending
+            .disconnect_terminals
             .contains(&call_ids[0])
     );
     assert!(
         harness
             .runtime_io
             .publication
-            .disconnect_terminal_batch_pending
+            .disconnect_terminals
             .contains(&call_ids[1])
     );
     assert_eq!(
@@ -668,7 +668,7 @@ fn parked_ownerless_disconnect_error_defers_teardown_until_canonical_commit() {
             !harness
                 .runtime_io
                 .publication
-                .disconnect_terminal_batch_pending
+                .disconnect_terminals
                 .contains(call_id)
         );
         assert!(matches!(
