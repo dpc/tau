@@ -148,4 +148,14 @@ fn coalescing_skips_a_missing_date_when_next_is_the_transition() {
     let expected = (micros(transition), 2);
     assert_eq!(daily.advance_past(first, now, Some(&zone)), Ok(expected));
     assert_eq!(cron.advance_past(first, now, Some(&zone)), Ok(expected));
+
+    // A TZif without a POSIX tail may report its final transition again.
+    // Check the iterator directly: counting can hide one stale transition.
+    let end = ts("2012-01-01T10:00:00Z");
+    for start in [transition, ts("2011-12-31T10:00:00Z")] {
+        assert!(
+            transitions_between(&zone, start, end).next().is_none(),
+            "unexpected transition after {start}"
+        );
+    }
 }
