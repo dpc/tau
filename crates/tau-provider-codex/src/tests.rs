@@ -2031,6 +2031,87 @@ fn codex_local_summary_request_transport_failure_is_retryable() {
     );
 }
 
+/// Cancellation while receiving an ordinary or compact response preserves
+/// the typed outcome without warning that the WebSocket path failed.
+#[test]
+fn active_cancellation_is_not_a_transport_warning() {
+    struct CancelOnUpdate(Arc<path_std_sync_atomic::AtomicBool>);
+    impl TurnAbort for CancelOnUpdate {
+        fn is_aborted(&mut self) -> bool {
+            self.0.load(path_std_sync_atomic::Ordering::SeqCst)
+        }
+        fn register_waker(&mut self, _: Arc<dyn Fn() + Send + Sync>) -> Box<dyn TurnAbortWaker> {
+            Box::new(NeverAbortWaker)
+        }
+    }
+    for compact in [false, true] {
+        let server = spawn_loopback_server(if compact {
+            LoopbackResponseMode::CompactExactSuccess
+        } else {
+            LoopbackResponseMode::LocalSummarySuccess
+        });
+        let config = ResolvedConfig {
+            inner: native_compact_test_config(server.base_url()),
+        };
+        let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
+        let session = tau_proto::SessionId::parse("active-cancel").expect("session");
+        let agent = tau_proto::AgentId::parse("agent-cancel").expect("agent");
+        let context = if compact {
+            compact_trigger_context()
+        } else {
+            tau_proto::PromptContext::default()
+        };
+        let request = test_prompt_payload(&session, &agent, &context);
+        let trace = TraceWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer({
+                let trace = trace.clone();
+                move || trace.clone()
+            })
+            .finish();
+        let canceled = Arc::new(path_std_sync_atomic::AtomicBool::new(false));
+        let mut abort = CancelOnUpdate(Arc::clone(&canceled));
+        tracing::subscriber::with_default(subscriber, || {
+            if compact {
+                let outcome = runtime.compact_numbered_with_progress(
+                    "ap-compact-cancel",
+                    LogicalAttempt::new(1),
+                    &config,
+                    CompactPrompt {
+                        request: &request,
+                        summary_time: tau_proto::UnixMicros::default(),
+                    },
+                    &mut abort,
+                    &mut |_| canceled.store(true, path_std_sync_atomic::Ordering::SeqCst),
+                );
+                assert!(matches!(
+                    outcome,
+                    CompactOutcome::Canceled {
+                        backend_reached: true
+                    }
+                ));
+            } else {
+                let outcome = runtime.run_attempt(
+                    "ap-ordinary-cancel",
+                    &config,
+                    &request,
+                    &mut abort,
+                    &mut |update| {
+                        if matches!(update, StreamUpdate::Response(_)) {
+                            canceled.store(true, path_std_sync_atomic::Ordering::SeqCst);
+                        }
+                    },
+                );
+                assert!(matches!(outcome, AttemptOutcome::Canceled { .. }));
+            }
+        });
+        let bytes = trace.0.lock().expect("trace");
+        let warnings = String::from_utf8_lossy(&bytes);
+        assert!(!warnings.contains("WS path failed"), "{warnings}");
+    }
+}
+
 /// Native compact success remains exactly one canonical compaction item
 /// followed by `response.completed`.
 #[test]

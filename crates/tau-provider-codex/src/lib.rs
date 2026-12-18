@@ -1082,6 +1082,9 @@ impl CodexRuntime {
         };
         let state = match dispatch {
             Ok(state) => state,
+            Err(path_responses_pool::WsTurnError::Canceled) => {
+                return Err(common::LlmError::Canceled);
+            }
             Err(error) if is_ws_capability_or_limit_error(&error) => {
                 let error = error.into_llm_error();
                 tracing::warn!(

@@ -1077,6 +1077,69 @@ fn already_canceled_cached_prewarm_sends_no_request() {
     pool.abandon(&key).expect("release test reservation");
 }
 
+/// A real stream with text followed by a terminal must surface cancellation
+/// at the pool boundary without repairing or retaining the interrupted socket.
+#[test]
+fn active_cancellation_retires_fresh_and_cached_sockets() {
+    for cached in [false, true] {
+        let (addr, server) = spawn_fake_codex_server();
+        let config = make_config(&format!("http://{addr}/backend-api"), Some("acc"));
+        let pool = SharedWsPool::new(Arc::new(crate::test_network_policy()));
+        if cached {
+            run_shared_turn(&pool, &config, "active-cancel", "sp-warm");
+        }
+        let session_id = tau_proto::SessionId::parse("active-cancel")
+            .expect("known-safe SessionId must be valid");
+        let agent_id = tau_proto::AgentId::parse("test-agent").expect("agent id");
+        let originator = tau_proto::PromptOriginator::User;
+        let request = PromptPayload {
+            system_prompt: "sys",
+            context: context(&[]),
+            hosted_tools: &[],
+            tools: &[],
+            params: tau_proto::ModelParams::default(),
+            tool_choice: tau_proto::ToolChoice::default(),
+            compaction: None,
+            originator: &originator,
+            session_id: &session_id,
+            agent_id: &agent_id,
+            debug_provider_requests: false,
+        };
+        let key = PoolKey::for_request(&config, &request);
+        let (registered_tx, _registered_rx) = std_mpsc::channel();
+        let canceled = Arc::new(AtomicBool::new(false));
+        let mut abort = AtomicAbort {
+            canceled: Arc::clone(&canceled),
+            waker: Arc::new(Mutex::new(None)),
+            registered_tx,
+        };
+        let result = run_turn_through_shared_pool(
+            &pool,
+            &config,
+            "sp-cancel",
+            &request,
+            None,
+            &mut abort,
+            &mut |update| {
+                if let crate::StreamUpdate::Response(state) = update
+                    && state.aggregate_assistant_text() == "hello"
+                {
+                    canceled.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        assert!(matches!(result, Err(WsTurnError::Canceled)));
+        assert_eq!(pool.stats().expect("stats").silent_reconnects, 0);
+        assert!(matches!(
+            pool.try_checkout(&key, &config.api_key),
+            Ok(TryCheckout::Reserved(None))
+        ));
+        pool.abandon(&key).expect("release test reservation");
+        run_shared_turn(&pool, &config, "active-cancel", "sp-next");
+        assert_eq!(server.lock_state().upgrade_count, 2);
+    }
+}
+
 /// Different prompt-cache thread keys should not be serialized by the same-key
 /// guard. The shared mutex may protect bookkeeping, but it must not cover
 /// network I/O.

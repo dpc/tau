@@ -481,10 +481,7 @@ impl SharedWsPool {
         if abort.is_aborted() {
             return Err(WsTurnError::Canceled);
         }
-        let conn = connect(config, &key.thread_id, abort).map_err(|error| match error {
-            LlmError::Canceled => WsTurnError::Canceled,
-            other => WsTurnError::Other(other),
-        })?;
+        let conn = connect(config, &key.thread_id, abort).map_err(WsTurnError::from_llm_error)?;
         if abort.is_aborted() {
             return Err(WsTurnError::Canceled);
         }
@@ -672,6 +669,14 @@ pub enum WsTurnError {
 }
 
 impl WsTurnError {
+    /// Preserve confirmed local cancellation at every live transport boundary.
+    fn from_llm_error(error: LlmError) -> Self {
+        match error {
+            LlmError::Canceled => Self::Canceled,
+            other => Self::Other(other),
+        }
+    }
+
     pub fn into_llm_error(self) -> LlmError {
         match self {
             Self::Canceled => LlmError::Canceled,
@@ -1155,7 +1160,7 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             Err(other) if self.record_config.is_some() => {
                 drop(conn);
                 self.pool.abandon(&self.key)?;
-                Err(WsTurnError::Other(other))
+                Err(WsTurnError::from_llm_error(other))
             }
             Err(err)
                 if self.response_mode != ResponseMode::LocalSummary
@@ -1178,7 +1183,7 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             Err(other) => {
                 drop(conn);
                 self.pool.abandon(&self.key)?;
-                Err(WsTurnError::Other(other))
+                Err(WsTurnError::from_llm_error(other))
             }
         }
     }
@@ -1287,7 +1292,7 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             Err(err) => {
                 drop(conn);
                 self.pool.abandon(&self.key)?;
-                Err(WsTurnError::Other(err))
+                Err(WsTurnError::from_llm_error(err))
             }
         }
     }
