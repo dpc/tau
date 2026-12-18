@@ -22,6 +22,7 @@ mod failure_accounting_tests;
 #[path = "openai_tests/finite_attempt_tests.rs"]
 pub(crate) mod finite_attempt;
 mod finite_families_tests;
+mod finite_identity_tests;
 mod finite_login_tests;
 #[cfg(unix)]
 mod forwarded_chatgpt_tests;

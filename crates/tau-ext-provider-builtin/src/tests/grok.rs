@@ -18,16 +18,25 @@ fn settings() -> Vec<u8> {
 
 /// Synthetic grant with an independently validated subject.
 pub(crate) fn credential(access: &str, now: u64) -> Credential {
+    subject_credential(access, "subject-a", now)
+}
+
+fn subject_credential(access: &str, subject: &str, now: u64) -> Credential {
     Credential::from_login(
         TokenResponse {
             access_token: access.to_owned(),
             refresh_token: Some(format!("refresh-{access}")),
             expires_in: Some(3600),
         },
-        "subject-a".to_owned(),
+        subject.to_owned(),
         now,
     )
     .expect("credential")
+}
+
+/// Keep the client registration fixed while changing login or bearer.
+pub(crate) fn login_profiles(access: &str, subject: &str) -> BuiltinProviderProfiles {
+    profiles(&subject_credential(access, subject, now_ms()))
 }
 
 /// Parse and hydrate through the same closed settings and Secret machinery.

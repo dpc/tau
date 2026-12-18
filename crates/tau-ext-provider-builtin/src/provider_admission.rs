@@ -203,10 +203,10 @@ where
             request.mode,
             tau_proto::ProviderAttemptPreparationMode::Initial
         ) && let Some(pins) = self.provider_admission.pins.remove(&request.episode_id)
+            && (pins.chatgpt.is_some() || pins.grok.is_some())
         {
-            // Manual admission refreshes credentials for its explicit probe,
-            // but does not silently rewrite the episode's automatic account
-            // anchors.
+            // Keep the first usable identity across manual probes and missing
+            // credentials. An unavailable predecessor alone provides no anchor.
             pinned_chatgpt_identity = pins.chatgpt;
             pinned_grok_identity = pins.grok;
         }
