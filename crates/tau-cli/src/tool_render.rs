@@ -695,12 +695,9 @@ fn normalize_inline_text(text: &str) -> String {
     text.lines().collect::<Vec<_>>().join(" ")
 }
 
-/// Render a [`ToolUseState`] descriptor directly to a
-/// [`ToolCallDisplay`]. The generic path the renderer takes when the
-/// tool side attached a display descriptor to its result/error event —
-/// no `match tool_name` arms needed. Falls back to
-/// [`format_tool_completion`] for older events that didn't carry a
-/// descriptor.
+/// Render a [`ToolUseState`] descriptor as a generic [`ToolCallDisplay`].
+///
+/// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
 pub(crate) fn render_tool_use_state(tool_name: &str, display: &ToolUseState) -> ToolCallDisplay {
     render_tool_use_state_inner(
         tool_name,

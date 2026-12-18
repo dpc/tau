@@ -192,6 +192,8 @@ impl ClientHandle {
     /// tool-name scoping; callers must preserve the routed wire name from
     /// [`tau_proto::ToolStarted::tool_name`].
     ///
+    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+    ///
     /// # Errors
     ///
     /// Returns an error when sending the underlying protocol frame fails.
@@ -327,6 +329,8 @@ impl ClientHandle {
     /// This wire-level helper performs no routed-call correlation or logical
     /// tool-name scoping. Callers must preserve the exact routed
     /// [`tau_proto::ToolStarted`] fields.
+    ///
+    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     ///
     /// # Errors
     ///

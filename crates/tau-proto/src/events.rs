@@ -1022,6 +1022,8 @@ pub enum ToolFormat {
 }
 
 /// Tool metadata used during registration and invocation.
+///
+/// For invocation UI, see the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: ToolName,
@@ -1418,6 +1420,8 @@ pub struct ToolRequest {
 /// extension sees this event for a tool it owns, it should start handling the
 /// call. The event is also durable UI-visible evidence that the invoke really
 /// started.
+///
+/// For progress and terminal display, see the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolStarted {
     /// Model-facing alias for display when the routing name differs.
@@ -1631,7 +1635,8 @@ pub struct ToolResult {
     /// placeholder.
     #[serde(default)]
     pub kind: ToolResultKind,
-    /// Generic UI state for the completed tool use.
+    /// Generic UI state for the completed tool use. See the
+    /// [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
     ///
     /// Tool producers should populate this instead of relying on terminal UIs
     /// to parse `result`. This is operational display metadata, not
@@ -1840,6 +1845,8 @@ impl From<ToolBackgroundErrorOutcome> for crate::ToolCompletionOutcome {
 
 /// Generic UI state for one tool use at one point in its lifecycle.
 ///
+/// # Tool status line guidelines
+///
 /// This type exists to keep tool rendering semantic and uniform. A tool or the
 /// harness should describe the current tool use here once, then every UI should
 /// render this structure without parsing tool-specific arguments, CBOR result
@@ -1861,6 +1868,16 @@ impl From<ToolBackgroundErrorOutcome> for crate::ToolCompletionOutcome {
 /// background result/error events, and delegated progress events. Each
 /// occurrence is a complete replacement for the display
 /// state at that lifecycle point, not a patch that renderers need to merge.
+///
+/// - Build display state with the same producer code for direct and code-mode
+///   calls. Publish an explicit [`ToolUseStatus::InProgress`] for a running
+///   row; the default status is `Success`.
+/// - Use a short, display-safe argument label, not raw arguments. Keep useful
+///   identity in each replacement, leave absent metrics unset, and use typed
+///   fields for modes, ranges, and counts. Put expanded detail in
+///   [`ToolUsePayload`], not in the status line.
+/// - Report the actual outcome. Use `ok` for success, and let the renderer
+///   add status decoration and fit the row to the available width.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolUseState {
     /// Harness-authored parent correlation for a codemode child terminal.
@@ -1978,6 +1995,8 @@ pub enum ProgressUnit {
 /// Volume metrics. Each is optional because a given tool typically
 /// reports only some of them — `read` and `ls` have lines/bytes but no
 /// matches; `grep` has all three.
+///
+/// See the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ToolUseStats {
     /// Number of matches produced by search-like tools.
@@ -2012,6 +2031,8 @@ impl ToolUseStats {
 }
 
 /// Status severity for one rendered tool-use or progress item.
+///
+/// See the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseStatus {
@@ -2029,6 +2050,8 @@ pub enum ToolUseStatus {
 }
 
 /// Rich content rendered below the chip row.
+///
+/// See the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
 ///
 /// Extend this enum when a tool needs structured body content that a plain
 /// stats/counter/chip row cannot express. That is preferred over adding
@@ -2080,7 +2103,8 @@ pub struct ToolProgress {
     /// Optional numeric progress counter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ProgressUpdate>,
-    /// Optional complete replacement for the running tool-use UI state.
+    /// Optional complete replacement for the running tool-use UI state. See
+    /// the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<ToolUseState>,
 }
@@ -2134,7 +2158,8 @@ pub struct ToolCancelled {
     /// durable terminal fact unambiguous on replay.
     #[serde(default)]
     pub presentation: ToolResultPresentation,
-    /// Generic UI state for the cancelled tool use.
+    /// Generic UI state for the cancelled tool use. See the
+    /// [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
     ///
     /// This is a complete replacement display, matching progress and terminal
     /// result/error display semantics.

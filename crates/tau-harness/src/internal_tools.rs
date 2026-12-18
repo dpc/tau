@@ -1307,6 +1307,8 @@ impl<'a> InternalToolHost<'a> {
     }
 
     /// Publish provider-owned display state for an in-flight internal tool.
+    ///
+    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     pub fn publish_tool_progress(
         &mut self,
         conversation_id: &AgentId,
@@ -1327,6 +1329,8 @@ impl<'a> InternalToolHost<'a> {
     }
 
     /// Complete an internal tool call with a final structured result.
+    ///
+    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     pub fn finish_tool_with_cbor_result(
         &mut self,
         conversation_id: &AgentId,
@@ -1367,6 +1371,8 @@ impl<'a> InternalToolHost<'a> {
     }
 
     /// Complete an internal tool call with a final displayed error.
+    ///
+    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     #[allow(clippy::too_many_arguments)]
     pub fn finish_tool_with_display_error(
         &mut self,
