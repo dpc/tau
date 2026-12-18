@@ -332,27 +332,31 @@ fn command_completion_requires_whole_token_and_loses_to_leading_command_tokens()
     );
 }
 
-/// Emoji suggestions are a later-line fallback, not a first-line command or
-/// an override for a configured colon picker.
+/// Emoji suggestions are a prose fallback, not a leading command or an
+/// override for a configured colon picker.
 #[test]
 fn emoji_completion_preserves_command_and_configured_token_precedence() {
     let commands = [CommandCompletion::new(":quit", "Exit")];
     let data = CompletionData::new();
     let complete = |draft: &str| build_candidates(&commands, &data, draft, draft.len());
     assert_eq!(complete("\n :")[0].replacement, "\n :quit");
-    assert!(complete("first line :smile").is_empty());
-    assert!(complete("first line\nword:smile").is_empty());
+    assert!(complete("  :smile").is_empty());
+    assert!(complete(":quit :smile").is_empty());
+    assert!(complete("first line word:smile").is_empty());
     assert_eq!(
         complete("first line\n:+1:")[0].replacement,
         "first line\n👍"
     );
 
-    let draft = "first line\n:";
     let rules = CompletionRules::new(vec![
         CompletionRule::parse(":", "complete_with_command emoji-picker").expect("rule parses"),
     ]);
-    assert!(rules.command_for_exact_token(draft, draft.len()).is_some());
-    assert!(build_candidates_with_rules(&commands, &data, &rules, draft, draft.len()).is_empty());
+    for draft in ["first line :", "first line\n:"] {
+        assert!(rules.command_for_exact_token(draft, draft.len()).is_some());
+        assert!(
+            build_candidates_with_rules(&commands, &data, &rules, draft, draft.len()).is_empty()
+        );
+    }
 }
 
 #[test]

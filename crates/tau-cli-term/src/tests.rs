@@ -1502,33 +1502,35 @@ fn dismiss_completion_menu_closes_rendered_completion_menu() {
     assert!(!term.dismiss_completion_menu());
 }
 
-/// Typing a colon on a later prompt line opens the menu; selecting a shortcode
+/// Typing a colon in prose opens the menu on any line; selecting a shortcode
 /// inserts the glyph without touching the rest of the draft.
 #[test]
-fn multiline_emoji_completion_opens_menu_and_inserts_glyph() {
-    let (mut term, handle, input_tx) = new_test_term(vec![CommandCompletion::new(":quit", "Exit")]);
-    let before = "The writers' préface\n  ";
-    handle.set_buffer(format!("{before} tail"), before.len());
+fn inline_emoji_completion_opens_menu_and_inserts_glyph() {
+    for before in ["The préface ", "The writers' préface\n  "] {
+        let (mut term, handle, input_tx) =
+            new_test_term(vec![CommandCompletion::new(":quit", "Exit")]);
+        handle.set_buffer(format!("{before} tail"), before.len());
 
-    type_text(&mut term, &input_tx, ":");
-    assert_eq!(
-        handle.output_snapshot().suggestion_ids(),
-        [COMPLETION_MENU_BLOCK_ID]
-    );
-    type_text(&mut term, &input_tx, "check");
-    send_key(&input_tx, KeyCode::Down);
-    assert!(matches!(
-        term.get_next_event().expect("preview emoji completion"),
-        Event::BufferChanged
-    ));
-    assert_eq!(handle.get_cursor(), format!("{before}✅").len());
+        type_text(&mut term, &input_tx, ":");
+        assert_eq!(
+            handle.output_snapshot().suggestion_ids(),
+            [COMPLETION_MENU_BLOCK_ID]
+        );
+        type_text(&mut term, &input_tx, "check");
+        send_key(&input_tx, KeyCode::Down);
+        assert!(matches!(
+            term.get_next_event().expect("preview emoji completion"),
+            Event::BufferChanged
+        ));
+        assert_eq!(handle.get_cursor(), format!("{before}✅").len());
 
-    send_submit(&input_tx);
-    send_submit(&input_tx);
-    assert!(matches!(
-        term.get_next_event().expect("submit completed draft"),
-        Event::Line(line, _) if line == format!("{before}✅ tail")
-    ));
+        send_submit(&input_tx);
+        send_submit(&input_tx);
+        assert!(matches!(
+            term.get_next_event().expect("submit completed draft"),
+            Event::Line(line, _) if line == format!("{before}✅ tail")
+        ));
+    }
 }
 
 /// Agent-picker output accepts one UTF-8 row and strips its line terminator.

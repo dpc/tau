@@ -1,4 +1,4 @@
-//! Inline emoji shortcode completion for later prompt lines.
+//! Inline emoji shortcode completion in prompt prose.
 
 use tau_cli_term_raw::Candidate;
 
@@ -10,7 +10,7 @@ const MAX_CANDIDATES: usize = 32;
 /// Common spellings that GitHub's shortcode list doesn't provide.
 const ALIASES: &[(&str, &str)] = &[("check", "✅")];
 
-/// Completes a standalone `:` or `:shortcode` token after a draft newline.
+/// Completes a standalone `:` or `:shortcode` token outside command mode.
 pub(super) fn candidates(buffer: &str, cursor: usize) -> Vec<Candidate> {
     // Emoji tokens are prose, so a quote on a previous line cannot hide one.
     let prefix = buffer[..cursor]
@@ -21,9 +21,6 @@ pub(super) fn candidates(buffer: &str, cursor: usize) -> Vec<Candidate> {
         return Vec::new();
     };
     let before = &buffer[..cursor - prefix.len()];
-    if !before.contains('\n') {
-        return Vec::new();
-    }
 
     let after_cursor = &buffer[cursor..];
     let suffix_end = after_cursor
