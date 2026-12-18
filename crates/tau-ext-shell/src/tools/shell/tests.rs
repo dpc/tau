@@ -17,6 +17,45 @@ fn output_text(result: &CborValue) -> &str {
     crate::test_output::text(result, "output").expect("output body")
 }
 
+#[cfg(unix)]
+#[test]
+fn wake_pipe_endpoints_and_cancel_waiter_clone_are_close_on_exec() {
+    let pipe = ShellWaitWakePipe::open().expect("open wake pipe");
+    let cancel_writer = pipe.clone_cancel_writer().expect("clone cancel writer");
+    for (name, fd) in [
+        ("reader", &pipe.read),
+        ("writer", &pipe.write),
+        ("cancel writer", &cancel_writer),
+    ] {
+        let flags = rustix_v1::io::fcntl_getfd(fd).expect("inspect descriptor flags");
+        assert!(flags.contains(rustix_v1::io::FdFlags::CLOEXEC), "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exec_child_does_not_inherit_live_wake_pipe() {
+    use std::os::fd::AsRawFd;
+
+    let pipe = ShellWaitWakePipe::open().expect("open wake pipe");
+    let cancel_writer = pipe.clone_cancel_writer().expect("clone cancel writer");
+    let target = std::fs::read_link(format!("/proc/self/fd/{}", pipe.read.as_raw_fd()))
+        .expect("read parent wake pipe identity");
+    let inherited = Command::new("ls")
+        .env_remove("QUOTING_STYLE")
+        .args(["-l", "/proc/self/fd"])
+        .output()
+        .expect("list exec child's descriptors");
+    assert!(inherited.status.success(), "{inherited:?}");
+    let descriptors = String::from_utf8_lossy(&inherited.stdout);
+    let needle = format!(" -> {}", target.display());
+    assert!(
+        !descriptors.lines().any(|line| line.ends_with(&needle)),
+        "child inherited the live parent wake pipe:\n{descriptors}"
+    );
+    drop((pipe, cancel_writer));
+}
+
 #[test]
 fn queued_model_shell_cancellation_skips_spawn() {
     let directory = tempfile::tempdir().expect("directory");

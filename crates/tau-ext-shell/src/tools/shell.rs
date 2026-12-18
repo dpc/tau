@@ -1209,21 +1209,6 @@ fn shell_wait_poll_timeout_ms(deadline: std::time::Instant) -> i32 {
 }
 
 #[cfg(unix)]
-fn shell_wait_dup_owned_fd(fd: &path_std_os::fd::OwnedFd) -> Option<path_std_os::fd::OwnedFd> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-
-    #[allow(unsafe_code)]
-    let duplicated = unsafe { libc::dup(fd.as_raw_fd()) };
-    if duplicated < 0 {
-        return None;
-    }
-    #[allow(unsafe_code)]
-    unsafe {
-        Some(OwnedFd::from_raw_fd(duplicated))
-    }
-}
-
-#[cfg(unix)]
 fn shell_wait_write_wake_byte(fd: &path_std_os::fd::OwnedFd) {
     use std::os::fd::AsRawFd;
 
@@ -1289,24 +1274,20 @@ struct ShellWaitWakePipe {
 #[cfg(unix)]
 impl ShellWaitWakePipe {
     fn open() -> Option<Self> {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::fd::AsRawFd;
 
-        let mut wake_fds = [0; 2];
-        #[allow(unsafe_code)]
-        let wake_pipe_ok = unsafe { libc::pipe(wake_fds.as_mut_ptr()) == 0 };
-        if !wake_pipe_ok {
-            return None;
-        }
-
-        #[allow(unsafe_code)]
-        let (read, write) = unsafe {
-            (
-                OwnedFd::from_raw_fd(wake_fds[0]),
-                OwnedFd::from_raw_fd(wake_fds[1]),
-            )
-        };
+        // Keep internal wake descriptors out of unrelated exec children.
+        let (read, write) = path_std_io::pipe().ok()?;
         shell_wait_set_nonblocking(read.as_raw_fd());
-        Some(Self { read, write })
+        Some(Self {
+            read: read.into(),
+            write: write.into(),
+        })
+    }
+
+    /// Duplicate the writer for cancellation without clearing close-on-exec.
+    fn clone_cancel_writer(&self) -> Option<path_std_os::fd::OwnedFd> {
+        self.write.try_clone().ok()
     }
 }
 
@@ -1381,7 +1362,7 @@ impl ShellWaitState {
 
         let cancel_wake_write = wake_pipe
             .as_ref()
-            .and_then(|wake_pipe| shell_wait_dup_owned_fd(&wake_pipe.write));
+            .and_then(ShellWaitWakePipe::clone_cancel_writer);
         let (event_tx, event_rx) = mpsc::channel::<ShellWaitEvent>();
         spawn_shell_cancel_waiter(
             pid,
