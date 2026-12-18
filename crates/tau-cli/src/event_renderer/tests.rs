@@ -6714,3 +6714,16 @@ fn compaction_count_formatting_preserves_unknowns() {
         assert_eq!(text.as_deref(), expected);
     }
 }
+
+#[test]
+fn timer_wakeup_ctx_keeps_generation_and_deadline_out_of_timer_id() {
+    for tail in [
+        "1.0123456789abcdef0123456789abcdef",
+        "2.0123456789abcdef0123456789abcdef.130000000",
+    ] {
+        assert_eq!(
+            super::prompt_projection::timer_wakeup_ctx(Some(&format!("timer:wake:{tail}"))),
+            Some(("wake", tail))
+        );
+    }
+}

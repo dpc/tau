@@ -101,19 +101,35 @@ extension reconstructs active timers by folding catch-up input:
 2. replayed successful `tool.result` / `provider.tool_result` applies the
    schedule/cancel mutation from those original arguments;
 3. replayed timer-created `agent.prompt_submitted` and `agent.prompt_steered`
-   events with `ctx_id` values of the form `timer:<timer_id>:<count>` remove
+   events remove
    one-shot timers or advance periodic timers, including prompts queued while an
    agent was busy;
 4. non-replay `agent.replay_complete` gates firing, so overdue restored timers do
    not submit prompts until the owning agent's catch-up has reached its boundary.
+
+A successful replayed schedule supersedes the same ID even if a previous
+one-shot's prompt is still queued. Live calls still reject active duplicates.
+On protocol 29.3 and later, `ctx_id` is `timer:<id>:<count>.<tag>` with
+`.<next_micros>` appended for fixed intervals. Replay takes the maximum count
+and interval deadline, so delayed or reordered prompts preserve live progress.
+The 32 lowercase hex digits correlate the full tool call ID (or preset start,
+previous end and ID) with the authenticated firing extension name, independent
+of the restoring name. This rejects stale or copied tags, not deliberate
+forgery by trusted extensions. Tagged prompts require extension provenance
+and, where supported, `timer_fired`.
+
+Peers without timer provenance use `timer:<id>:<count>`. Numeric extension or
+harness-internal wakes lack generation checks and advance intervals by prompt
+timestamp. Downgrading utils itself to Tau v0.4.1 can repeat fired timers
+because that reader ignores tagged wakes.
 
 Timer wakeups use the narrow `extension.internal_prompt_submit_request`, which
 has no user-message class, is sent explicitly with `Emit.persist=false`, and
 carries typed `timer` activation provenance plus explicit zero delivery advice.
 The timer schedule determines when to fire; the fired reminder is due from its
 decoded-frame receipt rather than defaulting to a passive internal notice.
-The optional provenance does not change configured-extension authority, replay,
-or recovery; it only lets the harness copy an exact content-free classification into
+The optional provenance leaves configured-extension authority unchanged and
+lets the harness copy an exact content-free classification into
 `agent.activation_queued`. The harness remains the only component that
 publishes `agent.prompt_submitted`; the extension never forges transcript prompt facts.
 See

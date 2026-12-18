@@ -15,6 +15,7 @@ mod read_audio;
 mod read_image;
 #[cfg(test)]
 mod tests;
+mod timer_fire;
 mod wall_clock_schedule;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -156,7 +157,10 @@ where
             return Ok(());
         }
     };
-    runtime.state_mut().owns_presets = configure.instance_name.as_str() == "std-utils";
+    runtime.state_mut().configure_timer_publisher(
+        configure.instance_name.clone(),
+        configure.harness_protocol_version,
+    );
     runtime.state_mut().papercut_history_supported =
         supports_papercut_history(configure.harness_protocol_version);
     if config.papercut.enable {
@@ -201,8 +205,10 @@ impl TauExtension for UtilsExtension {
 
 /// Runtime and folded timer state owned by the single-threaded manual loop.
 struct TimerRuntime {
-    /// Only the standard instance owns harness-configured timer presets.
-    owns_presets: bool,
+    /// Publisher stamped on our timer prompt facts by the harness.
+    instance_name: Option<tau_proto::ExtensionName>,
+    /// The wire can preserve timer provenance on prompt facts.
+    timer_fired_supported: bool,
     /// History has finished but a committed main-timer install is still due.
     awaiting_presets: Option<AgentId>,
     /// Main-agent timer calls in delivery order while preset installation is
@@ -525,6 +531,8 @@ struct TimerKey {
 /// Active timer reconstructed from session-scoped history.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TimerEntry {
+    /// Stable identity of this schedule, independent of publisher renames.
+    generation: blake3::Hash,
     /// Agent that owns the timer.
     agent_id: AgentId,
     /// Stable path-safe timer id.
@@ -729,7 +737,8 @@ impl TimerRuntime {
         Self {
             handle: Some(handle.clone()),
             timers: HashMap::new(),
-            owns_presets: false,
+            instance_name: None,
+            timer_fired_supported: false,
             awaiting_presets: None,
             held_timer_calls: Vec::new(),
             timezone_provider: Box::new(SystemHostTimezoneProvider),
@@ -922,7 +931,6 @@ impl TimerRuntime {
                 continue;
             };
             timer.fired_count = timer.fired_count.saturating_add(1);
-            let ctx_id = timer_ctx_id(&timer.timer_id, timer.fired_count);
             let mut prompt = format!("Timer `{}` fired: {}", timer.timer_id, timer.message);
             use std::fmt::Write as _;
             let local_timezone = self.local_timezone.as_ref();
@@ -968,6 +976,7 @@ impl TimerRuntime {
                 timer.set_next_fire_at(next_fire_at);
                 self.timers.insert(key.clone(), timer.clone());
             }
+            let ctx_id = self.fire_ctx_id(&timer);
             fires.push(FireRecord {
                 agent_id: timer.agent_id,
                 timer_id: timer.timer_id,
@@ -1080,41 +1089,34 @@ impl TimerRuntime {
         prompt: &AgentPromptSubmitted,
         recorded_at: Option<UnixMicros>,
     ) {
-        // Older timer wakes were stamped as harness-internal or as extensions
-        // without a timer flag. A configured instance can also be renamed.
-        if !matches!(
-            prompt.submission_source,
-            PromptSubmissionSource::Extension { .. } | PromptSubmissionSource::HarnessInternal
-        ) {
+        let Some(fire) = timer_fire::parse(prompt) else {
+            return;
+        };
+        let Some(timer) = self.timers.get_mut(&fire.key) else {
+            return;
+        };
+        if !fire.matches(timer, self.timer_fired_supported) {
             return;
         }
-        let Some(ctx_id) = prompt.ctx_id.as_deref() else {
-            return;
-        };
-        let Some((timer_id, fired_count)) = parse_timer_ctx_id(ctx_id) else {
-            return;
-        };
-        let key = TimerKey {
-            agent_id: prompt.agent_id.clone(),
-            timer_id,
-        };
-        let Some(mut timer) = self.timers.remove(&key) else {
-            return;
-        };
-        timer.fired_count = timer.fired_count.max(fired_count);
+        timer.fired_count = timer.fired_count.max(fire.count);
         let base = recorded_at
             .or_else(|| timer.next_fire_at())
             .unwrap_or_else(UnixMicros::now);
         match &mut timer.recurrence {
-            TimerRecurrence::OneShot { .. } => {}
+            TimerRecurrence::OneShot { .. } => {
+                self.timers.remove(&fire.key);
+            }
             TimerRecurrence::Interval {
                 next_fire_at,
                 interval_seconds,
             } => {
-                while *next_fire_at <= base {
-                    *next_fire_at = add_seconds(*next_fire_at, *interval_seconds);
+                if let Some(next) = fire.next {
+                    *next_fire_at = (*next_fire_at).max(next);
+                } else if *next_fire_at <= base {
+                    let steps = missed_intervals(*next_fire_at, base, *interval_seconds);
+                    *next_fire_at =
+                        add_seconds(*next_fire_at, interval_seconds.saturating_mul(steps));
                 }
-                self.timers.insert(key, timer);
             }
             TimerRecurrence::WallClock {
                 schedule,
@@ -1137,13 +1139,12 @@ impl TimerRuntime {
                         );
                     }
                 }
-                self.timers.insert(key, timer);
             }
         }
     }
 
     fn complete_agent_replay(&mut self, done: &AgentReplayComplete) -> ClientResult<()> {
-        if self.owns_presets && done.timer_presets_pending && done.error.is_none() {
+        if self.owns_presets() && done.timer_presets_pending && done.error.is_none() {
             self.awaiting_presets = Some(done.agent_id.clone());
             self.replay_complete_agents.remove(&done.agent_id);
             return Ok(());
@@ -1325,12 +1326,7 @@ impl TimerRuntime {
         let TimerActionResult {
             mut result,
             outcome,
-        } = self.apply_timer_action(
-            &pending.agent_id,
-            action,
-            pending.started_at,
-            ScheduleMutationSource::Live,
-        )?;
+        } = self.apply_timer_action(&pending, action, ScheduleMutationSource::Live)?;
         if supplied_schedule_id {
             result = result_fields(Vec::new());
         }
@@ -1374,20 +1370,26 @@ impl TimerRuntime {
         source: ScheduleMutationSource,
     ) -> Result<CborValue, String> {
         let action = parse_action(&pending.arguments, pending.call_id.as_str())?;
-        self.apply_timer_action(&pending.agent_id, action, pending.started_at, source)
+        self.apply_timer_action(pending, action, source)
             .map(|result| result.result)
     }
 
     fn apply_timer_action(
         &mut self,
-        agent_id: &AgentId,
+        pending: &PendingInvocation,
         action: TimerAction,
-        started_at: UnixMicros,
         source: ScheduleMutationSource,
     ) -> Result<TimerActionResult, String> {
+        let agent_id = &pending.agent_id;
         match action {
             TimerAction::Schedule(args) => self
-                .schedule_timer(agent_id, args, started_at, source)
+                .schedule_timer(
+                    agent_id,
+                    args,
+                    pending.started_at,
+                    source,
+                    timer_fire::tool_generation(&pending.call_id),
+                )
                 .map(|result| TimerActionResult {
                     result,
                     outcome: TimerActionOutcome::NoAdditionalContext,
@@ -1403,6 +1405,7 @@ impl TimerRuntime {
         args: ScheduleArgs,
         now: UnixMicros,
         source: ScheduleMutationSource,
+        generation: blake3::Hash,
     ) -> Result<CborValue, String> {
         let replacing = self.timers.contains_key(&TimerKey {
             agent_id: agent_id.clone(),
@@ -1424,7 +1427,10 @@ impl TimerRuntime {
                     "timer limit exceeded: at most {MAX_TIMERS_PER_AGENT} active timers per agent"
                 ));
             }
-        } else if !matches!(source, ScheduleMutationSource::Preset { replace: true }) {
+        } else if !matches!(
+            source,
+            ScheduleMutationSource::Replay | ScheduleMutationSource::Preset { replace: true }
+        ) {
             return Err(format!(
                 "timer `{}` is already active; cancel it before scheduling a replacement",
                 args.timer_id
@@ -1467,6 +1473,7 @@ impl TimerRuntime {
             }
         };
         let entry = TimerEntry {
+            generation,
             agent_id: agent_id.clone(),
             timer_id: args.timer_id.clone(),
             recurrence,
@@ -1841,7 +1848,7 @@ fn handle_delivery(
     }
     if let Event::AgentTimerPresetsApplied(applied) = delivery.event.as_ref() {
         let waiting = runtime.state().awaiting_presets.as_ref() == Some(&applied.agent_id);
-        if !runtime.state().owns_presets
+        if !runtime.state().owns_presets()
             || runtime.state().bound_session_id.as_ref() != Some(&applied.session_id)
             || (!delivery.replay
                 && !waiting
@@ -2637,16 +2644,6 @@ fn result_fields(fields: Vec<(&str, CborValue)>) -> CborValue {
             .map(|(name, value)| (CborValue::Text(name.to_owned()), value))
             .collect(),
     )
-}
-
-fn timer_ctx_id(timer_id: &str, fired_count: u64) -> String {
-    format!("timer:{timer_id}:{fired_count}")
-}
-
-fn parse_timer_ctx_id(ctx_id: &str) -> Option<(String, u64)> {
-    let rest = ctx_id.strip_prefix("timer:")?;
-    let (timer_id, count) = rest.rsplit_once(':')?;
-    Some((timer_id.to_owned(), count.parse().ok()?))
 }
 
 fn add_seconds(base: UnixMicros, seconds: u64) -> UnixMicros {

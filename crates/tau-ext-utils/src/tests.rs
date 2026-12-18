@@ -1,3 +1,4 @@
+mod timer_fire_replay;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Cursor, Read, Write};
@@ -431,7 +432,8 @@ fn runtime_with_timezone_provider(
     timezone_provider: Box<dyn HostTimezoneProvider>,
 ) -> TimerRuntime {
     TimerRuntime {
-        owns_presets: true,
+        instance_name: Some(tau_proto::ExtensionName::parse("std-utils").expect("name")),
+        timer_fired_supported: false,
         awaiting_presets: None,
         held_timer_calls: Vec::new(),
         handle: None,
@@ -562,7 +564,13 @@ fn schedule_timer(
     args: ScheduleArgs,
     now: UnixMicros,
 ) -> Result<CborValue, String> {
-    runtime.schedule_timer(agent_id, args, now, ScheduleMutationSource::Live)
+    runtime.schedule_timer(
+        agent_id,
+        args,
+        now,
+        ScheduleMutationSource::Live,
+        timer_fire::tool_generation(&ToolCallId::new("test")),
+    )
 }
 
 /// Deterministic in-memory append target for papercut unit tests.
@@ -1343,143 +1351,6 @@ fn check_replayed_wall_clock_prompt(key: &str, value: &str, next: u64) {
             .next_fire_at(),
         Some(UnixMicros::new(next))
     );
-}
-
-/// Both canonical replay paths accept legacy timer fire producers, but UI
-/// input and delegated tasks cannot retire a timer through a correlation ID.
-#[test]
-fn timer_prompt_replay_accepts_only_legacy_timer_sources() {
-    let owner = tau_proto::ExtensionName::parse("std-utils").expect("instance name");
-    let renamed_from = tau_proto::ExtensionName::parse("old-utils").expect("old instance name");
-    let cases = [
-        (PromptSubmissionSource::HumanUi, false),
-        (PromptSubmissionSource::DelegatedTask, false),
-        (PromptSubmissionSource::HarnessInternal, true),
-        (
-            PromptSubmissionSource::Extension {
-                name: renamed_from,
-                timer_fired: true,
-            },
-            true,
-        ),
-        (
-            PromptSubmissionSource::Extension {
-                name: owner.clone(),
-                timer_fired: false,
-            },
-            true,
-        ),
-        (
-            PromptSubmissionSource::Extension {
-                name: owner,
-                timer_fired: true,
-            },
-            true,
-        ),
-    ];
-    for (source, applies) in cases {
-        for steered in [false, true] {
-            for interval in [None, Some(60)] {
-                let input = configured_input(CborValue::Map(Vec::new()), Default::default(), []);
-                let mut replay = TauExtensionRunner::new(UtilsExtension)
-                    .start_manual_loop(Cursor::new(input), SharedWriter::default(), runtime())
-                    .expect("start timer replay runtime");
-                let started_at = UnixMicros::new(0);
-                let deadline = add_seconds(started_at, 10);
-                let mut arguments = vec![
-                    ("action", text_result("schedule".into())),
-                    ("timer_id", text_result("wake".into())),
-                    ("message", text_result("wake".into())),
-                    ("delay_seconds", CborValue::Integer(10.into())),
-                ];
-                if let Some(seconds) = interval {
-                    arguments.push(("interval_seconds", CborValue::Integer(seconds.into())));
-                }
-                let mut start = started("schedule-wake", "agent-one", cbor_map(arguments));
-                let key = TimerKey {
-                    agent_id: start.agent_id.clone(),
-                    timer_id: "wake".to_owned(),
-                };
-                let mut result = ToolResult {
-                    call_id: start.call_id.clone(),
-                    tool_name: start.tool_name.clone(),
-                    captured_output: None,
-                    presentation: Default::default(),
-                    tool_type: ToolType::Function,
-                    result: text_result("ok".into()),
-                    provider_content: Vec::new(),
-                    kind: ToolResultKind::Final,
-                    display: None,
-                    originator: tau_proto::PromptOriginator::User,
-                };
-                let prompt = AgentPromptSteered {
-                    internal_content: None,
-                    delayed: false,
-                    self_compaction_terminal: None,
-                    inference_activation: false,
-                    submission_source: source.clone(),
-                    agent_id: key.agent_id.clone(),
-                    text: "Timer `wake` fired: wake".to_owned(),
-                    trusted_internal_spans: Vec::new(),
-                    message_class: PromptMessageClass::Internal,
-                    internal_kind: None,
-                    ctx_id: Some("timer:wake:1".to_owned()),
-                };
-                let prompt_event = if steered {
-                    Event::AgentPromptSteered(prompt)
-                } else {
-                    Event::AgentPromptSubmitted(submitted_prompt_from_steered(&prompt))
-                };
-                for (at, event) in [
-                    (started_at, Event::ToolStarted(start.clone())),
-                    (started_at, Event::ToolResult(result.clone())),
-                    (deadline, prompt_event),
-                ] {
-                    handle_delivery(&mut replay, HarnessOutputMessage::deliver_replay(at, event))
-                        .expect("deliver replay fact");
-                }
-                let actual = replay
-                    .state()
-                    .timers
-                    .get(&key)
-                    .map(|timer| (timer.next_fire_at(), timer.fired_count));
-                let expected = match (applies, interval) {
-                    (true, Some(seconds)) => Some((Some(add_seconds(deadline, seconds)), 1)),
-                    (true, None) => None,
-                    (false, _) => Some((Some(deadline), 0)),
-                };
-                assert_eq!(
-                    actual, expected,
-                    "{source:?}, steered={steered}, interval={interval:?}"
-                );
-                if applies && interval.is_none() {
-                    // Older journals can reuse the ID after an unmarked fire.
-                    // Restore the replacement rather than reviving the
-                    // original.
-                    start.call_id = ToolCallId::new("reschedule-wake");
-                    result.call_id = start.call_id.clone();
-                    let rescheduled_at = add_seconds(deadline, 30);
-                    for event in [Event::ToolStarted(start), Event::ToolResult(result)] {
-                        handle_delivery(
-                            &mut replay,
-                            HarnessOutputMessage::deliver_replay(rescheduled_at, event),
-                        )
-                        .expect("replay same-ID replacement");
-                    }
-                    assert_eq!(
-                        replay
-                            .state()
-                            .timers
-                            .get(&key)
-                            .and_then(TimerEntry::next_fire_at),
-                        Some(add_seconds(rescheduled_at, 10)),
-                        "{source:?}, steered={steered}"
-                    );
-                }
-                replay.finish().expect("finish timer replay");
-            }
-        }
-    }
 }
 
 /// Live timer calls mark their owning agent fireable after catch-up

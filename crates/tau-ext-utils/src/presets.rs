@@ -75,6 +75,7 @@ impl TimerRuntime {
             ScheduleMutationSource::Preset {
                 replace: preset.replace,
             },
+            timer_fire::preset_generation(applied, id),
         )?;
         Ok(())
     }
