@@ -29,10 +29,6 @@ impl Harness {
             InitialClient::Stream(stream) => self.accept_client(stream)?,
         };
         *initial_client_error_stream = None;
-        if let Err(error) = self.wait_for_initial_ui_subscribe() {
-            self.send_startup_disconnect_to_initial_client(Some(&client_id), &error);
-            return Err(error);
-        }
         Ok(Some(client_id))
     }
 
@@ -44,7 +40,6 @@ impl Harness {
         extension_secrets: &crate::secrets::ResolvedExtensionSecrets,
         startup_started_at: Instant,
     ) -> Result<(), HarnessError> {
-        let mut extension_connects = Vec::new();
         let mut next_iid = instance_id_factory();
         for ext_config in config.extensions.values() {
             if extension_secrets
@@ -111,46 +106,45 @@ impl Harness {
                 "extension spawned",
             );
 
-            extension_connects.push(ExtensionConnectCommand {
-                entry: ExtensionEntry {
-                    name: tau_proto::ExtensionName::parse(ext_config.name.clone())
-                        .expect("validated extension config name must remain canonical"),
-                    instance_id: next_iid(),
-                    connection_id: conn_id,
-                    kind: kind.clone(),
-                    peer_capabilities: Default::default(),
-                    build_identity: None,
-                    tool_prefix: ext_config.tool_prefix.clone(),
-                    require: ext_config.require,
-                    respawn_allowed: true,
-                    pid: Some(spawned.child_pid),
-                    in_process_thread: None,
-                    supervised_config: Some(ext_config.clone()),
-                    secrets: extension_secrets
-                        .secrets
-                        .get(&ext_config.name)
-                        .cloned()
-                        .unwrap_or_default(),
-                    absent_optional_secrets: extension_secrets
-                        .absent_optional_secrets
-                        .get(&ext_config.name)
-                        .cloned()
-                        .unwrap_or_default(),
-                    restart_attempt: 0,
-                    state: ExtensionState::Spawning,
-                    protocol_io: spawned.protocol_io,
-                },
-                origin: ConnectionOrigin::Supervised,
-                writer_tx: spawned.writer_tx,
-                initialized_ack: spawned.initialized_ack,
-                supervised_writer: Some(spawned.writer),
-                replaces: None,
-            });
+            self.extensions
+                .staged_connects
+                .push_back(ExtensionConnectCommand {
+                    entry: ExtensionEntry {
+                        name: tau_proto::ExtensionName::parse(ext_config.name.clone())
+                            .expect("validated extension config name must remain canonical"),
+                        instance_id: next_iid(),
+                        connection_id: conn_id,
+                        kind: kind.clone(),
+                        peer_capabilities: Default::default(),
+                        build_identity: None,
+                        tool_prefix: ext_config.tool_prefix.clone(),
+                        require: ext_config.require,
+                        respawn_allowed: true,
+                        pid: Some(spawned.child_pid),
+                        in_process_thread: None,
+                        supervised_config: Some(ext_config.clone()),
+                        secrets: extension_secrets
+                            .secrets
+                            .get(&ext_config.name)
+                            .cloned()
+                            .unwrap_or_default(),
+                        absent_optional_secrets: extension_secrets
+                            .absent_optional_secrets
+                            .get(&ext_config.name)
+                            .cloned()
+                            .unwrap_or_default(),
+                        restart_attempt: 0,
+                        state: ExtensionState::Spawning,
+                        protocol_io: spawned.protocol_io,
+                    },
+                    origin: ConnectionOrigin::Supervised,
+                    writer_tx: spawned.writer_tx,
+                    initialized_ack: spawned.initialized_ack,
+                    supervised_writer: Some(spawned.writer),
+                    replaces: None,
+                });
         }
-        for command in extension_connects {
-            self.queue_extension_connect(command)?;
-        }
-        Ok(())
+        self.queue_staged_connects()
     }
 
     pub(super) fn wait_for_initial_ui_subscribe(&mut self) -> Result<(), HarnessError> {
@@ -560,25 +554,26 @@ impl Harness {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn queue_extension_connect(
         &mut self,
         command: ExtensionConnectCommand,
     ) -> Result<(), HarnessError> {
-        self.extensions.pending_connects += 1;
-        if self
-            .runtime_io
-            .tx
-            .send(HarnessEvent::Command(HarnessCommand::ConnectExtension(
-                Box::new(command),
-            )))
-            .is_ok()
-        {
-            return Ok(());
+        self.extensions.staged_connects.push_back(command);
+        self.queue_staged_connects()
+    }
+
+    pub(super) fn queue_staged_connects(&mut self) -> Result<(), HarnessError> {
+        while self.extensions.pending_connects < self.extensions.staged_connects.len() {
+            self.runtime_io
+                .tx
+                .send(HarnessEvent::Command(HarnessCommand::ConnectExtension))
+                .map_err(|_| {
+                    HarnessError::Participant("harness command channel closed".to_owned())
+                })?;
+            self.extensions.pending_connects += 1;
         }
-        self.extensions.pending_connects -= 1;
-        Err(HarnessError::Participant(
-            "harness command channel closed".to_owned(),
-        ))
+        Ok(())
     }
 
     pub(super) fn handle_harness_command(
@@ -666,7 +661,15 @@ impl Harness {
             } => {
                 self.resume_local_capacity_retreat(&cid, incarnation, &prompt_id);
             }
-            HarnessCommand::ConnectExtension(command) => self.connect_extension(*command)?,
+            HarnessCommand::ConnectExtension => {
+                let command = self
+                    .extensions
+                    .staged_connects
+                    .pop_front()
+                    .expect("queued extension");
+                self.extensions.pending_connects -= 1;
+                self.connect_extension(command)?;
+            }
             HarnessCommand::PeerConsentObserved(request, result) => {
                 self.peer_consent_observed(request, *result)
             }
@@ -901,10 +904,26 @@ impl Harness {
         &mut self,
         command: ExtensionConnectCommand,
     ) -> Result<(), HarnessError> {
+        let sink = match ChannelSink::new(
+            &command.writer_tx,
+            path_std_sync::Arc::clone(&self.runtime_io.event_log),
+            self.runtime_io.tx.clone(),
+            command.entry.connection_id.clone(),
+        ) {
+            Ok(sink) => sink,
+            Err(error) => {
+                // Keep the failed startup runner in the same cleanup batch as
+                // its peers. Runtime replacements have separate supervision.
+                if command.replaces.is_none() {
+                    self.extensions.staged_connects.push_front(command);
+                }
+                return Err(HarnessError::Io(io::Error::other(error)));
+            }
+        };
         let ExtensionConnectCommand {
             entry,
             origin,
-            writer_tx,
+            writer_tx: _,
             initialized_ack,
             supervised_writer,
             replaces,
@@ -913,13 +932,6 @@ impl Harness {
         let name = entry.name.clone();
         let kind = entry.kind.clone();
 
-        let sink = ChannelSink::new(
-            &writer_tx,
-            path_std_sync::Arc::clone(&self.runtime_io.event_log),
-            self.runtime_io.tx.clone(),
-            connection_id.clone(),
-        )
-        .map_err(|error| HarnessError::Io(io::Error::other(error)))?;
         let connected_id = self.runtime_io.bus.connect(Connection::new(
             PendingConnectionMetadata {
                 id: Some(connection_id.clone()),
@@ -960,9 +972,6 @@ impl Harness {
                 .insert(connection_id.clone(), supervised_writer);
         }
         self.extensions.entries.insert(connection_id.clone(), entry);
-        if 0 < self.extensions.pending_connects {
-            self.extensions.pending_connects -= 1;
-        }
         self.emit_extension_starting(&name);
         let _ = initialized_ack.send(());
         if let Some(expired) = self

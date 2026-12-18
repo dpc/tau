@@ -11,7 +11,7 @@ use std::time::Instant;
 use tau_proto::{Event, HarnessInputMessage, PromptFragment, ToolRegistrationDeclared};
 
 use crate::event::SupervisedWriterHandle;
-use crate::extension::ExtensionEntry;
+use crate::extension::{ExtensionConnectCommand, ExtensionEntry};
 use crate::harness::SessionGeneration;
 
 /// One extension's initial readiness deadline and availability policy.
@@ -177,6 +177,9 @@ pub(crate) struct ExtensionRuntimeState {
     /// updated in place whenever a supervised extension respawns with a fresh
     /// id.
     pub(crate) order: Vec<tau_proto::ConnectionId>,
+    /// Keep transport ownership here until the corresponding control wake
+    /// runs, so a failed spawn or readiness check can still close the batch.
+    pub(super) staged_connects: std::collections::VecDeque<ExtensionConnectCommand>,
     /// Number of queued extension connect commands not yet applied by the
     /// harness loop. Startup waits on this before treating an empty extension
     /// map as ready.

@@ -33,6 +33,65 @@ fn wait_for_supervised_cleanup(rx: &Receiver<HarnessEvent>, expected_connection:
     }
 }
 
+/// Consuming only the control wake must not strand producers on receiver loss.
+#[test]
+fn component_ingress_drop_wakes_producers_even_during_unwind() {
+    use ComponentIngressCapacity::{One, Rendezvous};
+    for capacity in [One, Rendezvous] {
+        for poison in [false, true] {
+            let (wake_tx, wake_rx) = mpsc::channel();
+            let (ingress, sender) = ComponentIngress::new(wake_tx, capacity);
+            let (done_tx, done_rx) = mpsc::channel();
+            let send = || {
+                let sender = sender.clone();
+                let done = done_tx.clone();
+                thread::spawn(move || {
+                    done.send(sender.send(disconnected_event()))
+                        .expect("report completion")
+                })
+            };
+            let first = send();
+            wake_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("occupied");
+            if capacity == One {
+                assert_eq!(
+                    done_rx
+                        .recv_timeout(Duration::from_secs(1))
+                        .expect("report completion"),
+                    Ok(())
+                );
+            }
+            let second = send();
+            ingress.wait_for_blocked_sender();
+            if poison {
+                let state = ingress.state.clone();
+                assert!(
+                    std::panic::catch_unwind(move || {
+                        let _receiver = ingress;
+                        let _guard = state.0.lock().expect("unpoisoned before unwind");
+                        panic!("poison ingress");
+                    })
+                    .is_err()
+                );
+            } else {
+                drop(ingress);
+            }
+            for _ in 0..if capacity == One { 1 } else { 2 } {
+                assert_eq!(
+                    done_rx
+                        .recv_timeout(Duration::from_secs(1))
+                        .expect("report completion"),
+                    Err(())
+                );
+            }
+            first.join().expect("producer joins");
+            second.join().expect("producer joins");
+            assert_eq!(sender.send(disconnected_event()), Err(()));
+        }
+    }
+}
+
 /// Capacity zero must rendezvous with harness consumption rather than using
 /// timing or a hidden forwarding queue as correctness authority.
 #[test]
@@ -626,7 +685,7 @@ fn graceful_supervised_writer_cleanup_cancels_watchdog() {
     );
 
     drop(writer_tx);
-    let watchdog = writer.start_shutdown_watchdog();
+    let watchdog = writer.start_shutdown_watchdog().expect("spawn watchdog");
     writer.join().expect("join writer");
     watchdog.join().expect("join watchdog");
 
@@ -755,7 +814,7 @@ fn shutdown_watchdog_uses_prearmed_runtime_deadline() {
     .expect("admit blocking frame");
     let started = Instant::now();
 
-    let watchdog = writer.start_shutdown_watchdog();
+    let watchdog = writer.start_shutdown_watchdog().expect("spawn watchdog");
     drop(writer_tx);
     wait_for_supervised_cleanup(&harness_rx, "prearmed-writer");
     writer.join().expect("join prearmed writer");

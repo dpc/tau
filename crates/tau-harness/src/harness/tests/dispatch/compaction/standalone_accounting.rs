@@ -2758,6 +2758,20 @@ fn shutdown_reports_accounting_admission_failure_after_bounded_settlement() {
             .contains("accounting remains uncommitted after final settlement"),
         "{error}"
     );
+    assert!(
+        h.extensions
+            .entries
+            .values()
+            .all(|entry| entry.in_process_thread.is_none()),
+        "failed settlement must still join the provider"
+    );
+    assert!(
+        h.session_runtime
+            .store
+            .managed_persistence_leases("s1")
+            .is_empty(),
+        "failed settlement must release session storage"
+    );
     assert_eq!(
         h.prompt_coordination.standalone_accounting.retained.len(),
         1

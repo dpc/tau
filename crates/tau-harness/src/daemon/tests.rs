@@ -788,12 +788,29 @@ fn post_accept_startup_error_is_sent_through_normal_writer() {
     );
 }
 
+thread_local! {
+    pub(super) static FAIL_RELAY_SPAWN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
 /// The real daemon startup must publish its runtime claim before greeting the
 /// authenticated initial UI, and a failure at that boundary must deliver the
 /// exact terminal error without leaking an introduction.
 #[test]
 fn claim_publication_failure_precedes_initial_ui_introduction() {
-    const INJECTED_ERROR: &str = "injected session claim publication failure";
+    check_daemon_startup_failure(false);
+}
+
+#[test]
+fn relay_failure_disconnects_initial_ui_before_claim_publication() {
+    check_daemon_startup_failure(true);
+}
+
+fn check_daemon_startup_failure(fail_relay: bool) {
+    let injected = if fail_relay {
+        "injected relay failure"
+    } else {
+        "injected session claim publication failure"
+    };
 
     let temp = tempfile::Builder::new()
         .prefix("t")
@@ -816,6 +833,7 @@ fn claim_publication_failure_precedes_initial_ui_introduction() {
     let runtime_for_daemon = runtime.clone();
     let (result_tx, result_rx) = mpsc::channel();
     let daemon = thread::spawn(move || {
+        FAIL_RELAY_SPAWN.set(fail_relay);
         let result = runtime_dir::with_runtime_dir(Some(&runtime_for_daemon), || {
             run_harness_daemon_with_internal_tools_and_initial_client(
                 &project_root,
@@ -839,12 +857,13 @@ fn claim_publication_failure_precedes_initial_ui_introduction() {
                         startup_error_end,
                     )),
                     introduction_notice_eligible: true,
-                    termination_signals: None,
+                    termination_signals: fail_relay
+                        .then(|| Signals::new(Vec::<i32>::new()).expect("empty signal source")),
                     bootstrap: None,
                     extension_stderr_mirror: None,
                     publish_session_claim: Some(Box::new(move |_, _| {
                         hook_reached.store(true, Ordering::SeqCst);
-                        Err(path_std_io::Error::other(INJECTED_ERROR))
+                        Err(path_std_io::Error::other(injected))
                     })),
                 },
             )
@@ -907,21 +926,31 @@ fn claim_publication_failure_precedes_initial_ui_introduction() {
     );
     assert_eq!(
         disconnect.reason.as_deref(),
-        Some("harness startup failed: injected session claim publication failure")
+        Some(if fail_relay {
+            "harness startup failed: I/O error: injected relay failure"
+        } else {
+            "harness startup failed: injected session claim publication failure"
+        })
     );
-    assert!(
-        publication_reached.load(Ordering::SeqCst),
-        "the injected failure must run at the claim-publication boundary"
-    );
+    assert!(reader.read_message().expect("terminal EOF").is_none());
+    assert_eq!(publication_reached.load(Ordering::SeqCst), !fail_relay);
     let result = result_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("daemon startup must terminate after publication failure");
     assert!(
-        matches!(result, Err(HarnessError::Io(ref error)) if error.to_string() == INJECTED_ERROR),
+        matches!(result, Err(HarnessError::Io(ref error)) if error.to_string() == injected),
         "daemon must preserve the injected publication error: {result:?}"
     );
     join_thread_with_timeout(daemon, Duration::from_secs(2))
-        .expect("publication-failure daemon thread must finish");
+        .expect("startup-failure daemon thread must finish");
+    runtime_dir::with_runtime_dir(Some(&runtime), || {
+        claim_session_listener(
+            temp.path(),
+            &tau_proto::SessionId::parse("claim-publication-failure").expect("session"),
+            &mut None,
+        )
+        .expect("claim and bind immediately after failed startup");
+    });
 }
 
 /// Ensures a fatal startup response cannot retain a writer, reader, cursor, and

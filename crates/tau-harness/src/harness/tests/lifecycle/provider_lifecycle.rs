@@ -491,7 +491,7 @@ fn raw_secret_source_error_prevents_provider_start() {
             explicit_harness_config: false,
         };
         let mut initial_client_error_stream = None;
-        let error = match Harness::from_config_with_initial_client(
+        let error = match Harness::start_with_admission(
             &config,
             tempdir.path().join("state"),
             tau_config::settings::TauDirs {
@@ -504,6 +504,7 @@ fn raw_secret_source_error_prevents_provider_start() {
                 storage_mode: crate::HarnessStorageMode::Durable,
             },
             HarnessStartupInputs {
+                admission: (),
                 exit_on_disconnect: false,
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
@@ -1469,7 +1470,7 @@ fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
             .insert("other_key".to_owned(), declaration);
         extension.command = temp.path().join("must-not-spawn").display().to_string();
 
-        let result = Harness::from_config_with_initial_client(
+        let result = Harness::start_with_admission(
             &config,
             state.clone(),
             TauDirs {
@@ -1482,6 +1483,7 @@ fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
                 storage_mode: crate::HarnessStorageMode::Durable,
             },
             HarnessStartupInputs {
+                admission: (),
                 exit_on_disconnect: false,
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
@@ -1512,7 +1514,7 @@ fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
                 Ok(_) => panic!("required provider conflict must fail startup"),
             }
         } else {
-            let (mut harness, _) =
+            let (mut harness, _, _) =
                 result.expect("optional provider conflict must not fail startup");
             assert!(harness.extensions.entries.is_empty());
             assert!(harness.config.provider_settings_snapshots.is_empty());

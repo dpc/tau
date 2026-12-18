@@ -145,18 +145,119 @@ fn check_outcomes(echo: bool, loop_fails: bool, shutdown_fails: bool) {
     }
 }
 
+type ForwarderHook = Box<dyn FnOnce(&mut Harness)>;
+thread_local! {
+    static BEFORE_FORWARDER: RefCell<Option<ForwarderHook>> = RefCell::new(None);
+    pub(in crate::daemon) static FAIL_FORWARDER_SPAWN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
+pub(in crate::daemon) fn before_forwarder(harness: &mut Harness) {
+    if let Some(hook) = BEFORE_FORWARDER.with_borrow_mut(Option::take) {
+        hook(harness);
+    }
+}
+
+/// Hold the persistence owner alive across an immediate retry: dropping the
+/// last owner instead of explicitly releasing its leases cannot pass this test.
+#[test]
+fn failed_accept_forwarder_retires_listener_joins_runner_and_releases_storage() {
+    let temp = TempDir::new().expect("tempdir");
+    let socket = temp.path().join("daemon.sock");
+    let state = temp.path().join("state");
+    let retired_socket = socket.clone();
+    let (owner_tx, owner_rx) = mpsc::channel();
+    let (ended_tx, ended_rx) = mpsc::channel();
+    BEFORE_FORWARDER.with_borrow_mut(|slot| {
+        *slot = Some(Box::new(move |harness| {
+            owner_tx
+                .send(
+                    harness
+                        .session_runtime
+                        .persistence_owner
+                        .clone()
+                        .expect("durable owner"),
+                )
+                .expect("report completion");
+            install_runner(harness, move |mut reader, _| {
+                let mut frames = Vec::new();
+                reader.read_to_end(&mut frames).expect("runner EOF");
+                ended_tx
+                    .send((retired_socket.exists(), frames))
+                    .expect("report completion");
+                Err(SHUTDOWN_FAILURE.to_owned())
+            });
+            FAIL_FORWARDER_SPAWN.set(true);
+        }));
+    });
+    let run = |session_status| {
+        run_daemon_with_echo(
+            &socket,
+            &state,
+            "startup",
+            ServeOptions {
+                session_status,
+                max_clients: Some(0),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(
+        matches!(run(SessionLaunchStatus::New), Err(HarnessError::Io(error)) if error.to_string() == "forwarder failed")
+    );
+    let owner = owner_rx.try_recv().expect("forwarder reached");
+    let (still_listening, frames) = ended_rx
+        .try_recv()
+        .expect("runner returned before startup failure");
+    assert!(!still_listening);
+    assert!(frames.is_empty(), "no synthetic lifecycle frames");
+    run(SessionLaunchStatus::Resumed).expect("immediate listener and durable session reuse");
+    drop(owner);
+}
+
 /// Adds an already-failing runner to the shutdown join set after the loop has
 /// exited, so runtime disconnect handling cannot consume its error first.
 fn install_failed_runner(harness: &mut Harness) {
+    install_runner(harness, |_, _| Err(SHUTDOWN_FAILURE.to_owned()));
+}
+
+fn install_runner(
+    harness: &mut Harness,
+    run: impl FnOnce(UnixStream, UnixStream) -> Result<(), String> + Send + 'static,
+) {
     let spawned = spawn_in_process(
         "failed-finalization-runner",
         ClientKind::Tool,
-        |_, _| Err(SHUTDOWN_FAILURE.to_owned()),
+        run,
         &harness.runtime_io.tx,
         &harness.runtime_io.component_ingress_tx,
     )
     .expect("spawn failed runner");
     let connection_id = spawned.connection_id;
+    let sink = crate::event::ChannelSink::new(
+        &spawned.writer_tx,
+        harness.runtime_io.event_log.clone(),
+        harness.runtime_io.tx.clone(),
+        connection_id.clone(),
+    )
+    .expect("runner cursor");
+    harness.runtime_io.bus.connect(Connection::new(
+        PendingConnectionMetadata {
+            id: Some(connection_id.clone()),
+            name: crate::test_extension_name("failed-finalization-runner"),
+            kind: ClientKind::Tool,
+            origin: ConnectionOrigin::InMemory,
+        },
+        Box::new(sink),
+    ));
+    harness
+        .runtime_io
+        .bus
+        .set_subscriptions(
+            &connection_id,
+            Vec::new(),
+            vec![EventSelector::Exact(EventName::SESSION_SHUTDOWN)],
+        )
+        .expect("shutdown subscription");
     harness.extensions.order.push(connection_id.clone());
     harness.extensions.entries.insert(
         connection_id.clone(),

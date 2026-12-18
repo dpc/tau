@@ -192,6 +192,121 @@ fn required_tools_missing_restored_role_rejects_resume_without_journal_mutation(
     assert_eq!(journal_bytes(tmp.path()), before);
 }
 
+/// The required-role gate defers recovery until after UI admission. Loading
+/// an agent owned by a different project must then fail on the normal writer.
+#[test]
+fn late_rehydrate_denial_disconnects_once_and_releases_managed_storage() {
+    use crate::harness::{
+        HarnessSessionLaunch, HarnessSessionLaunchMode, HarnessStartupInputs, InitialClient,
+    };
+    let tmp = TempDir::new().expect("tempdir");
+    let agent = {
+        let mut h = echo_harness(tmp.path()).expect("create session");
+        let id = h.create_durable_user_agent("s1".parse().expect("session"), "engineer");
+        h.shutdown().expect("release seed");
+        tmp.path().join("agents").join(id.as_str())
+    };
+    write_bot_config(tmp.path(), true);
+    let before = journal_bytes(tmp.path());
+    let dirs = tau_config::settings::TauDirs {
+        config_dir: Some(tmp.path().join("config")),
+        state_dir: Some(tmp.path().join("runtime")),
+    };
+    let config = crate::settings::Config {
+        harness_settings: crate::settings::load_harness_settings_without_environment(&dirs)
+            .expect("settings"),
+        ..Default::default()
+    };
+    let (server, client) = UnixStream::pair().expect("UI");
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    let mut writer = tau_proto::PeerOutputWriter::new(BufWriter::new(&client));
+    writer
+        .write_message(&HarnessInputMessage::Hello(tau_proto::Hello {
+            declaration_inspection: false,
+            build_identity: None,
+            protocol_version: tau_proto::PROTOCOL_VERSION,
+            client_name: "restore-ui".parse().expect("UI name"),
+            client_kind: tau_proto::ClientKind::Ui,
+            expected_session_id: None,
+            capabilities: Vec::new(),
+        }))
+        .expect("hello");
+    writer
+        .write_message(&HarnessInputMessage::Subscribe(Subscribe {
+            historical_selectors: Vec::new(),
+            live_selectors: Vec::new(),
+        }))
+        .expect("subscribe");
+    writer.flush().expect("handshake");
+    drop(writer);
+    // Make the foreign journal appear after startup preflight. An already
+    // present journal would (correctly) be rejected before UI admission.
+    let hidden = tmp.path().join("absent-at-preflight");
+    path_std_fs::rename(&agent, &hidden).expect("hide journal");
+    let (tx, rx) = mpsc::channel();
+    let error = Harness::start_with_admission(
+        &config,
+        tmp.path(),
+        dirs,
+        "s1",
+        HarnessSessionLaunch {
+            mode: HarnessSessionLaunchMode::Resume,
+            storage_mode: crate::HarnessStorageMode::Durable,
+        },
+        HarnessStartupInputs {
+            admission: (),
+            exit_on_disconnect: false,
+            initial_client: Some(InitialClient::Stream(server)),
+            internal_tool_handlers: Vec::new(),
+            environment: None,
+            extra_agents_dirs: Vec::new(),
+            memory_only_agent_store: false,
+            project_root: tmp.path().canonicalize().expect("foreign project"),
+            extension_stderr_mirror: None,
+            before_session_init: Some(Box::new(move |h| {
+                register_bot_tool(h);
+                path_std_fs::rename(hidden, agent).expect("expose journal before recovery");
+                tx.send(h.session_runtime.persistence_owner.clone().expect("owner"))
+                    .expect("retain owner");
+            })),
+        },
+        &mut None,
+    )
+    .err()
+    .expect("deny foreign project");
+    let _owner = rx
+        .try_recv()
+        .unwrap_or_else(|_| panic!("failed before late rehydration: {error}"));
+    assert!(
+        matches!(
+            error,
+            HarnessError::AgentStore(tau_core::AgentStoreError::Persistence(
+                tau_core::PersistenceAdmissionError::PermissionDenied(_)
+            ))
+        ),
+        "{error}"
+    );
+    let mut reader = tau_proto::PeerInputReader::new(BufReader::new(client));
+    let mut reasons = Vec::new();
+    while let Some(frame) = reader.read_message().expect("read through EOF") {
+        if let HarnessOutputMessage::Disconnect(d) = frame {
+            reasons.push(d.reason);
+        }
+    }
+    assert_eq!(
+        reasons,
+        vec![Some(format!("harness startup failed: {error}"))]
+    );
+    assert_eq!(journal_bytes(tmp.path()), before);
+    path_std_fs::remove_file(tmp.path().join("config/harness.yaml")).expect("restore config");
+    echo_harness_with_start_reason("s1", tmp.path(), tau_proto::SessionStartReason::Resume)
+        .expect("immediate retry")
+        .shutdown()
+        .expect("shutdown");
+}
+
 /// An interrupted compaction requires a durable replay repair. Missing role
 /// tools must reject before that repair changes any journal; a later healthy
 /// resume must still publish the existing interrupted outcome exactly once.

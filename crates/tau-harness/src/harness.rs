@@ -1920,7 +1920,9 @@ pub(crate) enum InitialClient {
 }
 
 /// Process-local inputs captured before configured harness startup.
-pub(crate) struct HarnessStartupInputs {
+pub(crate) struct HarnessStartupInputs<A> {
+    /// Bound listener to retire before cleanup, or () for embedded hosts.
+    pub(crate) admission: A,
     /// Initial daemon-lifetime UI disconnection policy, installed before
     /// admission.
     pub(crate) exit_on_disconnect: bool,
@@ -2984,6 +2986,34 @@ impl Harness {
         &mut self,
         in_process_cleanup_grace: Duration,
     ) -> Result<(), HarnessError> {
+        let shutdown = self.prepare_shutdown();
+        let (timer_stop, storage_error) = match shutdown {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.abort_with_grace(in_process_cleanup_grace);
+                return Err(error);
+            }
+        };
+        self.close_transports_and_release(in_process_cleanup_grace, true, timer_stop, storage_error)
+    }
+
+    /// Release live resources without announcing an orderly session end or
+    /// advancing the timer stop cut. Preserve the caller's primary failure.
+    pub(crate) fn abort_startup(&mut self) {
+        self.abort_with_grace(SUPERVISED_CLEANUP_GRACE);
+    }
+
+    fn abort_with_grace(&mut self, grace: Duration) {
+        self.runtime_io.sharing = None;
+        self.runtime_io.sockets = Default::default();
+        if let Err(error) = self.close_transports_and_release(grace, false, None, None) {
+            tracing::warn!(%error, "secondary harness cleanup failure");
+        }
+    }
+
+    fn prepare_shutdown(
+        &mut self,
+    ) -> Result<(Option<tau_proto::UnixMicros>, Option<HarnessError>), HarnessError> {
         // Canceling an unrelated parked publication can drain queued UI
         // commands synchronously, before the session generation advances.
         self.ui_runtime.shutdown_requested = true;
@@ -3066,8 +3096,18 @@ impl Harness {
         if storage_error.is_none() {
             storage_error = self.settle_retired_storage(retirement_deadline).err();
         }
-        let unsettled_recovery = storage_error.is_some();
         self.send_requested_shutdown_disconnects();
+        Ok((timer_stop, storage_error))
+    }
+
+    fn close_transports_and_release(
+        &mut self,
+        in_process_cleanup_grace: Duration,
+        publish_exits: bool,
+        timer_stop: Option<tau_proto::UnixMicros>,
+        storage_error: Option<HarnessError>,
+    ) -> Result<(), HarnessError> {
+        let unsettled_recovery = storage_error.is_some();
         let final_ui_closes = std::mem::take(&mut self.ui_runtime.client_writers)
             .into_values()
             .filter_map(|writer| writer.start_bounded_close(FINAL_UI_DISCONNECT_GRACE))
@@ -3079,6 +3119,19 @@ impl Harness {
         self.extensions.restart_deadlines.clear();
         self.extensions.cleanup_deadlines.clear();
 
+        // Never activate pending connections during unwind. Drop the
+        // outbound senders and reader gates, retaining just the join owners.
+        for command in self.extensions.staged_connects.drain(..) {
+            let id = command.entry.connection_id.clone();
+            self.extensions.order.push(id.clone());
+            if let Some(writer) = command.supervised_writer {
+                self.extensions
+                    .supervised_writers
+                    .insert(id.clone(), writer);
+            }
+            self.extensions.entries.insert(id, command.entry);
+        }
+        self.extensions.pending_connects = 0;
         // Close every queue before waiting on any one child. This lets graceful
         // cleanup proceed concurrently across all supervised extensions.
         let connected_at_shutdown = self
@@ -3111,10 +3164,18 @@ impl Harness {
                 }
             }
         }
+        // Pre-arm the entire batch: if thread creation fails, a watchdog
+        // may have to wait inline and must not extend later deadlines.
+        let deadline = Instant::now() + SUPERVISED_CLEANUP_GRACE;
+        for writer in self.extensions.supervised_writers.values() {
+            writer.arm_cleanup_deadline(deadline);
+        }
         let mut watchdogs = Vec::new();
         for id in &order {
-            if let Some(writer) = self.extensions.supervised_writers.get(id) {
-                watchdogs.push((id.clone(), writer.start_shutdown_watchdog()));
+            if let Some(writer) = self.extensions.supervised_writers.get(id)
+                && let Some(watchdog) = writer.start_shutdown_watchdog()
+            {
+                watchdogs.push((id.clone(), watchdog));
             }
         }
 
@@ -3179,7 +3240,7 @@ impl Harness {
                     }
                 }
             }
-            if connected_at_shutdown.contains(id) {
+            if publish_exits && connected_at_shutdown.contains(id) {
                 self.emit_extension_exited(&name);
             }
         }

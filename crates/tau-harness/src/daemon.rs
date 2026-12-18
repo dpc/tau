@@ -116,6 +116,10 @@ fn spawn_termination_signal_forwarder(
     mut signals: Signals,
     shutdown_tx: Option<mpsc::Sender<HarnessEvent>>,
 ) -> Result<(), HarnessError> {
+    #[cfg(test)]
+    if tests::FAIL_RELAY_SPAWN.replace(false) {
+        return Err(io::Error::other("injected relay failure").into());
+    }
     thread::Builder::new()
         .name("tau-termination-signal".to_owned())
         .spawn(move || {
@@ -386,6 +390,24 @@ enum ListenerHandle {
 }
 
 impl ListenerHandle {
+    fn start_accepting(
+        self,
+        harness: &mut Harness,
+        initial_client_id: Option<&ConnectionId>,
+    ) -> Result<(Self, ListenerForwarder), HarnessError> {
+        #[cfg(test)]
+        tests::finalization::before_forwarder(harness);
+        match self.spawn_forwarder(harness.runtime_io.tx.clone()) {
+            Ok(forwarder) => Ok((self, forwarder)),
+            Err(error) => {
+                drop(self);
+                harness.send_startup_disconnect_to_initial_client(initial_client_id, &error);
+                harness.abort_startup();
+                Err(error)
+            }
+        }
+    }
+
     // Spawns the only accept forwarder for this listener. The forwarder owns a
     // socketpair wake endpoint, so shutdown never depends on the filesystem
     // socket path still naming this listener.
@@ -479,48 +501,55 @@ impl ListenerForwarder {
     ) -> Result<ListenerForwarder, HarnessError> {
         listener.set_nonblocking(true).map_err(HarnessError::Io)?;
         let (wake_rx, wake_tx) = UnixStream::pair().map_err(HarnessError::Io)?;
-        let join = thread::spawn(move || {
-            let mut fd_exhausted = false;
-            loop {
-                if let Some(before_wait_tx) = before_wait_tx.as_ref() {
-                    let _ = before_wait_tx.send((ListenerForwarderWait::Readiness, Instant::now()));
-                }
-                match Self::poll_ready(&listener, &wake_rx) {
-                    Ok(ListenerForwarderReady::Wake) => return,
-                    Ok(ListenerForwarderReady::Accept) => {
-                        match Self::accept_ready_clients(
-                            &listener,
-                            &wake_rx,
-                            &tx,
-                            &mut fd_exhausted,
-                        ) {
-                            ListenerForwarderAction::Continue => {}
-                            ListenerForwarderAction::Stop => return,
-                            ListenerForwarderAction::RetryAfterFdExhaustion => {
-                                if let Some(before_wait_tx) = before_wait_tx.as_ref() {
-                                    let _ = before_wait_tx
-                                        .send((ListenerForwarderWait::FdRetry, Instant::now()));
-                                }
-                                // The listener may remain readable with queued
-                                // clients. Wait only on the wake fd so
-                                // readiness can't skip the delay.
-                                if Self::poll_wake(&wake_rx, fd_retry_delay_ms) {
-                                    return;
+        #[cfg(test)]
+        if tests::finalization::FAIL_FORWARDER_SPAWN.replace(false) {
+            return Err(io::Error::other("forwarder failed").into());
+        }
+        let join = thread::Builder::new()
+            .name("tau-accept".to_owned())
+            .spawn(move || {
+                let mut fd_exhausted = false;
+                loop {
+                    if let Some(before_wait_tx) = before_wait_tx.as_ref() {
+                        let _ =
+                            before_wait_tx.send((ListenerForwarderWait::Readiness, Instant::now()));
+                    }
+                    match Self::poll_ready(&listener, &wake_rx) {
+                        Ok(ListenerForwarderReady::Wake) => return,
+                        Ok(ListenerForwarderReady::Accept) => {
+                            match Self::accept_ready_clients(
+                                &listener,
+                                &wake_rx,
+                                &tx,
+                                &mut fd_exhausted,
+                            ) {
+                                ListenerForwarderAction::Continue => {}
+                                ListenerForwarderAction::Stop => return,
+                                ListenerForwarderAction::RetryAfterFdExhaustion => {
+                                    if let Some(before_wait_tx) = before_wait_tx.as_ref() {
+                                        let _ = before_wait_tx
+                                            .send((ListenerForwarderWait::FdRetry, Instant::now()));
+                                    }
+                                    // The listener may remain readable with
+                                    // queued clients. Wait only on the wake fd
+                                    // so readiness can't skip the delay.
+                                    if Self::poll_wake(&wake_rx, fd_retry_delay_ms) {
+                                        return;
+                                    }
                                 }
                             }
                         }
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "tau_harness::daemon",
-                            %error,
-                            "listener forwarder poll failed; stopping client accepts",
-                        );
-                        return;
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "tau_harness::daemon",
+                                %error,
+                                "listener forwarder poll failed; stopping client accepts",
+                            );
+                            return;
+                        }
                     }
                 }
-            }
-        });
+            })?;
         Ok(ListenerForwarder {
             wake_tx,
             join: Some(join),
@@ -1059,7 +1088,7 @@ pub fn run_daemon_with_sources(
     validate_allowed_extensions(&config, options.allowed_extensions.as_ref())?;
     let mut initial_client_error_stream = None;
     let project_root = std::env::current_dir()?.canonicalize()?;
-    let (mut harness, initial_client_id) = Harness::from_config_with_initial_client(
+    let (mut harness, initial_client_id, listener_handle) = Harness::start_with_admission(
         &config,
         state_dir,
         dirs,
@@ -1069,6 +1098,7 @@ pub fn run_daemon_with_sources(
             storage_mode: options.storage_mode,
         },
         HarnessStartupInputs {
+            admission: listener_handle,
             exit_on_disconnect: options.exit_on_disconnect,
             initial_client: None,
             internal_tool_handlers,
@@ -1085,8 +1115,7 @@ pub fn run_daemon_with_sources(
     // ast-grep-ignore: debug-assert-expression-must-not-mutate
     debug_assert!(initial_client_id.is_none());
 
-    let tx = harness.runtime_io.tx.clone();
-    let forwarder = listener_handle.spawn_forwarder(tx)?;
+    let (listener_handle, forwarder) = listener_handle.start_accepting(&mut harness, None)?;
 
     let result = harness.run_event_loop(options.max_clients);
     #[cfg(test)]
@@ -1156,21 +1185,26 @@ fn run_daemon_with_echo_on_listener_handle(
             config_dir: Some(state_dir.join("config")),
             state_dir: Some(state_dir.join("runtime")),
         });
-    let mut harness = Harness::new_with_provider(
+    let (mut harness, listener_handle) = Harness::start_with_provider(
         state_dir,
         dirs,
         echo_runner,
         echo_tools(),
-        eager_session_id,
-        HarnessSessionLaunchMode::from_status(options.session_status).reason(),
-        options.storage_mode,
+        crate::harness::TestProviderHarnessStartup {
+            session_id: eager_session_id,
+            reason: HarnessSessionLaunchMode::from_status(options.session_status).reason(),
+            storage_mode: options.storage_mode,
+            internal_tool_handlers: Vec::new(),
+            #[cfg(test)]
+            before_session_init: None,
+        },
+        listener_handle,
     )?;
     harness.ui_runtime.exit_on_disconnect = options.exit_on_disconnect;
     disable_echo_tool_context_gate_for_tests(&mut harness);
     harness.enable_echo_tool_for_tests();
 
-    let tx = harness.runtime_io.tx.clone();
-    let forwarder = listener_handle.spawn_forwarder(tx)?;
+    let (listener_handle, forwarder) = listener_handle.start_accepting(&mut harness, None)?;
 
     let result = harness.run_event_loop(options.max_clients);
     #[cfg(test)]
@@ -1928,8 +1962,8 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     let state_dir = tau_session_inspect::default_state_dir();
     let dirs = options.dirs.clone().unwrap_or_default();
     tracing::debug!(target: "tau_harness::startup", state_dir = %state_dir.display(), elapsed_ms = startup_started_at.elapsed().as_millis(), "constructing harness");
-    let (mut harness, initial_client_id) = notify_startup_error(
-        Harness::from_config_with_initial_client(
+    let (mut harness, initial_client_id, listener_handle) = notify_startup_error(
+        Harness::start_with_admission(
             config,
             &state_dir,
             dirs,
@@ -1939,6 +1973,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
                 storage_mode: options.storage_mode,
             },
             HarnessStartupInputs {
+                admission: ListenerHandle::Bound(listener),
                 exit_on_disconnect: options.exit_on_disconnect,
                 initial_client,
                 internal_tool_handlers,
@@ -1955,10 +1990,17 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
         &mut initial_client_error_stream,
     )?;
     harness.session_runtime.exact_socket_session_required = true;
-    if let Some(signals) = termination_signals {
-        spawn_termination_signal_forwarder(signals, Some(harness.runtime_io.tx.clone()))?;
+    if let Some(signals) = termination_signals
+        && let Err(error) =
+            spawn_termination_signal_forwarder(signals, Some(harness.runtime_io.tx.clone()))
+    {
+        drop(listener_handle);
+        harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
+        harness.abort_startup();
+        return Err(error);
     }
     if prepare_configured_main && let Err(error) = harness.prepare_serve_main() {
+        drop(listener_handle);
         let _ = harness.shutdown();
         return Err(HarnessError::Participant(format!(
             "preparing session main: {error}"
@@ -1974,22 +2016,21 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     };
     #[cfg(not(test))]
     let publication = session_claim.publish(harness.has_peer_entrypoint());
-    notify_startup_error_after_accept(
-        publication,
-        &mut initial_client_error_stream,
-        &mut harness,
-        initial_client_id.as_ref(),
-    )?;
+    if let Err(error) = publication {
+        drop(listener_handle);
+        let result = notify_startup_error_after_accept(
+            Err(error),
+            &mut initial_client_error_stream,
+            &mut harness,
+            initial_client_id.as_ref(),
+        );
+        harness.abort_startup();
+        return result;
+    }
     tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "daemon ready markers written");
 
-    let tx = harness.runtime_io.tx.clone();
-    let listener_handle = ListenerHandle::Bound(listener);
-    let forwarder = notify_startup_error_after_accept(
-        listener_handle.spawn_forwarder(tx),
-        &mut initial_client_error_stream,
-        &mut harness,
-        initial_client_id.as_ref(),
-    )?;
+    let (listener_handle, forwarder) =
+        listener_handle.start_accepting(&mut harness, initial_client_id.as_ref())?;
     let bootstrap_result = match bootstrap {
         Some(options) => match spawn_bootstrap_client(&mut harness, socket_path.clone(), options) {
             Ok(result) => Some(result),

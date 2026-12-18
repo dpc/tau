@@ -260,6 +260,19 @@ impl Harness {
         tools: Vec<InProcessTool>,
         startup: TestProviderHarnessStartup<'_>,
     ) -> Result<Self, HarnessError> {
+        Self::start_with_provider(state_dir, dirs, provider_runner, tools, startup, ())
+            .map(|(h, _)| h)
+    }
+
+    #[cfg(any(test, feature = "echo-agent"))]
+    pub(crate) fn start_with_provider<A>(
+        state_dir: impl Into<PathBuf>,
+        dirs: tau_config::settings::TauDirs,
+        provider_runner: ProviderRunner,
+        tools: Vec<InProcessTool>,
+        startup: TestProviderHarnessStartup<'_>,
+        admission: A,
+    ) -> Result<(Self, A), HarnessError> {
         let TestProviderHarnessStartup {
             session_id: eager_session_id,
             reason: eager_session_start_reason,
@@ -335,87 +348,6 @@ impl Harness {
                     .clone(),
             )?
         };
-
-        let own_pid = std::process::id();
-        let mut next_iid = instance_id_factory();
-
-        let mut extension_connects = Vec::new();
-        // Provider
-        let provider_spawn = spawn_in_process(
-            "provider",
-            ClientKind::Provider,
-            provider_runner,
-            &tx,
-            &component_ingress_tx,
-        )?;
-        let provider_conn_id = provider_spawn.connection_id.clone();
-        extension_connects.push(ExtensionConnectCommand {
-            entry: ExtensionEntry {
-                name: tau_proto::ExtensionName::parse("provider")
-                    .expect("built-in provider name must satisfy the extension identifier grammar"),
-                instance_id: next_iid(),
-                connection_id: provider_conn_id,
-                kind: ClientKind::Provider,
-                peer_capabilities: Default::default(),
-                build_identity: None,
-                tool_prefix: None,
-                require: true,
-                respawn_allowed: true,
-                pid: Some(own_pid),
-                in_process_thread: Some(provider_spawn.thread),
-                supervised_config: None,
-                secrets: BTreeMap::new(),
-                absent_optional_secrets: Default::default(),
-                restart_attempt: 0,
-                state: ExtensionState::Spawning,
-                protocol_io: provider_spawn.protocol_io,
-            },
-            origin: ConnectionOrigin::Supervised,
-            writer_tx: provider_spawn.writer_tx,
-            initialized_ack: provider_spawn.initialized_ack,
-            supervised_writer: None,
-            replaces: None,
-        });
-
-        // Caller-supplied in-process tools.
-        for tool in tools {
-            let project_root = project_root.clone();
-            let tool_spawn = spawn_in_process(
-                tool.name,
-                ClientKind::Tool,
-                move |reader, writer| (tool.runner)(reader, writer, project_root),
-                &tx,
-                &component_ingress_tx,
-            )?;
-            let conn_id = tool_spawn.connection_id.clone();
-            extension_connects.push(ExtensionConnectCommand {
-                entry: ExtensionEntry {
-                    name: tau_proto::ExtensionName::parse(tool.name)
-                        .expect("built-in tool name must satisfy the extension identifier grammar"),
-                    instance_id: next_iid(),
-                    connection_id: conn_id,
-                    kind: ClientKind::Tool,
-                    peer_capabilities: Default::default(),
-                    build_identity: None,
-                    tool_prefix: None,
-                    require: true,
-                    respawn_allowed: true,
-                    pid: Some(own_pid),
-                    in_process_thread: Some(tool_spawn.thread),
-                    supervised_config: None,
-                    secrets: BTreeMap::new(),
-                    absent_optional_secrets: Default::default(),
-                    restart_attempt: 0,
-                    state: ExtensionState::Spawning,
-                    protocol_io: tool_spawn.protocol_io,
-                },
-                origin: ConnectionOrigin::Supervised,
-                writer_tx: tool_spawn.writer_tx,
-                initialized_ack: tool_spawn.initialized_ack,
-                supervised_writer: None,
-                replaces: None,
-            });
-        }
 
         let (system_prompt_templates, prompt_template_load_warnings) =
             load_system_prompt_templates(dirs.config_dir.as_deref());
@@ -493,7 +425,7 @@ impl Harness {
                 diagnostic_retention: harness_settings.diagnostic_retention(),
             },
         );
-        let mut harness = Self::from_base_parts(HarnessBaseParts {
+        let harness = Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
                 ui_alerts: None,
                 codemode: CodemodeRuntime::new(&harness_settings.startup.codemode),
@@ -566,94 +498,185 @@ impl Harness {
             system_prompt_templates,
         });
 
-        if storage_mode.is_durable() {
-            // Debug log lives next to the eager-init session's events file
-            // so the session dir stays self-contained: `events.cbor` +
-            // `events.jsonl` + `meta.json` + `lock`.
-            let _ = harness.enable_debug_log(&sessions_dir.join(eager_session_id))?;
-        }
+        harness
+            .finish_startup(admission, |harness, _| {
+                if storage_mode.is_durable() {
+                    // Debug log lives next to the eager-init session's events
+                    // file so the session dir stays self-contained:
+                    // `events.cbor` + `events.jsonl` + `meta.json` + `lock`.
+                    let _ = harness.enable_debug_log(&sessions_dir.join(eager_session_id))?;
+                }
 
-        harness.install_internal_tool_handlers(internal_tool_handlers);
-        let session_start_reason = harness.session_runtime.current_session_start_reason;
-        let resumed = session_start_reason == tau_proto::SessionStartReason::Resume;
-        let required_restore_roles = if resumed {
-            harness.required_tool_roles_before_restore()?
-        } else {
-            Vec::new()
-        };
-        if resumed && required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session()?;
-        } else if !resumed {
-            harness.restore_existing_session_accounting_without_runtime_rehydration();
-        }
-        harness.publish_current_session_dir();
+                harness.install_internal_tool_handlers(internal_tool_handlers);
+                let session_start_reason = harness.session_runtime.current_session_start_reason;
+                let resumed = session_start_reason == tau_proto::SessionStartReason::Resume;
+                let required_restore_roles = if resumed {
+                    harness.required_tool_roles_before_restore()?
+                } else {
+                    Vec::new()
+                };
+                if resumed && required_restore_roles.is_empty() {
+                    harness.rehydrate_agents_from_session()?;
+                } else if !resumed {
+                    harness.restore_existing_session_accounting_without_runtime_rehydration();
+                }
+                harness.publish_current_session_dir();
 
-        for command in extension_connects {
-            harness.queue_extension_connect(command)?;
-        }
-        harness.wait_for_extensions_ready()?;
-        harness.emit_unavailable_role_model_warnings();
-        harness.emit_main_priority_warnings();
-        harness.emit_prompt_template_configuration_warnings(prompt_template_load_warnings);
-        #[cfg(test)]
-        harness.register_harness_tools();
-        harness.publish_delegate_roles_context();
-        harness.check_config_exists();
-        harness.emit_missing_default_role(missing_default_role);
-        #[cfg(test)]
-        if let Some(before_session_init) = before_session_init {
-            before_session_init(&mut harness);
-        }
+                let own_pid = std::process::id();
+                let mut next_iid = instance_id_factory();
 
-        for role in &required_restore_roles {
-            harness
-                .validate_required_tools_for_role(role)
-                .map_err(HarnessError::Participant)?;
-        }
-        if !required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session()?;
-        }
-        harness.validate_startup_required_tools()?;
+                // Provider
+                let provider_spawn = spawn_in_process(
+                    "provider",
+                    ClientKind::Provider,
+                    provider_runner,
+                    &harness.runtime_io.tx,
+                    &harness.runtime_io.component_ingress_tx,
+                )?;
+                let provider_conn_id = provider_spawn.connection_id.clone();
+                harness
+                    .extensions
+                    .staged_connects
+                    .push_back(ExtensionConnectCommand {
+                    entry: ExtensionEntry {
+                        name: tau_proto::ExtensionName::parse("provider").expect(
+                            "built-in provider name must satisfy the extension identifier grammar",
+                        ),
+                        instance_id: next_iid(),
+                        connection_id: provider_conn_id,
+                        kind: ClientKind::Provider,
+                        peer_capabilities: Default::default(),
+                        build_identity: None,
+                        tool_prefix: None,
+                        require: true,
+                        respawn_allowed: true,
+                        pid: Some(own_pid),
+                        in_process_thread: Some(provider_spawn.thread),
+                        supervised_config: None,
+                        secrets: BTreeMap::new(),
+                        absent_optional_secrets: Default::default(),
+                        restart_attempt: 0,
+                        state: ExtensionState::Spawning,
+                        protocol_io: provider_spawn.protocol_io,
+                    },
+                    origin: ConnectionOrigin::Supervised,
+                    writer_tx: provider_spawn.writer_tx,
+                    initialized_ack: provider_spawn.initialized_ack,
+                    supervised_writer: None,
+                    replaces: None,
+                });
 
-        // Eager session init for the default session. INTENTIONAL —
-        // do NOT "simplify" this to lazy-on-first-prompt.
-        //
-        // Reasons this is a design choice, not dead weight:
-        //
-        // 1. **Pre-warm AGENTS.md and skill discovery.** The default session is
-        //    the fallback when a caller (embedded or socket) doesn't specify
-        //    one, and even when callers pick their own `chat-<ts>` id they
-        //    still benefit: ext-shell has already walked the user agent roots +
-        //    the cwd ancestor chain once, so the second init is cache-warm.
-        //
-        // 2. **Surface discovery before the first prompt.** The CLI prints
-        //    "loaded: …" as events arrive; doing this at startup gives the user
-        //    visible confirmation that their AGENTS.md was found — before they
-        //    type anything — instead of bundling that feedback into the first
-        //    agent response.
-        //
-        // 3. **Fail loudly at startup, not mid-first-turn.** If a provider
-        //    hangs or the discovery logic panics, the process hits
-        //    `SessionInitTimeout` here rather than appearing to accept the
-        //    first prompt and then silently stalling.
-        //
-        // Every past agent that touched this code has "noticed" that
-        // the CLI uses `chat-<ts>` session ids and concluded the eager
-        // init is wasted work. It isn't. Please resist the urge.
-        harness.start_session_init(
-            eager_session_id
-                .parse::<tau_proto::SessionId>()
-                .expect("known-safe SessionId must be valid"),
-            session_start_reason,
-        );
-        harness.wait_for_session_init()?;
-        harness.activate_replayed_prompt_occurrences();
-        harness.ensure_selected_role_available_after_required_skill_validation()?;
-        if resumed {
-            harness.resume_restored_ui_compactions();
-            harness.finalize_restored_standalone_costs();
-        }
-        Ok(harness)
+                // Caller-supplied in-process tools.
+                for tool in tools {
+                    let project_root = harness.session_runtime.project_root.clone();
+                    let tool_spawn = spawn_in_process(
+                        tool.name,
+                        ClientKind::Tool,
+                        move |reader, writer| (tool.runner)(reader, writer, project_root),
+                        &harness.runtime_io.tx,
+                        &harness.runtime_io.component_ingress_tx,
+                    )?;
+                    let conn_id = tool_spawn.connection_id.clone();
+                    harness
+                        .extensions
+                        .staged_connects
+                        .push_back(ExtensionConnectCommand {
+                        entry: ExtensionEntry {
+                            name: tau_proto::ExtensionName::parse(tool.name).expect(
+                                "built-in tool name must satisfy the extension identifier grammar",
+                            ),
+                            instance_id: next_iid(),
+                            connection_id: conn_id,
+                            kind: ClientKind::Tool,
+                            peer_capabilities: Default::default(),
+                            build_identity: None,
+                            tool_prefix: None,
+                            require: true,
+                            respawn_allowed: true,
+                            pid: Some(own_pid),
+                            in_process_thread: Some(tool_spawn.thread),
+                            supervised_config: None,
+                            secrets: BTreeMap::new(),
+                            absent_optional_secrets: Default::default(),
+                            restart_attempt: 0,
+                            state: ExtensionState::Spawning,
+                            protocol_io: tool_spawn.protocol_io,
+                        },
+                        origin: ConnectionOrigin::Supervised,
+                        writer_tx: tool_spawn.writer_tx,
+                        initialized_ack: tool_spawn.initialized_ack,
+                        supervised_writer: None,
+                        replaces: None,
+                    });
+                }
+
+                harness.queue_staged_connects()?;
+                harness.wait_for_extensions_ready()?;
+                harness.emit_unavailable_role_model_warnings();
+                harness.emit_main_priority_warnings();
+                harness.emit_prompt_template_configuration_warnings(prompt_template_load_warnings);
+                #[cfg(test)]
+                harness.register_harness_tools();
+                harness.publish_delegate_roles_context();
+                harness.check_config_exists();
+                harness.emit_missing_default_role(missing_default_role);
+                #[cfg(test)]
+                if let Some(before_session_init) = before_session_init {
+                    before_session_init(harness);
+                }
+
+                for role in &required_restore_roles {
+                    harness
+                        .validate_required_tools_for_role(role)
+                        .map_err(HarnessError::Participant)?;
+                }
+                if !required_restore_roles.is_empty() {
+                    harness.rehydrate_agents_from_session()?;
+                }
+                harness.validate_startup_required_tools()?;
+
+                // Eager session init for the default session. INTENTIONAL —
+                // do NOT "simplify" this to lazy-on-first-prompt.
+                //
+                // Reasons this is a design choice, not dead weight:
+                //
+                // 1. **Pre-warm AGENTS.md and skill discovery.** The default
+                //    session is the fallback when a caller (embedded or socket)
+                //    doesn't specify one, and even when callers pick their own
+                //    `chat-<ts>` id they still benefit: ext-shell has already
+                //    walked the user agent roots + the cwd ancestor chain once,
+                //    so the second init is cache-warm.
+                //
+                // 2. **Surface discovery before the first prompt.** The CLI
+                //    prints "loaded: …" as events arrive; doing this at startup
+                //    gives the user visible confirmation that their AGENTS.md
+                //    was found — before they type anything — instead of
+                //    bundling that feedback into the first agent response.
+                //
+                // 3. **Fail loudly at startup, not mid-first-turn.** If a
+                //    provider hangs or the discovery logic panics, the process
+                //    hits `SessionInitTimeout` here rather than appearing to
+                //    accept the first prompt and then silently stalling.
+                //
+                // Every past agent that touched this code has "noticed" that
+                // the CLI uses `chat-<ts>` session ids and concluded the eager
+                // init is wasted work. It isn't. Please resist the urge.
+                harness.start_session_init(
+                    eager_session_id
+                        .parse::<tau_proto::SessionId>()
+                        .expect("known-safe SessionId must be valid"),
+                    session_start_reason,
+                );
+                harness.wait_for_session_init()?;
+                harness.activate_replayed_prompt_occurrences();
+                harness.ensure_selected_role_available_after_required_skill_validation()?;
+                if resumed {
+                    harness.resume_restored_ui_compactions();
+                    harness.finalize_restored_standalone_costs();
+                }
+                Ok(())
+            })
+            .map(|(h, _, a)| (h, a))
     }
     /// Creates a harness from configuration, spawning real child processes.
     pub(crate) fn from_config(
@@ -666,7 +689,7 @@ impl Harness {
         environment: Option<SecretSources>,
     ) -> Result<Self, HarnessError> {
         let mut initial_client_error_stream = None;
-        Self::from_config_with_initial_client(
+        Self::start_with_admission(
             config,
             state_dir,
             dirs,
@@ -676,6 +699,7 @@ impl Harness {
                 storage_mode,
             },
             HarnessStartupInputs {
+                admission: (),
                 exit_on_disconnect: false,
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
@@ -689,40 +713,39 @@ impl Harness {
             },
             &mut initial_client_error_stream,
         )
-        .map(|(harness, _)| harness)
+        .map(|(harness, _, _)| harness)
     }
-    pub(crate) fn from_config_with_initial_client(
+    /// Keep the listener alive on success but withdraw it before closing
+    /// transports on startup failure. Embedded callers have no admission.
+    fn finish_startup<A>(
+        mut self,
+        admission: A,
+        setup: impl FnOnce(&mut Self, &mut Option<ConnectionId>) -> Result<(), HarnessError>,
+    ) -> Result<(Self, Option<ConnectionId>, A), HarnessError> {
+        let mut initial_client_id = None;
+        if let Err(error) = setup(&mut self, &mut initial_client_id) {
+            drop(admission);
+            self.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
+            self.abort_startup();
+            return Err(error);
+        }
+        Ok((self, initial_client_id, admission))
+    }
+
+    pub(crate) fn start_with_admission<A>(
         config: &Config,
         state_dir: impl Into<PathBuf>,
         dirs: tau_config::settings::TauDirs,
         eager_session_id: &str,
         launch: HarnessSessionLaunch,
-        startup_inputs: HarnessStartupInputs,
+        startup_inputs: HarnessStartupInputs<A>,
         initial_client_error_stream: &mut Option<InitialClientStartupErrorOutput>,
-    ) -> Result<(Self, Option<ConnectionId>), HarnessError> {
-        Self::from_config_with_initial_client_policy(
-            config,
-            state_dir,
-            dirs,
-            eager_session_id,
-            launch,
-            startup_inputs,
-            initial_client_error_stream,
-        )
-    }
-    fn from_config_with_initial_client_policy(
-        config: &Config,
-        state_dir: impl Into<PathBuf>,
-        dirs: tau_config::settings::TauDirs,
-        eager_session_id: &str,
-        launch: HarnessSessionLaunch,
-        startup_inputs: HarnessStartupInputs,
-        initial_client_error_stream: &mut Option<InitialClientStartupErrorOutput>,
-    ) -> Result<(Self, Option<ConnectionId>), HarnessError> {
+    ) -> Result<(Self, Option<ConnectionId>, A), HarnessError> {
         let launch = launch.validate()?;
         tracing::debug!(target: "tau_harness::startup", eager_session_id, "constructing harness from config");
         let state_dir = state_dir.into();
         let HarnessStartupInputs {
+            admission,
             exit_on_disconnect,
             initial_client,
             internal_tool_handlers,
@@ -734,7 +757,7 @@ impl Harness {
             #[cfg(test)]
             before_session_init,
         } = startup_inputs;
-        let (mut harness, startup) = Self::build_configured_harness(
+        let (harness, startup) = Self::build_configured_harness(
             config,
             state_dir,
             dirs,
@@ -747,101 +770,85 @@ impl Harness {
                 project_root,
             },
         )?;
-        harness.extensions.stderr_mirror = extension_stderr_mirror;
-        harness.ui_runtime.exit_on_disconnect = exit_on_disconnect;
-        harness.install_internal_tool_handlers(internal_tool_handlers);
+        harness.finish_startup(admission, |harness, initial_client_id| {
+            harness.extensions.stderr_mirror = extension_stderr_mirror;
+            harness.ui_runtime.exit_on_disconnect = exit_on_disconnect;
+            harness.install_internal_tool_handlers(internal_tool_handlers);
 
-        let session_start_reason = harness.session_runtime.current_session_start_reason;
-        let resumed = session_start_reason == tau_proto::SessionStartReason::Resume;
-        let required_restore_roles = if resumed {
-            harness.required_tool_roles_before_restore()?
-        } else {
-            Vec::new()
-        };
-        if resumed && required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session()?;
-        } else if !resumed {
-            harness.restore_existing_session_accounting_without_runtime_rehydration();
-        }
-        let initial_client_id =
-            harness.accept_initial_client(initial_client, initial_client_error_stream)?;
-        harness.publish_current_session_dir();
-        harness.emit_extension_startup_diagnostics(&config.extension_startup_diagnostics);
-        harness.emit_extension_startup_diagnostics(&startup.extension_secrets.diagnostics);
-
-        if let Err(error) = harness.spawn_configured_extensions(
-            config,
-            &startup.sessions_dir,
-            eager_session_id,
-            &startup.extension_secrets,
-            startup.started_at,
-        ) {
-            harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
-            return Err(error);
-        }
-        if let Err(error) = harness.wait_for_extensions_ready() {
-            harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
-            return Err(error);
-        }
-        harness.emit_unavailable_role_model_warnings();
-        harness.emit_main_priority_warnings();
-        harness.emit_prompt_template_configuration_warnings(startup.prompt_template_load_warnings);
-        tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "extensions ready");
-        #[cfg(test)]
-        harness.register_harness_tools();
-        harness.publish_delegate_roles_context();
-        tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "harness tools registered");
-        if !config.explicit_harness_config {
-            harness.check_config_exists();
-        }
-        harness.emit_missing_default_role(startup.missing_default_role);
-        tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "config checks complete");
-        #[cfg(test)]
-        if let Some(before_session_init) = before_session_init {
-            before_session_init(&mut harness);
-        }
-
-        for role in &required_restore_roles {
-            if let Err(error) = harness
-                .validate_required_tools_for_role(role)
-                .map_err(HarnessError::Participant)
-            {
-                harness
-                    .send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
-                return Err(error);
+            let session_start_reason = harness.session_runtime.current_session_start_reason;
+            let resumed = session_start_reason == tau_proto::SessionStartReason::Resume;
+            let required_restore_roles = if resumed {
+                harness.required_tool_roles_before_restore()?
+            } else {
+                Vec::new()
+            };
+            if resumed && required_restore_roles.is_empty() {
+                harness.rehydrate_agents_from_session()?;
+            } else if !resumed {
+                harness.restore_existing_session_accounting_without_runtime_rehydration();
             }
-        }
-        if !required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session()?;
-        }
-        if let Err(error) = harness.validate_startup_required_tools() {
-            harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
-            return Err(error);
-        }
+            *initial_client_id =
+                harness.accept_initial_client(initial_client, initial_client_error_stream)?;
+            if initial_client_id.is_some() {
+                harness.wait_for_initial_ui_subscribe()?;
+            }
+            harness.publish_current_session_dir();
+            harness.emit_extension_startup_diagnostics(&config.extension_startup_diagnostics);
+            harness.emit_extension_startup_diagnostics(&startup.extension_secrets.diagnostics);
 
-        harness.start_session_init(
-            eager_session_id
-                .parse::<tau_proto::SessionId>()
-                .expect("known-safe SessionId must be valid"),
-            session_start_reason,
-        );
-        tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "session init started");
-        if let Err(error) = harness.wait_for_session_init() {
-            harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
-            return Err(error);
-        }
-        if let Err(error) = harness.ensure_selected_role_available_after_required_skill_validation()
-        {
-            harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
-            return Err(error);
-        }
-        harness.activate_replayed_prompt_occurrences();
-        if resumed {
-            harness.resume_restored_ui_compactions();
-            harness.finalize_restored_standalone_costs();
-        }
-        tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "session init complete");
-        Ok((harness, initial_client_id))
+            harness.spawn_configured_extensions(
+                config,
+                &startup.sessions_dir,
+                eager_session_id,
+                &startup.extension_secrets,
+                startup.started_at,
+            )?;
+            harness.wait_for_extensions_ready()?;
+            harness.emit_unavailable_role_model_warnings();
+            harness.emit_main_priority_warnings();
+            harness.emit_prompt_template_configuration_warnings(startup.prompt_template_load_warnings);
+            tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "extensions ready");
+            #[cfg(test)]
+            harness.register_harness_tools();
+            harness.publish_delegate_roles_context();
+            tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "harness tools registered");
+            if !config.explicit_harness_config {
+                harness.check_config_exists();
+            }
+            harness.emit_missing_default_role(startup.missing_default_role);
+            tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "config checks complete");
+            #[cfg(test)]
+            if let Some(before_session_init) = before_session_init {
+                before_session_init(harness);
+            }
+
+            for role in &required_restore_roles {
+                harness
+                    .validate_required_tools_for_role(role)
+                    .map_err(HarnessError::Participant)?;
+            }
+            if !required_restore_roles.is_empty() {
+                harness.rehydrate_agents_from_session()?;
+            }
+            harness.validate_startup_required_tools()?;
+
+            harness.start_session_init(
+                eager_session_id
+                    .parse::<tau_proto::SessionId>()
+                    .expect("known-safe SessionId must be valid"),
+                session_start_reason,
+            );
+            tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "session init started");
+            harness.wait_for_session_init()?;
+            harness.ensure_selected_role_available_after_required_skill_validation()?;
+            harness.activate_replayed_prompt_occurrences();
+            if resumed {
+                harness.resume_restored_ui_compactions();
+                harness.finalize_restored_standalone_costs();
+            }
+            tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "session init complete");
+            Ok(())
+        })
     }
     fn build_configured_harness(
         config: &Config,

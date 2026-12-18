@@ -613,6 +613,73 @@ fn disconnected_tool_is_removed_cleanly() {
     h.shutdown().expect("shutdown");
 }
 
+/// A fatal startup observation can win before the next connect command.
+#[test]
+fn abort_joins_queued_extension_without_activating_it() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let (tx, rx) = mpsc::channel();
+    let id = queue_late_tool(&mut h, move |mut reader, _| {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).expect("EOF");
+        tx.send(bytes).expect("report EOF");
+        Ok(())
+    });
+    h.abort_startup();
+    assert!(rx.try_recv().expect("runner joined").is_empty());
+    assert!(h.runtime_io.bus.connection(&id).is_none());
+    assert!(
+        !h.session_runtime
+            .lifecycle_messages
+            .iter()
+            .any(|m| m.contains("late-tool"))
+    );
+}
+
+fn queue_late_tool(
+    h: &mut Harness,
+    runner: impl FnOnce(UnixStream, UnixStream) -> Result<(), String> + Send + 'static,
+) -> tau_proto::ConnectionId {
+    let spawned = spawn_in_process(
+        "late-tool",
+        tau_proto::ClientKind::Tool,
+        runner,
+        &h.runtime_io.tx,
+        &h.runtime_io.component_ingress_tx,
+    )
+    .expect("spawn late tool");
+    let conn_id = spawned.connection_id.clone();
+    h.queue_extension_connect(ExtensionConnectCommand {
+        entry: ExtensionEntry {
+            tool_prefix: None,
+            name: crate::test_extension_name("late-tool"),
+            instance_id: 999.into(),
+            connection_id: conn_id.clone(),
+            kind: tau_proto::ClientKind::Tool,
+            peer_capabilities: Default::default(),
+            build_identity: None,
+            pid: Some(std::process::id()),
+            in_process_thread: Some(spawned.thread),
+            supervised_config: None,
+            secrets: BTreeMap::new(),
+            absent_optional_secrets: Default::default(),
+            require: true,
+            respawn_allowed: true,
+            restart_attempt: 0,
+            state: ExtensionState::Spawning,
+            protocol_io: spawned.protocol_io,
+        },
+        origin: ConnectionOrigin::Supervised,
+        writer_tx: spawned.writer_tx,
+        initialized_ack: spawned.initialized_ack,
+        supervised_writer: None,
+        replaces: None,
+    })
+    .expect("queue connect command");
+
+    conn_id
+}
+
 #[test]
 fn extension_connect_command_installs_state_before_reader_ack() {
     // Regression: extension spawn helpers used to mutate bus state directly.
@@ -656,42 +723,7 @@ fn extension_connect_command_installs_state_before_reader_ack() {
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("start");
 
-    let spawned = spawn_in_process(
-        "late-tool",
-        tau_proto::ClientKind::Tool,
-        eager_hello_extension,
-        &h.runtime_io.tx,
-        &h.runtime_io.component_ingress_tx,
-    )
-    .expect("spawn late tool");
-    let conn_id = spawned.connection_id.clone();
-    h.queue_extension_connect(ExtensionConnectCommand {
-        entry: ExtensionEntry {
-            tool_prefix: None,
-            name: crate::test_extension_name("late-tool"),
-            instance_id: 999.into(),
-            connection_id: conn_id.clone(),
-            kind: tau_proto::ClientKind::Tool,
-            peer_capabilities: Default::default(),
-            build_identity: None,
-            pid: Some(std::process::id()),
-            in_process_thread: Some(spawned.thread),
-            supervised_config: None,
-            secrets: BTreeMap::new(),
-            absent_optional_secrets: Default::default(),
-            require: true,
-            respawn_allowed: true,
-            restart_attempt: 0,
-            state: ExtensionState::Spawning,
-            protocol_io: spawned.protocol_io,
-        },
-        origin: ConnectionOrigin::Supervised,
-        writer_tx: spawned.writer_tx,
-        initialized_ack: spawned.initialized_ack,
-        supervised_writer: None,
-        replaces: None,
-    })
-    .expect("queue connect command");
+    let conn_id = queue_late_tool(&mut h, eager_hello_extension);
 
     assert!(h.runtime_io.bus.connection(&conn_id).is_none());
     assert!(!h.extensions.entries.contains_key(&conn_id));
@@ -4573,6 +4605,45 @@ fn optional_extension_config_error_is_replayed_and_disables_extension() {
                 && info.purpose == tau_proto::NoticePurpose::Alert
                 && info.message == "optional extension optional-config-bad-ext did not initialize"
     )));
+}
+
+/// A later required spawn can fail before the first child has a bus entry.
+/// The writer must still drain and reap it before the startup error escapes.
+#[test]
+fn required_spawn_failure_reaps_unconnected_supervised_child() {
+    let temp = TempDir::new().expect("tempdir");
+    let marker = temp.path().join("child-pid");
+    let mut first = supervised_test_config("first", r#"echo $$ > "$1"; exec cat >/dev/null"#);
+    first
+        .args
+        .extend(["sh".to_owned(), marker.display().to_string()]);
+    let mut missing = supervised_test_config("missing", "exit 1");
+    missing.command = temp.path().join("missing").display().to_string();
+    let config = crate::settings::Config {
+        extensions: BTreeMap::from([(first.name.clone(), first), (missing.name.clone(), missing)]),
+        ..Default::default()
+    };
+    let error = Harness::from_config(
+        &config,
+        temp.path().join("state"),
+        tau_config::settings::TauDirs::default(),
+        "s1",
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::Durable,
+        None,
+    )
+    .err()
+    .expect("required spawn failure");
+    assert!(
+        matches!(error, HarnessError::ExtensionSpawn(_)) && error.to_string().contains("missing"),
+        "{error}"
+    );
+    let pid = std::fs::read_to_string(marker)
+        .expect("first child started")
+        .trim()
+        .parse()
+        .expect("pid");
+    assert!(!process_is_signalable(pid), "first child was not reaped");
 }
 
 /// Ensures an optional spawn failure remains nonfatal while its mandatory

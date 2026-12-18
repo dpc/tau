@@ -19,7 +19,6 @@ use tau_proto::{
 
 #[cfg(test)]
 use crate::event_log::EventLog;
-use crate::extension::ExtensionConnectCommand;
 use crate::extension_isolation_tempdir::ExtensionIsolationTempDir;
 use crate::harness::user_discovery::UserScan;
 use crate::harness::{SessionGeneration, peer_access};
@@ -76,7 +75,7 @@ pub(crate) enum HarnessCommand {
         prompt_id: tau_proto::AgentPromptId,
     },
     /// Install a spawned extension connection and release its reader.
-    ConnectExtension(Box<ExtensionConnectCommand>),
+    ConnectExtension,
     /// Complete an asynchronous external message tool delivery attempt.
     ExternalMessageToolCompleted(Box<ExternalMessageToolCompletedCommand>),
     /// Complete receiver-side authentication for an inbound external message.
@@ -391,6 +390,24 @@ pub(crate) struct ComponentIngress {
     state: Arc<(Mutex<ComponentIngressState>, Condvar)>,
 }
 
+impl Drop for ComponentIngress {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// The control wake can already have succeeded when the only receiver goes
+/// away. Release both slot waiters and the rendezvous owner even on unwind.
+fn close_ingress(state: &(Mutex<ComponentIngressState>, Condvar)) {
+    let (lock, changed) = state;
+    let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
+    state.receiver_alive = false;
+    let pending = state.slot.take();
+    changed.notify_all();
+    drop(state);
+    drop(pending);
+}
+
 /// Cloneable producer for bounded or rendezvous component ingress.
 #[derive(Clone)]
 pub(crate) struct ComponentIngressSender {
@@ -508,11 +525,7 @@ impl ComponentIngress {
 
     /// Closes ingress and wakes every producer before component joins begin.
     pub(crate) fn close(&self) {
-        let (state, changed) = &*self.state;
-        let mut state = state.lock().expect("component ingress mutex poisoned");
-        state.receiver_alive = false;
-        state.slot = None;
-        changed.notify_all();
+        close_ingress(&self.state);
     }
 
     /// Returns decoded startup frames currently admitted to or blocked
@@ -598,7 +611,7 @@ impl ComponentIngressSender {
     fn send(&self, event: HarnessEvent) -> Result<(), ()> {
         let started = Instant::now();
         let (state, changed) = &*self.state;
-        let mut state = state.lock().expect("component ingress mutex poisoned");
+        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
         let blocked = state.receiver_alive && state.slot.is_some();
         let blocked_startup_frame = blocked.then(|| event.startup_frame_observation()).flatten();
         if blocked {
@@ -611,7 +624,7 @@ impl ComponentIngressSender {
         while state.receiver_alive && state.slot.is_some() {
             state = changed
                 .wait(state)
-                .expect("component ingress mutex poisoned while sending");
+                .unwrap_or_else(|error| error.into_inner());
         }
         if blocked {
             state.blocked_senders = state.blocked_senders.saturating_sub(1);
@@ -661,7 +674,7 @@ impl ComponentIngressSender {
             .send(HarnessEvent::ComponentIngressReady)
             .is_err()
         {
-            self.close_after_wake_failure();
+            close_ingress(&self.state);
             return Err(());
         }
         if let Some(traffic_class) = prompt_traffic_class {
@@ -684,7 +697,7 @@ impl ComponentIngressSender {
             {
                 state = changed
                     .wait(state)
-                    .expect("component ingress mutex poisoned during rendezvous");
+                    .unwrap_or_else(|error| error.into_inner());
             }
             if state
                 .consumed_through
@@ -695,22 +708,13 @@ impl ComponentIngressSender {
         }
         Ok(())
     }
-
-    /// Marks the receiver closed when the control wake lane has disappeared.
-    fn close_after_wake_failure(&self) {
-        let (state, changed) = &*self.state;
-        let mut state = state.lock().expect("component ingress mutex poisoned");
-        state.receiver_alive = false;
-        state.slot = None;
-        changed.notify_all();
-    }
 }
 
 /// Locks component ingress state without repeating tuple destructuring.
 fn state_lock(
     state: &Arc<(Mutex<ComponentIngressState>, Condvar)>,
 ) -> std::sync::MutexGuard<'_, ComponentIngressState> {
-    state.0.lock().expect("component ingress mutex poisoned")
+    state.0.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 impl HarnessEvent {
@@ -1074,13 +1078,19 @@ impl SupervisedWriterHandle {
 
     /// Start a deadline watcher used while the central event loop is no longer
     /// running during harness shutdown.
-    pub(crate) fn start_shutdown_watchdog(&self) -> JoinHandle<()> {
+    pub(crate) fn start_shutdown_watchdog(&self) -> Option<JoinHandle<()>> {
         let watchdog = Arc::clone(&self.watchdog);
         let child_pid = self.child_pid;
         let deadline = watchdog.arm_deadline(Instant::now() + SUPERVISED_CLEANUP_GRACE);
-        thread::spawn(move || {
-            watchdog.wait_and_fire(child_pid, deadline);
-        })
+        match thread::Builder::new().spawn(move || watchdog.wait_and_fire(child_pid, deadline)) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                // Resource exhaustion can itself have triggered teardown.
+                tracing::warn!(%error, "running supervised shutdown watchdog inline");
+                self.watchdog.wait_and_fire(child_pid, deadline);
+                None
+            }
+        }
     }
 
     /// Join the writer after cleanup completion or during coordinated shutdown.
@@ -1107,7 +1117,9 @@ impl Drop for SupervisedWriterHandle {
         }
         let watchdog = self.start_shutdown_watchdog();
         let _ = self.join();
-        let _ = watchdog.join();
+        if let Some(watchdog) = watchdog {
+            let _ = watchdog.join();
+        }
     }
 }
 
@@ -1396,7 +1408,9 @@ fn spawn_writer_thread_inner(
 fn wait_until_deadline(mut child: Child, deadline: Instant) {
     let pid = child.id();
     let (done_tx, done_rx) = mpsc::channel::<io::Result<()>>();
-    let observer = thread::spawn(move || {
+    // Failed observer creation disconnects done_rx, taking the same
+    // kill-and-reap path as a waitid failure.
+    let observer = thread::Builder::new().spawn(move || {
         let observation = loop {
             let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
             // SAFETY: `status` points to writable siginfo storage. `WNOWAIT`
@@ -1429,7 +1443,9 @@ fn wait_until_deadline(mut child: Child, deadline: Instant) {
         let _ = child.kill();
     }
     let _ = child.wait();
-    let _ = observer.join();
+    if let Ok(observer) = observer {
+        let _ = observer.join();
+    }
 }
 
 #[cfg(test)]
