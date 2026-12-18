@@ -503,8 +503,10 @@ impl Harness {
                             })
                         })
                 } else {
-                    let (name, instance_id) = self.extension_action_owner(&pending.source_id);
-                    Some(tau_proto::AgentCreator::Extension { name, instance_id })
+                    Some(tau_proto::AgentCreator::Extension {
+                        name: pending.extension_name.clone(),
+                        instance_id: pending.extension_instance_id,
+                    })
                 };
                 let display_name = if pending.query.tool_call_id.is_some() {
                     normalize_display_name(pending.query.task_name.as_deref()).or_else(|| {
@@ -588,7 +590,7 @@ impl Harness {
                     );
                 }
             }
-            Event::SessionAgentLoaded(_) => {
+            Event::SessionAgentLoaded(loaded) => {
                 let (cid, instruction, spans) = {
                     let operation = self
                         .agent_runtime
@@ -605,6 +607,8 @@ impl Harness {
                         operation.pending.query.trusted_internal_spans.clone(),
                     )
                 };
+                self.publish_initial_agent_display_name(&cid, &loaded.agent_id);
+                self.emit_agent_stats_updated(&cid);
                 let mut prompt = PendingPrompt::delegated(instruction, spans);
                 prompt.start_operation_id = Some(owner.start_id);
                 if let Err(error) = self.publish_pending_prompt_for_agent(&cid, prompt) {

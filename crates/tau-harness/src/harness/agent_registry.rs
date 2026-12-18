@@ -87,10 +87,12 @@ pub(super) fn default_navigation_mode(
 pub(super) struct PendingStartAgentRequest {
     /// Context choice admitted when queued work starts, before identity writes.
     pub(super) context: Option<crate::agent::PreparedAgentContext>,
-    /// Connection that owns the accepted start request.
+    /// Reply route, which a duplicate request may rebind.
     pub(super) source_id: tau_proto::ConnectionId,
     /// Stable extension name used for lifecycle and result correlation.
     pub(super) extension_name: tau_proto::ExtensionName,
+    /// Extension instance that originally requested the start.
+    pub(super) extension_instance_id: tau_proto::ExtensionInstanceId,
     /// Canonical accepted request payload.
     pub(super) query: tau_proto::StartAgentRequest,
     /// Resolved role captured at admission.
@@ -808,6 +810,11 @@ impl Harness {
             context: None,
             source_id: source_id.to_owned(),
             extension_name,
+            extension_instance_id: self
+                .extensions
+                .entries
+                .get(source_id)
+                .map_or(0.into(), |entry| entry.instance_id),
             query,
             role,
             cid,
@@ -906,6 +913,7 @@ impl Harness {
             context: _,
             source_id,
             extension_name,
+            extension_instance_id,
             query,
             role,
             cid,
@@ -959,8 +967,10 @@ impl Harness {
                 })?,
             }
         } else {
-            let (name, instance_id) = self.extension_action_owner(&source_id);
-            tau_proto::AgentCreator::Extension { name, instance_id }
+            tau_proto::AgentCreator::Extension {
+                name: extension_name.clone(),
+                instance_id: extension_instance_id,
+            }
         };
         // Start-agent requests create distinct agent transcripts, so their
         // runtime cursor starts at the root. Parent branch NodeIds belong
@@ -1142,20 +1152,8 @@ impl Harness {
                 "agent `{agent_id}` initialization was rejected"
             )));
         }
-        if let Some(display_name) = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(&cid)
-            .and_then(|conv| normalize_display_name(conv.identity.display_name.as_deref()))
-        {
-            self.publish_for_agent(
-                &cid,
-                Event::AgentDisplayNameSet(tau_proto::AgentDisplayNameSet {
-                    agent_id: agent_id_proto.clone(),
-                    display_name,
-                }),
-            );
+        if start_operation_id.is_none() {
+            self.publish_initial_agent_display_name(&cid, &agent_id_proto);
         }
         if receiving_purpose.is_some() {
             self.write_loaded_agent_navigation_mode(
@@ -1167,7 +1165,7 @@ impl Harness {
                     "receiving agent `{agent_id}` lost its loaded navigation state"
                 ))
             })?;
-        } else {
+        } else if start_operation_id.is_none() {
             // Emit the initial generic agent stats snapshot as soon as the side
             // agent exists, before it spends tokens or starts nested tools.
             self.emit_agent_stats_updated(&cid);
@@ -1462,6 +1460,25 @@ impl Harness {
         self.agent_runtime
             .agent_runtime_indicators
             .retain(|_, by_agent| !by_agent.is_empty());
+    }
+
+    /// Publish the installed agent's normalized initial display name, if any.
+    pub(super) fn publish_initial_agent_display_name(&mut self, cid: &AgentId, agent_id: &AgentId) {
+        if let Some(display_name) = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .and_then(|agent| normalize_display_name(agent.identity.display_name.as_deref()))
+        {
+            self.publish_for_agent(
+                cid,
+                Event::AgentDisplayNameSet(tau_proto::AgentDisplayNameSet {
+                    agent_id: agent_id.clone(),
+                    display_name,
+                }),
+            );
+        }
     }
 
     pub(super) fn emit_agent_stats_updated(&mut self, cid: &AgentId) {
