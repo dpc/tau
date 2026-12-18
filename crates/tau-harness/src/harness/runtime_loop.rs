@@ -802,7 +802,7 @@ impl Harness {
                 // Only maintain between publications, after an empty receive
                 // and when neither runtime deadlines nor shutdown are due.
                 let now = Instant::now();
-                if next_work.is_none_or(|work| work > now) {
+                if next_work.is_none_or(|work| now < work) {
                     if sweep <= now {
                         self.maintain_idle_transcripts(now);
                     } else if retirement.is_some_and(|due| due <= now) {

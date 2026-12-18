@@ -1,6 +1,7 @@
 //! Explicit, same-session revival. This is not a startup recovery driver:
 //! without proof of an idle detached delegate, leave membership unchanged.
 use super::*;
+use crate::harness::bridge_receiver::BRIDGE_RECEIVER_AGENT_METADATA_KEY;
 
 pub(super) struct OperatorLoad {
     requester: tau_proto::ConnectionId,
@@ -170,7 +171,7 @@ impl Harness {
             )
             || [
                 path_crate_harness::subagents_tool::PEER_ENTRYPOINT_AGENT_METADATA_KEY,
-                crate::harness::bridge_receiver::BRIDGE_RECEIVER_AGENT_METADATA_KEY,
+                BRIDGE_RECEIVER_AGENT_METADATA_KEY,
             ]
             .iter()
             .any(|key| {

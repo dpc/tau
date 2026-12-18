@@ -241,7 +241,7 @@ impl Harness {
                 clock.reloadable = None;
             }
             let quiet = clock.quiet.expect("armed");
-            if now >= quiet {
+            if quiet <= now {
                 self.runtime_io.delegates.stagger = Some(now + STAGGER);
                 if self.retirement_pending() || self.delegate_history_pending() {
                     clock.due = now + STAGGER;

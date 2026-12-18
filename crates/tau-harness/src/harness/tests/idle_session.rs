@@ -1,5 +1,6 @@
 //! End-to-end runtime-loop checks of the opt-in inactivity policy.
 
+use super::super::RuntimeEventWait;
 use super::lifecycle::connect_socket_ui;
 use super::*;
 use crate::event::{HarnessCommand, ShutdownCause};
@@ -396,17 +397,17 @@ fn idle_transcript_wakes_on_provider_projection() {
     let mut received = false;
     for _ in 0..128 {
         match h.next_runtime_event() {
-            super::super::RuntimeEventWait::Event(HarnessEvent::Disconnected { connection_id })
+            RuntimeEventWait::Event(HarnessEvent::Disconnected { connection_id })
                 if connection_id == marker =>
             {
                 assert!(!packed(&h));
                 received = true;
             }
-            super::super::RuntimeEventWait::Event(event) => {
+            RuntimeEventWait::Event(event) => {
                 h.handle_runtime_event(event, &mut 0).expect("runtime")
             }
-            super::super::RuntimeEventWait::DeadlineElapsed => break,
-            super::super::RuntimeEventWait::Disconnected => panic!("disconnected"),
+            RuntimeEventWait::DeadlineElapsed => break,
+            RuntimeEventWait::Disconnected => panic!("disconnected"),
         }
     }
     assert!(received);

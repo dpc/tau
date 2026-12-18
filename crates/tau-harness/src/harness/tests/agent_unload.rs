@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::harness::operator_agent_unload::PendingOperatorUnload;
+use crate::harness::operator_agent_unload::{Origin, PendingOperatorUnload};
 use crate::harness::standalone_execution_accounting_state::StandaloneExecutionAccountingOwner;
 
 pub(super) fn request(agent_id: tau_proto::AgentId) -> tau_proto::UnloadSessionAgent {
@@ -456,7 +456,7 @@ fn unload_outcome_precedence_covers_roster_and_route_states() {
             PendingOperatorUnload {
                 storage: None,
                 incarnation: 0,
-                origin: crate::harness::operator_agent_unload::Origin::Operator {
+                origin: Origin::Operator {
                     requester: crate::test_connection_id("operator"),
                     request_id: "prior".to_owned(),
                 },

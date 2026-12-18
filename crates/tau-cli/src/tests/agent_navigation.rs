@@ -2542,7 +2542,8 @@ fn reload_replays_late_global_fact_into_worker_history() {
         tau_cli_term::CompletionData::new(),
         cli_test_theme(),
     );
-    let mut seen = crate::chat::replay_occurrences::ReplayOccurrences::default();
+    use crate::chat::replay_occurrences::ReplayOccurrences;
+    let mut seen = ReplayOccurrences::default();
     let agent = agent_id("unavailable-agent");
     let start = tau_proto::EventDelivery::direct(Event::AgentStarted(tau_proto::AgentStarted {
         creator: Some(tau_proto::AgentCreator::default()),

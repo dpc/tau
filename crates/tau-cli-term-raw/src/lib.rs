@@ -5002,6 +5002,7 @@ impl HistoryLayoutCache {
         if rows < height {
             return;
         }
+        // ast-grep-ignore: debug-assert-expression-must-not-mutate
         debug_assert!(rows < model.viewport_start);
         self.trim(rows);
         model.viewport_start -= rows;

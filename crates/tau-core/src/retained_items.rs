@@ -1,5 +1,6 @@
 //! Transparent in-memory storage for completed transcript vectors.
 
+use std::io::Cursor;
 use std::sync::{Arc, LazyLock};
 
 use serde::de::DeserializeOwned;
@@ -224,7 +225,7 @@ impl Batch {
             return;
         }
         self.buffer.resize(SLICE, 0);
-        let mut writer = std::io::Cursor::new(self.buffer.as_mut_slice());
+        let mut writer = Cursor::new(self.buffer.as_mut_slice());
         if tau_proto::encode_message(&mut writer, &payload.as_slice()).is_err() {
             self.used = SLICE;
             return;

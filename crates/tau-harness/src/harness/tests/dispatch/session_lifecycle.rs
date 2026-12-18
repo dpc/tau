@@ -2172,7 +2172,9 @@ fn finish_delegate(h: &mut Harness, steered: bool) -> AgentId {
 use tau_proto::LoadSessionAgentOutcome as Loaded;
 
 use super::super::agent_unload::{directed_outcome, request};
-use super::super::agent_unload_storage::{connect_operator, drive_storage_until, request_unload};
+use super::super::agent_unload_storage::{
+    await_cold_storage, connect_operator, drive_storage_until, request_unload,
+};
 
 fn request_load(h: &mut Harness, id: &AgentId, key: &str) {
     h.handle_client_message(
@@ -2256,7 +2258,6 @@ fn operator_reload_completed_delegate_before_release_and_after_restart() {
 
 #[test]
 fn operator_reload_refuses_locked_missing_and_rejected_membership() {
-    use super::super::agent_unload_storage::await_cold_storage;
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path()).expect("start");
     let id = completed_delegate(&mut h);
@@ -2264,7 +2265,7 @@ fn operator_reload_refuses_locked_missing_and_rejected_membership() {
     request_unload(&mut h, &request(id.clone()));
     await_cold_storage(&mut h, &id);
     let dir = h.session_runtime.agent_store.agents_dir().join(id.as_str());
-    let lock = std::fs::OpenOptions::new()
+    let lock = path_std_fs::OpenOptions::new()
         .write(true)
         .open(dir.join("lock"))
         .expect("lock");
@@ -2314,7 +2315,7 @@ fn operator_reload_failed_discovery_reports_runtime_unavailable_after_commit() {
     let id = completed_delegate(&mut h);
     let frames = connect_operator(&mut h);
     request_unload(&mut h, &request(id.clone()));
-    super::super::agent_unload_storage::await_cold_storage(&mut h, &id);
+    await_cold_storage(&mut h, &id);
     h.handle_client_message(
         &crate::test_connection_id("operator"),
         HarnessInputMessage::Subscribe(Subscribe {

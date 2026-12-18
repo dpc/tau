@@ -6023,12 +6023,12 @@ fn bounded_history_materializes_only_needed_blocks() {
         Term::new_virtual(40, 4, "> ", Box::new(buf.clone()), CursorShape::Bar);
     handle.set_redraw_history_size(4);
     let mut snapshot = OutputSnapshot::default();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(path_std_sync_atomic::AtomicUsize::new(0));
     let count = calls.clone();
     snapshot.print_output(
         "old",
         OutputBlock::deferred(move || {
-            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            count.fetch_add(1, path_std_sync_atomic::Ordering::Relaxed);
             plain_block("old")
         }),
     );
@@ -6054,7 +6054,7 @@ fn bounded_history_materializes_only_needed_blocks() {
         4,
         &["7", "8", "9999999999", "x", "end", "> "],
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(calls.load(path_std_sync_atomic::Ordering::Relaxed), 0);
     handle.set_redraw_history_size(20);
     handle.invalidate_screen();
     flush_redraws(&handle, &buf, &mut parser);
@@ -6079,7 +6079,7 @@ fn bounded_history_materializes_only_needed_blocks() {
             "> ",
         ],
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(calls.load(path_std_sync_atomic::Ordering::Relaxed), 1);
 }
 
 /// Basic append operations should keep Tau's retained model and vt100's
