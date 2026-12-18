@@ -2443,13 +2443,18 @@ impl Harness {
                         message.push_str(&hint);
                     }
                 }
-                let display = crate::message_tool_display::message_validation_error_display(
-                    &internal_tool_name,
-                    provider.is_some_and(|provider| {
-                        provider.kind == tau_core::ToolProviderKind::Internal
-                    }),
-                    &call.arguments,
-                );
+                let display = if internal {
+                    Self::channel_validation_error_display(&internal_tool_name, &call.arguments)
+                        .or_else(|| {
+                            crate::message_tool_display::message_validation_error_display(
+                                &internal_tool_name,
+                                true,
+                                &call.arguments,
+                            )
+                        })
+                } else {
+                    None
+                };
                 self.reject_agent_tool_call_before_dispatch_from(
                     cid,
                     &call,

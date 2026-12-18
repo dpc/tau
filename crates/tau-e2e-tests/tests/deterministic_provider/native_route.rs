@@ -11,7 +11,8 @@ use tau_e2e_tests::DurableSessionSnapshot;
 use tau_proto::channel_route::OutboundInvoke;
 use tau_proto::{
     AgentMessageKind, AgentMessageReceived, AgentStarted, PromptMessageClass, PromptOriginator,
-    ProviderStopReason, SessionAgentLoaded, ToolCallId, UiPromptSubmitted,
+    ProviderStopReason, SessionAgentLoaded, ToolCallId, ToolProgress, ToolUseState, ToolUseStats,
+    ToolUseStatus, UiPromptSubmitted,
 };
 
 use super::*;
@@ -23,7 +24,7 @@ const INCIDENT: &str = "!native-fixture/#incident/thread";
 const RESTRICTED: &str = "!native-fixture/#restricted/thread";
 const PRIVATE: &str = "!native-fixture/#private/thread";
 const FIRST: &str = "Unsent incident message";
-const RETRY: &str = "Explicitly retried incident message";
+const RETRY: &str = "Explicitly retried incident message: café";
 const DENIED: &str = "Unsent restricted message";
 const PRIVATE_BODY: &str = "Private attempt must never leave the worker";
 const PURPOSE: &str = "Handle incident updates";
@@ -144,7 +145,14 @@ fn deterministic_native_draft_requires_explicit_retry() -> Result<(), Error> {
     assert_no_native_action(&trace)?;
 
     submit(&mut ui, WORKER, "retry incident")?;
-    wait_turns(&mut ui, &[(WORKER, "review action complete")])?;
+    let progress = wait_turns(&mut ui, &[(WORKER, "review action complete")])?;
+    let row = progress
+        .iter()
+        .find(|entry| entry.call_id.as_str() == "retry incident")
+        .and_then(|entry| entry.display.as_ref())
+        .expect("native message pending row delivered to the UI");
+    assert_native_message_row(row, INCIDENT, RETRY, ToolUseStatus::InProgress);
+    assert_eq!(row.status_text, tau_proto::PROGRESS_INDICATOR_TEXT);
 
     submit(&mut ui, WORKER, "attempt restricted")?;
     wait_turns(
@@ -279,9 +287,10 @@ fn submit(ui: &mut SocketPeer, agent: &str, label: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn wait_turns(ui: &mut SocketPeer, expected: &[(&str, &str)]) -> Result<(), Error> {
+fn wait_turns(ui: &mut SocketPeer, expected: &[(&str, &str)]) -> Result<Vec<ToolProgress>, Error> {
     let mut pending = expected.to_vec();
     let mut finishing = Vec::new();
+    let mut progress = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !pending.is_empty() || !finishing.is_empty() {
         use tau_proto::ContentPart;
@@ -291,6 +300,7 @@ fn wait_turns(ui: &mut SocketPeer, expected: &[(&str, &str)]) -> Result<(), Erro
             continue;
         }
         match observed.event {
+            Event::ToolProgress(entry) => progress.push(entry),
             Event::ProviderResponseFinished(done)
                 if done.stop_reason == ProviderStopReason::EndTurn =>
             {
@@ -316,7 +326,7 @@ fn wait_turns(ui: &mut SocketPeer, expected: &[(&str, &str)]) -> Result<(), Erro
             _ => {}
         }
     }
-    Ok(())
+    Ok(progress)
 }
 
 fn trace_actions(path: &Path) -> Result<Vec<(String, OutboundInvoke)>, Error> {
@@ -391,7 +401,28 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
     assert!(grant.message.body().contains(PURPOSE));
 
     let worker_id: AgentId = WORKER.parse()?;
-    for label in ["attempt incident", "attempt restricted"] {
+    let [success] = snapshot.agent_events[&worker_id]
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::ProviderToolResult(result) if result.call_id.as_str() == "retry incident" => {
+                Some(result)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one terminal native send");
+    let row = success.display.as_ref().expect("native send terminal row");
+    assert_native_message_row(row, INCIDENT, RETRY, ToolUseStatus::Success);
+    assert_eq!(row.status_text, "ok");
+    for (label, recipient, body) in [
+        ("attempt incident", INCIDENT, FIRST),
+        (
+            "attempt restricted",
+            "!route:native-fixture/#restricted/thread",
+            DENIED,
+        ),
+    ] {
         let call_id = ToolCallId::new(label);
         let errors = snapshot.agent_events[&worker_id]
             .iter()
@@ -406,6 +437,24 @@ fn assert_receipts(snapshot: &DurableSessionSnapshot) -> Result<tau_proto::Obser
         assert!(error.message.contains("Message not sent"));
         assert!(error.message.contains("received the draft"));
         assert!(error.message.contains("Send again only after delegation"));
+        assert_native_message_row(
+            error.display.as_ref().expect("native draft failure row"),
+            recipient,
+            body,
+            ToolUseStatus::Error,
+        );
     }
     Ok(*generation)
+}
+
+fn assert_native_message_row(
+    row: &ToolUseState,
+    recipient: &str,
+    body: &str,
+    status: ToolUseStatus,
+) {
+    assert_eq!(row.args, recipient);
+    assert_eq!(row.stats, ToolUseStats::for_text(body));
+    assert_eq!(row.status, status);
+    assert_eq!(row.parent_call_id, None);
 }

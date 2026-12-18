@@ -12,7 +12,7 @@ pub(super) use draft::DraftCompletion;
 mod control;
 mod current;
 mod display;
-pub(super) use display::RouteDisplay;
+pub(super) use display::ControlDisplay;
 mod forwarding;
 pub(super) use forwarding::Forwarding;
 mod notice;

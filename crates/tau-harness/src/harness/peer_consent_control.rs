@@ -10,7 +10,7 @@ use tau_proto::peer_consent::*;
 use tau_proto::peer_lane::{PeerLaneOperation, PeerLaneQuery, SessionPeerLaneChanged};
 
 mod lanes;
-use super::channel_route::Forwarding;
+use super::channel_route::{ControlDisplay, Forwarding};
 use super::subagents_tool::PeerIoPermit;
 use super::*;
 use crate::event::{HarnessCommand, HarnessEvent};
@@ -34,8 +34,9 @@ pub(super) enum Pending {
 pub(super) struct Controller {
     /// Local inbound occurrence, never sent to the peer.
     current: Option<u64>,
-    /// Original route operation for lane control; absent for session consent.
-    route_display: Option<super::channel_route::RouteDisplay>,
+    /// Original operation and identifying inputs, retained across lookup and
+    /// publication.
+    display: ControlDisplay,
     /// Actual initiating canonical main.
     owner: Owner,
     /// Fresh session binding captured before I/O.
@@ -119,7 +120,9 @@ impl Harness {
         call: &AgentToolCall,
         name: ToolName,
     ) {
-        let result = self.start_consent_control(caller, call, name.clone());
+        let display = ControlDisplay::session_connect(&call.arguments);
+        display.publish_progress(self, caller, call, &name);
+        let result = self.start_consent_control(caller, call, name.clone(), &display);
         match result {
             Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
                 caller,
@@ -127,16 +130,17 @@ impl Harness {
                 name,
                 call.tool_type,
                 value,
-                None,
+                Some(display.finished(None, None)),
             ),
             Ok(None) => {}
-            Err(reason) => self.finish_harness_owned_tool_with_error(
+            Err(reason) => self.finish_harness_owned_tool_with_display_error(
                 caller,
                 call.id.clone(),
                 name,
                 call.tool_type,
                 reason.into(),
                 None,
+                Some(display.finished(None, Some(reason))),
             ),
         }
     }
@@ -146,6 +150,7 @@ impl Harness {
         caller: &AgentId,
         call: &AgentToolCall,
         name: ToolName,
+        display: &ControlDisplay,
     ) -> Result<Option<CborValue>, &'static str> {
         let owner = self
             .live_consent_owner(caller)
@@ -179,7 +184,7 @@ impl Harness {
             return Err("another peer consent operation is in progress");
         }
         let pending = Controller {
-            route_display: None,
+            display: display.clone(),
             current: None,
             displaced: Vec::new(),
             owner,
@@ -427,7 +432,7 @@ impl Harness {
                 }
             };
         if committed && !p.displaced.is_empty() {
-            self.notify_revoked_routes(p.displaced, p.call, local_result(actual));
+            self.notify_revoked_routes(p.displaced, p.call, local_result(actual), p.display);
             return;
         }
         let result = committed
@@ -450,7 +455,7 @@ impl Harness {
                 name,
                 ty,
                 value,
-                None,
+                Some(p.display.finished(None, None)),
             ),
             Err(reason) => self.finish_harness_owned_tool_with_display_error(
                 &p.owner.member.agent,
@@ -459,7 +464,7 @@ impl Harness {
                 ty,
                 reason.into(),
                 None,
-                p.route_display.map(|d| d.finished(None, Some(reason))),
+                Some(p.display.finished(None, Some(reason))),
             ),
         }
     }

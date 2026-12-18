@@ -28,28 +28,13 @@ impl Harness {
         call: &AgentToolCall,
         visible: ToolName,
     ) {
-        let display = (call.name.as_str() == crate::message_tool_display::MESSAGE_TOOL_NAME)
-            .then(|| crate::message_tool_display(&call.arguments));
-        if let Some(mut progress) = display.clone() {
-            progress.status = ToolUseStatus::InProgress;
-            progress.status_text = tau_proto::PROGRESS_INDICATOR_TEXT.to_owned();
-            progress.parent_call_id = self
-                .tool_routing
-                .tool_runtime
-                .exec_inner_calls
-                .get(&call.id)
-                .map(|owner| owner.parent_call_id.clone());
-            self.publish_for_agent(
-                actor,
-                Event::ToolProgress(tau_proto::ToolProgress {
-                    call_id: call.id.clone(),
-                    tool_name: visible.clone(),
-                    message: None,
-                    progress: None,
-                    display: Some(progress),
-                }),
-            );
-        }
+        let display = if call.name.as_str() == crate::message_tool_display::MESSAGE_TOOL_NAME {
+            crate::message_tool_display(&call.arguments)
+        } else {
+            super::super::display::channel_action_display(&call.arguments)
+        };
+        self.publish_channel_tool_progress(actor, call, &visible, display.clone());
+        let display = Some(display);
         let result = self.dispatch_outbound_call(actor, call, &visible, display.clone());
         match result {
             Ok(None) => {}

@@ -5,11 +5,12 @@ use tau_proto::channel_route::{RouteAssignment, RoutePurpose};
 use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, PeerSessionRule};
 
 use super::*;
-use crate::harness::channel_route::{Forwarding, RouteDisplay, parse_peer_source};
+use crate::harness::channel_route::parse_peer_source;
 
 impl Harness {
     /// Handle only explicit peer sources and previously issued lane
     /// generations.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::harness) fn peer_route_control(
         &mut self,
         caller: &AgentId,
@@ -18,6 +19,7 @@ impl Harness {
         purpose: Option<&RoutePurpose>,
         current: Option<u64>,
         source: Option<&str>,
+        display: &ControlDisplay,
     ) -> Option<Result<Option<CborValue>, &'static str>> {
         let args = &call.arguments;
         let operation = tau_proto::cbor_text_field(args, "operation")?;
@@ -43,7 +45,7 @@ impl Harness {
                 return Err("another peer control is in progress");
             }
             let controller = |peer| Controller {
-                route_display: Some(RouteDisplay::requested(args)),
+                display: display.clone(),
                 current,
                 displaced: Vec::new(),
                 owner,
@@ -263,10 +265,6 @@ impl Harness {
         let Some(Pending::Lane(mut p, ..)) = self.peer_messaging.consent_control.take() else {
             unreachable!("exact lane")
         };
-        let display = p
-            .route_display
-            .take()
-            .expect("lane control has route display");
         let result = match change {
             SessionPeerLaneChanged::Assign(l) if admitted && self.peer_lanes().contains(l) => {
                 self.notify_route_change(
@@ -274,17 +272,17 @@ impl Harness {
                     Some(Forwarding::peer(l)),
                     false,
                     p.call,
-                    display,
+                    p.display,
                 );
                 return;
             }
             SessionPeerLaneChanged::Clear(l) if admitted && !self.peer_lanes().contains(l) => {
-                self.notify_route_change(Some(Forwarding::peer(l)), None, false, p.call, display);
+                self.notify_route_change(Some(Forwarding::peer(l)), None, false, p.call, p.display);
                 return;
             }
             _ => Err("peer lane was not committed"),
         };
-        p.route_display = Some(display.with_route(&Forwarding::peer(change.lane())));
+        p.display = p.display.with_route(&Forwarding::peer(change.lane()));
         self.resolve_peer_control(p, result);
     }
 }

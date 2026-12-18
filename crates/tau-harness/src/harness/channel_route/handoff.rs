@@ -41,7 +41,7 @@ pub(super) struct Pending {
     /// Call's visible name.
     visible: ToolName,
     /// Original control operation, regardless of the adapter's response.
-    display: RouteDisplay,
+    display: ControlDisplay,
 }
 
 fn scoped(tool: &tau_proto::ToolSpec) -> bool {
@@ -289,6 +289,7 @@ impl Harness {
         target: Option<&str>,
         generation: Option<&str>,
         purpose: Option<&RoutePurpose>,
+        display: &ControlDisplay,
     ) -> Option<Result<(), &'static str>> {
         let (conn, slot) =
             self.extensions
@@ -363,7 +364,7 @@ impl Harness {
                     invoke,
                     call: call.id.clone(),
                     visible: visible.clone(),
-                    display: RouteDisplay::requested(&call.arguments),
+                    display: display.clone(),
                 },
             );
             Ok(())

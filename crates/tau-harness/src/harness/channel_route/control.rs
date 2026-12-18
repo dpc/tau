@@ -23,7 +23,7 @@ pub(super) struct PendingMutation {
     /// change.
     call: (ToolCallId, ToolName, tau_proto::ToolType),
     /// Original operation, including delete before it is lowered to clear.
-    display: RouteDisplay,
+    display: ControlDisplay,
 }
 
 impl Harness {
@@ -70,7 +70,8 @@ impl Harness {
         call: &AgentToolCall,
         visible: ToolName,
     ) {
-        let display = RouteDisplay::requested(&call.arguments);
+        let display = ControlDisplay::route(&call.arguments);
+        display.publish_progress(self, caller, call, &visible);
         let result = self.start_route_control(caller, call, visible.clone(), &display);
         match result {
             Ok(Some(value)) => {
@@ -102,7 +103,7 @@ impl Harness {
         caller: &AgentId,
         call: &AgentToolCall,
         visible: ToolName,
-        display: &RouteDisplay,
+        display: &ControlDisplay,
     ) -> Result<Option<CborValue>, &'static str> {
         let args = &call.arguments;
         let op = match tau_proto::cbor_field(args, "operation") {
@@ -193,7 +194,7 @@ impl Harness {
                 }],
                 (call.id.clone(), visible, call.tool_type),
                 result,
-                Some(display),
+                display,
             );
             return Ok(None);
         }
@@ -231,7 +232,7 @@ impl Harness {
                 vec![note],
                 (call.id.clone(), visible, call.tool_type),
                 result,
-                Some(display),
+                display,
             );
             return Ok(None);
         }
@@ -245,6 +246,7 @@ impl Harness {
             purpose.as_ref(),
             current,
             source.as_deref(),
+            display,
         ) {
             return result;
         }
@@ -257,6 +259,7 @@ impl Harness {
             target.as_deref(),
             generation.as_deref(),
             purpose.as_ref(),
+            display,
         ) {
             return result.map(|()| None);
         }

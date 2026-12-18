@@ -15,8 +15,8 @@ struct Batch {
     call: Call,
     /// Successful policy result including any native selectors.
     result: CborValue,
-    /// Route tool metadata; consent revocation shares delivery, not display.
-    display: Option<RouteDisplay>,
+    /// Original control operation, retained through worker delivery.
+    display: ControlDisplay,
     /// Per-worker outcomes, only surfaced on partial failure.
     outcomes: Mutex<Vec<NoteOutcome>>,
 }
@@ -65,7 +65,7 @@ impl Harness {
         new: Option<Forwarding>,
         live: bool,
         call: Call,
-        display: RouteDisplay,
+        display: ControlDisplay,
     ) {
         let display = match new.as_ref().or(old.as_ref()) {
             Some(route) => display.with_route(route),
@@ -108,7 +108,7 @@ impl Harness {
                 ..n.clone()
             });
         }
-        self.publish_route_notes(notes, call, result, Some(display));
+        self.publish_route_notes(notes, call, result, display);
     }
 
     /// A single revoke can remove several exact peer lanes.
@@ -117,12 +117,13 @@ impl Harness {
         old: Vec<Forwarding>,
         call: Call,
         result: CborValue,
+        display: ControlDisplay,
     ) {
         self.publish_route_notes(
             old.into_iter().map(|f| Note::removed(f, false)).collect(),
             call,
             result,
-            None,
+            display,
         );
     }
 
@@ -131,7 +132,7 @@ impl Harness {
         notes: Vec<Note>,
         call: Call,
         result: CborValue,
-        display: Option<RouteDisplay>,
+        display: ControlDisplay,
     ) {
         // An inbound deny has no worker to notify.
         let owner = notes[0].route.assignment.issuer.agent.clone();
@@ -146,7 +147,7 @@ impl Harness {
                 call.1,
                 call.2,
                 result,
-                display.map(|d| d.finished(None, None)),
+                Some(display.finished(None, None)),
             );
             return;
         }
@@ -365,7 +366,7 @@ impl Harness {
                 ty,
                 format!("Route change committed; {summary}"),
                 None,
-                batch.display.map(|d| d.finished(copied, Some(label))),
+                Some(batch.display.finished(copied, Some(label))),
             );
         } else {
             self.finish_harness_owned_tool_with_cbor_result(
@@ -374,7 +375,7 @@ impl Harness {
                 name,
                 ty,
                 batch.result,
-                batch.display.map(|d| d.finished(copied, None)),
+                Some(batch.display.finished(copied, None)),
             );
         }
     }
