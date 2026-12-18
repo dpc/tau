@@ -869,6 +869,8 @@ impl UserProgressBudget {
 #[cfg(unix)]
 const USER_SHELL_READ_CHUNK_BYTES: usize = 8192;
 #[cfg(unix)]
+const SHELL_READ_ATTEMPTS_PER_PASS: usize = 32;
+#[cfg(unix)]
 const USER_SHELL_DRAIN_AFTER_DONE: std::time::Duration = path_std_time::Duration::from_millis(50);
 
 #[cfg(unix)]
@@ -897,7 +899,7 @@ fn read_available_user_shell<R: std::io::Read>(
 
     let mut close_pipe = false;
     let mut buf = [0u8; USER_SHELL_READ_CHUNK_BYTES];
-    for _ in 0..32 {
+    for _ in 0..SHELL_READ_ATTEMPTS_PER_PASS {
         match pipe_ref.read(&mut buf) {
             Ok(0) => {
                 close_pipe = true;
@@ -1494,7 +1496,9 @@ fn shell_wait_read_available<R: std::io::Read>(
 
     let mut close_pipe = false;
     let mut buf = [0u8; SHELL_WAIT_READ_CHUNK_BYTES];
-    loop {
+    // A continuously readable stream must yield to the other stream and to
+    // lifecycle and deadline checks. Poll will report unread data again.
+    for _ in 0..SHELL_READ_ATTEMPTS_PER_PASS {
         match pipe_ref.read(&mut buf) {
             Ok(0) => {
                 close_pipe = true;

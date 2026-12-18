@@ -187,8 +187,10 @@ helpers are gated and may skip when unavailable.
 Model shell calls have no local execution deadline. Harness cancellation
 scheduling regressions cover replacement, immediate expiry, frozen capability,
 ownership, completion races, and the distinction between informational updates
-and effective cooperative requests. Shell lifecycle tests cover cancellation before effect start and after output,
-plus natural completion without a timeout.
+and effective cooperative requests. Shell lifecycle tests cover cancellation
+before effect start and after output, plus natural completion without a timeout.
+On Unix, a synthetic always-ready reader checks bounded passes and exact tail
+capture on resume. A live writer exercises cancellation and the post-exit drain.
 
 Saved-output regressions cover representative native read/list/user-shell
 renderings under the 10 KiB visible cap and the model-shell native `output`

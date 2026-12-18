@@ -1857,6 +1857,77 @@ fn shell_tool_cancel_returns_without_waiting_for_escaped_output_holder() {
     assert!(!output.contains("late"));
 }
 
+/// Exercise cancellation and the post-exit drain with a continuously writing
+/// stdout producer. The watchdog stops the producer even if settlement stalls.
+#[cfg(unix)]
+#[test]
+fn model_shell_settles_while_stdout_producer_is_active() {
+    use std::time::Duration;
+
+    if !path_std_process::Command::new("sh")
+        .args(["-c", "setsid timeout --foreground 1 true"])
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+
+    for cancel in [false, true] {
+        let dir = TempDir::new().expect("tempdir");
+        let ready = dir.path().join("ready");
+        let chunk = "x\n".repeat(4096);
+        // The writer itself signals readiness after a real block of flood
+        // output, then keeps writing in the same process under the watchdog.
+        let producer = format!(
+            "timeout --foreground 10 sh -c 'printf \"%s\" \"$2\"; : > \"$1\"; while printf \"%s\" \"$2\"; do :; done' sh '{}' '{chunk}'",
+            ready.display()
+        );
+        let command = if cancel {
+            format!("exec {producer}")
+        } else {
+            // Let the escaped writer inherit stdout, and wait for its first
+            // write before allowing the foreground process to exit.
+            format!(
+                "setsid {producer} & i=0; while test \"$i\" -lt 100; do test -f '{}' && exit 7; i=$((i+1)); sleep 0.01; done; exit 9",
+                ready.display()
+            )
+        };
+        let args = cbor_map(vec![("command", command.into())]);
+        let (cancel_tx, cancel_rx) = path_std_sync::mpsc::channel();
+        let (done_tx, done_rx) = path_std_sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done_tx
+                .send(run_captured_cancellable_shell(&args, cancel_rx))
+                .expect("shell outcome");
+        });
+        if cancel {
+            let start = path_std_time::Instant::now();
+            while !ready.is_file() {
+                assert!(start.elapsed() < Duration::from_secs(4), "producer startup");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel_tx.send(()).expect("cancel live producer");
+        }
+        let outcome = done_rx
+            .recv_timeout(Duration::from_secs(4))
+            .expect("settle without waiting for the writer watchdog");
+        worker.join().expect("shell worker");
+        if cancel {
+            assert!(matches!(outcome, CommandOutcome::Cancelled { .. }));
+        } else {
+            let CommandOutcome::Finished(output) = outcome else {
+                panic!("expected foreground exit");
+            };
+            assert_eq!(cbor_int_field(&output.result, "exit_code"), Some(7));
+            assert!(
+                cbor_map_text(&output.result, "output")
+                    .expect("output")
+                    .contains("out x\nout x")
+            );
+        }
+    }
+}
+
 #[test]
 fn shell_tool_bounded_huge_output_reports_original_totals() {
     // The shell reader keeps only a bounded tail in memory while counting the

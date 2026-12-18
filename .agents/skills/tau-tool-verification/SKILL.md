@@ -235,6 +235,9 @@ noncancellable or foreign calls, and cannot retract an effective request. Each a
 information alone must not stop the extension. Expiry must not settle `wait`
 until the producer reports its actual terminal. User-shell timeouts remain
 independent and expose `termination_reason: timeout`, not a duplicate `timed_out`.
+On Unix, verify cancellation while stdout is continuously writing, and verify
+that foreground exit settles even when an escaped descendant keeps writing.
+Give each test writer a finite watchdog.
 Routine watch and directory-lock mutations return no echoed boolean flags.
 
 No-match skill output is body-only guidance, without echoed query/defaults, empty match arrays, zero count, or a `guidance` header. Errors use meaningful identifiers such as `unknown-tool-call`, `tool-call-completed`, `tool-call-canceled`, `patch-target-exists`, `unknown-agent`, `unsupported-message-recipient`, `invalid-task-name`, and `image-region-out-of-bounds`, with useful diagnostics in the body.

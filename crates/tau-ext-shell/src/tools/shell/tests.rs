@@ -17,6 +17,49 @@ fn output_text(result: &CborValue) -> &str {
     crate::test_output::text(result, "output").expect("output body")
 }
 
+/// Even without WouldBlock, one pass yields with its reader open, and the
+/// next pass captures the unread tail before closing at EOF.
+#[cfg(unix)]
+#[test]
+fn model_shell_read_pass_yields_then_resumes_capture() {
+    struct ReadyReader {
+        /// Number of lines before the tail.
+        remaining: usize,
+        /// Tail and EOF become readable when the next pass starts.
+        tail: Option<&'static [u8]>,
+    }
+
+    impl std::io::Read for ReadyReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let bytes = if self.remaining == 0 {
+                let tail = self.tail.as_mut().expect("read beyond the first pass");
+                std::mem::take(tail)
+            } else {
+                self.remaining -= 1;
+                b"x\n"
+            };
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    let mut reader = Some(ReadyReader {
+        remaining: 32,
+        tail: None,
+    });
+    let mut capture = CapturedOutput::default();
+    shell_wait_read_available(&mut reader, OutputStream::Stdout, &mut capture);
+    assert_eq!(capture.total_lines, 32);
+    reader.as_mut().expect("stream stays open").tail = Some(b"tail\n");
+
+    shell_wait_read_available(&mut reader, OutputStream::Stdout, &mut capture);
+    assert!(reader.is_none(), "close only after EOF");
+    assert_eq!(capture.total_lines, 33);
+    let expected = "out x\n".repeat(32) + "out tail";
+    assert_eq!(capture.total_bytes, expected.len());
+    assert_eq!(capture.saved_output, expected);
+}
+
 /// Cancellation before the first flush keeps available pipe diagnostics, and
 /// cancellation after an accepted batch keeps only the new tail.
 #[cfg(unix)]

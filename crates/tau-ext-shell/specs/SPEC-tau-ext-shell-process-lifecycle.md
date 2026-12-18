@@ -75,4 +75,6 @@ its existing available-tail contract without starting a new saved-output spool.
 
 Shell lifecycle waits should use event/readiness channels or platform wait
 primitives where available. Fixed sleep polling of child exit, cancellation, or
-deadlines is not intended for supported lifecycle paths.
+deadlines is not intended for supported lifecycle paths. On Unix, a continuously
+readable stream must yield to the other stream and to lifecycle and drain-deadline
+checks.
