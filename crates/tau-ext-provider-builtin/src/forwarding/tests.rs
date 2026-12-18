@@ -501,6 +501,36 @@ fn malformed_known_sse_fields_do_not_smuggle_diagnostics_or_synthesize_done() {
     assert_eq!(peer.api("GET", "usage")["totals"]["failed"], 2);
 }
 
+impl Exports {
+    /// Observe actual export withdrawal without opening a listener.
+    pub(crate) fn watch_test_generation(
+        &mut self,
+        profiles: &BuiltinProviderProfiles,
+        generation: blake3::Hash,
+    ) -> watch::Receiver<bool> {
+        let provider = ProviderName::new("chatgpt");
+        let observations = BTreeMap::from([(
+            provider.clone(),
+            CredentialObservation::Contents(generation),
+        )]);
+        let (_, binding) = chatgpt::plan(
+            "bench",
+            native_export(json!(["chatgpt/gpt-5.3-codex"])),
+            profiles,
+            Some(&observations),
+            self.runtime.clone(),
+        )
+        .expect("root");
+        let (stop, stopped) = watch::channel(false);
+        self.leases.push(Lease {
+            provider,
+            binding,
+            stop,
+        });
+        stopped
+    }
+}
+
 fn native_export(models: Value) -> Export {
     serde_json::from_value(json!({"protocol":"chatgpt", "models":models, "limits":{
         "scope":"provider_generation", "concurrent_requests":1, "max_request_bytes":16000000,

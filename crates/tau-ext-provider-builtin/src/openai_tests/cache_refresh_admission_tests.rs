@@ -159,6 +159,118 @@ fn assert_terminal(frames: &[HarnessInputMessage], status: tau_proto::ProviderCa
     assert_eq!(terminals[0].status, status);
 }
 
+/// Hydrate a real preparation with exactly the maintenance Secret generation.
+fn prepare_with(
+    runtime: &mut TestRuntime,
+    id: &str,
+    result: tau_proto::ExtensionDataResultPayload,
+) {
+    let mut job = prompt();
+    job.agent_prompt_id = id.parse().expect("prompt id");
+    runtime
+        .dispatch_one(live_event(
+            12,
+            Event::AgentProviderAttemptPrepareRequested(finite_attempt::initial_preparation(
+                &job, id,
+            )),
+        ))
+        .expect("prepare");
+    let request_id = runtime
+        .state()
+        .credential_admission
+        .admissions
+        .back()
+        .and_then(|a| a.request_id.clone())
+        .expect("Secret request");
+    runtime
+        .state_mut()
+        .handle_extension_data_result(tau_proto::ExtensionDataResult { request_id, result })
+        .expect("prompt read");
+}
+
+/// A maintenance Secret reply overtaken by an inference 401 cannot spend
+/// recovery authority, even when it joins a proactive rotation.
+#[test]
+fn cache_refresh_preserves_unauthorized_recovery_for_preparation() {
+    for shared in [false, true] {
+        let frames = with_runtime(|runtime| {
+            let (id, deadline) = request(runtime);
+            let held = reply(id, shared);
+            let payload = held.result.clone();
+            let owner = if shared {
+                prepare_with(runtime, "proactive", payload.clone());
+                Some(
+                    runtime
+                        .state()
+                        .credential_admission
+                        .oauth_refreshes
+                        .values()
+                        .next()
+                        .expect("flight")
+                        .owner,
+                )
+            } else {
+                None
+            };
+            let handle = runtime.handle();
+            let state = runtime.state_mut();
+            let backend = resolve_prompt_backend_without_refresh(
+                &prompt().model,
+                &mut profiles_with_chatgpt_auth(chatgpt_auth()),
+                &mut state.oauth_refresh_rejections,
+            )
+            .expect("fixture");
+            let provider = prompt().model.provider;
+            let identity = backend_profile_identity(&backend).expect("inference identity");
+            state
+                .oauth_refresh_rejections
+                .record_unauthorized(provider.clone(), identity);
+            state
+                .handle_extension_data_result(held)
+                .expect("maintenance read");
+            assert!(
+                !state
+                    .oauth_refresh_rejections
+                    .unauthorized_exhausted(&provider, identity)
+            );
+            if shared {
+                let key = state
+                    .credential_admission
+                    .admissions
+                    .front()
+                    .expect("maintenance")
+                    .oauth_refresh
+                    .as_ref()
+                    .expect("joined");
+                assert!(!state.credential_admission.oauth_refreshes[key].forced);
+                state
+                    .expire_pending_cache_refreshes(deadline, &handle)
+                    .expect("expire");
+            } else {
+                assert!(state.credential_admission.oauth_refreshes.is_empty());
+                state.drain_prompt_admissions(&handle).expect("reject");
+                assert!(state.prewarm_supervisor.is_empty());
+            }
+            prepare_with(runtime, "real", payload);
+            let flights = &runtime.state().credential_admission.oauth_refreshes;
+            assert_eq!(flights.len(), 1);
+            let flight = flights.values().next().expect("forced");
+            assert!(flight.forced);
+            if let Some(owner) = owner {
+                assert_eq!(flight.owner, owner);
+            }
+        });
+        assert_terminal(
+            &frames,
+            if shared {
+                tau_proto::ProviderCacheRefreshStatus::DeadlineExceeded
+            } else {
+                tau_proto::ProviderCacheRefreshStatus::Unsupported
+            },
+        );
+    }
+}
+
 /// Deadline equality retires a held production Secret correlation; its valid
 /// late reply cannot launch a backend or emit a second terminal.
 #[test]
@@ -407,29 +519,7 @@ fn refresh_cancellation_preserves_shared_prompt_oauth_owner() {
             .state_mut()
             .handle_extension_data_result(held_reply)
             .expect("refresh read");
-        runtime
-            .dispatch_one(live_event(
-                12,
-                Event::AgentProviderAttemptPrepareRequested(finite_attempt::initial_preparation(
-                    &prompt(),
-                    "prompt-preparation",
-                )),
-            ))
-            .expect("prompt");
-        let prompt_read = runtime
-            .state()
-            .credential_admission
-            .admissions
-            .back()
-            .and_then(|admission| admission.request_id.clone())
-            .expect("prompt read");
-        runtime
-            .state_mut()
-            .handle_extension_data_result(tau_proto::ExtensionDataResult {
-                request_id: prompt_read,
-                result: payload,
-            })
-            .expect("prompt read");
+        prepare_with(runtime, "prompt-preparation", payload);
         let (key, owner) = runtime
             .state()
             .credential_admission

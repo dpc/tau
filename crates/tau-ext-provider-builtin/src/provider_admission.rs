@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// Provider-private admission state; no prepared entry contains prompt context.
 #[derive(Default)]
 pub(super) struct ProviderAdmissionState {

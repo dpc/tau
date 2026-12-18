@@ -4190,17 +4190,7 @@ where
             return;
         };
         let current = profile.auth.clone();
-        let mode = profile.responses_mode(&model);
-        let current_config = tau_provider_codex::resolved_config_for_provider_model(
-            &model.provider,
-            &model.model,
-            tau_provider_codex::ResolvedCredentials::new(
-                current.access_token.clone(),
-                current.account_id.clone(),
-            ),
-            mode,
-        );
-        let identity = backend_profile_identity(&PromptBackend::Responses(current_config));
+        let identity = prompt_oauth_identity(&model, profile);
         let Some(CredentialObservation::Contents(generation)) =
             self.credential_admission.admissions[index]
                 .observations
@@ -4214,20 +4204,22 @@ where
             path: reference.path().clone(),
             generation: generation.to_hex().to_string(),
         };
-        // Only harness-owned work may consume an unauthorized retry grant.
-        let may_force = !matches!(
+        // Maintenance can share a rotation, but only real prompts spend
+        // recovery.
+        let may_force = matches!(
             self.credential_admission.admissions[index].kind,
-            PendingPromptAdmissionKind::Forward(_)
+            PendingPromptAdmissionKind::Preparation(_)
         );
-        if let Some(refresh) = self.credential_admission.oauth_refreshes.get(&key) {
+        if let Some(refresh) = self.credential_admission.oauth_refreshes.get_mut(&key) {
             let transport_finished = refresh.transport_finished;
             let secret_in_flight = refresh.secret_in_flight;
-            let forced = refresh.forced
-                || may_force
-                    && identity.is_some_and(|identity| {
-                        self.oauth_refresh_rejections
-                            .take_unauthorized(&provider, identity)
-                    });
+            let forced = may_force
+                && self
+                    .oauth_refresh_rejections
+                    .take_unauthorized(&provider, identity);
+            // Export withdrawal belongs to the flight even if this waiter
+            // leaves.
+            refresh.forced |= forced;
             self.credential_admission.admissions[index].oauth_refresh = Some(key);
             self.credential_admission.admissions[index].oauth_forced = forced;
             if let Some(observation) = self.credential_admission.admissions[index]
@@ -4244,10 +4236,14 @@ where
             }
             return;
         }
-        if identity.is_some_and(|identity| {
-            self.oauth_refresh_rejections
-                .unauthorized_exhausted(&provider, identity)
-        }) {
+        if self
+            .oauth_refresh_rejections
+            .unauthorized_exhausted(&provider, identity)
+            || (!may_force
+                && self
+                    .oauth_refresh_rejections
+                    .is_unauthorized(&provider, identity))
+        {
             if let Some(BuiltinProviderProfile::Chatgpt(profile)) =
                 self.credential_admission.admissions[index]
                     .profiles
@@ -4259,10 +4255,9 @@ where
             return;
         }
         let forced = may_force
-            && identity.is_some_and(|identity| {
-                self.oauth_refresh_rejections
-                    .take_unauthorized(&provider, identity)
-            });
+            && self
+                .oauth_refresh_rejections
+                .take_unauthorized(&provider, identity);
         if self
             .oauth_refresh_rejections
             .rejection(&provider, &current)
@@ -4432,10 +4427,15 @@ where
             if admission.oauth_refresh.as_ref() != Some(key) {
                 continue;
             }
-            let provider = admission.kind.model().provider.clone();
+            let model = admission.kind.model();
+            let provider = model.provider.clone();
             if let Some(BuiltinProviderProfile::Chatgpt(profile)) =
                 admission.profiles.providers.get_mut(&provider)
             {
+                let must_replace = admission.oauth_forced
+                    || self
+                        .oauth_refresh_rejections
+                        .is_unauthorized(&provider, prompt_oauth_identity(model, profile));
                 profile.auth = refresh.current.clone();
                 if let Some(error) = oauth_error {
                     self.oauth_refresh_rejections.record_if_permanent(
@@ -4444,7 +4444,7 @@ where
                         error,
                     );
                 }
-                if admission.oauth_forced || oauth_token_is_expired(profile.auth.expires_at_ms) {
+                if must_replace || oauth_token_is_expired(profile.auth.expires_at_ms) {
                     profile.auth.access_token.clear();
                 }
             }
@@ -4471,17 +4471,19 @@ where
             if admission.oauth_refresh.as_ref() != Some(key) {
                 continue;
             }
-            let provider = admission.kind.model().provider.clone();
+            let model = admission.kind.model();
+            let provider = model.provider.clone();
             let mut authoritative_valid = false;
             if let Some(BuiltinProviderProfile::Chatgpt(profile)) =
                 admission.profiles.providers.get_mut(&provider)
             {
-                let valid = validate_authoritative_rotation(
-                    &profile.auth,
-                    &authoritative,
-                    admission.oauth_forced,
-                )
-                .is_ok();
+                let must_replace = admission.oauth_forced
+                    || self
+                        .oauth_refresh_rejections
+                        .is_unauthorized(&provider, prompt_oauth_identity(model, profile));
+                let valid =
+                    validate_authoritative_rotation(&profile.auth, &authoritative, must_replace)
+                        .is_ok();
                 if valid {
                     authoritative_valid = true;
                     profile.auth = authoritative.clone();
@@ -4636,6 +4638,18 @@ where
                 observations.clone(),
                 handle,
             )?;
+        }
+        // A 401 can overtake a settled waiter in the same worker drain or
+        // while the waiter is parked behind an earlier Secret read.
+        if let Some(BuiltinProviderProfile::Chatgpt(profile)) =
+            admission.profiles.providers.get_mut(&provider)
+            && !profile.auth.access_token.trim().is_empty()
+            && self.oauth_refresh_rejections.is_unauthorized(
+                &provider,
+                prompt_oauth_identity(admission.kind.model(), profile),
+            )
+        {
+            profile.auth.access_token.clear();
         }
         match admission.kind {
             PendingPromptAdmissionKind::Forward(request) => {
@@ -5446,6 +5460,27 @@ struct PromptJob {
     cancel_generation: u64,
     /// Enabled-only content-free receipt observation.
     receipt_observation: Option<ReceiptObservation>,
+}
+
+/// A shared refresh spans modes, but a 401 rejects only the original
+/// resolved backend. Recompute it at settlement for 401s arriving after join.
+fn prompt_oauth_identity(model: &ModelId, profile: &ChatGptProfile) -> BackendProfileIdentity {
+    backend_profile_identity(&chatgpt_prompt_backend(model, profile))
+        .expect("Responses has an identity")
+}
+
+/// Keep 401 identity and dispatch on exactly the same resolved configuration.
+fn chatgpt_prompt_backend(model: &ModelId, profile: &ChatGptProfile) -> PromptBackend {
+    let config = tau_provider_codex::resolved_config_for_provider_model(
+        &model.provider,
+        &model.model,
+        tau_provider_codex::ResolvedCredentials::new(
+            profile.auth.access_token.clone(),
+            profile.auth.account_id.clone(),
+        ),
+        profile.responses_mode(model),
+    );
+    PromptBackend::Responses(config)
 }
 
 /// One prompt held at the credential boundary before it is eligible for
@@ -6528,17 +6563,7 @@ fn resolve_prompt_backend_without_refresh(
             {
                 return None;
             }
-            Some(PromptBackend::Responses(
-                tau_provider_codex::resolved_config_for_provider_model(
-                    &model.provider,
-                    &model.model,
-                    tau_provider_codex::ResolvedCredentials::new(
-                        profile.auth.access_token.clone(),
-                        profile.auth.account_id.clone(),
-                    ),
-                    profile.responses_mode(model),
-                ),
-            ))
+            Some(chatgpt_prompt_backend(model, profile))
         }
         BuiltinProviderProfile::ChatCompletions(provider) => {
             refresh_rejections.clear(&model.provider);

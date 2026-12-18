@@ -79,6 +79,17 @@ impl OAuthRefreshRejectionCache {
         })
     }
 
+    /// Rejects fallback both before and after the one recovery grant is spent.
+    pub(crate) fn is_unauthorized(
+        &self,
+        provider: &ProviderName,
+        identity: BackendProfileIdentity,
+    ) -> bool {
+        self.unauthorized
+            .get(provider)
+            .is_some_and(|state| state.saturated || state.generations.contains_key(&identity))
+    }
+
     /// Returns whether this exact rejected generation already spent recovery.
     pub(crate) fn unauthorized_exhausted(
         &self,

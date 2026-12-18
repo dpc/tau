@@ -4472,7 +4472,7 @@ pub(super) fn test_preparation(
 
 /// Installs one refresh-due prompt admission through the production staging
 /// path and returns its credential key and process-local flight owner.
-fn stage_prompt_oauth_test_flight(
+pub(super) fn stage_prompt_oauth_test_flight(
     runtime: &mut ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>,
     request_id: &str,
     agent_prompt_id: &str,
@@ -5016,29 +5016,162 @@ fn production_prompt_oauth_failure_closes_private_observation() {
     }
 }
 
-/// A second 401 waiter for an exact generation joins the forced flight even
-/// after the first waiter consumed that generation's recovery authority.
+/// Every waiter rechecks its own mode, even if it started the flight
+/// before the 401 or joined after the grant was spent.
 #[test]
-fn prompt_oauth_exhausted_waiter_joins_matching_forced_flight() {
-    let provider = ProviderName::new("chatgpt");
-    let identity = BackendProfileIdentity::from_test_value(19);
-    let mut rejections = OAuthRefreshRejectionCache::default();
-    rejections.record_unauthorized(provider.clone(), identity);
-    assert!(rejections.take_unauthorized(&provider, identity));
-    assert!(rejections.unauthorized_exhausted(&provider, identity));
+fn prompt_oauth_rechecks_unauthorized_waiters_at_settlement() {
+    enum Settlement {
+        Failure,
+        Unchanged,
+        Rotated,
+    }
+    for promote in [false, true] {
+        for settlement in [
+            Settlement::Failure,
+            Settlement::Unchanged,
+            Settlement::Rotated,
+        ] {
+            let mut runtime = observation_test_runtime();
+            runtime.diagnostics.receipt.suppress_oauth_worker = true;
+            let auth = OpenAiAuth {
+                expires_at_ms: now_ms().saturating_add(60_000),
+                ..prompt_async_test_auth()
+            };
+            let profiles = profiles_with_chatgpt_auth(auth.clone());
+            let generation = blake3::hash(b"proactive");
+            let stopped = runtime
+                .configuration
+                .exports
+                .watch_test_generation(&profiles, generation);
+            let stage = |runtime: &mut _, id: &str| {
+                stage_prompt_oauth_test_flight(
+                    runtime,
+                    id,
+                    id,
+                    "gpt-5.3-codex",
+                    profiles.clone(),
+                    generation,
+                )
+            };
+            let (key, owner) = stage(&mut runtime, "first");
+            let identity = admission_identity(&mut runtime.credential_admission.admissions[0])
+                .expect("original");
+            runtime
+                .oauth_refresh_rejections
+                .record_unauthorized(key.provider.clone(), identity);
+            if promote {
+                for id in ["promoter", "joined"] {
+                    assert_eq!(stage(&mut runtime, id), (key.clone(), owner));
+                }
+                runtime.release_provider_attempt("promoter");
+            }
+            assert_eq!(runtime.credential_admission.oauth_refreshes.len(), 1);
+            assert_eq!(
+                runtime.credential_admission.oauth_refreshes[&key].forced,
+                promote
+            );
+            let mut rotated = auth.clone();
+            rotated.access_token.push_str("-rotated");
+            match settlement {
+                Settlement::Failure => {
+                    let err =
+                        path_tau_provider_codex_oauth::OAuthError::from_http_response(502, "{}");
+                    runtime.fail_prompt_oauth_refresh(&key, owner, Some(&err), None);
+                    assert_eq!(*stopped.borrow(), promote);
+                }
+                Settlement::Unchanged => runtime.complete_prompt_oauth_refresh(&key, owner, auth),
+                Settlement::Rotated => runtime.complete_prompt_oauth_refresh(&key, owner, rotated),
+            }
+            assert!(runtime.credential_admission.oauth_refreshes.is_empty());
+            assert_eq!(
+                runtime.credential_admission.admissions.len(),
+                if promote { 2 } else { 1 }
+            );
+            for waiter in &mut runtime.credential_admission.admissions {
+                assert!(waiter.oauth_refresh.is_none());
+                let backend = admission_identity(waiter);
+                if matches!(settlement, Settlement::Rotated) {
+                    assert!(backend.is_some_and(|new| new != identity));
+                } else {
+                    assert!(backend.is_none());
+                }
+            }
+            if !promote {
+                let (next, _) = stage(&mut runtime, "later");
+                assert!(runtime.credential_admission.oauth_refreshes[&next].forced);
+            }
+        }
+    }
+}
 
-    let flight = PromptOAuthRefresh {
-        owner: PromptOAuthRefreshOwner(1),
-        current: prompt_async_test_auth(),
-        forced: true,
-        transport_finished: false,
-        secret_in_flight: false,
-    };
-    let joined_forced = flight.forced || rejections.take_unauthorized(&provider, identity);
-    assert!(
-        joined_forced,
-        "in-flight forced authority applies to every exact-generation waiter"
-    );
+/// Resolve the exact backend that this admission could submit.
+fn admission_identity(waiter: &mut PendingPromptAdmission) -> Option<BackendProfileIdentity> {
+    let backend = resolve_prompt_backend_without_refresh(
+        waiter.kind.model(),
+        &mut waiter.profiles,
+        &mut OAuthRefreshRejectionCache::default(),
+    )?;
+    backend_profile_identity(&backend)
+}
+
+/// Standard and Lite share refresh transport, not inference rejections.
+#[test]
+fn prompt_oauth_unauthorized_fallback_is_mode_specific() {
+    for (lite_first, exhausted) in [(false, false), (true, false), (true, true)] {
+        let mut runtime = observation_test_runtime();
+        runtime.diagnostics.receipt.suppress_oauth_worker = true;
+        let mut profiles = profiles_with_chatgpt_auth(OpenAiAuth {
+            expires_at_ms: now_ms().saturating_add(60_000),
+            ..prompt_async_test_auth()
+        });
+        profiles.apply_codemode(
+            &serde_json::from_value(serde_json::json!([
+                {"model":"*/gpt-6.*","mode":"exclusive"}
+            ]))
+            .expect("rules"),
+        );
+        let generation = blake3::hash(b"shared");
+        let stage = |runtime: &mut _, id: &str, model: &str| {
+            stage_prompt_oauth_test_flight(runtime, id, id, model, profiles.clone(), generation)
+        };
+        let standard = "gpt-5.3-codex";
+        let lite = "gpt-6.2-sol";
+        let (key, _) = stage(&mut runtime, "probe", standard);
+        let rejected =
+            admission_identity(&mut runtime.credential_admission.admissions[0]).expect("original");
+        runtime.release_provider_attempt("probe");
+        runtime
+            .oauth_refresh_rejections
+            .record_unauthorized(key.provider.clone(), rejected);
+        if exhausted {
+            assert!(
+                runtime
+                    .oauth_refresh_rejections
+                    .take_unauthorized(&key.provider, rejected)
+            );
+        }
+        if lite_first {
+            stage(&mut runtime, "early", lite);
+        }
+        let (_, owner) = stage(&mut runtime, "standard", standard);
+        assert_eq!(stage(&mut runtime, "late", lite), (key.clone(), owner));
+        assert_eq!(runtime.credential_admission.oauth_refreshes.len(), 1);
+        let err = path_tau_provider_codex_oauth::OAuthError::from_http_response(502, "{}");
+        runtime.fail_prompt_oauth_refresh(&key, owner, Some(&err), None);
+        for waiter in &mut runtime.credential_admission.admissions {
+            let backend = admission_identity(waiter);
+            if waiter.kind.model().model.as_str() == standard {
+                assert!(backend.is_none());
+            } else {
+                let identity = backend.expect("Lite can fall back");
+                assert!(
+                    !runtime
+                        .oauth_refresh_rejections
+                        .is_unauthorized(&key.provider, identity)
+                );
+            }
+        }
+    }
 }
 
 /// A CAS loser observes the winner through the same authoritative reload used
