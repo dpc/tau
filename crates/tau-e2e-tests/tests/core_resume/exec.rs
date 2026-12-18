@@ -131,7 +131,7 @@ fn exec_json_reports_the_settled_tool_turn() -> Result<(), Box<dyn std::error::E
     let durable = DurableSnapshot::load(&fixture.tau_state(), &session_id)?;
     assert_eq!(result["agent_id"], durable.agent_id.as_str());
     let stats = fixture
-        .command(None)
+        .base_command()
         .args([
             "session",
             "stats",
@@ -143,7 +143,7 @@ fn exec_json_reports_the_settled_tool_turn() -> Result<(), Box<dyn std::error::E
         .output()?;
     assert!(stats.status.success(), "{stats:?}");
     let trace = fixture
-        .command(None)
+        .base_command()
         .args([
             "agent",
             "trace",

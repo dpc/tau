@@ -307,8 +307,8 @@ impl GateFixture {
         )
     }
 
-    /// Builds a fully scrubbed exact-Tau command for a fresh or resumed boot.
-    pub(super) fn command(&self, resume: Option<&str>) -> Command {
+    /// Builds a scrubbed exact-Tau command without daemon launch options.
+    pub(super) fn base_command(&self) -> Command {
         let mut command = Command::new(&self.tau_bin);
         command
             .env_clear()
@@ -320,8 +320,14 @@ impl GateFixture {
             .env("XDG_RUNTIME_DIR", &self.runtime_home)
             .env("TERM", "xterm-256color")
             .env("LANG", "C.UTF-8")
-            .arg("--disable-extensions-all")
             .current_dir(&self.cwd);
+        command
+    }
+
+    /// Selects the fixture's extensions for a fresh or resumed boot.
+    pub(super) fn command(&self, resume: Option<&str>) -> Command {
+        let mut command = self.base_command();
+        command.arg("--disable-extensions-all");
         for extension in self.enabled_extensions {
             command.arg("--enable-extension").arg(extension);
         }
@@ -334,20 +340,8 @@ impl GateFixture {
     /// Builds a scrubbed exact-Tau command that attaches to one explicit live
     /// session without attempting to reconfigure its daemon.
     pub(super) fn attach_command(&self, session_id: &str) -> Command {
-        let mut command = Command::new(&self.tau_bin);
-        command
-            .env_clear()
-            .envs(tau_test_support::llvm_profile_environment())
-            .env("HOME", &self.home)
-            .env("XDG_CONFIG_HOME", &self.config_home)
-            .env("XDG_STATE_HOME", &self.state_home)
-            .env("XDG_CACHE_HOME", &self.cache_home)
-            .env("XDG_RUNTIME_DIR", &self.runtime_home)
-            .env("TERM", "xterm-256color")
-            .env("LANG", "C.UTF-8")
-            .arg("attach")
-            .arg(session_id)
-            .current_dir(&self.cwd);
+        let mut command = self.base_command();
+        command.arg("attach").arg(session_id);
         command
     }
 

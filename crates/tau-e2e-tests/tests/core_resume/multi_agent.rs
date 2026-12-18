@@ -245,7 +245,7 @@ fn run_live_trace(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let agents_dir = fixture.tau_state().join("agents");
     let output = fixture
-        .command(None)
+        .base_command()
         .args([
             "agent",
             "trace",
