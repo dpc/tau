@@ -3689,14 +3689,57 @@ fn ordinary_steer_middle_rejection_preserves_committed_prefix() {
     );
 }
 
-/// A first-suffix persistence failure drops the interceptor-approved
-/// continuation and retains exact retry state for later semantic work.
+/// A first-suffix persistence failure retains the approved continuation for
+/// retry without losing an older transaction's deferred accounting correction.
 #[test]
 fn rejected_compaction_completion_steer_retries_after_recovery() {
     let tmp = TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let mut h = quiet_provider_harness(&state_dir).expect("harness");
     let cid = ensure_test_user_agent(&mut h);
+    // A canceled transaction blocks inference on its own model, so the
+    // next compaction runs on a different model and provider connection.
+    let current: tau_proto::ModelId = "test/model".into();
+    let old: tau_proto::ModelId = "test/old".into();
+    let mut info = h.provider_runtime.model_info[&current].clone();
+    info.id = old.clone();
+    info.supports_compaction = false;
+    info.supports_standalone_compaction = true;
+    h.provider_runtime.model_info.insert(old.clone(), info);
+    h.provider_runtime.available_models.push(old.clone());
+    let _provider = connect_test_client(&mut h, "old-provider", tau_proto::ClientKind::Provider);
+    let old_provider = crate::test_connection_id("old-provider");
+    h.provider_runtime
+        .model_routes
+        .insert(old.clone(), old_provider.clone());
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let select = |h: &mut Harness, model| {
+        h.handle_ui_agent_model_select(
+            crate::harness::harness_connection_id(),
+            tau_proto::UiAgentModelSelect {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(agent_id.clone()),
+                model,
+            },
+        )
+        .expect("select model")
+    };
+    select(&mut h, old);
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        h.session_runtime.current_session_id.clone(),
+        Some(agent_id.as_str()),
+    );
+    let old_prompt = read_nth_prompt_created(&h, 0).agent_prompt_id;
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: h.session_runtime.current_session_id.clone(),
+            target_agent_id: Some(agent_id.clone()),
+            agent_prompt_id: Some(old_prompt.clone()),
+        },
+    );
+    select(&mut h, current);
     let (agent_id, transaction_id, _, batch_parent) =
         super::lifecycle::seed_restored_compaction_checkpoint(
             &mut h,
@@ -3792,6 +3835,11 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
     };
     replaced.text = "approved replacement steer".to_owned();
     replaced.ctx_id = Some("approved-ctx".to_owned());
+    h.handle_disconnect(&old_provider);
+    assert!(h.runtime_io.publication.deferred.iter().any(|publish| matches!(
+        publish.event(),
+        Event::ProviderStandaloneExecutionAccountingCorrected(c) if c.agent_prompt_id == old_prompt
+    )));
     reject_next_semantic_admission(&h);
     h.handle_extension_event(
         "retry-replacement-owner",
@@ -3813,7 +3861,7 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
             .activation_dispatch,
         crate::agent::ActivationDispatchState::Running { .. }
     ));
-    assert_eq!(prompt_created_count(&h), 0);
+    assert_eq!(prompt_created_count(&h), 1);
     assert_eq!(
         session_agent_message_received_events(&h)
             .into_iter()
@@ -3850,8 +3898,22 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
     );
     assert_eq!(
         prompt_created_count(&h),
-        1,
+        2,
         "only the watched agent dispatches"
+    );
+    let events = event_log_events(&h);
+    assert_eq!(events.iter().filter(|event| matches!(
+        event, Event::ProviderStandaloneExecutionAccountingCorrected(c) if c.agent_prompt_id == old_prompt
+    )).count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentPromptSteered(steer) => Some(steer.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["approved replacement steer", "retry final completion steer"]
     );
     assert_eq!(
         session_agent_message_received_events(&h)
@@ -4037,8 +4099,8 @@ fn completion_batch_purge_is_scoped_by_agent_and_transaction() {
     .expect("register queue blocker");
     h.publish_event(None, draft_event("hold completion batches"));
     let transaction_id = tau_proto::CompactionTransactionId::parse("ct-0").expect("transaction");
-    let completion = |text: &str| AgentPublishCompletion::StandaloneContinuation {
-        transaction_id: transaction_id.clone(),
+    let completion = |transaction_id, text: &str| AgentPublishCompletion::StandaloneContinuation {
+        transaction_id,
         model: "test/model".into(),
         activation_cut: tau_proto::AgentHead::Root,
         batch_parent: tau_proto::AgentHead::Root,
@@ -4047,19 +4109,24 @@ fn completion_batch_purge_is_scoped_by_agent_and_transaction() {
         complete_on_commit: true,
         owned_publication: None,
     };
-    let completion_a = completion("agent A completion");
-    for (cid, agent_id, text, owned_completion) in [
+    for (cid, agent_id, text, transaction) in [
         (
             &cid_a,
             agent_a.clone(),
             "agent A completion",
-            completion_a.clone(),
+            transaction_id.clone(),
         ),
         (
             &cid_b,
-            agent_b.clone(),
+            agent_b,
             "agent B completion",
-            completion("agent B completion"),
+            transaction_id.clone(),
+        ),
+        (
+            &cid_a,
+            agent_a,
+            "other transaction",
+            tau_proto::CompactionTransactionId::parse("ct-1").expect("transaction"),
         ),
     ] {
         h.publish_event_for_agent_with_completion(
@@ -4078,23 +4145,23 @@ fn completion_batch_purge_is_scoped_by_agent_and_transaction() {
                 internal_kind: None,
                 ctx_id: None,
             }),
-            Some(owned_completion),
+            Some(completion(transaction, text)),
             false,
         );
     }
-    h.discard_deferred_agent_publish_batch(&cid_a, &completion_a);
-    assert!(h.runtime_io.publication.deferred.iter().all(|publish| {
-        !matches!(
-            publish.event(),
-            Event::AgentPromptSteered(steered) if steered.agent_id == agent_a
-        )
-    }));
-    assert!(h.runtime_io.publication.deferred.iter().any(|publish| {
-        matches!(
-            publish.event(),
-            Event::AgentPromptSteered(steered) if steered.agent_id == agent_b
-        )
-    }));
+    h.discard_deferred_standalone_continuation_batch(&cid_a, &transaction_id);
+    assert_eq!(
+        h.runtime_io
+            .publication
+            .deferred
+            .iter()
+            .filter_map(|publish| match publish.event() {
+                Event::AgentPromptSteered(steered) => Some(steered.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["agent B completion", "other transaction"]
+    );
 }
 
 /// Canceling an unloading agent's intercepted ordinary inference checkpoint

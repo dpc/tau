@@ -1487,11 +1487,8 @@ impl Harness {
                 );
             return;
         }
-        if matches!(
-            completion,
-            AgentPublishCompletion::StandaloneContinuation { .. }
-        ) {
-            self.discard_deferred_agent_publish_batch(&cid, &completion);
+        if let AgentPublishCompletion::StandaloneContinuation { transaction_id, .. } = &completion {
+            self.discard_deferred_standalone_continuation_batch(&cid, transaction_id);
         }
         if let AgentPublishCompletion::OrdinarySteer {
             batch_id,

@@ -1187,35 +1187,6 @@ impl AgentPublishCompletion {
                 )
         })
     }
-
-    /// Return the durable transaction shared by every member of this batch.
-    fn transaction_id(&self) -> &tau_proto::CompactionTransactionId {
-        match self {
-            Self::StandaloneContinuation { transaction_id, .. } => transaction_id,
-            Self::ProviderAttemptFailed { .. }
-            | Self::LocalDispatchFailure { .. }
-            | Self::UncertainSupersession { .. }
-            | Self::ExecFinal { .. }
-            | Self::ToolTerminal { .. }
-            | Self::GatedFinal { .. }
-            | Self::OutputLengthContinuation { .. }
-            | Self::OutputLengthSteer { .. }
-            | Self::OutputLengthPreDeliveryFailure { .. }
-            | Self::OutputLengthDormantRepair { .. }
-            | Self::ReactiveContextRecovery { .. }
-            | Self::ReactiveContextRecoveryStart { .. }
-            | Self::StandaloneContextRejection { .. }
-            | Self::OwedCompactionFact { .. }
-            | Self::StandaloneExecutionAccounting { .. }
-            | Self::RollingCompactionStart { .. }
-            | Self::OrdinarySteer { .. }
-            | Self::CorrelatedPrompt { .. }
-            | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch => {
-                unreachable!("non-standalone completions do not own compaction transactions")
-            }
-        }
-    }
 }
 
 /// Event types where a `Drop` reply from an interceptor is
@@ -1901,21 +1872,25 @@ impl Harness {
             .insert(connection_id.clone());
     }
 
-    /// Remove not-yet-started publications from the same rejected completion
-    /// batch. The retained envelope republishes their exact prompt suffix.
-    pub(crate) fn discard_deferred_agent_publish_batch(
+    /// Remove only deferred continuation steers covered by the retained retry
+    /// suffix.
+    pub(crate) fn discard_deferred_standalone_continuation_batch(
         &mut self,
         cid: &AgentId,
-        completion: &AgentPublishCompletion,
+        transaction_id: &tau_proto::CompactionTransactionId,
     ) {
-        let transaction_id = completion.transaction_id();
         self.runtime_io.publication.deferred.retain(|publish| {
-            publish
-                .sync_head_for
-                .as_ref()
-                .filter(|sync| &sync.cid == cid)
-                .and_then(ConversationHeadSync::completion)
-                .is_none_or(|queued| queued.transaction_id() != transaction_id)
+            !matches!(
+                publish
+                    .sync_head_for
+                    .as_ref()
+                    .filter(|sync| &sync.cid == cid)
+                    .and_then(ConversationHeadSync::completion),
+                Some(AgentPublishCompletion::StandaloneContinuation {
+                    transaction_id: queued,
+                    ..
+                }) if queued == transaction_id
+            )
         });
     }
 
