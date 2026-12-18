@@ -1644,16 +1644,16 @@ impl Harness {
         // defer retirement behind that input's own parked publication.
         let removed_pending =
             self.cancel_ui_interactions_for_agent(cid, "agent teardown canceled pending UI input");
-        self.remove_agent_after_interaction_rejection(cid);
-        if removed_pending {
+        let removed_lifecycle = self.remove_agent_after_interaction_rejection(cid);
+        if removed_pending || removed_lifecycle {
             self.drain_deferred_publishes();
             self.drain_publish_idle_dispatches();
         }
     }
 
     /// Preserve terminal and accounting obligations after rejecting unaccepted
-    /// input.
-    fn remove_agent_after_interaction_rejection(&mut self, cid: &AgentId) {
+    /// input. Return whether early teardown released a parked watch delivery.
+    fn remove_agent_after_interaction_rejection(&mut self, cid: &AgentId) -> bool {
         let active_start = self
             .agent_runtime
             .agent_registry
@@ -1672,7 +1672,7 @@ impl Harness {
             if !closing {
                 self.begin_start_failure(start_id, tau_proto::AgentStartFailure::Canceled);
             }
-            return;
+            return false;
         }
         if self
             .prompt_coordination
@@ -1685,7 +1685,7 @@ impl Harness {
                 agent.dispatch.terminating = true;
             }
             self.cancel_provider_retry(cid, None);
-            return;
+            return self.cancel_watch_retirement_publications(cid);
         }
         let active_standalone_prompts = self
             .prompt_coordination
@@ -1711,7 +1711,7 @@ impl Harness {
             .pending_agent_removals
             .contains(cid)
         {
-            return;
+            return self.cancel_watch_retirement_publications(cid);
         }
         let marked_owner = self
             .agent_runtime
@@ -1735,10 +1735,10 @@ impl Harness {
         if let Some((agent_id, prompt_id, _session_id, originator, already_terminating)) =
             marked_owner
         {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                agent.dispatch.terminating = true;
+            }
             if !already_terminating {
-                if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-                    agent.dispatch.terminating = true;
-                }
                 self.publish_event_for_agent(
                     cid,
                     None,
@@ -1751,9 +1751,10 @@ impl Harness {
                     }),
                 );
             }
-            return;
+            return self.cancel_watch_retirement_publications(cid);
         }
         self.remove_agent_after_prompt_closure(cid);
+        false
     }
 
     /// Remove an endpoint as part of a normal completion or explicit cleanup.

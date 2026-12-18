@@ -2604,6 +2604,13 @@ impl Harness {
             }
             return;
         }
+        if let Some(completion) = watch_retirement.as_ref()
+            && self.watch_retirement_recipient(completion.watcher_id.as_str())
+                != sync_head_for.as_ref().map(|sync| &sync.cid)
+        {
+            self.finish_watch_retirement_delivery(completion, false);
+            return;
+        }
         if !self.prompt_publication_is_authorized(&event, sync_head_for.as_ref()) {
             self.fail_prompt_dispatch_continuation(
                 sync_head_for.as_ref(),

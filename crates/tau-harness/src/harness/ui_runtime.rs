@@ -1640,10 +1640,13 @@ impl Harness {
             cancelled_calls,
             BackgroundCompletionPromptMode::DoNotQueue,
         );
-        if foreground_pending {
-            return;
+        if !foreground_pending {
+            self.finish_cancel_delegate_side_conversation(&cid);
         }
-        self.finish_cancel_delegate_side_conversation(&cid);
+        if self.cancel_watch_retirement_publications(&cid) {
+            self.drain_deferred_publishes();
+            self.drain_publish_idle_dispatches();
+        }
     }
 
     pub(super) fn finish_cancel_delegate_side_conversation(&mut self, cid: &AgentId) {

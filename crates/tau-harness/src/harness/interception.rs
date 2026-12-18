@@ -1874,11 +1874,16 @@ impl Harness {
         sync: Option<&ConversationHeadSync>,
     ) -> bool {
         sync.is_some_and(|sync| {
-            !matches!(
-                sync.completion(),
-                Some(AgentPublishCompletion::StandaloneExecutionAccounting { .. })
-            ) && (sync.continuation.is_some()
-                || matches!(event, Event::AgentInferenceDispatchStarted(_)))
+            // Lifecycle facts for surviving watchers are mandatory at shutdown,
+            // not prompt-owned work to discard with an old admission
+            // generation.
+            sync.watch_retirement().is_none()
+                && !matches!(
+                    sync.completion(),
+                    Some(AgentPublishCompletion::StandaloneExecutionAccounting { .. })
+                )
+                && (sync.continuation.is_some()
+                    || matches!(event, Event::AgentInferenceDispatchStarted(_)))
         })
     }
 
@@ -1935,6 +1940,52 @@ impl Harness {
         });
     }
 
+    /// Fail uncommitted watch lifecycle deliveries addressed to a retiring
+    /// agent. The caller establishes teardown and queues its terminal work
+    /// before releasing the parked receive, then resumes the unblocked FIFO.
+    pub(super) fn cancel_watch_retirement_publications(&mut self, cid: &AgentId) -> bool {
+        fn delivery_for<'a>(
+            sync: Option<&'a ConversationHeadSync>,
+            cid: &AgentId,
+        ) -> Option<&'a WatchRetirementCompletion> {
+            sync.filter(|sync| &sync.cid == cid)
+                .and_then(ConversationHeadSync::watch_retirement)
+        }
+
+        let mut canceled = Vec::new();
+        let pending_completion = self
+            .runtime_io
+            .publication
+            .pending_intercept
+            .as_ref()
+            .and_then(|pending| delivery_for(pending.sync_head_for.as_ref(), cid))
+            .cloned();
+        self.runtime_io.publication.deferred.retain(|publish| {
+            let Some(completion) = delivery_for(publish.sync_head_for.as_ref(), cid) else {
+                return true;
+            };
+            canceled.push(completion.clone());
+            false
+        });
+        // Settle with the receive still parked so a resulting prune snapshot
+        // queues behind earlier work instead of overtaking it.
+        for completion in canceled.iter().chain(pending_completion.iter()) {
+            self.finish_watch_retirement_delivery(completion, false);
+        }
+        if pending_completion.is_some() {
+            let pending = self
+                .runtime_io
+                .publication
+                .pending_intercept
+                .take()
+                .expect("lifecycle intercept remained parked during settlement");
+            self.suspend_interceptor_after_destructive_cancel(&pending.conn_id);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Cancel synchronized checkpoints/completions owned by one unloading
     /// agent, suspend an in-flight responder, and resume unrelated FIFO
     /// work.
@@ -1977,7 +2028,6 @@ impl Harness {
             .parked_materializations
             .retain(|_, parked| &parked.cid != cid);
         let mut canceled_initial_prompts = Vec::new();
-        let mut canceled_watch_retirements = Vec::new();
         let removed_pending = self
             .runtime_io
             .publication
@@ -2015,13 +2065,6 @@ impl Harness {
             {
                 canceled_initial_prompts.push(correlation.clone());
             }
-            if let Some(completion) = pending
-                .sync_head_for
-                .as_ref()
-                .and_then(ConversationHeadSync::watch_retirement)
-            {
-                canceled_watch_retirements.push(completion.clone());
-            }
             self.suspend_interceptor_after_destructive_cancel(&pending.conn_id);
             self.rollback_rejected_activation_successor(&pending.event);
         }
@@ -2052,14 +2095,6 @@ impl Harness {
             {
                 canceled_initial_prompts.push(correlation.clone());
             }
-            if canceled
-                && let Some(completion) = publish
-                    .sync_head_for
-                    .as_ref()
-                    .and_then(ConversationHeadSync::watch_retirement)
-            {
-                canceled_watch_retirements.push(completion.clone());
-            }
             !canceled
         });
         for prompt_id in canceled_prompt_ids {
@@ -2072,10 +2107,8 @@ impl Harness {
                 "agent teardown discarded initial prompt submission",
             );
         }
-        for completion in &canceled_watch_retirements {
-            self.finish_watch_retirement_delivery(completion, false);
-        }
-        if removed_pending || canceled_interaction {
+        let canceled_watch_retirement = self.cancel_watch_retirement_publications(cid);
+        if removed_pending || canceled_interaction || canceled_watch_retirement {
             // Canceling one agent's intercepted completion unblocks the global
             // FIFO. Preserve and resume every publication not owned by that
             // completion; another agent's durable work must not disappear with

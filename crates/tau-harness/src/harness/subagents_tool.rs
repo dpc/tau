@@ -45,13 +45,26 @@ pub(crate) struct PendingWatchRetirement {
     deliveries: HashMap<tau_proto::AgentMessageId, PendingWatchRetirementDelivery>,
 }
 
+#[cfg(test)]
+impl PendingWatchRetirement {
+    pub(super) fn outcome_for_test(
+        &self,
+        watcher: &tau_proto::AgentId,
+    ) -> Option<WatchRetirementDeliveryOutcome> {
+        self.deliveries
+            .values()
+            .find(|delivery| &delivery.watcher_id == watcher)
+            .map(|delivery| delivery.outcome)
+    }
+}
+
 struct PendingWatchRetirementDelivery {
     watcher_id: tau_proto::AgentId,
     outcome: WatchRetirementDeliveryOutcome,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum WatchRetirementDeliveryOutcome {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WatchRetirementDeliveryOutcome {
     Pending,
     Committed,
     Failed,
@@ -1865,13 +1878,10 @@ impl Harness {
             .get(agent_id)
             .into_iter()
             .flatten()
-            .filter(|watcher_id| {
-                self.agent_message_recipient_status(watcher_id) == AgentMessageRecipientStatus::Live
-            })
-            .map(|watcher_id| {
-                let watcher_id = crate::parse_agent_id(watcher_id);
+            .filter_map(|watcher_id| {
+                let cid = self.watch_retirement_recipient(watcher_id)?.clone();
                 let message_id = next_agent_message_id(&sender_id);
-                (message_id, watcher_id)
+                Some((message_id, crate::parse_agent_id(watcher_id), cid))
             })
             .collect::<Vec<_>>();
         if deliveries.is_empty() {
@@ -1883,7 +1893,7 @@ impl Harness {
             PendingWatchRetirement {
                 deliveries: deliveries
                     .iter()
-                    .map(|(message_id, watcher_id)| {
+                    .map(|(message_id, watcher_id, _)| {
                         (
                             message_id.clone(),
                             PendingWatchRetirementDelivery {
@@ -1895,7 +1905,7 @@ impl Harness {
                     .collect(),
             },
         );
-        for (message_id, watcher_id) in deliveries {
+        for (message_id, watcher_id, watcher_cid) in deliveries {
             let event = Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
                 peer_address: None,
@@ -1919,13 +1929,6 @@ impl Harness {
                 recipient_notice: None,
                 message: tau_proto::ContextMessage::default(),
             });
-            let watcher_cid = self
-                .agent_runtime
-                .agent_registry
-                .agent_routes
-                .get(watcher_id.as_str())
-                .cloned()
-                .expect("live watcher route checked while installing retirement barrier");
             let sync = ConversationHeadSync {
                 tool_runtime_reminder: None,
                 user_response_baseline: None,
@@ -1951,6 +1954,24 @@ impl Harness {
                 Some(sync),
             );
         }
+    }
+
+    /// Resolve the eligible local runtime for a lifecycle delivery or its
+    /// prune snapshot. Shutdown can finish already queued facts for the
+    /// current session after it revokes that session's admission generation.
+    pub(super) fn watch_retirement_recipient(&self, watcher_id: &str) -> Option<&AgentId> {
+        let registry = &self.agent_runtime.agent_registry;
+        let cid = registry.agent_routes.get(watcher_id)?;
+        let agent = registry.agents.get(cid)?;
+        (!agent.dispatch.terminating
+            && agent.identity.session_id == self.session_runtime.current_session_id
+            && agent.identity.agent_id.as_deref() == Some(watcher_id)
+            && !self
+                .prompt_coordination
+                .standalone_accounting
+                .pending_agent_removals
+                .contains(cid))
+        .then_some(cid)
     }
 
     /// Mark one lifecycle append terminal and prune after the full barrier.
@@ -2055,8 +2076,7 @@ impl Harness {
                 }
             }
             self.retire_agent_watch_subscription(&watcher_id, agent_id);
-            if self.agent_message_recipient_status(&watcher_id) == AgentMessageRecipientStatus::Live
-            {
+            if self.watch_retirement_recipient(&watcher_id).is_some() {
                 self.publish_agent_watches_snapshot(
                     &watcher_id,
                     Some(agent_id),
