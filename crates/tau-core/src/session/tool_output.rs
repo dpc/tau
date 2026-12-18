@@ -31,10 +31,8 @@ impl AgentTree {
             let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                 continue;
             };
-            for (item_index, item) in output_items.iter().enumerate() {
-                if !matches!(item, ContextItem::ToolCall(item) if &item.call_id == call_id) {
-                    continue;
-                }
+            for call in output_items.calls().filter(|call| call.id == call_id) {
+                let item_index = call.index;
                 if selected.is_some() {
                     return None;
                 }
@@ -200,23 +198,38 @@ impl AgentTree {
     pub fn pending_tool_output_residencies(
         &self,
     ) -> impl Iterator<Item = tau_proto::ToolCallRef> + '_ {
-        self.indexes.tool_outputs.iter().filter_map(|(call, state)| {
-            if !state.streamed { return None; }
-            if state.occurrences.iter().any(|seq| self.node_for_durable_event_seq(*seq).is_none()) {
-                return Some(*call);
-            }
-            if state.terminal { return None; }
-            let foreground = self.indexes.assistant_response_nodes_by_observation
-                .get(&call.declaration)
-                .and_then(|node| self.pending_tool_rounds.get(node).zip(self.node(*node)))
-                .is_some_and(|(round, node)| {
-                    let AgentEntry::AssistantResponse { output_items, .. } = &node.entry
-                    else { return false };
-                    matches!(output_items.get(call.item_index as usize), Some(ContextItem::ToolCall(item))
-                        if !round.terminal_results.contains_key(&item.call_id))
-                });
-            (foreground || self.tool_call_is_on_branch(*call, self.head)).then_some(*call)
-        })
+        self.indexes
+            .tool_outputs
+            .iter()
+            .filter_map(|(call, state)| {
+                if !state.streamed {
+                    return None;
+                }
+                if state
+                    .occurrences
+                    .iter()
+                    .any(|seq| self.node_for_durable_event_seq(*seq).is_none())
+                {
+                    return Some(*call);
+                }
+                if state.terminal {
+                    return None;
+                }
+                let foreground = self
+                    .indexes
+                    .assistant_response_nodes_by_observation
+                    .get(&call.declaration)
+                    .and_then(|node| self.pending_tool_rounds.get(node).zip(self.node(*node)))
+                    .is_some_and(|(round, node)| {
+                        let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
+                            return false;
+                        };
+                        output_items
+                            .call_at(call.item_index as usize)
+                            .is_some_and(|item| !round.terminal_results.contains_key(item.id))
+                    });
+                (foreground || self.tool_call_is_on_branch(*call, self.head)).then_some(*call)
+            })
     }
 
     /// Native nonstreaming terminals also fence later incremental reports.

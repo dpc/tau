@@ -180,6 +180,7 @@ fn native_foreground_source_matches_cold_cuts_and_preserves_deferred_order() {
             else {
                 panic!("native source must be the result aggregate");
             };
+            let items = items.as_slice();
             let output = items[0].render_provider_text();
             assert_eq!(output.matches("final-tail").count(), 1);
             for sequence in 0..count {
@@ -288,6 +289,7 @@ fn native_failure_source_preserves_status_and_available_empty_cancellation() {
         else {
             panic!("native aggregate");
         };
+        let items = items.as_slice();
         assert!(matches!(
             items[0].status,
             ToolResultStatus::Cancelled { .. }

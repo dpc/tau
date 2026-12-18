@@ -850,7 +850,8 @@ fn same_round_identical_results_collapse_to_first_call() {
             AgentEntry::ToolResults { items } => Some(items),
             _ => None,
         })
-        .expect("aggregate tool results");
+        .expect("aggregate tool results")
+        .as_slice();
     assert_eq!(items[0].output.raw, big);
     assert_eq!(
         items[1].presentation,

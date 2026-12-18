@@ -3220,12 +3220,33 @@ fn canonical_dedup_tool_result_preflight_matches_materialization() {
         call_id: "call-dedup".into(),
         tool_name: tau_proto::ToolName::new("shell"),
         tool_type: tau_proto::ToolType::Function,
-        message: "same failure as call `original`".to_owned(),
+        message: "same failure as call `original`".repeat(512),
         details: None,
         originator: tau_proto::PromptOriginator::User,
         display: None,
     }));
 
+    tree.pack_idle_slice(
+        0,
+        tool_results_contain_payload_envelope_provenance_projection,
+    );
+    let notice =
+        active_prompt_context_contains_payload_envelope_provenance_projection(&tree, tree.head());
+    assert!(notice);
+    let result = try_build_system_prompt_with_tool_template_context(
+        "{{missing_key}}",
+        &path_std_collections::HashMap::new(),
+        &[],
+        &[],
+        serde_json::json!({}),
+        RolePromptTemplateContext::for_role("engineer")
+            .with_payload_envelope_provenance_notice(notice.then_some("notice")),
+        PromptCapabilities::default(),
+    );
+    assert!(result.is_err());
+    assert!(
+        matches!(tree.current_branch().last(), Some(AgentEntry::ToolResults{items}) if items.is_packed())
+    );
     assert_preflight_matches_materialization(&tree, true);
 }
 

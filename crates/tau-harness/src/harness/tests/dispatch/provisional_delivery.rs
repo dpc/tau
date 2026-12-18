@@ -161,7 +161,8 @@ fn mixed_real_and_placeholder_round_removes_completed_minimum() {
                 None
             }
         })
-        .expect("native aggregate");
+        .expect("native aggregate")
+        .as_slice();
     assert_eq!(
         results
             .iter()

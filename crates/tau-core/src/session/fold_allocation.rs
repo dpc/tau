@@ -531,15 +531,10 @@ impl AgentTree {
                 let mut charge = new_vec::<NodeId>(self.nodes.len());
                 for node in &self.nodes {
                     if let AgentEntry::AssistantResponse { output_items, .. } = &node.entry {
-                        for item in output_items {
-                            if let ContextItem::ToolCall(call) = item {
-                                calls = calls.saturating_add(1);
-                                // Call IDs are plain string wrappers, not
-                                // opaque
-                                // ContextItems and cannot invoke raw-JSON
-                                // parsing.
-                                charge = charge.saturating_add(owned_value(&call.call_id));
-                            }
+                        for call in output_items.calls() {
+                            calls = calls.saturating_add(1);
+                            // Borrowing IDs cannot thaw opaque provider items.
+                            charge = charge.saturating_add(owned_value(call.id));
                         }
                     }
                 }

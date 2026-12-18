@@ -1751,6 +1751,7 @@ mod harness_config_state;
 mod history_lifecycle;
 mod history_runtime;
 mod idle_session;
+mod idle_transcript;
 mod image_admission;
 mod local_summary_continuation;
 mod main_agent;

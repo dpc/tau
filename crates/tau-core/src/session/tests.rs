@@ -465,6 +465,7 @@ fn hosted_search_citations_and_opaque_call_survive_live_cold_restart() {
     ));
     assert!(
         !output_items
+            .as_slice()
             .iter()
             .any(|item| matches!(item, tau_proto::ContextItem::ToolCall(_)))
     );
@@ -4859,6 +4860,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
     let AgentEntry::ToolResults { items } = &tool_results_node.entry else {
         panic!("expected tool results entry");
     };
+    let items = items.as_slice();
     assert_eq!(items.len(), 3);
     assert_eq!(items[0].call_id, first_call_id);
     assert!(matches!(
@@ -6334,7 +6336,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
                 accepted_trailer_text: Vec::new(),
                 provider_response_id: None,
                 backend: None,
-                output_items: response.output_items.clone(),
+                output_items: response.output_items.clone().into(),
                 usage: None,
             },
             false,
@@ -6447,7 +6449,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
             provider_response_id: None,
             backend: None,
             output_items: match &records[0].event {
-                Event::ProviderResponseFinished(response) => response.output_items.clone(),
+                Event::ProviderResponseFinished(response) => response.output_items.clone().into(),
                 _ => unreachable!(),
             },
             usage: None,
@@ -6466,7 +6468,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
             provider_response_id: None,
             backend: None,
             output_items: match &records[4].event {
-                Event::ProviderResponseFinished(response) => response.output_items.clone(),
+                Event::ProviderResponseFinished(response) => response.output_items.clone().into(),
                 _ => unreachable!(),
             },
             usage: None,

@@ -30,6 +30,7 @@ use tau_proto::{
 };
 
 use self::outer_turn_state::{OuterTurnFold, OuterTurnState};
+use crate::RetainedItems;
 
 const MAX_RETAINED_PROVIDER_IMAGE_BYTES_PER_AGENT: u64 = 128 * 1024 * 1024;
 
@@ -212,14 +213,14 @@ pub enum AgentEntry {
         /// Backend that produced the response, when known.
         backend: Option<ProviderBackend>,
         /// Assistant items folded into the transcript.
-        output_items: Vec<ContextItem>,
+        output_items: RetainedItems<ContextItem>,
         /// Provider token usage for the response, when available.
         usage: Option<ProviderTokenUsage>,
     },
     /// Terminal provider-visible results for a tool round.
     ToolResults {
         /// Results ordered by the model's original tool-call order.
-        items: Vec<ToolResultItem>,
+        items: RetainedItems<ToolResultItem>,
     },
     /// Cross-agent message projection stored in this agent's transcript.
     AgentMessage {
@@ -648,7 +649,8 @@ pub struct AgentNode {
 /// one cursor; multiple "branch tips" are derived as the leaves of
 /// the tree (see [`AgentTree::leaves`]).
 ///
-/// The tree is never mutated through any imperative API on this type
+/// Apart from representation-only idle payload packing, the tree is
+/// never mutated through any imperative API on this type
 /// from outside `tau-core`; it is built by folding the per-agent
 /// durable event log via [`AgentTree::from_events`] /
 /// [`AgentTree::apply_event`]. That keeps a single source of truth
@@ -1868,7 +1870,7 @@ impl AgentTree {
                 matches!(
                     &node.entry,
                     AgentEntry::ToolResults { items }
-                        if items.iter().any(|item| item.call_id == *call_id)
+                        if items.calls().any(|call| call.id == call_id)
                 )
             })
         })
@@ -1900,9 +1902,7 @@ impl AgentTree {
         let has_tool_call = matches!(
             &node.entry,
             AgentEntry::AssistantResponse { output_items, .. }
-                if output_items
-                    .iter()
-                    .any(|item| matches!(item, ContextItem::ToolCall(_)))
+                if output_items.calls().next().is_some()
         );
         if has_tool_call {
             node.parent_id.map_or(AgentHead::Root, AgentHead::Node)
@@ -2491,7 +2491,7 @@ impl AgentTree {
             };
             for call_id in &round.call_order {
                 if !round.terminal_results.contains_key(call_id)
-                    && let Some(call) = output_items.iter().find_map(|item| match item {
+                    && let Some(call) = output_items.as_slice().iter().find_map(|item| match item {
                         ContextItem::ToolCall(call) if &call.call_id == call_id => Some(call),
                         _ => None,
                     })
@@ -2539,7 +2539,10 @@ impl AgentTree {
         let AgentEntry::ToolResults { items } = &self.node(node_id)?.entry else {
             return None;
         };
-        items.iter().find(|item| &item.call_id == call_id)
+        items
+            .as_slice()
+            .iter()
+            .find(|item| &item.call_id == call_id)
     }
 
     /// Returns unfinished calls from the sole open foreground provider round.
@@ -2562,7 +2565,7 @@ impl AgentTree {
             .iter()
             .filter(|call_id| !round.terminal_results.contains_key(*call_id))
             .filter_map(|call_id| {
-                output_items.iter().find_map(|item| match item {
+                output_items.as_slice().iter().find_map(|item| match item {
                     ContextItem::ToolCall(call) if &call.call_id == call_id => Some(call),
                     _ => None,
                 })
@@ -2764,11 +2767,7 @@ impl AgentTree {
             else {
                 continue;
             };
-            for item in output_items {
-                if let ContextItem::ToolCall(call) = item {
-                    call_ids.insert(call.call_id.clone());
-                }
-            }
+            call_ids.extend(output_items.calls().map(|call| call.id.clone()));
         }
         call_ids
     }
@@ -3374,13 +3373,11 @@ impl AgentTree {
         else {
             return false;
         };
-        matches!(
-            output_items.get(call.item_index as usize),
-            Some(ContextItem::ToolCall(_))
-        ) && self.is_ancestor_head(
-            AgentHead::Node(node_id),
-            head.map_or(AgentHead::Root, AgentHead::Node),
-        )
+        output_items.call_at(call.item_index as usize).is_some()
+            && self.is_ancestor_head(
+                AgentHead::Node(node_id),
+                head.map_or(AgentHead::Root, AgentHead::Node),
+            )
     }
 
     /// Return whether this exact materialized node came from a committed
@@ -5165,7 +5162,7 @@ impl AgentTree {
                 accepted_trailer_text: response.accepted_trailer_text.clone(),
                 provider_response_id: response.provider_response_id.clone(),
                 backend: response.backend.clone(),
-                output_items: response.output_items.clone(),
+                output_items: response.output_items.clone().into(),
                 usage: response.usage.clone(),
             },
         );
@@ -8049,8 +8046,7 @@ impl AgentTree {
                     .and_then(|node| self.node(*node));
                 let identity_matches = declaration.is_some_and(|node| {
                     matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
-                        if matches!(output_items.get(update.call.item_index as usize),
-                            Some(ContextItem::ToolCall(call)) if call.call_id == output.call_id))
+                        if output_items.call_at(update.call.item_index as usize).is_some_and(|c| c.id == &output.call_id))
                 });
                 if !self.tool_call_is_on_branch(update.call, head)
                     || !identity_matches
@@ -8656,7 +8652,7 @@ impl AgentTree {
         for call_id in &round.call_order {
             self.tool_call_rounds.remove(call_id);
         }
-        let items = round
+        let items: Vec<_> = round
             .call_order
             .iter()
             .map(|call_id| {
@@ -8669,7 +8665,9 @@ impl AgentTree {
             .collect();
         let result_node_id = self.append_node_at(
             Some(round.assistant_node_id),
-            AgentEntry::ToolResults { items },
+            AgentEntry::ToolResults {
+                items: items.into(),
+            },
         );
         for seq in round.native_source_occurrences {
             self.indexes
@@ -8712,8 +8710,7 @@ impl AgentTree {
             .get(&reference.declaration)
             .and_then(|node| self.node(*node))
             .is_some_and(|node| matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
-                if matches!(output_items.get(reference.item_index as usize), Some(ContextItem::ToolCall(call))
-                    if call.name == *name && call.call_id == *call_id && call.tool_type == tool_type)))
+                if output_items.call_at(reference.item_index as usize).is_some_and(|c| c.id == call_id && c.exec == Some(tool_type))))
     }
 
     fn validate_background_tool_completion(

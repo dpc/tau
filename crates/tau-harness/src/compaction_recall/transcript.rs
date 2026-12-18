@@ -144,12 +144,12 @@ pub(super) fn render(
                 }
             }
             AgentEntry::AssistantResponse { output_items, .. } => {
-                for item in output_items {
+                for item in output_items.as_slice() {
                     writer.item(item)?;
                 }
             }
             AgentEntry::ToolResults { items } => {
-                for item in items {
+                for item in items.as_slice() {
                     writer.result(item)?;
                 }
             }

@@ -243,3 +243,51 @@ fn explicit_response_continuation_finish_respects_tool_aggregate() {
         );
     }
 }
+
+/// A late continuation query needs only call facts. The subsequent exec
+/// answer must see the original native data and exact provider arguments.
+#[test]
+fn packed_round_preserves_continuation_exec_and_replay() {
+    let (events, answer, finish) = exec_trace();
+    let mut tree = AgentTree::from_events(agent_id(), &[]);
+    let mut records = Vec::new();
+    for mut event in events {
+        match &mut event {
+            Event::ProviderResponseFinished(response) => {
+                if let [ContextItem::ToolCall(call)] = response.output_items.as_mut_slice() {
+                    call.raw_arguments_json = Some("{  }".to_owned());
+                    let raw = format!(
+                        r#"{{ "type":"reasoning", "opaque" : "{}" }}"#,
+                        "🦀".repeat(2048)
+                    );
+                    let reasoning =
+                        tau_proto::OpaqueProviderItem::from_raw_json(raw).expect("opaque");
+                    response
+                        .output_items
+                        .insert(0, ContextItem::Reasoning(reasoning));
+                }
+            }
+            Event::ProviderToolResult(result) => {
+                result.result = tau_proto::CborValue::Text("🦀\r\n".repeat(2048))
+            }
+            _ => {}
+        }
+        append_model_event(&mut tree, &mut records, event, "round");
+    }
+    assert_eq!(tree.pack_idle_slice(0, |_| false), None);
+    assert!(tree.has_complete_tool_round_for(tree.head(), &answer.call_id));
+    assert!(tree.pending_inference_continuation().is_some());
+    assert!(matches!(
+        tree.current_branch().as_slice(),
+        [.., AgentEntry::AssistantResponse { output_items, .. }, AgentEntry::ToolResults { items }]
+            if output_items.is_packed() && items.is_packed()
+    ));
+    append_model_event(
+        &mut tree,
+        &mut records,
+        Event::AgentExecFinal(answer),
+        "exec",
+    );
+    append_model_event(&mut tree, &mut records, finish, "finish");
+    assert_eq!(tree, AgentTree::from_events(agent_id(), &records));
+}

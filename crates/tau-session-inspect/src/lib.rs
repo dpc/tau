@@ -225,11 +225,12 @@ pub fn format_session_entry(entry: &AgentEntry) -> String {
             format!("user: {}", first_message_text(items).unwrap_or_default())
         }
         AgentEntry::AssistantResponse { output_items, .. } => {
-            let body =
-                assistant_output_preview(output_items).unwrap_or_else(|| "(no text)".to_owned());
+            let body = assistant_output_preview(output_items.as_slice())
+                .unwrap_or_else(|| "(no text)".to_owned());
             format!("agent: {body}")
         }
         AgentEntry::ToolResults { items } => {
+            let items = items.as_slice();
             if items.is_empty() {
                 return "tool.result (empty)".to_owned();
             };

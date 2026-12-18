@@ -401,10 +401,15 @@ fn full_scan_loaded_tool_call_ids(store: &AgentStore) -> HashSet<ToolCallId> {
             let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                 continue;
             };
-            ids.extend(output_items.iter().filter_map(|item| match item {
-                ContextItem::ToolCall(call) => Some(call.call_id.clone()),
-                _ => None,
-            }));
+            ids.extend(
+                output_items
+                    .as_slice()
+                    .iter()
+                    .filter_map(|item| match item {
+                        ContextItem::ToolCall(call) => Some(call.call_id.clone()),
+                        _ => None,
+                    }),
+            );
         }
     }
     ids
@@ -1619,10 +1624,15 @@ fn benchmark_loaded_tool_call_id_index_against_full_tree_scan() {
                 let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                     continue;
                 };
-                ids.extend(output_items.iter().filter_map(|item| match item {
-                    ContextItem::ToolCall(call) => Some(call.call_id.clone()),
-                    _ => None,
-                }));
+                ids.extend(
+                    output_items
+                        .as_slice()
+                        .iter()
+                        .filter_map(|item| match item {
+                            ContextItem::ToolCall(call) => Some(call.call_id.clone()),
+                            _ => None,
+                        }),
+                );
             }
         }
         scan_checksum = scan_checksum.wrapping_add(std::hint::black_box(ids.len()));

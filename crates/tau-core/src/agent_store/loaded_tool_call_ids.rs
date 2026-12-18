@@ -64,11 +64,8 @@ impl LoadedToolCallIds {
             let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                 continue;
             };
-            for call_id in output_items.iter().filter_map(|item| match item {
-                ContextItem::ToolCall(call) => Some(call.call_id.clone()),
-                _ => None,
-            }) {
-                self.insert(call_id);
+            for call in output_items.calls() {
+                self.insert(call.id.clone());
             }
         }
     }

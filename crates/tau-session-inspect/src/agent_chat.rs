@@ -293,7 +293,7 @@ fn project_entry(
 pub(crate) fn visible_assistant_text(entry: &AgentEntry) -> Option<String> {
     match entry {
         AgentEntry::AssistantResponse { output_items, .. } => {
-            visible_message_text(output_items, ContextRole::Assistant)
+            visible_message_text(output_items.as_slice(), ContextRole::Assistant)
         }
         _ => None,
     }

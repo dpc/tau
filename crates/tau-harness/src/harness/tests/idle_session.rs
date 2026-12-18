@@ -331,3 +331,116 @@ fn accepted_agent_work_defers_idle_shutdown() {
     );
     harness.shutdown().expect("shutdown");
 }
+
+/// Work postpones packing. A new prompt after quiescence projects the exact
+/// selected assistant history and keeps it materialized on reuse.
+#[test]
+fn idle_transcript_wakes_on_provider_projection() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("first".to_owned()))
+        .expect("dispatch");
+    let first = read_nth_prompt_created(&h, 0);
+    let text = "large answer 🦀\r\n".repeat(1024);
+    h.handle_provider_response_finished(dispatch::provider_text_response(
+        &first.agent_prompt_id,
+        first.agent_id.clone(),
+        &text,
+    ))
+    .expect("answer");
+    let packed = |h: &Harness| {
+        h.session_runtime
+            .agent_store
+            .agent(first.agent_id.as_str())
+            .expect("tree")
+            .all_entries()
+            .find_map(|entry| match entry {
+                tau_core::AgentEntry::AssistantResponse { output_items, .. } => {
+                    Some(output_items.is_packed())
+                }
+                _ => None,
+            })
+            .expect("assistant")
+    };
+    let hour = Duration::from_secs(3600);
+    let start = Instant::now() - hour * 3;
+    h.maintain_idle_transcripts(start);
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("loaded")
+        .execution
+        .tools_in_flight = 1;
+    h.maintain_idle_transcripts(start + hour);
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("loaded")
+        .execution
+        .tools_in_flight = 0;
+    h.maintain_idle_transcripts(start + hour * 2);
+    h.maintain_idle_transcripts(start + hour * 2 + Duration::from_secs(900));
+    assert!(!packed(&h));
+    // The maintenance deadline is due but admitted ingress still wins.
+    h.runtime_io.transcripts.next = Instant::now();
+    let marker = crate::test_connection_id("queued-before-maintenance");
+    h.runtime_io
+        .tx
+        .send(HarnessEvent::Disconnected {
+            connection_id: marker.clone(),
+        })
+        .expect("ingress");
+    let mut received = false;
+    for _ in 0..128 {
+        match h.next_runtime_event() {
+            super::super::RuntimeEventWait::Event(HarnessEvent::Disconnected { connection_id })
+                if connection_id == marker =>
+            {
+                assert!(!packed(&h));
+                received = true;
+            }
+            super::super::RuntimeEventWait::Event(event) => {
+                h.handle_runtime_event(event, &mut 0).expect("runtime")
+            }
+            super::super::RuntimeEventWait::DeadlineElapsed => break,
+            super::super::RuntimeEventWait::Disconnected => panic!("disconnected"),
+        }
+    }
+    assert!(received);
+    assert!(packed(&h));
+    for ui in ["late-1", "late-2"] {
+        let sink = connect_test_client(&mut h, ui, tau_proto::ClientKind::Ui);
+        h.handle_client_event(
+            ui,
+            TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
+                historical_selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+                )],
+                live_selectors: Vec::new(),
+            })),
+        )
+        .expect("subscribe");
+        drive_harness_until_history_complete(&mut h);
+        assert!(sink.lock().expect("replay").iter().any(|frame| {
+            let HarnessOutputMessage::Deliver(delivery) = &frame.frame else {
+                return false;
+            };
+            delivery.replay
+                && matches!(delivery.event.as_ref(),
+                Event::ProviderResponseFinished(response)
+                    if response.agent_prompt_id == first.agent_prompt_id)
+        }));
+        assert!(packed(&h));
+    }
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next".to_owned()))
+        .expect("wake");
+    assert!(lifecycle::prompt_context_contains(
+        &read_nth_prompt_created(&h, 1),
+        &text
+    ));
+    assert!(!packed(&h));
+    h.shutdown().expect("shutdown");
+}

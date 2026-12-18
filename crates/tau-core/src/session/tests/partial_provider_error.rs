@@ -84,7 +84,7 @@ fn partial_provider_error_preserves_prose_usage_without_tool_or_length_authority
         let branch = tree.current_branch();
         assert!(matches!(branch.as_slice(),
             [AgentEntry::AssistantResponse { output_items, usage: actual, provider_response_id, .. }]
-            if output_items == &vec![prose.clone()] && actual.as_ref() == Some(&usage)
+            if output_items.as_slice() == std::slice::from_ref(&prose) && actual.as_ref() == Some(&usage)
                 && provider_response_id.as_deref() == Some("partial-id")));
     }
     assert_eq!(live.current_branch(), cold.current_branch());

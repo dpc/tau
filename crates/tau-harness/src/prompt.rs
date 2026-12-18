@@ -1479,7 +1479,7 @@ pub(crate) fn context_block_contains_payload_envelope_provenance_projection(
     }
 }
 
-fn tool_results_contain_payload_envelope_provenance_projection(
+pub(crate) fn tool_results_contain_payload_envelope_provenance_projection(
     items: &[tau_proto::ToolResultItem],
 ) -> bool {
     items.iter().any(|item| {
@@ -1541,8 +1541,9 @@ pub(crate) fn active_prompt_context_contains_payload_envelope_provenance_project
                     });
             }
             AgentEntry::ToolResults { items } => {
-                contains_projection |=
-                    tool_results_contain_payload_envelope_provenance_projection(items);
+                contains_projection |= items.packed_provenance_notice().unwrap_or_else(|| {
+                    tool_results_contain_payload_envelope_provenance_projection(items.as_slice())
+                });
             }
             AgentEntry::AgentMessage {
                 direction, kind, ..
@@ -1920,7 +1921,7 @@ fn assemble_prompt_context_window(
                         provider_response_id: provider_response_id.clone(),
                         backend: backend.clone(),
                         output_items: tau_proto::response_trailer::provider_output(
-                            output_items,
+                            output_items.as_slice(),
                             accepted_trailer_text,
                         ),
                         usage: usage.clone(),
@@ -1928,7 +1929,7 @@ fn assemble_prompt_context_window(
                 ));
             }
             AgentEntry::ToolResults { items } => {
-                let items = project_tool_result_items(items);
+                let items = project_tool_result_items(items.as_slice());
                 contains_payload_envelope_provenance_projection |=
                     tool_results_contain_payload_envelope_provenance_projection(&items);
                 blocks.push(tau_proto::ContextBlock::ToolResults(

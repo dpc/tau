@@ -1993,6 +1993,21 @@ impl AgentStore {
             .or_else(|| self.agents.get(&agent_id))
     }
 
+    /// Call [AgentTree::pack_idle_slice] after the caller checks quiescence.
+    /// Returns None also when the tree is no longer loaded.
+    pub fn pack_idle_slice(
+        &mut self,
+        agent_id: &AgentId,
+        start: usize,
+        provenance: fn(&[tau_proto::ToolResultItem]) -> bool,
+    ) -> Option<usize> {
+        self.managed_projections
+            .get_mut(agent_id)
+            .map(|projection| &mut projection.tree)
+            .or_else(|| self.agents.get_mut(agent_id))?
+            .pack_idle_slice(start, provenance)
+    }
+
     /// Attach runtime receipt ownership to an already-committed review source.
     /// This survives wake retirement but is never written to durable history.
     pub fn retain_peer_review_receipt(

@@ -756,54 +756,54 @@ impl Harness {
         // A due runtime deadline can finish the last busy work before we wait.
         // Rearm idle shutdown here so the receive wakes without another event.
         self.checkpoint_idle_session(Instant::now(), false);
-        if let Some(deadline) = [
+        let next_work = [
             self.next_runtime_deadline(),
             self.runtime_io.idle_session.deadline(),
         ]
         .into_iter()
         .flatten()
-        .min()
-        {
-            let timeout = deadline.saturating_duration_since(Instant::now());
-            match self.runtime_io.rx.recv_timeout(timeout) {
-                Ok(event) => {
-                    let event = self.expand_component_ingress_wake(event);
-                    self.runtime_io.pending_runtime_event = Some(event);
-                    #[cfg(test)]
-                    let now = self
-                        .runtime_io
-                        .runtime_event_receive_cut
-                        .take()
-                        .unwrap_or_else(Instant::now);
-                    #[cfg(not(test))]
-                    let now = Instant::now();
-                    self.process_runtime_deadlines_at(now);
-                    if self
-                        .next_runtime_deadline()
-                        .is_some_and(|deadline| deadline <= now)
-                    {
-                        RuntimeEventWait::DeadlineElapsed
-                    } else {
-                        RuntimeEventWait::Event(
-                            self.runtime_io
-                                .pending_runtime_event
-                                .take()
-                                .expect("received event remains held"),
-                        )
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.process_runtime_deadlines();
+        .min();
+        let sweep = self.runtime_io.transcripts.next;
+        let deadline = next_work.map_or(sweep, |work| work.min(sweep));
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        match self.runtime_io.rx.recv_timeout(timeout) {
+            Ok(event) => {
+                let event = self.expand_component_ingress_wake(event);
+                self.runtime_io.pending_runtime_event = Some(event);
+                #[cfg(test)]
+                let now = self
+                    .runtime_io
+                    .runtime_event_receive_cut
+                    .take()
+                    .unwrap_or_else(Instant::now);
+                #[cfg(not(test))]
+                let now = Instant::now();
+                self.process_runtime_deadlines_at(now);
+                if self
+                    .next_runtime_deadline()
+                    .is_some_and(|deadline| deadline <= now)
+                {
                     RuntimeEventWait::DeadlineElapsed
+                } else {
+                    RuntimeEventWait::Event(
+                        self.runtime_io
+                            .pending_runtime_event
+                            .take()
+                            .expect("received event remains held"),
+                    )
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => RuntimeEventWait::Disconnected,
             }
-        } else {
-            self.runtime_io
-                .rx
-                .recv()
-                .map(|event| RuntimeEventWait::Event(self.expand_component_ingress_wake(event)))
-                .unwrap_or(RuntimeEventWait::Disconnected)
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Only maintain between publications, after an empty receive
+                // and when neither runtime deadlines nor shutdown are due.
+                let now = Instant::now();
+                if sweep <= now && next_work.is_none_or(|work| work > now) {
+                    self.maintain_idle_transcripts(now);
+                }
+                self.process_runtime_deadlines();
+                RuntimeEventWait::DeadlineElapsed
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => RuntimeEventWait::Disconnected,
         }
     }
 

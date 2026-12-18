@@ -6,18 +6,18 @@ use super::*;
 #[test]
 fn rebuild_excludes_native_captured_error_source() {
     let message = "e".repeat(1024);
-    let mut entry = result_entry_with_status(
+    let mut item = result_item(
         "native",
         ToolResultStatus::Error {
             message: message.clone(),
         },
         "accepted update and final details",
     );
-    let AgentEntry::ToolResults { items } = &mut entry else {
-        unreachable!()
+    item.presentation = ToolResultPresentation::NativeCapturedOutput;
+    item.output.raw = CborValue::Null;
+    let entry = AgentEntry::ToolResults {
+        items: vec![item].into(),
     };
-    items[0].presentation = ToolResultPresentation::NativeCapturedOutput;
-    items[0].output.raw = CborValue::Null;
     let mut map = ResultDedupMap::new();
     map.rebuild_from_transcript(
         [(NodeId::new(0), &entry)],
@@ -42,14 +42,18 @@ fn result_entry(call_id: &str, content: &str) -> AgentEntry {
 
 fn result_entry_with_status(call_id: &str, status: ToolResultStatus, content: &str) -> AgentEntry {
     AgentEntry::ToolResults {
-        items: vec![ToolResultItem {
-            presentation: Default::default(),
-            call_id: ToolCallId::from(call_id),
-            tool_type: ToolType::Function,
-            status,
-            output: tau_proto::ToolResponse::from_cbor(&cbor_text(content)),
-            provider_content: Vec::new(),
-        }],
+        items: vec![result_item(call_id, status, content)].into(),
+    }
+}
+
+fn result_item(call_id: &str, status: ToolResultStatus, content: &str) -> ToolResultItem {
+    ToolResultItem {
+        presentation: Default::default(),
+        call_id: ToolCallId::from(call_id),
+        tool_type: ToolType::Function,
+        status,
+        output: tau_proto::ToolResponse::from_cbor(&cbor_text(content)),
+        provider_content: Vec::new(),
     }
 }
 
@@ -199,12 +203,9 @@ fn rebuild_keeps_first_item_within_one_tool_results_node() {
     let big = "aggregate".repeat(200);
     let entry = AgentEntry::ToolResults {
         items: ["call_first", "call_second"]
-            .map(|call_id| {
-                let AgentEntry::ToolResults { mut items } = result_entry(call_id, &big) else {
-                    unreachable!()
-                };
-                items.remove(0)
-            })
+            .into_iter()
+            .map(|id| result_item(id, ToolResultStatus::Success, &big))
+            .collect::<Vec<_>>()
             .into(),
     };
     let mut map = ResultDedupMap::new();

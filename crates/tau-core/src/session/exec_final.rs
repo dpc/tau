@@ -100,11 +100,9 @@ impl AgentTree {
             && result.call_id == *id
             && result.status == ToolResultStatus::Success
             && self.terminal_tool_result_node_id(id) == Some(node)
-            && output_items.iter().any(|item| {
-                matches!(item,
-                ContextItem::ToolCall(call) if call.call_id == *id
-                    && call.name.as_str() == "exec" && call.tool_type == result.tool_type)
-            })
+            && output_items
+                .calls()
+                .any(|call| call.id == id && call.exec == Some(result.tool_type))
     }
 
     /// Walk back to the validated initial activation cut, not just the latest
@@ -182,7 +180,8 @@ impl AgentTree {
                     }],
                     phase: Some(tau_proto::MessagePhase::FinalAnswer),
                     responses_raw_json: None,
-                })],
+                })]
+                .into(),
                 usage: None,
             },
         );

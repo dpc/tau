@@ -676,7 +676,7 @@ fn assistant_preview_represents_multiple_messages_and_tool_calls_in_order() {
             accepted_trailer_text: Vec::new(),
             provider_response_id: None,
             backend: None,
-            output_items,
+            output_items: output_items.into(),
             usage: None,
         }),
         "agent: first tool.call read src/main.rs second"
@@ -708,7 +708,8 @@ fn tool_results_preview_includes_every_result_in_round() {
                 output: tau_proto::ToolResponse::from_cbor(&CborValue::Null),
                 provider_content: Vec::new(),
             },
-        ],
+        ]
+        .into(),
     };
 
     assert_eq!(

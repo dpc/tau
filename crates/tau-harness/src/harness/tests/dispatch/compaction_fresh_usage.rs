@@ -148,7 +148,7 @@ fn automatic_replacement_only_with_fresh_usage_dispatches() {
     assert!(
         window.transcript.iter().all(|(_, entry)| matches!(
             entry, tau_core::AgentEntry::AssistantResponse { output_items, .. }
-                if output_items.is_empty()
+                if output_items.as_slice().is_empty()
         )),
         "the fresh usage terminal adds no provider-visible suffix"
     );

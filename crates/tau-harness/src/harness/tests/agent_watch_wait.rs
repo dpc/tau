@@ -864,6 +864,8 @@ fn received_event_at_threshold_equality_drains_deadline_first() {
         start,
     );
     let threshold = start + Duration::from_secs(15 * 60);
+    // A due transcript sweep cannot bypass the receive-time deadline cut.
+    harness.runtime_io.transcripts.next = Instant::now();
     harness.runtime_io.runtime_event_receive_cut = Some(threshold);
     harness
         .runtime_io

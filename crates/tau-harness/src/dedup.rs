@@ -122,7 +122,7 @@ impl ResultDedupMap {
             let AgentEntry::ToolResults { items } = entry else {
                 continue;
             };
-            for item in items.iter().rev() {
+            for item in items.as_slice().iter().rev() {
                 // Captured source lives in rendered text, not the raw CBOR
                 // value.
                 if item.presentation == ToolResultPresentation::NativeCapturedOutput {

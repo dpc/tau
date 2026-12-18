@@ -1338,6 +1338,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "winapi-util",
+ "zstd",
 ]
 
 [[package]]

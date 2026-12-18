@@ -417,6 +417,7 @@ fn final_tool_charge_includes_old_results_only_when_aggregate_materializes() {
     else {
         panic!("round closes with one ordered aggregate result");
     };
+    let items = items.as_slice();
     assert_eq!(
         items
             .iter()

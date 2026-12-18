@@ -263,7 +263,7 @@ fn process_is_signalable(pid: u32) -> bool {
     }
 }
 
-fn prompt_context_contains(prompt: &AgentPromptCreated, needle: &str) -> bool {
+pub(super) fn prompt_context_contains(prompt: &AgentPromptCreated, needle: &str) -> bool {
     prompt
         .context
         .flatten()

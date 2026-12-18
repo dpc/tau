@@ -2647,7 +2647,7 @@ fn extension_tool_request_cannot_reuse_in_flight_agent_call_id() {
         .nodes()
         .iter()
         .filter_map(|node| match &node.entry {
-            AgentEntry::ToolResults { items } => Some(items),
+            AgentEntry::ToolResults { items } => Some(items.as_slice()),
             _ => None,
         })
         .collect();

@@ -114,20 +114,15 @@ impl AgentTree {
         let AgentEntry::AssistantResponse { output_items, .. } = &response.entry else {
             return None;
         };
-        let mut calls = output_items.iter().filter_map(|item| match item {
-            ContextItem::ToolCall(call) => Some(call),
-            _ => None,
-        });
-        let node = self.terminal_tool_result_node_id(&calls.next()?.call_id)?;
+        let mut calls = output_items.calls();
+        let node = self.terminal_tool_result_node_id(calls.next()?.id)?;
         let aggregate = self.node(node)?;
         let AgentEntry::ToolResults { items } = &aggregate.entry else {
             return None;
         };
         (aggregate.parent_id == Some(response.id)
-            && !items
-                .iter()
-                .any(|item| matches!(item.status, ToolResultStatus::Cancelled { .. }))
-            && calls.all(|call| self.terminal_tool_result_node_id(&call.call_id) == Some(node)))
+            && !items.calls().any(|call| call.cancelled)
+            && calls.all(|call| self.terminal_tool_result_node_id(call.id) == Some(node)))
         .then_some(AgentHead::Node(node))
     }
 
