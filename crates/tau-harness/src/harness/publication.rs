@@ -1047,7 +1047,7 @@ impl Harness {
             !matches!(
                 completion,
                 AgentPublishCompletion::InitialPromptSubmission { .. }
-                    | AgentPublishCompletion::CorrelatedPrompt { .. }
+                    | AgentPublishCompletion::SubmittedPrompt { .. }
                     | AgentPublishCompletion::UncertainSupersession { .. }
                     | AgentPublishCompletion::OrdinarySteer { .. }
             )

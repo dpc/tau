@@ -600,7 +600,7 @@ impl Harness {
                 | AgentPublishCompletion::ProviderAttemptFailed { .. }
                 | AgentPublishCompletion::ExecFinal { .. }
                 | AgentPublishCompletion::ToolTerminal { .. }
-                | AgentPublishCompletion::CorrelatedPrompt { .. }
+                | AgentPublishCompletion::SubmittedPrompt { .. }
                 | AgentPublishCompletion::InitialPromptSubmission { .. }
                 | AgentPublishCompletion::InlineCompactionDispatch { .. }
                 | AgentPublishCompletion::OutputLengthSteer { .. }
@@ -958,16 +958,22 @@ impl Harness {
             }
             return;
         }
-        if let AgentPublishCompletion::CorrelatedPrompt {
+        if let AgentPublishCompletion::SubmittedPrompt {
             ctx_id,
             response_schema,
+            fold_queued_suffix,
         } = completion
         {
-            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            if let Some(ctx_id) = ctx_id
+                && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            {
                 agent.dispatch.next_prompt = Some(crate::agent::PromptCorrelation {
                     ctx_id,
                     response_schema: response_schema.map(|hint| (through, hint)),
                 });
+            }
+            if fold_queued_suffix {
+                self.fold_ordinary_suffix_as_steered(cid);
             }
             return;
         }
@@ -1250,11 +1256,8 @@ impl Harness {
             if retry_prompts.len() <= 1
                 && let Some(successor) = successor
             {
-                let result = if successor.trace_acceptance {
-                    self.dispatch_prompt_for_agent_with_acceptance_trace(cid, successor.prompt)
-                } else {
-                    self.dispatch_prompt_for_agent(cid, successor.prompt)
-                };
+                let result =
+                    self.dispatch_prompt_for_agent_inner(cid, successor.prompt, successor.order);
                 if let Err(error) = result {
                     self.emit_harness_failure(&format!(
                         "failed to submit coalesced input: {error}"
@@ -1445,8 +1448,9 @@ impl Harness {
         }) else {
             return;
         };
-        if matches!(completion, AgentPublishCompletion::CorrelatedPrompt { .. }) {
-            // The input was not admitted; discard its transient correlation.
+        if matches!(completion, AgentPublishCompletion::SubmittedPrompt { .. }) {
+            // The input was not admitted. Its correlation is transient and
+            // following inputs still belong to the pending queue.
             return;
         }
         if matches!(

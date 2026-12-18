@@ -498,3 +498,508 @@ fn delayed_ui_input_steering_without_completed_response_is_unmarked() {
     h.fold_pending_prompts_as_steered_with_completion(&cid, None);
     assert!(!accepted_delayed(&h, "waiting"));
 }
+
+/// Assert journal and provider order independently of replay matching live.
+fn assert_ui_cohort(h: &Harness, agent_id: &tau_proto::AgentId, expected: &[(&str, bool, bool)]) {
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("prompt journal");
+    let facts = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::AgentPromptSubmitted(p) => Some((
+                p.text.as_str(),
+                p.delayed,
+                p.inference_activation,
+                &p.submission_source,
+            )),
+            Event::AgentPromptSteered(p) => Some((
+                p.text.as_str(),
+                p.delayed,
+                p.inference_activation,
+                &p.submission_source,
+            )),
+            _ => None,
+        })
+        .filter(|(text, _, _, _)| expected.iter().any(|(wanted, _, _)| wanted == text))
+        .map(|(text, delayed, activating, source)| {
+            assert_eq!(*source, tau_proto::PromptSubmissionSource::HumanUi);
+            (text, delayed, activating)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(facts, expected);
+    assert_eq!(
+        event_log_count(h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    let prompt =
+        serde_json::to_string(&read_nth_prompt_created(h, 1).context).expect("prompt context");
+    let mut rest = prompt.as_str();
+    for (text, delayed, _) in expected {
+        let marker = if *delayed { r#" delayed=\"true\""# } else { "" };
+        let envelope = format!(r#" source=\"ui\"{marker}>\n{text}\n</user>"#);
+        rest = rest
+            .split_once(&envelope)
+            .unwrap_or_else(|| panic!("missing or reordered {envelope} in {prompt}"))
+            .1;
+    }
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent_id.as_str())
+        .expect("live tree");
+    let replay = tau_core::AgentTree::from_events(agent_id.clone(), &records);
+    assert_eq!(
+        crate::prompt::assemble_prompt_context_from(tree, tree.head()).context,
+        crate::prompt::assemble_prompt_context_from(&replay, replay.head()).context,
+    );
+}
+
+/// First-ready authorizes the turn without moving that occurrence behind later
+/// input.
+#[test]
+fn queued_ui_cohort_preserves_fifo_after_end_turn() {
+    for (delays, expected) in [
+        (
+            vec![Duration::ZERO, Duration::ZERO],
+            vec![("P1", true, true), ("P2", true, true)],
+        ),
+        (
+            vec![Duration::MAX, Duration::ZERO, Duration::MAX],
+            vec![("P1", true, false), ("P2", true, true), ("P3", true, false)],
+        ),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        submit_ui(&mut h, &id, "first");
+        let first = read_nth_prompt_created(&h, 0);
+        for ((text, _, _), delay) in expected.iter().zip(delays) {
+            submit_advised_ui(&mut h, &id, text, delay, Instant::now());
+        }
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .len(),
+            expected.len()
+        );
+        h.handle_provider_response_finished(provider_text_response(
+            &first.agent_prompt_id,
+            id.clone(),
+            "visible answer",
+        ))
+        .expect("complete first response");
+        assert_ui_cohort(&h, &id, &expected);
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .is_empty()
+        );
+    }
+}
+
+/// A flush preserves each input's response baseline on either side of a
+/// response.
+#[test]
+fn queued_ui_cohort_flush_preserves_fifo_and_delay() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_ui(&mut h, &id, "first");
+    let first = read_nth_prompt_created(&h, 0);
+    submit_advised_ui(&mut h, &id, "P1", Duration::MAX, Instant::now());
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        id.clone(),
+        "visible answer",
+    ))
+    .expect("complete first response");
+    submit_advised_ui(&mut h, &id, "P2", Duration::MAX, Instant::now());
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    submit_advised_ui(&mut h, &id, "", Duration::ZERO, Instant::now());
+    assert_ui_cohort(&h, &id, &[("P1", true, true), ("P2", false, true)]);
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+}
+
+/// Authenticated UI transport establishes timing provenance independently of
+/// the claimed originator.
+#[test]
+fn queued_ui_cohort_extension_originator_keeps_ui_delay_and_pull_only_admission() {
+    for answer in ["visible answer", ""] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        connect_test_client_with_origin(
+            &mut h,
+            "side-query-ui",
+            tau_proto::ClientKind::Ui,
+            ConnectionOrigin::Socket,
+        );
+        submit_ui(&mut h, &id, "first");
+        let first = read_nth_prompt_created(&h, 0);
+        let interactions =
+            event_log_count(&h, |e| matches!(e, Event::AgentUserInteractionRecorded(_)));
+        h.handle_client_ui_event_at(
+            &crate::test_connection_id("side-query-ui"),
+            Event::UiPromptSubmitted(UiPromptSubmitted {
+                response_schema: None,
+                delivery_delay: None,
+                session_id: h.session_runtime.current_session_id.clone(),
+                agent_id: id.clone(),
+                text: "side query".into(),
+                literal: true,
+                message_class: tau_proto::PromptMessageClass::User,
+                originator: tau_proto::PromptOriginator::Extension {
+                    name: crate::test_extension_name("side-query"),
+                    query_id: "side-query-id".into(),
+                },
+                ctx_id: None,
+            }),
+            Instant::now(),
+        )
+        .expect("attached UI submits query");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentUserInteractionRecorded(_))),
+            interactions
+        );
+        let pending = &h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts;
+        assert_eq!(pending.len(), 1);
+        assert!(!pending[0].creates_inference_activation());
+        h.handle_provider_response_finished(provider_text_response(
+            &first.agent_prompt_id,
+            id.clone(),
+            answer,
+        ))
+        .expect("complete first response");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            1
+        );
+        submit_advised_ui(&mut h, &id, "", Duration::ZERO, Instant::now());
+        assert_ui_cohort(&h, &id, &[("side query", !answer.is_empty(), true)]);
+    }
+}
+
+/// Capacity rejection of the first steer cannot expose the cohort's tail.
+#[test]
+fn queued_ui_cohort_retries_predecessor_before_submitting_tail() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_ui(&mut h, &id, "first");
+    let first = read_nth_prompt_created(&h, 0);
+    for text in ["P1", "P2"] {
+        submit_advised_ui(&mut h, &id, text, Duration::ZERO, Instant::now());
+    }
+    connect_test_tool(&mut h, "queued-ui-capacity");
+    h.handle_extension_event(
+        "queued-ui-capacity",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_STEERED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept predecessor");
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        id.clone(),
+        "visible answer",
+    ))
+    .expect("finish first response");
+    assert!(matches!(
+        h.runtime_io.publication.pending_intercept.as_ref().map(|p| &p.event),
+        Some(Event::AgentPromptSteered(steer)) if steer.text == "P1"
+    ));
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "queued-ui-capacity",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("reject approved steer at admission");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSubmitted(p) if p.text == "P2")
+        ),
+        0
+    );
+    h.handle_publication_capacity_ready();
+    assert_ui_cohort(&h, &id, &[("P1", true, true), ("P2", true, true)]);
+}
+
+fn submit_correlated_ui(
+    h: &mut Harness,
+    id: &tau_proto::AgentId,
+    delay: Duration,
+    schema: &serde_json::Value,
+) {
+    h.handle_authenticated_ui_prompt_submitted(
+        crate::harness::harness_connection_id(),
+        UiPromptSubmitted {
+            response_schema: Some(Box::new(schema.clone())),
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(delay)),
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: id.clone(),
+            text: "correlated".into(),
+            literal: true,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: Some("selected-ui-context".into()),
+        },
+    )
+    .expect("queue correlated UI prompt");
+}
+
+/// A later ready input pulls both kinds of predecessor without changing
+/// whether they can own a provider request.
+#[test]
+fn queued_ui_cohort_predecessor_keeps_its_activation_authority() {
+    for (delay, activating) in [(Duration::MAX, false), (Duration::from_secs(3600), true)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let role = h.role_name_for_agent_id(&cid);
+        h.config.available_roles.get_mut(&role).expect("role").tools = Some(Vec::new());
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        submit_ui(&mut h, &id, "first");
+        let first = read_nth_prompt_created(&h, 0);
+        let schema = serde_json::json!({"type": "integer"});
+        submit_correlated_ui(&mut h, &id, delay, &schema);
+        submit_advised_ui(&mut h, &id, "P2", Duration::ZERO, Instant::now());
+        h.handle_provider_response_finished(provider_text_response(
+            &first.agent_prompt_id,
+            id.clone(),
+            "visible answer",
+        ))
+        .expect("finish first response");
+        assert_ui_cohort(
+            &h,
+            &id,
+            &[("correlated", true, activating), ("P2", true, true)],
+        );
+        let next = read_nth_prompt_created(&h, 1);
+        assert_eq!(
+            next.ctx_id.as_deref(),
+            activating.then_some("selected-ui-context")
+        );
+        assert_eq!(next.response_schema, activating.then_some(Box::new(schema)));
+        assert!(event_log_events(&h).iter().any(|event| match event {
+            Event::AgentPromptSteered(p) if !activating && p.text == "correlated" =>
+                p.ctx_id.as_deref() == Some("selected-ui-context"),
+            Event::AgentPromptSubmitted(p) if activating && p.text == "correlated" =>
+                p.ctx_id.as_deref() == Some("selected-ui-context"),
+            _ => false,
+        }));
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .is_empty()
+        );
+    }
+}
+
+/// A correlated FIFO entry stays Submitted; compatible trailing context
+/// joins its request without mutating which occurrence owns the schema.
+#[test]
+fn queued_ui_cohort_keeps_selected_response_schema() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let role = h.role_name_for_agent_id(&cid);
+    h.config.available_roles.get_mut(&role).expect("role").tools = Some(Vec::new());
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_ui(&mut h, &id, "first");
+    let first = read_nth_prompt_created(&h, 0);
+    let schema = serde_json::json!({"type": "integer"});
+    submit_advised_ui(&mut h, &id, "P1", Duration::MAX, Instant::now());
+    submit_correlated_ui(&mut h, &id, Duration::ZERO, &schema);
+    submit_advised_ui(&mut h, &id, "P3", Duration::ZERO, Instant::now());
+    connect_test_tool(&mut h, "queued-ui-correlation");
+    h.handle_extension_event(
+        "queued-ui-correlation",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept selected submission");
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        id.clone(),
+        "visible answer",
+    ))
+    .expect("finish first response");
+    assert!(matches!(
+        h.runtime_io.publication.pending_intercept.as_ref().map(|p| &p.event),
+        Some(Event::AgentPromptSubmitted(p)) if p.text == "correlated"
+    ));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e, Event::AgentPromptSteered(p) if p.text == "P3"
+        )),
+        0
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .front()
+            .map(|prompt| prompt.text.as_str()),
+        Some("P3"),
+        "ready suffix must stay queued while P2 owns the publication cut",
+    );
+    h.handle_extension_event(
+        "queued-ui-correlation",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("commit selected input before steering the suffix");
+    assert_ui_cohort(
+        &h,
+        &id,
+        &[
+            ("P1", true, false),
+            ("correlated", true, true),
+            ("P3", true, true),
+        ],
+    );
+    let next = read_nth_prompt_created(&h, 1);
+    assert_eq!(next.ctx_id.as_deref(), Some("selected-ui-context"));
+    assert_eq!(next.response_schema, Some(Box::new(schema)));
+}
+
+/// An eligible skill before a separate response owner still joins the current
+/// cut. Provider dispatch waits for the read, while the response owner remains
+/// queued for a later cut.
+#[test]
+fn queued_ui_cohort_reads_skill_before_next_response_boundary() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let source = crate::test_connection_id("queued-skill-owner");
+    connect_ready_configured_extension(
+        &mut h,
+        source.as_str(),
+        "packaged",
+        tau_proto::ClientKind::Tool,
+    );
+    let path = td.path().join("guide.md");
+    std::fs::write(
+        &path,
+        "---\ndescription: A guide\n---\nbody from the skill owner",
+    )
+    .expect("write skill fixture");
+    h.apply_fixture_session(
+        &source,
+        tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+            catalog: None,
+            frontmatter_diagnostics: Vec::new(),
+            session_id: h.session_runtime.current_session_id.clone(),
+            agents_files: Vec::new(),
+            skills: vec![tau_proto::DiscoverySkillCandidate {
+                scope: tau_proto::DiscoveryScope::Other,
+                visibility: Default::default(),
+                name: "guide".into(),
+                description: "A guide".into(),
+                file_path: path,
+                add_to_prompt: false,
+                user_invocable: true,
+                disable_model_invocation: false,
+                argument_hint: None,
+                sampled_modified: None,
+            }],
+        },
+    );
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    assert!(h.user_skill_address(&id, ":skill guide").is_some());
+    submit_ui(&mut h, &id, "first");
+    let first = read_nth_prompt_created(&h, 0);
+    submit_advised_ui(&mut h, &id, "ready input", Duration::ZERO, Instant::now());
+    h.handle_authenticated_ui_prompt_submitted(
+        crate::harness::harness_connection_id(),
+        UiPromptSubmitted {
+            response_schema: None,
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::MAX)),
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: id.clone(),
+            text: ":skill guide".into(),
+            literal: false,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+    )
+    .expect("queue pull-only skill");
+    submit_correlated_ui(
+        &mut h,
+        &id,
+        Duration::from_secs(3600),
+        &serde_json::json!({"type": "integer"}),
+    );
+
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        id.clone(),
+        "visible answer",
+    ))
+    .expect("finish first response");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    skill_fixture::serve(&mut h);
+
+    let next = read_nth_prompt_created(&h, 1);
+    assert_eq!(next.ctx_id, None);
+    let input = next.context.flatten();
+    let context: Vec<_> = input.iter().filter_map(text_part).collect();
+    let ready = context
+        .iter()
+        .position(|text| text.contains("\nready input\n"))
+        .expect("the activation input");
+    let skill = context
+        .iter()
+        .position(|text| text.contains("body from the skill owner"))
+        .expect("expanded skill belongs to the same request");
+    assert!(ready < skill);
+    let pending = &h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .pending_prompts;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].ctx_id.as_deref(), Some("selected-ui-context"));
+}

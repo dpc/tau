@@ -721,13 +721,13 @@ pub(crate) enum OwnedPublicationRetryPolicy {
 pub(crate) struct OrdinarySteerBatchId(pub(crate) u64);
 
 /// Selected ordinary input waiting for its coalesced predecessors to commit.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct OrdinarySteerSuccessor {
     /// Original input, including frozen delivery advice and authenticated
     /// source.
     pub(crate) prompt: crate::agent::PendingPrompt,
-    /// Preserve the direct visible-UI acceptance trace on final submission.
-    pub(crate) trace_acceptance: bool,
+    /// Distinguish this input's coalescing authority from a fresh arrival.
+    pub(crate) order: super::dispatch::PromptSubmissionOrder,
 }
 
 /// Harness-owned continuation bound to one exact agent publication envelope.
@@ -783,12 +783,14 @@ pub(crate) enum AgentPublishCompletion {
         /// Exact approved event after append rejection.
         owned_publication: Option<OwnedPublication>,
     },
-    /// Install a submitter's correlation only after the prompt commits.
-    CorrelatedPrompt {
-        /// Correlation asserted by the submitter.
-        ctx_id: String,
+    /// Install correlation and continue a mixed FIFO cohort after submission.
+    SubmittedPrompt {
+        /// Correlation asserted by the submitter, if present.
+        ctx_id: Option<String>,
         /// Decoding guidance to bind to the committed occurrence.
         response_schema: Option<Box<serde_json::Value>>,
+        /// Pull eligible following entries only after this submission.
+        fold_queued_suffix: bool,
     },
     /// Report a correlated initial-prompt failure if its canonical submission
     /// cannot commit.
@@ -940,9 +942,10 @@ impl AgentPublishCompletion {
     /// A modified correlation or a steer is no longer the requested inference.
     pub(super) fn retain_matching_response_schema(&mut self, event: &Event) {
         let (ctx_id, hint) = match self {
-            Self::CorrelatedPrompt {
-                ctx_id,
+            Self::SubmittedPrompt {
+                ctx_id: Some(ctx_id),
                 response_schema,
+                ..
             } => (&*ctx_id, response_schema),
             Self::InitialPromptSubmission { correlation } => {
                 (&correlation.ctx_id, &mut correlation.response_schema)
@@ -1026,7 +1029,7 @@ impl AgentPublishCompletion {
             | Self::StandaloneContinuation {
                 owned_publication, ..
             } => owned_publication.as_ref(),
-            Self::CorrelatedPrompt { .. }
+            Self::SubmittedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch { .. } => None,
         }
@@ -1088,7 +1091,7 @@ impl AgentPublishCompletion {
             | Self::StandaloneContinuation {
                 owned_publication, ..
             } => Some(owned_publication),
-            Self::CorrelatedPrompt { .. }
+            Self::SubmittedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch { .. } => None,
         }
@@ -1119,7 +1122,7 @@ impl AgentPublishCompletion {
             | Self::StandaloneExecutionAccounting { .. }
             | Self::RollingCompactionStart { .. }
             | Self::OrdinarySteer { .. } => Some(OwnedPublicationBranch::SemanticParent),
-            Self::CorrelatedPrompt { .. }
+            Self::SubmittedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch { .. } => None,
         }
@@ -1184,7 +1187,7 @@ impl AgentPublishCompletion {
             | Self::ExecFinal { .. }
             | Self::ToolTerminal { .. }
             | Self::UncertainSupersession { .. }
-            | Self::CorrelatedPrompt { .. }
+            | Self::SubmittedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch { .. }
             | Self::GatedFinal { .. }
@@ -2532,7 +2535,7 @@ impl Harness {
             AgentPublishCompletion::OwedCompactionFact { .. } => false,
             AgentPublishCompletion::StandaloneExecutionAccounting { .. } => false,
             AgentPublishCompletion::RollingCompactionStart { .. } => false,
-            AgentPublishCompletion::CorrelatedPrompt { .. }
+            AgentPublishCompletion::SubmittedPrompt { .. }
             | AgentPublishCompletion::InitialPromptSubmission { .. } => false,
             AgentPublishCompletion::InlineCompactionDispatch { .. } => false,
         };
@@ -2771,7 +2774,7 @@ impl Harness {
     /// True when `cid` already has a prompt dispatch waiting for a
     /// publish/interception condition.
     pub(crate) fn has_deferred_prompt_dispatch_for(&self, cid: &AgentId) -> bool {
-        self.has_ordinary_prompt_successor(cid)
+        self.has_ordered_prompt_batch(cid)
             || self
                 .runtime_io
                 .publication
@@ -2785,48 +2788,50 @@ impl Harness {
                 })
     }
 
-    /// Existing publication owners reserve selected input until its coalesced
-    /// predecessors commit. Other activations cannot overtake that branch
-    /// write.
-    pub(super) fn has_ordinary_prompt_successor(&self, cid: &AgentId) -> bool {
-        let owns_successor = |completion: &AgentPublishCompletion| {
+    /// Other activations cannot overtake the ordered predecessor/submission
+    /// boundary or pull a following FIFO entry before the submission commits.
+    pub(super) fn has_ordered_prompt_batch(&self, cid: &AgentId) -> bool {
+        let owns_batch = |completion: &AgentPublishCompletion| {
             matches!(
                 completion,
                 AgentPublishCompletion::OrdinarySteer {
                     successor: Some(_),
                     ..
+                } | AgentPublishCompletion::SubmittedPrompt {
+                    fold_queued_suffix: true,
+                    ..
                 }
             )
         };
-        let sync_owns_successor = |sync: &ConversationHeadSync| {
-            &sync.cid == cid && sync.completion().is_some_and(owns_successor)
+        let sync_owns_batch = |sync: &ConversationHeadSync| {
+            &sync.cid == cid && sync.completion().is_some_and(owns_batch)
         };
         self.prompt_coordination
             .prompt_runtime
             .pending_publish_completions
             .get(cid)
-            .is_some_and(owns_successor)
+            .is_some_and(owns_batch)
             || self
                 .prompt_coordination
                 .context_discovery
                 .deferred_folds
                 .get(cid)
                 .and_then(|fold| fold.completion.as_ref())
-                .is_some_and(owns_successor)
+                .is_some_and(owns_batch)
             || self
                 .runtime_io
                 .publication
                 .pending_intercept
                 .as_ref()
                 .and_then(|pending| pending.sync_head_for.as_ref())
-                .is_some_and(sync_owns_successor)
+                .is_some_and(sync_owns_batch)
             || self
                 .runtime_io
                 .publication
                 .deferred
                 .iter()
                 .filter_map(|pending| pending.sync_head_for.as_ref())
-                .any(sync_owns_successor)
+                .any(sync_owns_batch)
     }
 
     /// Send `cid`'s prompt now if the publish chain is idle; otherwise
@@ -2858,7 +2863,7 @@ impl Harness {
                 );
                 return;
             }
-            if !self.has_ordinary_prompt_successor(cid)
+            if !self.has_ordered_prompt_batch(cid)
                 && !self.has_selected_committed_activation(cid)
                 && let Some(through) = self.selected_head_for_agent(cid)
             {
@@ -3113,7 +3118,7 @@ impl Harness {
     /// checkpointing would create a durable dispatch with no possible
     /// provider request.
     fn agent_can_start_deferred_inference_dispatch(&self, cid: &AgentId) -> bool {
-        !self.has_ordinary_prompt_successor(cid)
+        !self.has_ordered_prompt_batch(cid)
             && self.agent_context_ready_for(cid)
             && self.inference_compaction_failure(cid, None).is_none()
             && !self

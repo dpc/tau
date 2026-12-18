@@ -27,13 +27,28 @@ use super::prompt_materialization_timing::PrecheckpointMaterializationTiming;
 use super::start_coordinator::{StartPhase, StartPhaseOwner};
 use super::tool_runtime::PromptFoldDisposition;
 use crate::agent as path_crate_agent;
-use crate::agent::{AgentTurnState, InitialPromptCorrelation, PendingPrompt};
+use crate::agent::{AgentTurnState, InitialPromptCorrelation, PendingPrompt, PendingPromptSource};
 use crate::error::HarnessError;
 use crate::harness::{
     AgentPublishCompletion, Harness, InferenceDispatchSelectionError, prompt_acceptance_timing,
 };
 
 const NO_PROVIDER_MODELS_MESSAGE: &str = "No provider models are available. Run `tau provider list` to inspect provider status, then configure or enable a provider before submitting another prompt.";
+
+/// How a submission may coalesce with inputs still in the queue.
+#[derive(Clone, Copy)]
+pub(crate) enum PromptSubmissionOrder {
+    /// A fresh arrival follows existing eligible queued input.
+    Fresh {
+        /// Record direct visible-UI admission timing.
+        trace_acceptance: bool,
+    },
+    /// A scheduler-selected input already occupied a FIFO slot.
+    Queued {
+        /// Pull eligible successors only after this input commits.
+        fold_suffix: bool,
+    },
+}
 
 /// One streaming scheduler choice and its already-located non-passive prompt.
 pub(crate) struct RunnableAgentSelection {
@@ -108,7 +123,7 @@ impl Harness {
         let mut prompts = [prompt.into()];
         self.materialize_background_completion_notices(&mut prompts);
         let [prompt] = prompts;
-        self.publish_pending_prompt_for_agent_inner(agent_id, prompt, None, true)
+        self.publish_pending_prompt_for_agent_inner(agent_id, prompt, None, true, false)
     }
 
     fn publish_pending_prompt_for_agent_inner(
@@ -117,6 +132,7 @@ impl Harness {
         prompt: PendingPrompt,
         prompt_acceptance: Option<prompt_acceptance_timing::PromptAcceptanceTiming>,
         reset_loop_guard_for_progress: bool,
+        fold_queued_suffix: bool,
     ) -> Result<(), HarnessError> {
         let mut prompt = prompt;
         self.ensure_prompt_activation_observed(agent_id, &mut prompt);
@@ -160,13 +176,13 @@ impl Harness {
             .clone()
             .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation })
             .or_else(|| {
-                prompt
-                    .ctx_id
-                    .clone()
-                    .map(|ctx_id| AgentPublishCompletion::CorrelatedPrompt {
-                        ctx_id,
+                (prompt.ctx_id.is_some() || fold_queued_suffix).then(|| {
+                    AgentPublishCompletion::SubmittedPrompt {
+                        ctx_id: prompt.ctx_id.clone(),
                         response_schema: prompt.response_schema.take(),
-                    })
+                        fold_queued_suffix,
+                    }
+                })
             });
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
@@ -231,7 +247,13 @@ impl Harness {
         agent_id: &AgentId,
         prompt: impl Into<PendingPrompt>,
     ) -> Result<(), HarnessError> {
-        self.dispatch_prompt_for_agent_inner(agent_id, prompt.into(), false)
+        self.dispatch_prompt_for_agent_inner(
+            agent_id,
+            prompt.into(),
+            PromptSubmissionOrder::Fresh {
+                trace_acceptance: false,
+            },
+        )
     }
 
     /// Dispatch an immediately admitted visible Human UI prompt with timing.
@@ -240,14 +262,22 @@ impl Harness {
         agent_id: &AgentId,
         prompt: PendingPrompt,
     ) -> Result<(), HarnessError> {
-        self.dispatch_prompt_for_agent_inner(agent_id, prompt, true)
+        self.dispatch_prompt_for_agent_inner(
+            agent_id,
+            prompt,
+            PromptSubmissionOrder::Fresh {
+                trace_acceptance: true,
+            },
+        )
     }
 
-    fn dispatch_prompt_for_agent_inner(
+    /// A fresh arrival may pull older queued inputs. A selected FIFO entry
+    /// already has its exact predecessors and must not pull later arrivals.
+    pub(super) fn dispatch_prompt_for_agent_inner(
         &mut self,
         agent_id: &AgentId,
         mut prompt: PendingPrompt,
-        trace_prompt_acceptance: bool,
+        order: PromptSubmissionOrder,
     ) -> Result<(), HarnessError> {
         if self
             .agent_runtime
@@ -273,11 +303,18 @@ impl Harness {
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(agent_id) {
             agent.turn.idle_compaction = None;
         }
-        if self.coalesce_before_ordinary_prompt(agent_id, &prompt, trace_prompt_acceptance) {
-            return Ok(());
-        }
-        let mut prompt_acceptance =
-            trace_prompt_acceptance.then(prompt_acceptance_timing::PromptAcceptanceTiming::new);
+        let (mut prompt_acceptance, fold_suffix) = match order {
+            PromptSubmissionOrder::Fresh { trace_acceptance } => {
+                if self.coalesce_before_ordinary_prompt(agent_id, &prompt, order) {
+                    return Ok(());
+                }
+                (
+                    trace_acceptance.then(prompt_acceptance_timing::PromptAcceptanceTiming::new),
+                    false,
+                )
+            }
+            PromptSubmissionOrder::Queued { fold_suffix } => (None, fold_suffix),
+        };
         self.record_durable_agent_session_activity(
             agent_id,
             matches!(
@@ -336,6 +373,7 @@ impl Harness {
                         passive_prompt,
                         None,
                         true,
+                        false,
                     )?;
                 }
                 for restore_prompt in restore_prompts {
@@ -346,6 +384,7 @@ impl Harness {
                     prompt,
                     prompt_acceptance.take(),
                     false,
+                    fold_suffix,
                 )?;
                 self.dispatch_activation_after_publish_idle(agent_id);
                 return Ok(());
@@ -358,6 +397,7 @@ impl Harness {
             prompt,
             prompt_acceptance.take(),
             false,
+            fold_suffix,
         )?;
         // If the publish parked in interception (or queued behind one
         // that is), defer the agent dispatch until this user-prompt
@@ -375,7 +415,7 @@ impl Harness {
         &mut self,
         agent_id: &AgentId,
         prompt: &PendingPrompt,
-        trace_acceptance: bool,
+        order: PromptSubmissionOrder,
     ) -> bool {
         let eligible = prompt.initial_prompt_correlation.is_none()
             && prompt.start_operation_id.is_none()
@@ -400,23 +440,177 @@ impl Harness {
         if !eligible {
             return false;
         }
-        let batch_id = self
-            .prompt_coordination
-            .prompt_runtime
-            .allocate_ordinary_steer_batch_id();
-        self.fold_pending_prompts_as_steered_with_completion(
-            agent_id,
-            Some(AgentPublishCompletion::OrdinarySteer {
-                batch_id,
-                retry_prompts: Vec::new(),
-                successor: Some(Box::new(OrdinarySteerSuccessor {
-                    prompt: prompt.clone(),
-                    trace_acceptance,
-                })),
-                resume_suffix_on_commit: false,
-                owned_publication: None,
-            }),
-        ) != PromptFoldDisposition::Empty
+        let completion = self.ordinary_steer_successor(prompt.clone(), order);
+        self.fold_pending_prompts_as_steered_with_completion(agent_id, Some(completion))
+            != PromptFoldDisposition::Empty
+    }
+
+    fn ordinary_steer_successor(
+        &mut self,
+        prompt: PendingPrompt,
+        order: PromptSubmissionOrder,
+    ) -> AgentPublishCompletion {
+        AgentPublishCompletion::OrdinarySteer {
+            batch_id: self
+                .prompt_coordination
+                .prompt_runtime
+                .allocate_ordinary_steer_batch_id(),
+            retry_prompts: Vec::new(),
+            successor: Some(Box::new(OrdinarySteerSuccessor { prompt, order })),
+            resume_suffix_on_commit: false,
+            owned_publication: None,
+        }
+    }
+
+    fn has_independent_prompt_owner(prompt: &PendingPrompt) -> bool {
+        prompt.initial_prompt_correlation.is_some()
+            || prompt.start_operation_id.is_some()
+            || prompt.is_output_length_continuation()
+    }
+
+    fn owns_queued_response(prompt: &PendingPrompt) -> bool {
+        // Steers preserve their raw ctx_id. Pull-only entries do not own an
+        // inference, and extension-internal ctx_id values may label steers.
+        prompt.creates_inference_activation()
+            && (prompt.response_schema.is_some()
+                || (prompt.ctx_id.is_some()
+                    && !prompt.is_internal()
+                    && prompt.submission_source == tau_proto::PromptSubmissionSource::HumanUi))
+    }
+
+    fn has_separate_submission_owner(prompt: &PendingPrompt) -> bool {
+        Self::has_independent_prompt_owner(prompt) || Self::owns_queued_response(prompt)
+    }
+
+    fn requires_skill_preprocessing(prompt: &PendingPrompt) -> bool {
+        prompt.skill_read_reservation.is_some() || prompt.expand_user_skill_on_dispatch
+    }
+
+    fn ordinary_queue_cut(agent: &path_crate_agent::Agent) -> bool {
+        matches!(
+            agent.turn.output_length_continuation,
+            path_crate_agent::OutputLengthContinuationState::None
+                | path_crate_agent::OutputLengthContinuationState::Spent { .. }
+        )
+    }
+
+    fn plain_queued_steer(prompt: &PendingPrompt) -> bool {
+        !Self::has_separate_submission_owner(prompt) && !Self::requires_skill_preprocessing(prompt)
+    }
+
+    /// Readiness authorizes the cohort, independently of which input becomes
+    /// its final Submitted fact. Reserve stand-alone owners and correlation
+    /// boundaries rather than changing them into ordinary steering facts.
+    fn queued_submission_index(&self, cid: &AgentId, ready: usize) -> usize {
+        let agent = &self.agent_runtime.agent_registry.agents[cid];
+        let pending = &agent.dispatch.pending_prompts;
+        let ready_prompt = &pending[ready];
+        if !Self::ordinary_queue_cut(agent) || Self::has_independent_prompt_owner(ready_prompt) {
+            return ready;
+        }
+        // A finite correlated predecessor can join the authorized cut, but
+        // as a submission: steering it would lose its response owner.
+        if let Some(index) = pending
+            .iter()
+            .take(ready)
+            .take_while(|p| !Self::has_independent_prompt_owner(p))
+            .position(Self::owns_queued_response)
+        {
+            return index;
+        }
+        let tail = pending.back().expect("ready entry remains queued");
+        if ready_prompt.ctx_id.is_none()
+            && ready_prompt.response_schema.is_none()
+            && tail.ctx_id.is_none()
+            && tail.response_schema.is_none()
+            && !tail.is_internal()
+            && tail.submission_source == tau_proto::PromptSubmissionSource::HumanUi
+            && !Self::has_separate_submission_owner(tail)
+            && !Self::requires_skill_preprocessing(tail)
+            && pending.iter().take(pending.len() - 1).all(|prompt| {
+                Self::plain_queued_steer(prompt)
+                    && !matches!(
+                        prompt.source,
+                        PendingPromptSource::PassiveBackgroundCompletion
+                            | PendingPromptSource::PassiveRestoreNotice
+                            | PendingPromptSource::LoopGuard
+                    )
+            })
+        {
+            pending.len() - 1
+        } else {
+            ready
+        }
+    }
+
+    fn reserve_queued_predecessor_skill(&mut self, cid: &AgentId, selected: usize) -> bool {
+        let agent = &self.agent_runtime.agent_registry.agents[cid];
+        let pending = &agent.dispatch.pending_prompts;
+        let selected_prompt = &pending[selected];
+        let skill_index = if Self::ordinary_queue_cut(agent)
+            && !Self::has_independent_prompt_owner(selected_prompt)
+            && pending
+                .iter()
+                .take(selected)
+                .all(|p| !Self::has_separate_submission_owner(p))
+        {
+            self.fold_skill_index(cid).filter(|index| *index < selected)
+        } else {
+            None
+        };
+        skill_index.is_some_and(|index| self.reserve_queued_skill(cid, index))
+    }
+
+    fn dispatch_queued_prompt(
+        &mut self,
+        cid: &AgentId,
+        prompt: PendingPrompt,
+        index: usize,
+    ) -> Result<(), HarnessError> {
+        let agent = &self.agent_runtime.agent_registry.agents[cid];
+        let pending = &agent.dispatch.pending_prompts;
+        let can_fold = !Self::has_independent_prompt_owner(&prompt)
+            && Self::ordinary_queue_cut(agent)
+            && pending
+                .iter()
+                .take(index)
+                .all(|p| !Self::has_separate_submission_owner(p));
+        if can_fold && index != 0 {
+            let completion = self.ordinary_steer_successor(
+                prompt.clone(),
+                PromptSubmissionOrder::Queued { fold_suffix: true },
+            );
+            if self.fold_ordinary_queue_prefix(cid, index, Some(completion))
+                != PromptFoldDisposition::Empty
+            {
+                return Ok(());
+            }
+        }
+        self.dispatch_prompt_for_agent_inner(
+            cid,
+            prompt,
+            PromptSubmissionOrder::Queued {
+                fold_suffix: can_fold,
+            },
+        )
+    }
+
+    /// The mixed cohort ends before the next independently owned submission.
+    /// Re-evaluate after recall or skill preprocessing changes the queue.
+    pub(super) fn ordinary_queued_suffix_len(&self, cid: &AgentId) -> usize {
+        self.agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .filter(|agent| Self::ordinary_queue_cut(agent))
+            .map_or(0, |agent| {
+                agent
+                    .dispatch
+                    .pending_prompts
+                    .iter()
+                    .take_while(|p| !Self::has_separate_submission_owner(p))
+                    .count()
+            })
     }
 
     /// Drains every runnable agent's pending prompt queue.
@@ -740,29 +934,30 @@ impl Harness {
                 continue;
             }
 
-            if selected
-                .prompt_index
-                .is_some_and(|index| self.reserve_queued_skill(&agent_id, index))
+            let ready_index = selected.prompt_index.expect("selected FIFO entry");
+            let submission_index = self.queued_submission_index(&agent_id, ready_index);
+            if self.reserve_queued_predecessor_skill(&agent_id, submission_index)
+                || self.reserve_queued_skill(&agent_id, submission_index)
             {
                 deferred_agents.insert(agent_id);
                 continue;
             }
             let mut prompt = self
-                .pop_runnable_prompt_at(&agent_id, selected.prompt_index)
+                .pop_runnable_prompt_at(&agent_id, submission_index)
                 .expect("runnable agent has a prompt");
             let initial_prompt_correlation = selected.initial_prompt_correlation;
             if let Err(message) = self.resolve_pending_user_skill_for_agent(&agent_id, &mut prompt)
             {
                 self.reject_removed_skill(
                     &agent_id,
-                    selected.prompt_index.expect("selected FIFO entry"),
+                    submission_index,
                     prompt,
                     tau_proto::AgentPromptFailureStage::Preprocessing,
                     &message,
                 );
                 continue;
             }
-            if let Err(error) = self.dispatch_prompt_for_agent(&agent_id, prompt) {
+            if let Err(error) = self.dispatch_queued_prompt(&agent_id, prompt, submission_index) {
                 self.emit_harness_failure(&format!("failed to dispatch queued prompt: {error}"));
                 if let Some(correlation) = initial_prompt_correlation {
                     self.publish_initial_prompt_failed(
@@ -1118,7 +1313,7 @@ impl Harness {
                 .get(cid)
                 .is_some_and(|owner| self.capacity_rejected_activation_is_current(cid, owner))
         {
-            self.has_ordinary_prompt_successor(cid) || self.manual_fact_blocks_capacity_retry(cid)
+            self.has_ordered_prompt_batch(cid) || self.manual_fact_blocks_capacity_retry(cid)
         } else {
             self.has_deferred_prompt_dispatch_for(cid)
         }
@@ -1160,10 +1355,10 @@ impl Harness {
     fn pop_runnable_prompt_at(
         &mut self,
         agent_id: &AgentId,
-        index: Option<usize>,
+        index: usize,
     ) -> Option<PendingPrompt> {
         let conv = self.agent_runtime.agent_registry.agents.get_mut(agent_id)?;
-        conv.dispatch.pending_prompts.remove(index?)
+        conv.dispatch.pending_prompts.remove(index)
     }
 
     /// Project one accepted durable-agent activation into its session's

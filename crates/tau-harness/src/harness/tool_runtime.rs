@@ -22,6 +22,25 @@ pub(super) enum PromptFoldDisposition {
     Deferred,
 }
 
+/// Which queued entries a fold may claim.
+#[derive(Clone, Copy)]
+enum PromptFoldScope {
+    /// The existing whole-queue policy for a native continuation or fresh
+    /// input.
+    All,
+    /// Following entries up to the next independently owned submission.
+    OrdinarySuffix,
+}
+
+impl PromptFoldScope {
+    fn limit(self, harness: &Harness, cid: &AgentId) -> usize {
+        match self {
+            Self::All => usize::MAX,
+            Self::OrdinarySuffix => harness.ordinary_queued_suffix_len(cid),
+        }
+    }
+}
+
 /// A live fold intent whose prompts stay in the agent's existing cancellable
 /// FIFO.
 pub(crate) struct DiscoveryDeferredFold {
@@ -29,6 +48,8 @@ pub(crate) struct DiscoveryDeferredFold {
     pub(crate) runtime_incarnation: u64,
     /// Exact optional publication continuation, not a fabricated retry event.
     pub(crate) completion: Option<AgentPublishCompletion>,
+    /// Retain the same boundary across a paused skill read.
+    scope: PromptFoldScope,
     /// A synchronous callback requested another fold after the current FIFO
     /// drain began; process it before releasing the dispatch barrier.
     pub(crate) requested_again: bool,
@@ -1764,6 +1785,21 @@ impl Harness {
         cid: &AgentId,
         completion: Option<AgentPublishCompletion>,
     ) -> PromptFoldDisposition {
+        self.fold_pending_prompts_with_scope(cid, completion, PromptFoldScope::All)
+    }
+
+    /// Fold the eligible suffix only after the selected queued input commits.
+    pub(super) fn fold_ordinary_suffix_as_steered(&mut self, cid: &AgentId) {
+        self.fold_pending_prompts_with_scope(cid, None, PromptFoldScope::OrdinarySuffix);
+    }
+
+    fn fold_pending_prompts_with_scope(
+        &mut self,
+        cid: &AgentId,
+        completion: Option<AgentPublishCompletion>,
+        scope: PromptFoldScope,
+    ) -> PromptFoldDisposition {
+        let limit = scope.limit(self, cid);
         let needs_discovery = !self.agent_context_ready_for(cid)
             && self
                 .agent_runtime
@@ -1775,6 +1811,7 @@ impl Harness {
                         .dispatch
                         .pending_prompts
                         .iter()
+                        .take(limit)
                         .any(|prompt| prompt.expand_user_skill_on_dispatch)
                 });
         let already_deferred = self
@@ -1783,7 +1820,12 @@ impl Harness {
             .agents
             .get(cid)
             .is_some_and(|agent| agent.dispatch.discovery_fold_pending);
-        if needs_discovery || already_deferred || self.fold_skill_index(cid).is_some() {
+        if needs_discovery
+            || already_deferred
+            || self
+                .fold_skill_index(cid)
+                .is_some_and(|index| index < limit)
+        {
             let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
                 return PromptFoldDisposition::Empty;
             };
@@ -1796,6 +1838,7 @@ impl Harness {
                         DiscoveryDeferredFold {
                             runtime_incarnation: agent.identity.runtime_incarnation,
                             completion,
+                            scope,
                             requested_again: false,
                         },
                     );
@@ -1821,22 +1864,30 @@ impl Harness {
             }
             return PromptFoldDisposition::Deferred;
         }
-        self.fold_ready_prompts_as_steered(cid, completion)
+        self.fold_ready_prompts_as_steered(cid, completion, scope)
     }
 
     /// Resume before discovery wakes dispatch, retaining the barrier across any
     /// synchronous preprocessing, publication, and completion callbacks.
     pub(super) fn resume_discovery_fold(&mut self, cid: &AgentId) {
         loop {
-            if !self
+            let Some(scope) = self
                 .prompt_coordination
                 .context_discovery
                 .deferred_folds
-                .contains_key(cid)
-                || !self.agent_context_ready_for(cid)
-                || self
-                    .fold_skill_index(cid)
-                    .is_some_and(|index| self.reserve_queued_skill(cid, index))
+                .get(cid)
+                .map(|retained| retained.scope)
+            else {
+                return;
+            };
+            if !self.agent_context_ready_for(cid) {
+                return;
+            }
+            let limit = scope.limit(self, cid);
+            if self
+                .fold_skill_index(cid)
+                .filter(|index| *index < limit)
+                .is_some_and(|index| self.reserve_queued_skill(cid, index))
             {
                 return;
             }
@@ -1868,7 +1919,7 @@ impl Harness {
                 .context_discovery
                 .deferred_folds
                 .insert(cid.clone(), retained);
-            let disposition = self.fold_ready_prompts_as_steered(cid, completion.clone());
+            let disposition = self.fold_ready_prompts_as_steered(cid, completion.clone(), scope);
             if disposition == PromptFoldDisposition::Empty
                 && let Some(completion) = completion
             {
@@ -1905,8 +1956,13 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         completion: Option<AgentPublishCompletion>,
+        scope: PromptFoldScope,
     ) -> PromptFoldDisposition {
-        let mut pending: Vec<PendingPrompt> = self
+        let limit = scope.limit(self, cid);
+        if limit == 0 {
+            return PromptFoldDisposition::Empty;
+        }
+        let pending: Vec<PendingPrompt> = self
             .agent_runtime
             .agent_registry
             .agents
@@ -1925,16 +1981,53 @@ impl Harness {
                 }
                 OutputLengthContinuationState::OwnerReady(_)
                 | OutputLengthContinuationState::OwnerPending(_) => Vec::new(),
-                _ => c.dispatch.pending_prompts.drain(..).collect(),
+                _ => {
+                    let queue = &mut c.dispatch.pending_prompts;
+                    queue.drain(..limit.min(queue.len())).collect()
+                }
             })
             .unwrap_or_default();
+        self.fold_extracted_prompts_as_steered(cid, pending, completion)
+    }
+
+    /// Steer a bounded range of already eligible entries without taking later
+    /// arrivals or bypassing the reserved entry that follows the range.
+    pub(super) fn fold_ordinary_queue_prefix(
+        &mut self,
+        cid: &AgentId,
+        len: usize,
+        completion: Option<AgentPublishCompletion>,
+    ) -> PromptFoldDisposition {
+        let pending = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(cid)
+            .map(|agent| {
+                let queue = &mut agent.dispatch.pending_prompts;
+                queue.drain(..len.min(queue.len())).collect()
+            })
+            .unwrap_or_default();
+        self.fold_extracted_prompts_as_steered(cid, pending, completion)
+    }
+
+    fn fold_extracted_prompts_as_steered(
+        &mut self,
+        cid: &AgentId,
+        mut pending: Vec<PendingPrompt>,
+        completion: Option<AgentPublishCompletion>,
+    ) -> PromptFoldDisposition {
         // These markers request a turn only; their payload is already folded by
         // the canonical incoming fact.
-        if let Some(user_prompt_pos) = pending.iter().position(|prompt| !prompt.is_internal()) {
+        if pending.iter().any(|prompt| !prompt.is_internal()) {
             self.reset_loop_guard_for_progress(cid);
             pending.retain(|prompt| !prompt.is_loop_guard());
             let restore_prompts = self.take_pending_restore_prompts_for_user_prompt(cid);
             if !restore_prompts.is_empty() {
+                let user_prompt_pos = pending
+                    .iter()
+                    .position(|prompt| !prompt.is_internal())
+                    .expect("a non-internal prompt survives loop-guard filtering");
                 pending.splice(user_prompt_pos..user_prompt_pos, restore_prompts);
             }
         } else {
