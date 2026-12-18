@@ -677,6 +677,11 @@ fn visible_provider_final_requests_one_settled_redraw() {
 /// projection.
 #[test]
 fn hidden_provider_final_stays_off_screen_without_redraw() {
+    check_hidden_provider_final(false);
+    check_hidden_provider_final(true);
+}
+
+fn check_hidden_provider_final(overview: bool) {
     let (_term, handle, vt) = setup(80, 24);
     let mut renderer = marker_test_renderer(handle.clone());
     renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
@@ -691,12 +696,16 @@ fn hidden_provider_final_stays_off_screen_without_redraw() {
             tau_proto::PromptOriginator::User,
         ),
     ));
-    renderer.handle(&Event::StartAgentAccepted(tau_proto::StartAgentAccepted {
-        start_id: tau_proto::StartOperationId(1),
-        query_id: "q-visible-worker".to_owned(),
-        agent_id: agent_id("visible-worker"),
-    }));
-    renderer.switch_agent(agent_id("visible-worker"));
+    if overview {
+        renderer.clear_selected_agent();
+    } else {
+        renderer.handle(&Event::StartAgentAccepted(tau_proto::StartAgentAccepted {
+            start_id: tau_proto::StartOperationId(1),
+            query_id: "q-visible-worker".to_owned(),
+            agent_id: agent_id("visible-worker"),
+        }));
+        renderer.switch_agent(agent_id("visible-worker"));
+    }
     sync(&handle);
     let redraw_requests = renderer.redraw_request_count_for_test();
 
@@ -1760,6 +1769,77 @@ fn selected_agent_empty_quota_state_renders_unknown() {
 
     assert!(vt.screen_contains(80, "?"));
 }
+
+fn hidden_compaction_success() -> Event {
+    Event::AgentCompacted(AgentCompacted {
+        effectiveness: None,
+        compaction_input_bytes: None,
+        original_input_tokens: None,
+        compaction_output_tokens: None,
+        agent_id: agent_id("engineer"),
+        transaction_id: tau_proto::CompactionTransactionId::parse("ct-side-success")
+            .expect("known-safe compaction transaction id"),
+        cut: tau_proto::AgentHead::Root,
+        suffix_end: tau_proto::AgentHead::Root,
+        compact_prompt_id: test_agent_prompt_id("ap-side-success"),
+        model: "test/model".parse().expect("model id"),
+        operation: tau_proto::PromptOperation::StandaloneCompaction,
+        replacement_window: Vec::new(),
+    })
+}
+
+fn hidden_compaction_failure() -> Event {
+    Event::AgentStandaloneCompactionFailed(AgentStandaloneCompactionFailed {
+        agent_id: agent_id("engineer"),
+        transaction_id: tau_proto::CompactionTransactionId::parse("ct-side-failed")
+            .expect("known-safe compaction transaction id"),
+        cut: tau_proto::AgentHead::Root,
+        reason: tau_proto::StandaloneCompactionFailureReason::ProviderError,
+        resume_through: None,
+        context_retreat: None,
+        output_length_continuation: None,
+        error_category: None,
+        incomplete_response: None,
+    })
+}
+
+#[test]
+fn hidden_compaction_without_activity_does_not_redraw() {
+    let (_term, handle, _vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.switch_agent(agent_id("manager"));
+    sync(&handle);
+    let before = renderer.redraw_request_count_for_test();
+    renderer.handle(&hidden_compaction_success());
+    assert_eq!(renderer.redraw_request_count_for_test(), before);
+    renderer.handle(&hidden_compaction_failure());
+    assert_eq!(renderer.redraw_request_count_for_test(), before);
+}
+
+#[test]
+fn hidden_compaction_clears_unwatched_prompt_count() {
+    for overview in [false, true] {
+        let (_term, handle, vt) = setup(100, 24);
+        let mut renderer = marker_test_renderer(handle.clone());
+        renderer.switch_agent(agent_id("manager"));
+        if overview {
+            renderer.clear_selected_agent();
+        }
+        let mut started = standalone_compaction_started("ct-side-success", "ap-side-success");
+        started.agent_id = agent_id("engineer");
+        renderer.handle(&Event::AgentStandaloneCompactionStarted(started));
+        let mut prompt = standalone_compaction_prompt_started("ap-side-success");
+        prompt.agent_id = agent_id("engineer");
+        renderer.handle(&Event::AgentPromptStarted(prompt));
+
+        sync(&handle);
+        assert!(vt.screen_contains(100, "@1"));
+        renderer.handle(&hidden_compaction_success());
+        sync(&handle);
+        assert!(!vt.screen_contains(100, "@1"));
+    }
+}
+
 /// Ensures standalone success and failure retire a watched side agent's
 /// prompt fallback without waiting for an agent-stats snapshot.
 #[test]
@@ -1792,24 +1872,10 @@ fn standalone_compaction_terminals_clear_hidden_watched_activity() {
     assert!(vt.screen_contains(100, "❓✨ @engineer"));
     assert!(vt.screen_contains(100, "@1"));
 
-    renderer.handle(&Event::AgentCompacted(AgentCompacted {
-        effectiveness: None,
-        compaction_input_bytes: None,
-        original_input_tokens: None,
-        compaction_output_tokens: None,
-        agent_id: agent_id("engineer"),
-        transaction_id: tau_proto::CompactionTransactionId::parse("ct-side-success")
-            .expect("known-safe compaction transaction id"),
-        cut: tau_proto::AgentHead::Root,
-        suffix_end: tau_proto::AgentHead::Root,
-        compact_prompt_id: test_agent_prompt_id("ap-side-success"),
-        model: "test/model".parse().expect("model id"),
-        operation: tau_proto::PromptOperation::StandaloneCompaction,
-        replacement_window: Vec::new(),
-    }));
+    renderer.handle(&hidden_compaction_success());
     sync(&handle);
     assert_eq!(renderer.active_side_agent_count_for_test(), 0);
-    assert!(!vt.screen_contains(100, "❓💤 @engineer"));
+    assert!(!vt.screen_contains(100, "@engineer"));
     assert!(!vt.screen_contains(100, "@1"));
 
     let mut started = standalone_compaction_started("ct-side-failed", "ap-side-failed");
@@ -1823,23 +1889,10 @@ fn standalone_compaction_terminals_clear_hidden_watched_activity() {
     assert!(vt.screen_contains(100, "❓✨ @engineer"));
     assert!(vt.screen_contains(100, "@1"));
 
-    renderer.handle(&Event::AgentStandaloneCompactionFailed(
-        AgentStandaloneCompactionFailed {
-            agent_id: agent_id("engineer"),
-            transaction_id: tau_proto::CompactionTransactionId::parse("ct-side-failed")
-                .expect("known-safe compaction transaction id"),
-            cut: tau_proto::AgentHead::Root,
-            reason: tau_proto::StandaloneCompactionFailureReason::ProviderError,
-            resume_through: None,
-            context_retreat: None,
-            output_length_continuation: None,
-            error_category: None,
-            incomplete_response: None,
-        },
-    ));
+    renderer.handle(&hidden_compaction_failure());
     sync(&handle);
     assert_eq!(renderer.active_side_agent_count_for_test(), 0);
-    assert!(!vt.screen_contains(100, "❓💤 @engineer"));
+    assert!(!vt.screen_contains(100, "@engineer"));
     assert!(!vt.screen_contains(100, "@1"));
 }
 

@@ -2220,6 +2220,16 @@ impl EventRenderer {
         )
     }
 
+    /// Activity input to the watch graph or, for unwatched agents, the
+    /// prompt-only part of the session-wide side-agent count.
+    fn side_agent_activity_input(&self, agent_id: &tau_proto::AgentId) -> bool {
+        if self.watches.agent_watchers.contains_key(agent_id) {
+            self.watched_agent_is_running(agent_id)
+        } else {
+            self.agent_has_active_prompt(agent_id)
+        }
+    }
+
     /// Derives exact recursive watch activity from current live topology and
     /// current runtime state.
     fn watch_activity_projection(&self) -> WatchGraphProjection {
@@ -2330,10 +2340,15 @@ impl EventRenderer {
     }
 
     fn clear_watched_agent_blocks(&mut self) {
+        if self.transcript.runtime.watched_agent_blocks.is_empty() {
+            return;
+        }
         for (_, block_id) in self.transcript.runtime.watched_agent_blocks.drain() {
             self.resources.handle.remove_block(block_id);
         }
-        self.resources.handle.redraw();
+        if !self.hidden_finalization_in_progress {
+            self.resources.handle.redraw();
+        }
     }
 
     /// Retires all cached watch topology and state involving an unloaded agent.
@@ -5426,10 +5441,11 @@ impl EventRenderer {
         self.resources
             .handle
             .suppress_selected_delivery_observation();
-        let refresh_visible_watch_activity = matches!(
+        let previous_activity = matches!(
             event,
             Event::AgentCompacted(_) | Event::AgentStandaloneCompactionFailed(_)
-        );
+        )
+        .then(|| self.side_agent_activity_input(&target_agent_id));
         let visible_agent_id = self.selection.displayed_agent_id.clone();
         let visible_state =
             self.take_visible_agent_state_with_output(tau_cli_term::OutputSnapshot::default());
@@ -5449,12 +5465,14 @@ impl EventRenderer {
         let target_output = self.resources.handle.take_detached();
         tracing::trace!(target: "tau_cli::frontend_progress", agent_id = %target_agent_id, blocks = target_output.block_count(), "hidden presentation updated");
         let target_state = self.take_visible_agent_state_with_output(target_output);
+        let activity_changed = previous_activity
+            .is_some_and(|before| before != self.side_agent_activity_input(&target_agent_id));
         self.selection
             .agents_ui_state
             .insert(target_agent_id, target_state);
         self.restore_renderer_bookkeeping(visible_state);
         self.selection.displayed_agent_id = visible_agent_id;
-        if refresh_visible_watch_activity {
+        if activity_changed {
             self.refresh_watched_agent_blocks();
             self.render_model_status_if_present();
         }
