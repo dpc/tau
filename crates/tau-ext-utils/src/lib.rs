@@ -33,8 +33,9 @@ use tau_client::{
 use tau_proto::{
     AgentId, AgentPromptSubmitted, AgentReplayComplete, CborValue, Event, EventName, EventSelector,
     ExtInternalPromptSubmitRequest, ExtensionDataPath, ExtensionDataRequestOp, ExtensionDataScope,
-    ExtensionDataValue, HarnessInputMessage, ToolCallId, ToolError, ToolResult, ToolResultKind,
-    ToolSpec, ToolStarted, ToolType, ToolUseState, ToolUseStats, ToolUseStatus, UnixMicros,
+    ExtensionDataValue, HarnessInputMessage, PromptSubmissionSource, ToolCallId, ToolError,
+    ToolResult, ToolResultKind, ToolSpec, ToolStarted, ToolType, ToolUseState, ToolUseStats,
+    ToolUseStatus, UnixMicros,
 };
 use wall_clock_schedule::WallClockSchedule;
 
@@ -1079,6 +1080,14 @@ impl TimerRuntime {
         prompt: &AgentPromptSubmitted,
         recorded_at: Option<UnixMicros>,
     ) {
+        // Older timer wakes were stamped as harness-internal or as extensions
+        // without a timer flag. A configured instance can also be renamed.
+        if !matches!(
+            prompt.submission_source,
+            PromptSubmissionSource::Extension { .. } | PromptSubmissionSource::HarnessInternal
+        ) {
+            return;
+        }
         let Some(ctx_id) = prompt.ctx_id.as_deref() else {
             return;
         };
