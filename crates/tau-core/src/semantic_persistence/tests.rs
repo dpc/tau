@@ -4,6 +4,7 @@ mod agent_io_guard;
 mod io_budget;
 mod startup_reset;
 mod timer_clock;
+mod worker_shutdown;
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
@@ -918,9 +919,16 @@ fn fail_stop_exit_unblocks_queued_preparation() {
         owner.wait_for_preparation_commands_for_test(1, Duration::from_secs(2)),
         "root preparation queued behind held frame"
     );
+    // A successful rollback normally schedules an indefinite FIFO retry.
+    backend.fail_writes.store(true, Ordering::SeqCst);
     owner.fail_stop();
     backend.release_writes();
     assert!(owner.wait_for_worker_exit_for_test(Duration::from_secs(2)));
+    assert_eq!(backend.traffic().truncates, 1);
+    assert!(
+        !crate::session_is_locked(&root.path().join("sessions"), "active-session")
+            .expect("probe lock")
+    );
     assert!(matches!(
         result_rx
             .recv_timeout(Duration::from_secs(2))
@@ -1083,7 +1091,7 @@ fn rollback_failure_retains_only_session_lock_until_release() {
     );
     assert!(
         owner.wait_for_rollback_poison_pause_for_test(Duration::from_secs(2)),
-        "worker paused after retaining the poisoned session lock"
+        "worker paused after publishing rollback poison"
     );
     assert_eq!(
         owner.rollback_failure_lifecycle_at_publication_for_test(),

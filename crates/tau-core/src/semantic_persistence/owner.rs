@@ -662,7 +662,7 @@ pub(crate) struct Shared {
     /// Deterministic pause immediately before due derived work is selected.
     #[cfg(test)]
     pub(crate) derived_work_pause: DerivedWorkPause,
-    /// Deterministic pause after rollback poison discards append authority.
+    /// Deterministic pause between rollback poison and debt retirement.
     #[cfg(test)]
     pub(crate) rollback_poison_pause: RollbackPoisonPause,
     /// Deterministic preparation and release lifecycle cuts.
@@ -1172,7 +1172,7 @@ impl SemanticPersistenceOwner {
         };
     }
 
-    /// Waits until rollback poison has retained its lock and paused the worker.
+    /// Waits until the worker has published rollback poison and paused.
     #[cfg(test)]
     pub(crate) fn wait_for_rollback_poison_pause_for_test(&self, timeout: Duration) -> bool {
         let state = self
@@ -1755,6 +1755,9 @@ impl SemanticPersistenceOwner {
         let (reply, receive) = mpsc::sync_channel(1);
         {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.available {
+                return Err(PersistenceAdmissionError::Unavailable);
+            }
             for identity in &identities {
                 if identity.owner_epoch != self.shared.owner_epoch
                     || !Weak::ptr_eq(&identity.shared, &Arc::downgrade(&self.shared))
@@ -2034,7 +2037,9 @@ impl Drop for SemanticPersistenceOwner {
     fn drop(&mut self) {
         {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.shutting_down = true;
+            // Only a normal Drop may attempt fresh FIFO work. A prior fail-stop
+            // must stay terminal even if the worker has not observed it yet.
+            state.shutting_down = state.available;
             state.available = false;
         }
         self.shared.wake.notify_all();
@@ -2271,7 +2276,7 @@ pub(crate) fn invalidate_worker(shared: &Weak<Shared>) {
     if let Some(shared) = shared.upgrade() {
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.available = false;
-        let detached_preparations = detach_preparation_commands(&mut state.commands);
+        let detached = std::mem::take(&mut state.commands);
         if !state.shutting_down {
             push_failure(
                 &mut state,
@@ -2281,25 +2286,11 @@ pub(crate) fn invalidate_worker(shared: &Weak<Shared>) {
             );
         }
         drop(state);
-        drop(detached_preparations);
+        // Disconnect every queued waiter outside the admission mutex.
+        drop(detached);
         shared.wake.notify_all();
         notify_operational(&shared);
     }
-}
-
-fn detach_preparation_commands(commands: &mut VecDeque<WorkerCommand>) -> Vec<WorkerCommand> {
-    let mut retained = VecDeque::with_capacity(commands.capacity());
-    let mut detached = Vec::new();
-    while let Some(command) = commands.pop_front() {
-        match command {
-            preparation @ (WorkerCommand::PrepareRoot { .. }
-            | WorkerCommand::PrepareAgent { .. }
-            | WorkerCommand::PrepareSession { .. }) => detached.push(preparation),
-            other => retained.push_back(other),
-        }
-    }
-    *commands = retained;
-    detached
 }
 
 #[cfg(test)]

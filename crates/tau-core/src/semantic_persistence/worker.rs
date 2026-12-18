@@ -374,42 +374,76 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
     let mut touches = VecDeque::<TouchDebt>::new();
     let mut head: Option<FrameJob> = None;
     let mut durability_barrier = None;
+    // A barrier covers the entire admitted prefix, even after release.
+    let mut lost_frame = false;
     let mut derived_since_frame = false;
     loop {
         #[cfg(test)]
         pause_before_due_derived_work_for_test(&shared, &head, &debts, &touches);
-        if durability_barrier.is_none() {
-            let command = {
-                let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                ready_lifecycle_command(&mut state, head.as_ref())
-            };
-            if let Some(command) = command {
-                process_command(
-                    &shared,
-                    &mut streams,
-                    &mut poisoned_session_locks,
-                    &mut debts,
-                    &mut touches,
-                    &mut durability_barrier,
-                    command,
-                );
-                continue;
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.available {
+            // Drop gets one best-effort pass over fresh frames. Never retry or
+            // overtake a backed-off head. Fail-stop skips even that pass.
+            if state.shutting_down {
+                let frames = std::mem::take(&mut state.frames);
+                drop(state);
+                for mut job in head.into_iter().chain(frames) {
+                    if job.retry.is_some()
+                        || matches!(
+                            append_job(
+                                &shared,
+                                &mut streams,
+                                &mut poisoned_session_locks,
+                                &mut creations,
+                                &mut debts,
+                                &mut job
+                            ),
+                            AppendDisposition::Retry(_) | AppendDisposition::WorkerExit
+                        )
+                    {
+                        break;
+                    }
+                }
             }
+            return;
         }
+        if durability_barrier.is_none()
+            && let Some(command) = ready_lifecycle_command(&mut state, head.as_ref())
+        {
+            drop(state);
+            process_command(
+                &shared,
+                &mut streams,
+                &mut poisoned_session_locks,
+                &mut debts,
+                &mut touches,
+                &mut durability_barrier,
+                command,
+            );
+            continue;
+        }
+        drop(state);
         service_one_due_debt(&shared, &streams, &mut debts);
         service_one_due_touch(&shared, &mut streams, &mut touches);
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.available {
+            continue;
+        }
         if durability_barrier.is_some() {
-            if debts.is_empty() {
+            if lost_frame || debts.is_empty() {
                 let reply: SyncSender<Result<(), PersistenceAdmissionError>> =
                     durability_barrier.take().expect("barrier exists");
-                let _ = reply.send(Ok(()));
+                let _ = reply.try_send(if lost_frame {
+                    Err(PersistenceAdmissionError::Unavailable)
+                } else {
+                    Ok(())
+                });
             } else {
                 let deadline = debts
                     .iter()
                     .map(|debt| debt.retry_at)
                     .min()
                     .expect("pending debt has deadline");
-                let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 let timeout = deadline.saturating_duration_since(Instant::now());
                 let _ = shared
                     .wake
@@ -418,7 +452,6 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
                 continue;
             }
         }
-        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let retry_deadline = minimum_deadline(head.as_ref(), &debts, &touches);
         while state.available
             && head.is_none()
@@ -443,8 +476,8 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
                 }
             }
         }
-        if !state.available && head.is_none() && state.frames.is_empty() {
-            return;
+        if !state.available {
+            continue;
         }
         // A cut and later frames can arrive together while the worker sleeps.
         // Select at the same mutex cut as the next frame, too.
@@ -536,6 +569,7 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
             &mut streams,
             &mut poisoned_session_locks,
             &mut creations,
+            &mut debts,
             job,
         ) {
             AppendDisposition::Complete => {
@@ -556,6 +590,8 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
                     completed.admission_watermark,
                     false,
                 );
+                lost_frame = true;
+                touches.retain(|touch| !Arc::ptr_eq(&touch.identity, &completed.identity));
                 release_job(&shared, &completed);
             }
             AppendDisposition::Retry(cause) => {
@@ -808,6 +844,14 @@ fn process_command(
             prerequisite,
             prerequisite_written,
         } => {
+            // A later global prerequisite may succeed after this session
+            // lost its manifest authority to an unprovable rollback.
+            if streams
+                .get(&identity.stream)
+                .is_none_or(|stream| stream.generation != identity.generation)
+            {
+                return;
+            }
             if let Some(existing) = touches
                 .iter_mut()
                 .find(|debt| Arc::ptr_eq(&debt.identity, &identity))
@@ -1598,6 +1642,7 @@ fn append_job(
     streams: &mut HashMap<StreamIdentity, PreparedStream>,
     poisoned_session_locks: &mut HashMap<StreamIdentity, PoisonedSessionLock>,
     creations: &mut HashMap<StreamIdentity, NewAgentCreation>,
+    debts: &mut VecDeque<DurabilityDebt>,
     job: &mut FrameJob,
 ) -> AppendDisposition {
     let lifecycle = {
@@ -1698,6 +1743,9 @@ fn append_job(
         }
         Err(FrameAppendError::RollbackFailed) => {
             report_rollback_failure_and_poison(shared, Arc::clone(&job.identity));
+            #[cfg(test)]
+            pause_after_rollback_poison_for_test(shared);
+            retire_poisoned_debt(shared, debts, job, stream);
             let removed = streams.remove(job.stream());
             if let Some(PreparedStream {
                 generation,
@@ -1716,8 +1764,6 @@ fn append_job(
                     "one registered session generation owns at most one retained poison lock"
                 );
             }
-            #[cfg(test)]
-            pause_after_rollback_poison_for_test(shared);
             return AppendDisposition::Terminal;
         }
     };
@@ -2048,6 +2094,45 @@ fn transfer_or_release(shared: &Shared, mut job: FrameJob, debts: &mut VecDeque<
     shared.wake.notify_all();
 }
 
+/// Give the complete prefix one final sync attempt before dropping the
+/// poisoned handle. Its uncertain tail cannot support a checkpoint. Release
+/// may already have replaced Poisoned with Closing in the registry.
+fn retire_poisoned_debt(
+    shared: &Shared,
+    debts: &mut VecDeque<DurabilityDebt>,
+    job: &FrameJob,
+    stream: &PreparedStream,
+) {
+    let Some(index) = debts
+        .iter()
+        .position(|debt| Arc::ptr_eq(&debt.identity, &job.identity))
+    else {
+        return;
+    };
+    let mut debt = debts.remove(index).expect("located debt exists");
+    let available = shared
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .available;
+    if available
+        && shared
+            .backend
+            .sync_data(&stream.journal)
+            .and_then(|()| sync_stream_directories(shared, &debt))
+            .is_ok()
+    {
+        clear_completed_directory_debt(shared, &mut debt);
+    } else {
+        report_failure(
+            shared,
+            Some(Arc::clone(&debt.identity)),
+            PersistenceFailureKind::Sync,
+        );
+    }
+    release_debt_bytes(shared, debt.charge);
+}
+
 fn service_one_due_debt(
     shared: &Shared,
     streams: &HashMap<StreamIdentity, PreparedStream>,
@@ -2128,6 +2213,9 @@ fn service_one_due_touch(
     let mut debt = touches.remove(index).expect("located touch debt exists");
     let path = {
         let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.available {
+            return;
+        }
         state
             .streams
             .get(&debt.identity.stream)
