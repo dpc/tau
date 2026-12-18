@@ -25,6 +25,7 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
         });
         let events = [
             Event::AgentStandaloneCompactionStarted(started.clone()),
+            Event::AgentPromptStarted(standalone_compaction_prompt_started("ap-archive")),
             Event::AgentCompacted(AgentCompacted {
                 effectiveness: None,
                 compaction_input_bytes: None,
@@ -60,12 +61,12 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
                 );
                 sync(&handle);
                 let screen = vt.screen_text(100).join("\n");
-                if index == 1 {
+                if matches!(event, Event::AgentCompacted(_)) {
                     assert!(
                         screen.contains("compact ") && screen.contains(" ok"),
                         "{screen}"
                     );
-                } else if index == 2 {
+                } else if matches!(event, Event::AgentCompactionArchiveReady(_)) {
                     assert!(
                         screen.contains("tau-blob:0123456789abcdef01234567")
                             && !screen.contains("<tau-blob:"),

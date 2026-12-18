@@ -917,6 +917,7 @@ mod cli_parsing;
 mod compaction_queue_rendering;
 mod event_projection;
 mod prompt_input;
+mod prompt_replay;
 mod renderer_update_folding;
 mod tool_status_rendering;
 mod tool_ui_catalog;

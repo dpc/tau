@@ -4597,7 +4597,7 @@ impl EventRenderer {
         replay: bool,
     ) {
         self.begin_cold_attach_redraw();
-        self.replaying_prompt_start = matches!(event, Event::AgentPromptStarted(_));
+        self.replaying_prompt_start = replay && matches!(event, Event::AgentPromptStarted(_));
         self.handle_recorded_delivery(
             event,
             recorded_at,
@@ -5036,6 +5036,7 @@ impl EventRenderer {
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
         {
+            self.learn_deferred_routing_metadata(&prepared);
             self.handle_recorded_at_for_snapshot_owner(
                 &prepared,
                 recorded_at,
@@ -6144,15 +6145,11 @@ impl EventRenderer {
             Event::AgentPromptStarted(prompt) => {
                 EventAgentIdResolution::Agent(prompt.agent_id.clone())
             }
-            Event::AgentPromptTerminated(terminated) => EventAgentIdResolution::from_agent_id(
-                self.agent_id_for_prompt(&terminated.agent_prompt_id, &terminated.originator),
-            ),
+            Event::AgentPromptTerminated(terminated) => {
+                EventAgentIdResolution::Agent(terminated.agent_id.clone())
+            }
             Event::ProviderPromptSubmitted(submitted) => EventAgentIdResolution::from_agent_id(
-                self.event_owners
-                    .prompt_agents
-                    .get(&submitted.agent_prompt_id)
-                    .cloned()
-                    .or_else(|| self.agent_id_for_originator(&submitted.originator)),
+                self.agent_id_for_prompt(&submitted.agent_prompt_id, &submitted.originator),
             ),
             Event::ProviderResponseUpdated(update) => EventAgentIdResolution::from_agent_id(
                 self.event_owners
@@ -6211,6 +6208,20 @@ impl EventRenderer {
                     .insert(prompt.agent_prompt_id.clone(), outer_turn.clone());
             }
             if self.replaying_prompt_start {
+                // Keep private streams recognizable without starting activity.
+                // Ordinary prompts stay absent so late deltas retain their
+                // ellipsis.
+                if matches!(
+                    prompt.operation,
+                    tau_proto::PromptOperation::StandaloneCompaction
+                ) {
+                    self.transcript
+                        .runtime
+                        .prompts
+                        .entry(prompt.agent_prompt_id.clone())
+                        .or_default()
+                        .is_standalone_compaction = true;
+                }
                 self.retire_retry_predecessors(&prompt.agent_prompt_id);
                 if let Some(blob) = &prompt.compaction_recall_blob {
                     self.show_compaction_recall_blob(blob);
