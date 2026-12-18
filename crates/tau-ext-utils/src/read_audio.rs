@@ -1,8 +1,11 @@
 //! Native audio inspection uses only the same Blob RPC authority as image
 //! inspection.
 
-use tau_proto::{AudioContent, BlobKey, ToolResultContentPart, ToolUseState, ToolUseStatus};
+use tau_proto::{
+    AudioContent, BlobKey, ToolResultContentPart, ToolUseState, ToolUseStats, ToolUseStatus,
+};
 
+use crate::blob_image::media_display;
 use crate::read_image::ReadImageOutput;
 
 /// Internal and model-visible local name.
@@ -49,11 +52,12 @@ pub(super) fn prepare(key: &BlobKey, bytes: &[u8]) -> Result<ReadImageOutput, St
             data: bytes.into(),
         })],
         display: ToolUseState {
-            args: tau_proto::blob_uri(key),
             info_chips: vec![mime.into()],
-            status: ToolUseStatus::Success,
-            status_text: "ok".into(),
-            ..Default::default()
+            stats: ToolUseStats {
+                bytes: Some(bytes.len() as u64),
+                ..Default::default()
+            },
+            ..media_display(Some(key), ToolUseStatus::Success, "ok")
         },
     })
 }

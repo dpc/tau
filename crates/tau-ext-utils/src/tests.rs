@@ -61,16 +61,69 @@ fn timer_failure_renders_identifier_and_payload() {
     .expect("render");
     assert_eq!(text, "error: timer-failed\n\ndelay_seconds is required");
     assert_eq!(error.call_id.as_str(), "invalid-timer");
+    let display = error.display.as_ref().expect("timer error display");
+    assert_eq!(display.args, "schedule");
+    assert_eq!(display.status, ToolUseStatus::Error);
+    assert_eq!(display.status_text, "delay_seconds is required");
+    assert!(display.payload.is_none());
+}
+
+/// The terminal UI never echoes unknown actions, even though model diagnostics
+/// include the rejected value.
+#[test]
+fn timer_unknown_action_is_not_echoed_to_the_ui() {
+    let mut invoke = started(
+        "unknown-timer",
+        "agent",
+        cbor_map(vec![
+            ("action", CborValue::Text("private\u{1b}action".into())),
+            ("timer_id", CborValue::Text("private-id".into())),
+        ]),
+    );
+    invoke.tool_name = tau_proto::ToolName::new("work_timer");
+    let frames = run_default_frames([HarnessOutputMessage::deliver_live(
+        UnixMicros::new(1),
+        Event::ToolStarted(invoke),
+    )]);
+    let display = frames
+        .iter()
+        .find_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                Event::ToolErrorReported(error) => error.display.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("timer error display");
+    assert!(display.args.is_empty());
+    assert_eq!(display.status_text, "invalid timer action");
+    assert!(display.payload.is_none());
 }
 
 /// History conflicts keep their recovery instruction in the shared payload.
 #[test]
 fn history_failure_keeps_recovery_out_of_headers() {
-    let invoke = started("history-conflict", "agent", CborValue::Map(Vec::new()));
-    let error = papercut_history_error(
-        &invoke,
-        "papercut records changed since listing; list again".into(),
+    let mut rt = runtime();
+    rt.session_active = true;
+    rt.papercut_history_supported = true;
+    rt.papercut_history_storage = Some(Box::new(FakePapercutHistory {
+        active: Rc::new(RefCell::new(None)),
+        requests: Rc::new(RefCell::new(0)),
+    }));
+    let mut invoke = started(
+        "history-conflict",
+        "agent",
+        cbor_map(vec![
+            ("index", CborValue::Integer(12.into())),
+            ("expected_generation", CborValue::Text("a".repeat(64))),
+        ]),
     );
+    invoke.tool_name = tau_proto::ToolName::new(PAPERCUT_READ_TOOL_NAME);
+    let tau_client::ToolTerminalOutcome::Failure(error) =
+        papercut_history_terminal(&rt, &invoke, PapercutHistoryAction::Read)
+    else {
+        panic!("a stale generation must report a history error");
+    };
     let mut text = String::new();
     tau_proto::write_provider_tool_result_text(
         error.details.as_ref().expect("diagnostic"),
@@ -84,6 +137,10 @@ fn history_failure_keeps_recovery_out_of_headers() {
         text,
         "error: papercut-history-failed\n\npapercut records changed since listing; list again"
     );
+    let display = error.display.expect("history error display");
+    assert_eq!(display.args, "#12");
+    assert_eq!(display.status, ToolUseStatus::Error);
+    assert!(display.payload.is_none() && display.stats.is_empty());
 }
 
 /// Ensures JSONL decoding constructs only current-schema papercut records and
@@ -2022,15 +2079,29 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
         .expect("tool start");
     writer.flush().expect("flush start");
 
+    let mut saw_progress = false;
     let open = loop {
         let frame = reader
             .read_message()
             .expect("request")
             .expect("request frame");
-        if let HarnessInputMessage::BlobRequest(request) = frame {
-            break request;
+        match frame {
+            HarnessInputMessage::BlobRequest(request) => break request,
+            HarnessInputMessage::Emit(emit) => {
+                if let Event::ToolProgressReported(progress) = *emit.event {
+                    assert_eq!(progress.call_id.as_str(), "image-call");
+                    assert!(progress.message.is_none() && progress.progress.is_none());
+                    let display = progress.display.expect("image progress display");
+                    assert_eq!(display.args, tau_proto::blob_uri(&key));
+                    assert_eq!(display.status, ToolUseStatus::InProgress);
+                    assert!(display.stats.is_empty());
+                    saw_progress = true;
+                }
+            }
+            _ => {}
         }
     };
+    assert!(saw_progress, "progress precedes the first blob request");
     assert_eq!(open.expected_session_id, session_id);
     assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
     writer
@@ -2097,6 +2168,10 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
         }
     };
     assert_eq!(result.call_id.as_str(), "image-call");
+    let display = result.display.expect("image result display");
+    assert_eq!(display.args, tau_proto::blob_uri(&key));
+    assert_eq!(display.status, ToolUseStatus::Success);
+    assert_eq!(display.info_chips, ["4x3"]);
     assert!(matches!(
         result.provider_content.as_slice(),
         [tau_proto::ToolResultContentPart::Image(_)]
@@ -2125,6 +2200,9 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
                     && error.call_id.as_str() == "bounded-8"
                 {
                     assert_eq!(error.message, "image-limit-exceeded");
+                    let display = error.display.as_ref().expect("limited image display");
+                    assert_eq!(display.args, tau_proto::blob_uri(&key));
+                    assert_eq!(display.status, ToolUseStatus::Error);
                     assert_eq!(
                         tau_proto::cbor_text_field(
                             error.details.as_ref().expect("diagnostic"),
@@ -2447,6 +2525,10 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
             Event::ToolCancelledReported(cancelled)
                 if cancelled.call_id.as_str() == "cancel-race" =>
             {
+                let display = cancelled.display.expect("cancelled image display");
+                assert_eq!(display.args, tau_proto::blob_uri(&key));
+                assert_eq!(display.status, ToolUseStatus::Warning);
+                assert_eq!(display.status_text, "cancelled");
                 break;
             }
             Event::ToolResultReported(result) if result.call_id.as_str() == "cancel-race" => {
@@ -2645,7 +2727,8 @@ fn papercut_runtime_dispatches_only_prefixed_live_calls() {
         session_id: tau_proto::SessionId::parse("session-42").expect("session id"),
         reason: tau_proto::SessionStartReason::Initial,
     });
-    let mut prefixed = papercut_started("prefixed", "agent-one", "prefix dispatch");
+    let private_report = "private report: café\n\u{1b}";
+    let mut prefixed = papercut_started("prefixed", "agent-one", private_report);
     prefixed.tool_name = tau_proto::ToolName::new("work_papercut");
     let frames = run_frames(
         true,
@@ -2684,7 +2767,7 @@ fn papercut_runtime_dispatches_only_prefixed_live_calls() {
         .iter()
         .filter_map(|frame| match frame {
             HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
-                Event::ToolResultReported(result) => Some(result.call_id.as_str()),
+                Event::ToolResultReported(result) => Some(result),
                 _ => None,
             },
             _ => None,
@@ -2693,7 +2776,16 @@ fn papercut_runtime_dispatches_only_prefixed_live_calls() {
 
     assert_eq!(appends.len(), 1);
     assert_eq!(appends[0].scope, ExtensionDataScope::User);
-    assert_eq!(results, ["prefixed"]);
+    let [result] = results.as_slice() else {
+        panic!("expected only the prefixed result");
+    };
+    assert_eq!(result.call_id.as_str(), "prefixed");
+    assert_papercut_display(
+        result,
+        ToolUseStatus::Warning,
+        "not recorded",
+        Some(private_report.len()),
+    );
 }
 
 /// Live schedule and cancel mutations must publish complete transient timer
@@ -2875,6 +2967,25 @@ fn papercut_runtime_lifecycle_and_replay_do_not_append() {
                 if matches!(request.op, ExtensionDataRequestOp::AppendFile { .. })
         )));
     }
+    let result = lifecycle_frames
+        .iter()
+        .find_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                Event::ToolResultReported(result) => Some(result),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("live call after shutdown returns a best-effort receipt");
+    assert_papercut_display(
+        result,
+        ToolUseStatus::Warning,
+        "not recorded",
+        Some("late call".len()),
+    );
+    assert!(!replay_frames.iter().any(|frame| matches!(frame,
+        HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(), Event::ToolResultReported(_))
+    )));
 }
 
 /// Invalid configuration must fail closed instead of silently exposing the
@@ -2967,8 +3078,7 @@ fn history_tool_result(
         PapercutHistoryAction::Read => PAPERCUT_READ_TOOL_NAME,
         PapercutHistoryAction::Archive => PAPERCUT_ARCHIVE_TOOL_NAME,
     });
-    let terminal =
-        papercut_history_terminal(&invoke, rt.run_papercut_history(action, &invoke.arguments));
+    let terminal = papercut_history_terminal(rt, &invoke, action);
     match terminal {
         tau_client::ToolTerminalOutcome::Result(result) => result,
         other => panic!("expected successful history terminal, got {other:?}"),
@@ -3202,7 +3312,9 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
             .to_hex()
         )
     );
-    let stats = list.display.expect("list display").stats;
+    let display = list.display.expect("list display");
+    assert!(display.args.is_empty() && display.payload.is_none());
+    let stats = display.stats;
     assert_eq!(
         (stats.matches, stats.lines, stats.bytes),
         (Some(1), Some(1), Some(list_body.len() as u64))
@@ -3217,22 +3329,26 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
     let read = history_tool_result(&rt, PapercutHistoryAction::Read, CborValue::Map(arguments));
     let expected = "# Papercuts\n\n## 1970-01-01T00:00:01Z\n\n- Agent: `agent-one`\n- Session: `session-one`\n\n```text\nsecret report\ncafé\n```\n\n";
     assert_eq!(read.result, text_result(expected.to_owned()));
-    let stats = read.display.expect("read display").stats;
+    let display = read.display.expect("read display");
+    assert_eq!(display.args, "#1");
+    assert!(display.payload.is_none());
+    let stats = display.stats;
     assert_eq!(
         (stats.matches, stats.lines, stats.bytes),
         (Some(1), Some(12), Some(expected.len() as u64))
     );
+    let archive = history_tool_result(
+        &rt,
+        PapercutHistoryAction::Archive,
+        archive_read_arguments(&list.result),
+    );
     assert_eq!(
-        rendered(
-            &rt.run_papercut_history(
-                PapercutHistoryAction::Archive,
-                &archive_read_arguments(&list.result)
-            )
-            .expect("archive")
-            .output
-        ),
+        rendered(&archive.result),
         "archived: 1\narchive: papercuts.archive-0000000000000001.jsonl"
     );
+    let display = archive.display.expect("archive display");
+    assert!(display.args.is_empty() && display.payload.is_none());
+    assert_eq!(display.stats.matches, Some(1));
     assert!(active.borrow().is_none());
     assert!(
         rendered(
@@ -3487,9 +3603,13 @@ fn papercut_append_uses_harness_attribution_and_jsonl_newline() {
     rt.papercut_storage = Some(Box::new(storage));
     let invoke = papercut_started("call-1", "agent-one", "tool output was confusing");
 
-    assert_eq!(
-        rendered(&rt.record_papercut(&invoke, UnixMicros::new(1_234))),
-        ""
+    let terminal = papercut_terminal(&rt, &invoke, UnixMicros::new(1_234));
+    assert_eq!(rendered(&terminal.result), "");
+    assert_papercut_display(
+        &terminal,
+        ToolUseStatus::Success,
+        "ok",
+        Some("tool output was confusing".len()),
     );
     let lines = lines.borrow();
     assert_eq!(lines.len(), 1);
@@ -3510,10 +3630,14 @@ fn papercut_without_active_session_does_not_append() {
     rt.papercut_storage = Some(Box::new(storage));
 
     assert_eq!(
-        rendered(&rt.record_papercut(
-            &papercut_started("call-1", "agent-one", "missing lifecycle state"),
-            UnixMicros::new(1),
-        )),
+        rendered(
+            &papercut_terminal(
+                &rt,
+                &papercut_started("call-1", "agent-one", "missing lifecycle state"),
+                UnixMicros::new(1),
+            )
+            .result
+        ),
         "status: not recorded\nreason: no active session is available"
     );
     assert!(lines.borrow().is_empty());
@@ -3533,14 +3657,22 @@ fn papercut_append_failure_does_not_distract_the_primary_task() {
     let lines = Rc::clone(&storage.lines);
     rt.papercut_storage = Some(Box::new(storage));
 
-    let outcome = rt.record_papercut(
-        &papercut_started("call-1", "agent-one", "memory-only storage denied"),
+    let report = "memory-only storage denied";
+    let outcome = papercut_terminal(
+        &rt,
+        &papercut_started("call-1", "agent-one", report),
         UnixMicros::new(1),
     );
 
     assert_eq!(
-        rendered(&outcome),
+        rendered(&outcome.result),
         "status: not recorded\nreason: papercut storage rejected the report"
+    );
+    assert_papercut_display(
+        &outcome,
+        ToolUseStatus::Warning,
+        "not recorded",
+        Some(report.len()),
     );
     assert!(lines.borrow().is_empty());
 }
@@ -3557,9 +3689,24 @@ fn replayed_papercut_does_not_duplicate_append() {
     rt.papercut_storage = Some(Box::new(storage));
     let invoke = papercut_started("call-1", "agent-one", "one-time report");
 
-    assert!(rendered(&rt.record_papercut(&invoke, UnixMicros::new(1))).is_empty());
+    assert!(rendered(&papercut_terminal(&rt, &invoke, UnixMicros::new(1)).result).is_empty());
     rt.handle_started_replay(&invoke, None);
 
     assert_eq!(lines.borrow().len(), 1);
     assert!(rt.pending_invocations.is_empty());
+}
+
+/// Confirm a live papercut terminal shares only the accepted report's byte
+/// count.
+fn assert_papercut_display(
+    result: &ToolResult,
+    status: ToolUseStatus,
+    label: &str,
+    report_bytes: Option<usize>,
+) {
+    let display = result.display.as_ref().expect("papercut display");
+    assert_eq!(display.status, status);
+    assert_eq!(display.status_text, label);
+    assert_eq!(display.stats.bytes, report_bytes.map(|bytes| bytes as u64));
+    assert!(display.args.is_empty() && display.payload.is_none() && display.info_chips.is_empty());
 }

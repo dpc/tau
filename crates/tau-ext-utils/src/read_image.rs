@@ -8,9 +8,11 @@ use image::{
     imageops as path_image_imageops,
 };
 use tau_proto::{
-    BlobKey, BlobReference, CborValue, ImageContent, ImageDetail, ImageMediaType,
-    ToolResultContentPart, ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus, blob_uri,
+    BlobKey, CborValue, ImageContent, ImageDetail, ImageMediaType, ToolResultContentPart,
+    ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus,
 };
+
+use crate::blob_image::{media_display, parse_blob_key};
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum encoded prepared bytes, shared with the optional blob uploader.
@@ -218,13 +220,7 @@ pub(crate) struct ReadImageRequest {
 impl ReadImageRequest {
     /// Parse the strict model-visible read-image arguments.
     pub(crate) fn from_arguments(arguments: &CborValue) -> Result<Self, String> {
-        let key = tau_proto::cbor_field(arguments, "key")
-            .ok_or_else(|| "argument `key` must be a blob key".to_owned())?
-            .deserialized::<BlobReference>()
-            .map_err(|_| {
-                "argument `key` must be a canonical blob reference or bare key".to_owned()
-            })?
-            .into_key();
+        let key = parse_blob_key(arguments)?;
         Ok(Self {
             key,
             mode: ImageMode::from_arguments(arguments)?,
@@ -276,14 +272,11 @@ impl ReadImageRequest {
             ));
         }
         let mut display = ToolUseState {
-            args: blob_uri(&self.key),
             info_chips: vec![format!("{}x{}", image.width, image.height)],
             payload: (!details.is_empty()).then(|| ToolUsePayload::Text {
                 text: details.join("\n"),
             }),
-            status: ToolUseStatus::Success,
-            status_text: "ok".to_owned(),
-            ..Default::default()
+            ..media_display(Some(&self.key), ToolUseStatus::Success, "ok")
         };
         display.stats = ToolUseStats {
             bytes: Some(byte_count as u64),

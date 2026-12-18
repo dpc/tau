@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex};
 use prepared_upload::PreparedImageUpload;
 use tau_client::{BlobClient, BlobDownload, ClientHandle};
 use tau_proto::{
-    BlobError, BlobRequestId, BlobResult, Event, HarnessOutputMessage, ToolCallId, ToolCancelled,
-    ToolError, ToolResult, ToolResultKind, ToolStarted, ToolType,
+    BlobError, BlobKey, BlobReference, BlobRequestId, BlobResult, CborValue, Event,
+    HarnessOutputMessage, PROGRESS_INDICATOR_TEXT, ToolCallId, ToolCancelled, ToolError,
+    ToolProgress, ToolResult, ToolResultKind, ToolStarted, ToolType, ToolUseState, ToolUseStatus,
+    blob_uri,
 };
 
 use crate::read_image::{MAX_SOURCE_BYTES, ReadImageOutput, ReadImageRequest};
@@ -65,11 +67,36 @@ impl ReadRequest {
         }
     }
 
-    fn prepare(self, bytes: &[u8]) -> Result<ReadImageOutput, String> {
+    fn prepare(self, bytes: &[u8]) -> Result<ReadImageOutput, MediaFailure> {
         match self {
-            Self::Image(request) => request.prepare(bytes),
-            Self::Audio(key) => crate::read_audio::prepare(&key, bytes),
+            Self::Image(request) => request.prepare(bytes).map_err(MediaFailure::from),
+            Self::Audio(key) => crate::read_audio::prepare(&key, bytes)
+                .map_err(|message| MediaFailure::labeled(message, "unsupported audio format")),
         }
+    }
+}
+
+/// A reader failure with a private diagnostic and optional safe status label.
+struct MediaFailure {
+    /// Detailed model-facing diagnostic.
+    diagnostic: String,
+    /// Static UI label, or empty to use the canonical error identifier.
+    label: &'static str,
+}
+
+impl MediaFailure {
+    /// Pair a diagnostic with an independently chosen display label.
+    fn labeled(diagnostic: impl Into<String>, label: &'static str) -> Self {
+        Self {
+            diagnostic: diagnostic.into(),
+            label,
+        }
+    }
+}
+
+impl From<String> for MediaFailure {
+    fn from(diagnostic: String) -> Self {
+        Self::labeled(diagnostic, "")
     }
 }
 
@@ -145,7 +172,7 @@ struct DecodeCompletion {
     /// Exact decode incarnation, also carrying sticky cancellation authority.
     cancelled: Arc<AtomicBool>,
     /// Prepared result or bounded decoder error.
-    result: Result<ReadImageOutput, String>,
+    result: Result<ReadImageOutput, MediaFailure>,
 }
 
 impl BlobImageManager {
@@ -181,29 +208,36 @@ impl BlobImageManager {
 
     /// Starts one bounded foreground blob image read.
     pub(crate) fn start(&mut self, invoke: ToolStarted) {
-        let request = ReadImageRequest::from_arguments(&invoke.arguments).map(ReadRequest::Image);
+        let request = ReadImageRequest::from_arguments(&invoke.arguments)
+            .map(ReadRequest::Image)
+            .map_err(MediaFailure::from);
         self.start_request(invoke, request);
     }
 
     /// Parse the key only, never a path or raster options.
     pub(crate) fn start_audio(&mut self, invoke: ToolStarted) {
-        let request = tau_proto::cbor_field(&invoke.arguments, "key")
-            .and_then(|value| value.deserialized::<tau_proto::BlobReference>().ok())
-            .map(|reference| ReadRequest::Audio(reference.into_key()))
-            .ok_or_else(|| {
-                "argument `key` must be a canonical blob reference or bare key".to_owned()
+        let request = parse_blob_key(&invoke.arguments)
+            .map(ReadRequest::Audio)
+            .map_err(|_| {
+                MediaFailure::labeled(
+                    "argument `key` must be a canonical blob reference or bare key",
+                    "invalid blob reference",
+                )
             });
         self.start_request(invoke, request);
     }
 
-    fn start_request(&mut self, invoke: ToolStarted, request: Result<ReadRequest, String>) {
+    fn start_request(&mut self, invoke: ToolStarted, request: Result<ReadRequest, MediaFailure>) {
         if self.calls.contains_key(&invoke.call_id) {
             // A duplicate start cannot replace captured policy or redirect an
             // outstanding transfer to another invocation.
             return;
         }
         if MAX_ACTIVE_READS <= self.calls.len() + self.cleanup_allocations.len() {
-            self.report_error(&invoke, "too many active media reads".to_owned());
+            self.report_error(
+                &invoke,
+                MediaFailure::labeled("too many active media reads", "media read limit reached"),
+            );
             return;
         }
         let request = match request {
@@ -213,6 +247,20 @@ impl BlobImageManager {
                 return;
             }
         };
+        if let Err(error) = self.handle.report_tool_progress(ToolProgress {
+            call_id: invoke.call_id.clone(),
+            tool_name: invoke.tool_name.clone(),
+            message: None,
+            progress: None,
+            display: Some(media_display(
+                Some(request.key()),
+                ToolUseStatus::InProgress,
+                PROGRESS_INDICATOR_TEXT,
+            )),
+        }) {
+            self.output_error.get_or_insert(error);
+            return;
+        }
         let call_id = invoke.call_id.clone();
         let download = Box::new(BlobDownload::new(request.key().clone()));
         self.calls.insert(
@@ -264,7 +312,7 @@ impl BlobImageManager {
             Ok(value) => value,
             Err(error) => {
                 self.release(&call);
-                self.finish_error(call, blob_error_message(error));
+                self.finish_error(call, error);
                 return;
             }
         };
@@ -275,7 +323,7 @@ impl BlobImageManager {
         };
         if let Err(error) = accepted {
             self.release(&call);
-            self.finish_error(call, blob_error_message(error));
+            self.finish_error(call, error);
             return;
         }
         if let ActiveCall::Downloading { download, .. } = &call
@@ -301,11 +349,11 @@ impl BlobImageManager {
                     download,
                 } => match (*download).into_bytes() {
                     Ok(bytes) => self.queue_decode(invoke, request, bytes),
-                    Err(error) => self.report_error(&invoke, blob_error_message(error)),
+                    Err(error) => self.report_error(&invoke, error),
                 },
                 ActiveCall::Uploading { invoke, upload } => match (*upload).into_result() {
                     Ok(result) => self.report_prepared_result(result),
-                    Err(error) => self.report_error(&invoke, blob_error_message(error)),
+                    Err(error) => self.report_error(&invoke, error),
                 },
                 ActiveCall::Decoding { .. } => unreachable!("decoder has no Blob requests"),
             }
@@ -329,6 +377,7 @@ impl BlobImageManager {
         }
         self.release(&call);
         let invoke = call.invoke();
+        let key = parse_blob_key(&invoke.arguments).ok();
         if let Err(error) = self.handle.report_tool_cancelled(ToolCancelled {
             output: None,
             captured_output: None,
@@ -336,7 +385,11 @@ impl BlobImageManager {
             tool_name: invoke.tool_name.clone(),
             tool_type: ToolType::Function,
             presentation: Default::default(),
-            display: cancelled.display.clone(),
+            display: Some(media_display(
+                key.as_ref(),
+                ToolUseStatus::Warning,
+                "cancelled",
+            )),
         }) {
             self.output_error.get_or_insert(error);
         }
@@ -454,7 +507,7 @@ impl BlobImageManager {
                     );
                     self.start_next(&call_id);
                 }
-                Err(error) => self.report_error(&invoke, blob_error_message(error)),
+                Err(error) => self.report_error(&invoke, error),
             },
         }
     }
@@ -582,35 +635,33 @@ impl BlobImageManager {
         let _ = self.client.start_request(session, op);
     }
 
-    fn finish_error(&mut self, call: ActiveCall, message: String) {
+    fn finish_error(&mut self, call: ActiveCall, failure: impl Into<MediaFailure>) {
         let invoke = call.invoke().clone();
-        self.report_error(&invoke, message);
+        self.report_error(&invoke, failure);
     }
 
-    fn report_error(&mut self, invoke: &ToolStarted, message: String) {
+    fn report_error(&mut self, invoke: &ToolStarted, failure: impl Into<MediaFailure>) {
+        let MediaFailure { diagnostic, label } = failure.into();
+        let key = parse_blob_key(&invoke.arguments).ok();
+        let identifier = if invoke.tool_name.as_str().ends_with(crate::read_audio::NAME) {
+            "audio-read-failed"
+        } else {
+            image_error_identifier(&diagnostic)
+        };
         if let Err(error) = self.handle.report_tool_error(ToolError {
             captured_output: None,
             presentation: Default::default(),
             call_id: invoke.call_id.clone(),
             tool_name: invoke.tool_name.clone(),
             tool_type: ToolType::Function,
-            message: if invoke.tool_name.as_str().ends_with(crate::read_audio::NAME) {
-                "audio-read-failed"
-            } else {
-                image_error_identifier(&message)
-            }
-            .to_owned(),
+            message: identifier.to_owned(),
             details: Some(
                 tau_proto::ToolOutput::new()
-                    .body(message.clone())
+                    .body(diagnostic)
                     .into_cbor()
                     .expect("valid image diagnostic"),
             ),
-            display: Some(tau_proto::ToolUseState {
-                status: tau_proto::ToolUseStatus::Error,
-                status_text: message.lines().next().unwrap_or_default().to_owned(),
-                ..Default::default()
-            }),
+            display: Some(media_display(key.as_ref(), ToolUseStatus::Error, label)),
             originator: invoke.originator.clone(),
         }) {
             self.output_error.get_or_insert(error);
@@ -636,6 +687,32 @@ impl BlobImageManager {
     }
 }
 
+/// Parse the shared, strict key field without consulting any reader options.
+pub(super) fn parse_blob_key(arguments: &CborValue) -> Result<BlobKey, String> {
+    tau_proto::cbor_field(arguments, "key")
+        .ok_or_else(|| "argument `key` must be a blob key".to_owned())?
+        .deserialized::<BlobReference>()
+        .map(BlobReference::into_key)
+        .map_err(|_| "argument `key` must be a canonical blob reference or bare key".to_owned())
+}
+
+/// Display only the validated source locator, never the submitted key spelling.
+///
+/// See the [tool status line
+/// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+pub(super) fn media_display(
+    key: Option<&BlobKey>,
+    status: ToolUseStatus,
+    label: &str,
+) -> ToolUseState {
+    ToolUseState {
+        args: key.map(blob_uri).unwrap_or_default(),
+        status,
+        status_text: label.to_owned(),
+        ..Default::default()
+    }
+}
+
 fn budget_prepared_result(
     result: ToolResult,
 ) -> tau_client::ClientResult<Result<tau_proto::HarnessInputMessage, ToolError>> {
@@ -656,7 +733,7 @@ fn budget_prepared_result(
         .any(|part| part.media() == tau_proto::ToolMedia::Audio);
     let mut display = result.display;
     if let Some(display) = &mut display {
-        display.status = tau_proto::ToolUseStatus::Error;
+        display.status = ToolUseStatus::Error;
         display.status_text = IMAGE_TOO_LARGE_MESSAGE.to_owned();
     }
     Ok(Err(ToolError {
@@ -743,15 +820,22 @@ fn image_error_identifier(message: &str) -> &'static str {
     }
 }
 
-fn blob_error_message(error: BlobError) -> String {
-    match error {
-        BlobError::Permission => "blob storage is unavailable".to_owned(),
-        BlobError::SessionMismatch => "blob session did not match".to_owned(),
-        BlobError::NotFound => "blob was not found; import or upload the source again".to_owned(),
-        BlobError::Unavailable => "blob storage is unavailable".to_owned(),
-        BlobError::Integrity => "blob failed size or digest verification".to_owned(),
-        BlobError::Invalid => "blob transfer returned an invalid response".to_owned(),
-        BlobError::Io => "blob storage I/O failed".to_owned(),
-        BlobError::Busy => "blob storage is busy".to_owned(),
+impl From<BlobError> for MediaFailure {
+    fn from(error: BlobError) -> Self {
+        let label = match error {
+            BlobError::Permission | BlobError::Unavailable => "blob storage is unavailable",
+            BlobError::SessionMismatch => "blob session did not match",
+            BlobError::NotFound => {
+                return Self::labeled(
+                    "blob was not found; import or upload the source again",
+                    "blob not found",
+                );
+            }
+            BlobError::Integrity => "blob failed size or digest verification",
+            BlobError::Invalid => "blob transfer returned an invalid response",
+            BlobError::Io => "blob storage I/O failed",
+            BlobError::Busy => "blob storage is busy",
+        };
+        Self::labeled(label, label)
     }
 }

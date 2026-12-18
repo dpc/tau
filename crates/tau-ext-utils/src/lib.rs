@@ -1248,7 +1248,10 @@ impl TimerRuntime {
                         ("archived", CborValue::Integer(records.len().into())),
                         ("archive", text_result(archive)),
                     ]),
-                    stats: ToolUseStats::default(),
+                    stats: ToolUseStats {
+                        matches: Some(records.len() as u64),
+                        ..Default::default()
+                    },
                 })
             }
         }
@@ -1325,36 +1328,31 @@ impl TimerRuntime {
         Ok(TimerToolCompletion { result, display })
     }
 
-    fn record_papercut(&self, invoke: &ToolStarted, now: UnixMicros) -> CborValue {
-        let report = match parse_papercut_report(&invoke.arguments) {
-            Ok(report) => report,
-            Err(message) => return papercut_not_recorded(&message),
-        };
+    fn store_papercut(
+        &self,
+        invoke: &ToolStarted,
+        now: UnixMicros,
+        report: String,
+    ) -> Result<(), String> {
         let Some(session_id) = &self.bound_session_id else {
-            return papercut_not_recorded("no active session is available");
+            return Err("no active session is available".into());
         };
         if !self.session_active {
-            return papercut_not_recorded("no active session is available");
+            return Err("no active session is available".into());
         }
         let Some(storage) = &self.papercut_storage else {
-            return papercut_not_recorded("papercut storage is unavailable");
+            return Err("papercut storage is unavailable".into());
         };
         let record = PapercutRecord::new(invoke.agent_id.clone(), session_id.clone(), now, report);
-        let mut line = match serde_json::to_vec(&record) {
-            Ok(line) => line,
-            Err(_error) => {
-                tracing::warn!("papercut serialization failed");
-                return papercut_not_recorded("record serialization failed");
-            }
-        };
+        let mut line = serde_json::to_vec(&record).map_err(|_error| {
+            tracing::warn!("papercut serialization failed");
+            "record serialization failed".to_owned()
+        })?;
         line.push(b'\n');
-        match storage.append_papercut(line) {
-            Ok(()) => result_fields(Vec::new()),
-            Err(error) => {
-                tracing::debug!(%error, "papercut append was not recorded");
-                papercut_not_recorded("papercut storage rejected the report")
-            }
-        }
+        storage.append_papercut(line).map_err(|error| {
+            tracing::debug!(%error, "papercut append was not recorded");
+            "papercut storage rejected the report".to_owned()
+        })
     }
 
     fn apply_successful_invocation(
@@ -1981,7 +1979,6 @@ fn report_timer_tool(
     now: UnixMicros,
 ) -> ClientResult<()> {
     let result = state.handle_live_tool(invoke, now);
-    let display_args = timer_display_args(&invoke.arguments, invoke.call_id.as_str());
     match result {
         Ok(completion) => handle.report_tool_result(ToolResult {
             captured_output: None,
@@ -1995,22 +1992,33 @@ fn report_timer_tool(
             display: Some(completion.display),
             originator: invoke.originator.clone(),
         }),
-        Err(message) => handle.report_tool_error(ToolError {
-            captured_output: None,
-            presentation: Default::default(),
-            call_id: invoke.call_id.clone(),
-            tool_name: invoke.tool_name.clone(),
-            tool_type: ToolType::Function,
-            message: "timer-failed".to_owned(),
-            details: Some(
-                tau_proto::ToolOutput::new()
-                    .body(message)
-                    .into_cbor()
-                    .expect("valid timer diagnostic"),
-            ),
-            display: Some(error_display(display_args)),
-            originator: invoke.originator.clone(),
-        }),
+        Err(message) => {
+            let args = timer_display_args(&invoke.arguments, invoke.call_id.as_str());
+            // Only recognized actions produce display arguments. The model
+            // diagnostic for an unknown action includes the raw input.
+            let label = if args.is_empty() {
+                "invalid timer action"
+            } else {
+                message.lines().next().unwrap_or_default()
+            };
+            let display = error_display(args, label);
+            handle.report_tool_error(ToolError {
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: invoke.call_id.clone(),
+                tool_name: invoke.tool_name.clone(),
+                tool_type: ToolType::Function,
+                message: "timer-failed".to_owned(),
+                details: Some(
+                    tau_proto::ToolOutput::new()
+                        .body(message)
+                        .into_cbor()
+                        .expect("valid timer diagnostic"),
+                ),
+                display: Some(display),
+                originator: invoke.originator.clone(),
+            })
+        }
     }
 }
 
@@ -2019,18 +2027,37 @@ fn report_papercut_tool(
     handle: ClientHandle,
     invoke: &ToolStarted,
 ) -> ClientResult<()> {
-    handle.report_tool_result(ToolResult {
+    handle.report_tool_result(papercut_terminal(state, invoke, UnixMicros::now()))
+}
+
+/// Preserve the best-effort model receipt while reporting the actual UI
+/// outcome.
+fn papercut_terminal(state: &TimerRuntime, invoke: &ToolStarted, now: UnixMicros) -> ToolResult {
+    let mut display = ok_display(String::new());
+    let outcome = parse_papercut_report(&invoke.arguments).and_then(|report| {
+        display.stats.bytes = Some(report.len() as u64);
+        state.store_papercut(invoke, now, report)
+    });
+    let result = match outcome {
+        Ok(()) => result_fields(Vec::new()),
+        Err(reason) => {
+            display.status = ToolUseStatus::Warning;
+            display.status_text = "not recorded".to_owned();
+            papercut_not_recorded(&reason)
+        }
+    };
+    ToolResult {
         captured_output: None,
         presentation: Default::default(),
         call_id: invoke.call_id.clone(),
         tool_name: invoke.tool_name.clone(),
         tool_type: ToolType::Function,
-        result: state.record_papercut(invoke, UnixMicros::now()),
+        result,
         provider_content: Vec::new(),
         kind: ToolResultKind::Final,
-        display: Some(ok_display("papercut".to_owned())),
+        display: Some(display),
         originator: invoke.originator.clone(),
-    })
+    }
 }
 
 /// Terminalize one live history call, retaining storage errors as tool errors.
@@ -2040,8 +2067,7 @@ fn report_papercut_history_tool(
     invoke: &ToolStarted,
     action: PapercutHistoryAction,
 ) -> ClientResult<()> {
-    let result = state.run_papercut_history(action, &invoke.arguments);
-    handle.report_tool_terminal(papercut_history_terminal(invoke, result))
+    handle.report_tool_terminal(papercut_history_terminal(state, invoke, action))
 }
 
 /// Require the caller's read generation before issuing any archive storage RPC.
@@ -2096,12 +2122,17 @@ fn papercut_history_arguments(
 
 /// Select a bounded terminal before sending anything through the writer.
 fn papercut_history_terminal(
+    state: &TimerRuntime,
     invoke: &ToolStarted,
-    result: Result<PapercutHistoryResult, String>,
+    action: PapercutHistoryAction,
 ) -> tau_client::ToolTerminalOutcome {
-    match result {
+    let args = papercut_history_arguments(action, &invoke.arguments)
+        .ok()
+        .and_then(|(_, index)| index)
+        .map_or_else(String::new, |index| format!("#{index}"));
+    match state.run_papercut_history(action, &invoke.arguments) {
         Ok(PapercutHistoryResult { output, stats }) => {
-            let mut display = ok_display(invoke.tool_name.as_str().to_owned());
+            let mut display = ok_display(args.clone());
             display.stats = stats;
             let result = ToolResult {
                 captured_output: None,
@@ -2120,12 +2151,13 @@ fn papercut_history_terminal(
             } else {
                 papercut_history_error(
                     invoke,
+                    args,
                     "active papercut history exceeds the tool result limit; ask an authorized operator to review it".to_owned(),
                 )
                 .into()
             }
         }
-        Err(message) => papercut_history_error(invoke, message).into(),
+        Err(message) => papercut_history_error(invoke, args, message).into(),
     }
 }
 
@@ -2138,7 +2170,7 @@ fn papercut_history_result_fits(result: &ToolResult) -> bool {
 }
 
 /// Construct a compact failure for ordinary terminal reporting.
-fn papercut_history_error(invoke: &ToolStarted, message: String) -> ToolError {
+fn papercut_history_error(invoke: &ToolStarted, args: String, message: String) -> ToolError {
     ToolError {
         captured_output: None,
         presentation: Default::default(),
@@ -2152,7 +2184,7 @@ fn papercut_history_error(invoke: &ToolStarted, message: String) -> ToolError {
                 .into_cbor()
                 .expect("valid papercut history diagnostic"),
         ),
-        display: Some(error_display(invoke.tool_name.as_str().to_owned())),
+        display: Some(error_display(args, "")),
         originator: invoke.originator.clone(),
     }
 }
@@ -2270,9 +2302,9 @@ fn format_seconds(seconds: u64) -> String {
     }
 }
 
+/// Build a utility row with the shared [tool status line
+/// guidelines](ToolUseState#tool-status-line-guidelines) for success.
 fn ok_display(args: String) -> ToolUseState {
-    // Keep successful tool-result metadata consistent with the shared short
-    // `ok`.
     ToolUseState {
         args,
         status: ToolUseStatus::Success,
@@ -2281,11 +2313,11 @@ fn ok_display(args: String) -> ToolUseState {
     }
 }
 
-fn error_display(args: String) -> ToolUseState {
+fn error_display(args: String, label: &str) -> ToolUseState {
     ToolUseState {
         args,
         status: ToolUseStatus::Error,
-        status_text: "error".to_owned(),
+        status_text: label.to_owned(),
         ..Default::default()
     }
 }

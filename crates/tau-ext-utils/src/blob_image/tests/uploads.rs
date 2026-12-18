@@ -9,10 +9,12 @@ use tau_client::{ClientHandle, ExtensionBuilder, TauExtension, TauExtensionRunne
 use tau_proto::{
     BlobDescriptor, BlobError, BlobKey, BlobOp, BlobResult, BlobValue, CborValue, Event,
     HarnessInputMessage, HarnessOutputMessage, PreparedImageStorage, ToolCallId, ToolCancelled,
-    ToolResultContentPart, ToolStarted, ToolType,
+    ToolResultContentPart, ToolStarted, ToolType, ToolUseStatus,
 };
 
-use crate::blob_image::{ActiveCall, BlobImageManager, DecodeCompletion, MAX_ACTIVE_READS};
+use crate::blob_image::{
+    ActiveCall, BlobImageManager, DecodeCompletion, MAX_ACTIVE_READS, MediaFailure, ReadRequest,
+};
 use crate::read_image::{ReadImageOutput, ReadImageRequest};
 use crate::tests::SharedWriter;
 
@@ -170,7 +172,7 @@ fn complete_decode(manager: &mut BlobImageManager, invoke: ToolStarted, output: 
 fn complete_decode_result(
     manager: &mut BlobImageManager,
     invoke: ToolStarted,
-    result: Result<ReadImageOutput, String>,
+    result: Result<ReadImageOutput, MediaFailure>,
 ) {
     let cancelled = Arc::new(AtomicBool::new(false));
     manager.calls.insert(
@@ -228,7 +230,7 @@ fn invalid_crop_reports_specific_model_error() {
         .prepare(&source_bytes())
         .err()
         .expect("out of bounds");
-    let frames = with_manager(|manager| complete_decode_result(manager, invoke, Err(error)));
+    let frames = with_manager(|manager| complete_decode_result(manager, invoke, Err(error.into())));
     let terminal = terminals(&frames);
     let [Event::ToolErrorReported(error)] = terminal.as_slice() else {
         panic!("one error");
@@ -963,6 +965,11 @@ fn audio_prepared_upload_preserves_original_files() {
         let [Event::ToolResultReported(result)] = terminal.as_slice() else {
             panic!("expected success: {terminal:?}")
         };
+        let display = result.display.as_ref().expect("audio result display");
+        assert_eq!(display.args, tau_proto::blob_uri(&key));
+        assert_eq!(display.info_chips, [mime]);
+        assert_eq!(display.stats.bytes, Some(original.len() as u64));
+        assert_eq!(display.status, ToolUseStatus::Success);
         assert_eq!(
             result.provider_content,
             [ToolResultContentPart::AudioReference(
@@ -980,4 +987,97 @@ fn audio_prepared_upload_preserves_original_files() {
     ] {
         assert!(crate::read_audio::prepare(&descriptor(b"source").key, unknown).is_err());
     }
+}
+
+/// Accepted audio locators survive failure and cancellation; rejected raw
+/// arguments produce neither a locator nor a storage request.
+#[test]
+fn audio_pending_and_terminal_rows_keep_only_the_validated_source() {
+    let (mut invoke, _, _, key) = prepared_fixture(PreparedImageStorage::Inline);
+    invoke.tool_name = tau_proto::ToolName::new("read_audio");
+    invoke.arguments = tau_proto::json_to_cbor(&serde_json::json!({
+        "key": format!("<{}>", tau_proto::blob_uri(&key)),
+    }));
+    invoke.call_id = ToolCallId::new("missing-audio");
+    let mut cancelled = invoke.clone();
+    cancelled.call_id = ToolCallId::new("cancelled-audio");
+    let mut invalid = invoke.clone();
+    invalid.call_id = ToolCallId::new("invalid-audio");
+    invalid.arguments = tau_proto::json_to_cbor(&serde_json::json!({"key": "private\npath"}));
+    let mut unsupported = invoke.clone();
+    unsupported.call_id = ToolCallId::new("unsupported-audio");
+    let frames = with_manager(|manager| {
+        manager.start_audio(invoke.clone());
+        respond(manager, &invoke.call_id, Err(BlobError::NotFound));
+        manager.start_audio(cancelled.clone());
+        let request_id = request_id(manager, &cancelled.call_id);
+        manager.cancel_request(&tau_proto::ToolCancelRequest {
+            target_call_id: cancelled.call_id.clone(),
+        });
+        manager.handle_result(BlobResult {
+            request_id,
+            result: Err(BlobError::NotFound),
+        });
+        manager.start_audio(invalid);
+        complete_decode_result(
+            manager,
+            unsupported,
+            ReadRequest::Audio(key.clone()).prepare(b"unsupported bytes"),
+        );
+    });
+    let mut rows = Vec::new();
+    let mut opens = 0;
+    for frame in frames {
+        let (id, display) = match frame {
+            HarnessInputMessage::BlobRequest(request) => {
+                assert!(matches!(request.op, BlobOp::Open { key: opened, .. } if opened == key));
+                opens += 1;
+                continue;
+            }
+            HarnessInputMessage::Emit(emit) => match *emit.event {
+                Event::ToolProgressReported(progress) => {
+                    assert!(progress.message.is_none() && progress.progress.is_none());
+                    (progress.call_id, progress.display)
+                }
+                Event::ToolErrorReported(error) => (error.call_id, error.display),
+                Event::ToolCancelledReported(cancelled) => (cancelled.call_id, cancelled.display),
+                Event::ToolResultReported(_) => panic!("unexpected audio result"),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let display = display.expect("audio display");
+        let expected_args = if id.as_str() == "invalid-audio" {
+            String::new()
+        } else {
+            tau_proto::blob_uri(&key)
+        };
+        assert_eq!(display.args, expected_args);
+        assert!(display.payload.is_none() && display.stats.is_empty());
+        match (id.as_str(), display.status) {
+            ("missing-audio", ToolUseStatus::Error) => {
+                assert_eq!(display.status_text, "blob not found");
+            }
+            ("invalid-audio", ToolUseStatus::Error) => {
+                assert_eq!(display.status_text, "invalid blob reference");
+            }
+            ("unsupported-audio", ToolUseStatus::Error) => {
+                assert_eq!(display.status_text, "unsupported audio format");
+            }
+            _ => {}
+        }
+        rows.push((id.to_string(), display.status));
+    }
+    assert_eq!(opens, 2);
+    assert_eq!(
+        rows,
+        [
+            ("missing-audio".into(), ToolUseStatus::InProgress),
+            ("missing-audio".into(), ToolUseStatus::Error),
+            ("cancelled-audio".into(), ToolUseStatus::InProgress),
+            ("cancelled-audio".into(), ToolUseStatus::Warning),
+            ("invalid-audio".into(), ToolUseStatus::Error),
+            ("unsupported-audio".into(), ToolUseStatus::Error),
+        ]
+    );
 }
