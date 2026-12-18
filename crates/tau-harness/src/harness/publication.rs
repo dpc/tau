@@ -717,6 +717,21 @@ impl Harness {
         }
     }
 
+    /// A receive callback can publish immediately while the cancellation
+    /// queued behind that receive still owns the foreground terminal.
+    pub(super) fn has_deferred_tool_cancellation(
+        &self,
+        cid: &AgentId,
+        call_id: &ToolCallId,
+    ) -> bool {
+        self.runtime_io
+            .publication
+            .deferred
+            .iter()
+            .any(|p| p.is_cancellation_for(cid, call_id))
+            && self.tool_terminal_has_open_durable_owner(cid, call_id)
+    }
+
     /// Return whether `call_id` has an unresolved durable tool-call node owned
     /// by `cid`.
     pub(crate) fn tool_terminal_has_open_durable_owner(

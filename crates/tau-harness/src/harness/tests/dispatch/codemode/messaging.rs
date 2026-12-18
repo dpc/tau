@@ -265,7 +265,7 @@ fn rejected_native_action_keeps_its_operation_and_destination() {
     h.shutdown().expect("shutdown");
 }
 
-fn messaging(td: &TempDir) -> Harness {
+pub(super) fn messaging(td: &TempDir) -> Harness {
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     enable_worker(&mut h, Codemode::ExecOnly);
     enable_messaging(&mut h);

@@ -14,6 +14,7 @@ mod images;
 mod information;
 mod messaging;
 mod monitor;
+mod peer_cancellation;
 mod pressure;
 mod scheme;
 mod status;

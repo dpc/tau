@@ -1008,7 +1008,7 @@ fn retained_review(
 }
 
 /// Recreate a historical inbound hold without sending new peer traffic.
-fn seed_inbound_review(
+pub(super) fn seed_inbound_review(
     h: &mut Harness,
     request: &tau_proto::ExternalAgentMessageRequest,
     received_at: Instant,
@@ -1849,7 +1849,7 @@ fn peer_review_canceled_decision_does_not_consume_replacement_attempt() {
     h.shutdown().expect("shutdown");
 }
 
-fn review_request(
+pub(super) fn review_request(
     h: &Harness,
     recipient: tau_proto::ExternalAgentMessageRecipient,
 ) -> tau_proto::ExternalAgentMessageRequest {

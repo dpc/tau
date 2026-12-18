@@ -391,6 +391,9 @@ impl Harness {
         let Some(pending) = self.peer_messaging.reviews.remove(source) else {
             return;
         };
+        if self.has_deferred_tool_cancellation(&pending.conversation_id, &pending.call_id) {
+            return;
+        }
         let allow = match &pending.action {
             Action::Approve { allow, .. } => match allow {
                 tau_proto::PeerMessageReviewAllow::Message => "message",
@@ -464,6 +467,9 @@ impl Harness {
         let Some(pending) = self.peer_messaging.reviews.remove(source) else {
             return;
         };
+        if self.has_deferred_tool_cancellation(&pending.conversation_id, &pending.call_id) {
+            return;
+        }
         let details = tau_proto::ToolOutput::new()
             .body(error)
             .custom_header(

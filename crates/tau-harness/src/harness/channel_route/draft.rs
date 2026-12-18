@@ -172,7 +172,9 @@ impl Harness {
         Ok(())
     }
     pub(in crate::harness) fn finish_draft(&mut self, n: DraftCompletion, error: Option<&str>) {
-        if self.live_message_call_owner(&n.call.0) != Some(&n.caller) {
+        if self.live_message_call_owner(&n.call.0) != Some(&n.caller)
+            || self.has_deferred_tool_cancellation(&n.caller, &n.call.0)
+        {
             return;
         }
         let (call, name, ty) = n.call;

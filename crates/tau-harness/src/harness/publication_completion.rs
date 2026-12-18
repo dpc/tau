@@ -2578,6 +2578,9 @@ impl Harness {
                 {
                     self.peer_messaging.reviews.remove(source);
                 }
+                if self.has_deferred_tool_cancellation(&conversation_id, &call_id) {
+                    return;
+                }
                 let display = match &pending.expected_receive.peer_review {
                     Some(tau_proto::PeerMessageReview::Released { source }) => {
                         let mut display = crate::peer_review_release_display(source);
@@ -2627,6 +2630,9 @@ impl Harness {
                 mut display,
                 ..
             } => {
+                if self.has_deferred_tool_cancellation(&conversation_id, &call_id) {
+                    return;
+                }
                 display.status = tau_proto::ToolUseStatus::Error;
                 display.status_text = error
                     .lines()
@@ -2681,6 +2687,9 @@ impl Harness {
                     && self.review_tool_matches(source, &call_id)
                 {
                     self.finish_peer_review(source, "delivered", true);
+                    return;
+                }
+                if self.has_deferred_tool_cancellation(&conversation_id, &call_id) {
                     return;
                 }
                 let display = match &pending.expected_receive.peer_review {
@@ -2740,10 +2749,15 @@ impl Harness {
                 display,
                 ..
             } => {
+                let cancel_owns_terminal =
+                    self.has_deferred_tool_cancellation(&conversation_id, &call_id);
                 if matches!(
                     pending.expected_receive.peer_review,
                     Some(tau_proto::PeerMessageReview::Outbound { .. })
                 ) {
+                    if cancel_owns_terminal {
+                        return;
+                    }
                     self.finish_harness_owned_tool_with_cbor_result(
                         &conversation_id,
                         call_id,
@@ -2778,6 +2792,9 @@ impl Harness {
                         message,
                     }),
                 );
+                if cancel_owns_terminal {
+                    return;
+                }
                 self.finish_harness_owned_tool_with_cbor_result(
                     &conversation_id,
                     call_id,

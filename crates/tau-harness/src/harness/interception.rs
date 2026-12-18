@@ -531,6 +531,19 @@ impl RetiredPublication {
 }
 
 impl DeferredPublish {
+    /// Match both the publishing conversation and the invocation.
+    pub(super) fn is_cancellation_for(
+        &self,
+        cid: &AgentId,
+        call_id: &tau_proto::ToolCallId,
+    ) -> bool {
+        matches!(&self.event, Event::ToolCancelled(c) if &c.call_id == call_id)
+            && self
+                .sync_head_for
+                .as_ref()
+                .is_some_and(|sync| &sync.cid == cid)
+    }
+
     /// Borrow the event independent of its eventual commit path.
     pub(crate) fn event(&self) -> &Event {
         &self.event
