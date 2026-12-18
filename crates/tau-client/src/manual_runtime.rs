@@ -144,8 +144,7 @@ enum ManualStartupState {
     /// Initial Configure installed the scope; the caller may now send dynamic
     /// startup frames and exactly one `Ready`.
     Deferred,
-    /// A state factory or initial Configure handler emitted ConfigError; Ready
-    /// is forbidden.
+    /// Initial configuration was rejected or failed; startup cannot resume.
     Rejected,
     /// Startup has completed through `Ready`.
     Complete,
@@ -767,18 +766,25 @@ impl<State> ManualExtensionRuntime<State> {
             let tau_proto::HarnessOutputMessage::Configure(configure) = message else {
                 unreachable!("initial Configure classification");
             };
-            self.startup = if dispatch_initial_configure(
+            // A fatal dispatch or flush error must not allow another initial
+            // Configure.
+            self.startup = ManualStartupState::Rejected;
+            match dispatch_initial_configure(
                 &configure,
                 &mut self.state,
                 &mut self.builder,
                 &self.handle,
-            )? {
-                self.handle.flush_configure_outputs()?;
-                ManualStartupState::Deferred
-            } else {
-                self.handle.discard_configure_outputs();
-                ManualStartupState::Rejected
-            };
+            ) {
+                Ok(true) => {
+                    // Flush takes the entire buffer even on error.
+                    self.handle.flush_configure_outputs()?;
+                    self.startup = ManualStartupState::Deferred;
+                }
+                result => {
+                    self.handle.discard_configure_outputs();
+                    result?;
+                }
+            }
             return Ok(DispatchOutcome::Continue);
         }
         dispatch_message(message, &mut self.state, &mut self.builder, &self.handle)
@@ -864,7 +870,7 @@ impl<State> ManualExtensionRuntime<State> {
                 ClientError::handler("deferred startup declarations require initial Configure"),
             ),
             ManualStartupState::Rejected => Err(ClientError::handler(
-                "deferred startup cannot continue after initial Configure rejection",
+                "deferred startup cannot continue after initial Configure rejection or failure",
             )),
             ManualStartupState::Complete => Err(ClientError::handler(
                 "deferred manual startup has already completed",
@@ -1260,26 +1266,24 @@ where
             input: Rc::clone(&input),
         };
         let mut state = make_state(handle.clone(), extension_data);
-        let configure_accepted =
-            dispatch_initial_configure(&configure, &mut state, &mut builder, &handle)?;
-        let startup = if configure_accepted {
-            if let Err(error) = write_startup_after_configure(&builder, &handle) {
-                let _ = handle.shutdown();
-                let _ = writer_thread.join();
-                return Err(error);
-            }
-            ManualStartupState::Complete
-        } else {
+        let startup =
+            match dispatch_initial_configure(&configure, &mut state, &mut builder, &handle) {
+                Ok(true) => write_startup_after_configure(&builder, &handle).map(|()| true),
+                other => other,
+            };
+        if !matches!(startup, Ok(true)) {
             handle.discard_configure_outputs();
             let shutdown_result = handle.shutdown();
             let writer_result = writer_thread
                 .join()
                 .map_err(|_| ClientError::WriterPanicked)
                 .and_then(|result| result);
+            // Preserve a fatal startup error ahead of cleanup failures.
+            startup?;
             shutdown_result?;
             writer_result?;
             return Err(ClientError::InitialConfigureRejected);
-        };
+        }
         Ok(ManualExtensionRuntime {
             state,
             builder,
@@ -1291,7 +1295,7 @@ where
             },
             reader_thread,
             writer_thread,
-            startup,
+            startup: ManualStartupState::Complete,
             local_input_observations_enabled: Some(local_input_observations_enabled),
         })
     }

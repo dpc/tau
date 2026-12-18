@@ -318,15 +318,13 @@ pub(crate) fn dispatch_initial_configure<State>(
     builder: &mut ExtensionBuilder<State>,
     handle: &ClientHandle,
 ) -> ClientResult<bool> {
-    handle.set_configuring(true);
-    let result = dispatch_message(
+    let _scope = handle.configure_scope();
+    dispatch_message(
         tau_proto::HarnessOutputMessage::Configure(configure.clone()),
         state,
         builder,
         handle,
-    );
-    handle.set_configuring(false);
-    result?;
+    )?;
     Ok(!handle.startup_rejected())
 }
 

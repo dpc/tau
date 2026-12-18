@@ -1,6 +1,5 @@
 use std::io::{Cursor, Write};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 
@@ -65,11 +64,11 @@ fn handle_and_writer() -> (
 #[test]
 fn declaration_admitted_before_configure_close_reaches_startup_drain() {
     let (handle, writer, writer_thread) = handle_and_writer();
-    handle.set_configuring(true);
+    let scope = handle.configure_scope();
     handle
         .send(declaration())
         .expect("admit declaration before close");
-    handle.set_configuring(false);
+    drop(scope);
 
     handle
         .flush_configure_outputs()
@@ -87,47 +86,23 @@ fn declaration_admitted_before_configure_close_reaches_startup_drain() {
     ));
 }
 
-/// Configure closure holding the admission mutex wins over a concurrent
-/// declaration and prevents a successful orphan from entering the buffer.
+/// Unwinding through initial callbacks must revoke the dispatch thread's
+/// temporary privilege even when a handle survives the callback.
 #[test]
-fn configure_close_before_declaration_admission_returns_unavailable() {
-    let (handle, _writer, writer_thread) = handle_and_writer();
-    handle.set_configuring(true);
-    let mut configure_outputs = handle
-        .configure_outputs
-        .lock()
-        .expect("lock Configure admission");
-    let sender_handle = handle.clone();
-    let (started_sender, started_receiver) = mpsc::channel();
-    let sender = std::thread::spawn(move || {
-        started_sender.send(()).expect("signal sender start");
-        sender_handle.send(declaration())
-    });
-    started_receiver
-        .recv_timeout(Duration::from_secs(1))
-        .expect("sender started");
-    configure_outputs.accepting = false;
-    drop(configure_outputs);
-
-    let error = sender
-        .join()
-        .expect("join declaration sender")
-        .expect_err("closed admission must reject pre-Ready declaration");
-    assert_eq!(
-        error.to_string(),
-        "client output is unavailable before startup Ready"
-    );
-    assert!(
-        handle
-            .configure_outputs
-            .lock()
-            .expect("lock Configure buffer")
-            .pending
-            .is_empty()
-    );
-
+fn configure_unwind_closes_admission() {
+    let (handle, writer, writer_thread) = handle_and_writer();
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _scope = handle.configure_scope();
+        panic!("callback failed");
+    }));
+    assert!(unwind.is_err());
+    handle
+        .send(declaration())
+        .expect_err("dispatch privilege expired");
+    handle.flush_configure_outputs().expect("empty buffer");
     handle.shutdown().expect("shutdown writer");
     writer_thread.join().expect("join writer").expect("writer");
+    assert!(frames(&writer).is_empty());
 }
 
 /// Rejection discards every admitted declaration, and a declaration that
@@ -135,11 +110,11 @@ fn configure_close_before_declaration_admission_returns_unavailable() {
 #[test]
 fn configure_rejection_discards_admitted_output_without_late_repopulation() {
     let (handle, _writer, writer_thread) = handle_and_writer();
-    handle.set_configuring(true);
+    let scope = handle.configure_scope();
     handle
         .send(declaration())
         .expect("admit declaration before rejection");
-    handle.set_configuring(false);
+    drop(scope);
     handle.discard_configure_outputs();
 
     handle

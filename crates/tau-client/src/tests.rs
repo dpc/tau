@@ -614,13 +614,15 @@ impl TauExtension for BlockingDetachedExtension {
 }
 
 struct DropSignalWriter {
+    /// Captures frames until shutdown.
+    written: SharedWriter,
     /// Signal sent when the writer thread exits and drops its writer.
     dropped: mpsc::Sender<()>,
 }
 
 impl Write for DropSignalWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Ok(buf.len())
+        self.written.write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -2324,6 +2326,7 @@ fn detached_writer_handler_error_still_shuts_down_writer() {
         Cursor::new(input),
         DropSignalWriter {
             dropped: dropped_tx,
+            written: SharedWriter::default(),
         },
         HandlerErrorState { leak_tx },
     ) {
@@ -4745,11 +4748,11 @@ fn raw_ready_is_rejected_during_configure() {
     let handle = ClientHandle::new(sender);
     let writer_thread =
         std::thread::spawn(move || crate::writer_thread::run_writer(writer, receiver));
-    handle.set_configuring(true);
+    let scope = handle.configure_scope();
     let error = handle
         .send(HarnessInputMessage::Ready(tau_proto::Ready::default()))
         .expect_err("raw Ready must be runner-owned");
-    handle.set_configuring(false);
+    drop(scope);
     assert!(error.to_string().contains("runner-owned"));
     handle.shutdown().expect("shutdown");
     writer_thread.join().expect("writer join").expect("writer");
@@ -4769,11 +4772,11 @@ fn raw_ready_after_config_error_is_rejected() {
     handle
         .config_error("rejected")
         .expect("startup ConfigError");
-    handle.set_configuring(true);
+    let scope = handle.configure_scope();
     handle
         .send(HarnessInputMessage::Ready(tau_proto::Ready::default()))
         .expect_err("raw Ready remains forbidden");
-    handle.set_configuring(false);
+    drop(scope);
     handle.shutdown().expect("shutdown");
     writer_thread.join().expect("writer join").expect("writer");
     assert!(matches!(
@@ -5665,3 +5668,4 @@ fn local_input_observation_path_selector_cannot_be_reused() {
 }
 
 mod checked_pin;
+mod startup;

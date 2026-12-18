@@ -269,7 +269,9 @@ error reporting but does not join the writer at shutdown, so harness
 Extensions whose background workers need a persistent outbound handle can use
 the detached-writer state-factory entry point. The factory runs after scope
 installation and before Configure dispatch; synchronous public output remains
-startup-gated and detached output is held until `Ready`.
+startup-gated and detached output is held until `Ready`. Only the initial
+Configure dispatch thread may use ordinary synchronous output during callbacks,
+including through handles cloned by the factory.
 
 Manual-loop extensions use the same startup staging. Their state factory runs
 before Configure dispatch, with the same output gates, and timer branches can
@@ -285,6 +287,8 @@ scope-aware logical registrations). Dynamic subscription can either select one
 live-only set or provide explicit historical and live sets; the latter preserves
 ordinary replay-before-live catch-up semantics for a late or respawned manual
 extension. The caller completes startup exactly once with `startup_ready`.
+A fatal initial dispatch or declaration flush error closes startup permanently,
+even if the caller dispatches another Configure.
 Static builder declarations are rejected in this mode so a
 config-gated extension cannot accidentally leak pre-configuration subscriptions,
 intercepts, tool registrations, action schemas, or ready text. After `Ready`,

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use crate::detached_output::{EncodedBytes, QueuedFrame};
-use crate::output_cost::OutputLane;
+use crate::output_cost::{AdmissionObservation, OutputLane};
 use crate::writer_thread::{WriterCommand, WriterSender};
 use crate::{ClientError, ClientResult, PeerOutput};
 
@@ -26,8 +26,8 @@ pub struct ClientHandle {
 /// Initial Configure declaration admission and its finite accepted buffer.
 #[derive(Default)]
 struct ConfigureOutputs {
-    /// Whether declarations may still enter the initial Configure buffer.
-    accepting: bool,
+    /// Only the initial Configure callback thread may send before Ready.
+    dispatch_thread: Option<std::thread::ThreadId>,
     /// Configuration-derived declarations replayed after static declarations.
     pending: Vec<tau_proto::HarnessInputMessage>,
 }
@@ -48,7 +48,7 @@ impl StartupGate {
         matches!(self, Self::PreReady)
     }
 
-    /// Record one pre-Ready `ConfigError` attempt as a terminal rejection.
+    /// Record one admitted pre-Ready `ConfigError` as a terminal rejection.
     ///
     /// Returns whether this error changed startup eligibility. Runtime
     /// `ConfigError` frames remain valid after `Ready`.
@@ -413,11 +413,13 @@ impl ClientHandle {
                 .configure_outputs
                 .lock()
                 .expect("lock pending Configure output");
-            if configure_outputs.accepting && configure_derived_declaration {
+            let dispatching =
+                configure_outputs.dispatch_thread == Some(std::thread::current().id());
+            if dispatching && configure_derived_declaration {
                 configure_outputs.pending.push(message);
                 return Ok(());
             }
-            configure_outputs.accepting
+            dispatching
         };
         if !self.startup_complete.load(Ordering::Acquire) && !configuring {
             return Err(ClientError::handler(
@@ -474,15 +476,19 @@ impl ClientHandle {
     }
 
     fn send_config_error(&self, message: tau_proto::HarnessInputMessage) -> ClientResult<()> {
+        let output = PeerOutput::prepare(message)?;
+        // Validate before activation releases any held frames.
+        let observation = begin_synchronous_admission(&output)?;
         let mut gate = self.startup_gate.lock().expect("lock startup gate");
-        if gate.reject_for_config_error() {
+        if gate.is_pre_ready() {
             self.activate_detached()?;
-            let ack = self.enqueue_after_detached(message)?;
+            let ack = self.enqueue_checked_after_detached(output, observation)?;
+            gate.reject_for_config_error();
             drop(gate);
             return Self::wait_for_ack(ack);
         }
         drop(gate);
-        let ack = self.enqueue_after_detached(message)?;
+        let ack = self.enqueue_checked_after_detached(output, observation)?;
         Self::wait_for_ack(ack)
     }
 
@@ -504,13 +510,7 @@ impl ClientHandle {
         &self,
         output: PeerOutput,
     ) -> ClientResult<mpsc::Receiver<ClientResult<()>>> {
-        let observation = output.begin_admission(OutputLane::Synchronous);
-        if let Err(error) = ensure_admissible_frame(&output) {
-            if let Some(observation) = observation {
-                observation.rejected("frame_overloaded");
-            }
-            return Err(error);
-        }
+        let observation = begin_synchronous_admission(&output)?;
         let (ack_sender, ack_receiver) = mpsc::channel();
         self.enqueue_blocking_observed(WriterCommand::Send(output, ack_sender), observation)?;
         Ok(ack_receiver)
@@ -530,13 +530,16 @@ impl ClientHandle {
         &self,
         output: PeerOutput,
     ) -> ClientResult<mpsc::Receiver<ClientResult<()>>> {
-        let observation = output.begin_admission(OutputLane::Synchronous);
-        if let Err(error) = ensure_admissible_frame(&output) {
-            if let Some(observation) = observation {
-                observation.rejected("frame_overloaded");
-            }
-            return Err(error);
-        }
+        let observation = begin_synchronous_admission(&output)?;
+        self.enqueue_checked_after_detached(output, observation)
+    }
+
+    /// Enqueue an ordered frame after synchronous admission checks.
+    fn enqueue_checked_after_detached(
+        &self,
+        output: PeerOutput,
+        observation: Option<AdmissionObservation>,
+    ) -> ClientResult<mpsc::Receiver<ClientResult<()>>> {
         let (ack_sender, ack_receiver) = mpsc::channel();
         self.enqueue_blocking_observed(
             WriterCommand::SendAfterDetached(output, ack_sender),
@@ -703,11 +706,7 @@ impl ClientHandle {
     fn prepare_detached_admission(
         &self,
         message: tau_proto::HarnessInputMessage,
-    ) -> ClientResult<(
-        WriterSender,
-        QueuedFrame,
-        Option<crate::output_cost::AdmissionObservation>,
-    )> {
+    ) -> ClientResult<(WriterSender, QueuedFrame, Option<AdmissionObservation>)> {
         let output = PeerOutput::prepare(message)?;
         let observation = output.begin_admission(OutputLane::Detached);
         let frame = match QueuedFrame::admit(output) {
@@ -951,11 +950,25 @@ impl ClientHandle {
             .is_rejected()
     }
 
-    pub(crate) fn set_configuring(&self, configuring: bool) {
+    /// Grant the dispatch thread synchronous startup output until callbacks
+    /// exit.
+    pub(crate) fn configure_scope(&self) -> impl Drop + '_ {
+        struct ConfigureScope<'a>(&'a Mutex<ConfigureOutputs>);
+
+        impl Drop for ConfigureScope<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .expect("lock pending Configure output")
+                    .dispatch_thread = None;
+            }
+        }
+
         self.configure_outputs
             .lock()
             .expect("lock pending Configure output")
-            .accepting = configuring;
+            .dispatch_thread = Some(std::thread::current().id());
+        ConfigureScope(&self.configure_outputs)
     }
 
     /// Atomically reject or publish the one terminal startup Ready frame.
@@ -1044,7 +1057,7 @@ impl ClientHandle {
     fn enqueue_blocking_observed(
         &self,
         command: WriterCommand,
-        observation: Option<crate::output_cost::AdmissionObservation>,
+        observation: Option<AdmissionObservation>,
     ) -> ClientResult<()> {
         let sender = self
             .sender
@@ -1060,6 +1073,18 @@ impl ClientHandle {
             })?;
         sender.send_observed(command, observation)
     }
+}
+
+/// Observe and validate synchronous admission before any startup side effects.
+fn begin_synchronous_admission(output: &PeerOutput) -> ClientResult<Option<AdmissionObservation>> {
+    let observation = output.begin_admission(OutputLane::Synchronous);
+    if let Err(error) = ensure_admissible_frame(output) {
+        if let Some(observation) = observation {
+            observation.rejected("frame_overloaded");
+        }
+        return Err(error);
+    }
+    Ok(observation)
 }
 
 /// Reject a frame that exceeds the local output-admission byte budget.
