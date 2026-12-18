@@ -434,9 +434,9 @@ fn resume_rehydrates_default_agent_conversation_from_durable_routing() {
 }
 
 /// Resume acquires writer locks and truncates torn suffixes from all semantic
-/// journal classes before reconstructing runtime state. The checkpoint obstacle
-/// holds a real resumed write at the journal-ahead cut so the active listing
-/// cannot race through to its equally valid fresh-checkpoint state.
+/// journal classes before reconstructing runtime state. Hold publication after
+/// repair invalidates the old checkpoint, then verify live capture recovers
+/// when the worker retries.
 #[test]
 fn cold_resume_recovers_agent_session_and_restore_suffixes() {
     use std::io::Write;
@@ -468,18 +468,40 @@ fn cold_resume_recovers_agent_session_and_restore_suffixes() {
 
     assert!(harness.session_runtime.agent_store.agent("main").is_some());
     let main_id = tau_proto::AgentId::parse("main").expect("agent id");
-    harness
+    let owner = harness
         .session_runtime
         .persistence_owner
         .as_ref()
-        .expect("durable harness has persistence owner")
-        .wait_for_stream_failure_for_test(
-            &tau_core::StreamIdentity::Agent(main_id.clone()),
-            tau_core::PersistenceFailureKind::Sync,
-        );
-    let active_snapshot =
-        tau_core::AgentJournalSnapshot::capture(&state_dir.join("agents"), [main_id.clone()])
-            .expect("running harness exposes its last journal-bound checkpoint");
+        .expect("durable harness has persistence owner");
+    owner.wait_for_stream_failure_for_test(
+        &tau_core::StreamIdentity::Agent(main_id.clone()),
+        tau_core::PersistenceFailureKind::Sync,
+    );
+    let agents = state_dir.join("agents");
+    assert!(matches!(
+        tau_core::AgentJournalSnapshot::capture(&agents, [main_id.clone()]),
+        Err(tau_core::AgentStoreError::Read { path, source })
+            if path == agents.join("main/meta.json") && source.kind() == std::io::ErrorKind::NotFound
+    ));
+    let active_entry = tau_core::list_agent_entries(&agents)
+        .expect("list active agents")
+        .into_iter()
+        .find(|entry| entry.id == main_id)
+        .expect("active main agent entry");
+    assert_eq!(active_entry.status, tau_core::AgentListStatus::Busy);
+    assert_eq!(
+        active_entry.identity,
+        tau_core::AgentListIdentity::UnverifiedArtifact
+    );
+    assert!(active_entry.summary.is_none());
+
+    std::fs::remove_dir(&checkpoint_obstacle).expect("release checkpoint publication");
+    assert_eq!(
+        owner.wait_for_latest_durability_for_test(std::time::Duration::from_secs(5)),
+        tau_core::DurabilityBarrierOutcome::Durable
+    );
+    let active_snapshot = tau_core::AgentJournalSnapshot::capture(&agents, [main_id.clone()])
+        .expect("running harness exposes the republished checkpoint");
     assert!(
         !active_snapshot
             .records(&main_id)
@@ -488,30 +510,20 @@ fn cold_resume_recovers_agent_session_and_restore_suffixes() {
             .expect("valid active checkpoint prefix")
             .is_empty()
     );
-    let active_entry = tau_core::list_agent_entries(&state_dir.join("agents"))
-        .expect("list active agents")
-        .into_iter()
-        .find(|entry| entry.id == main_id)
-        .expect("active main agent entry");
-    assert_eq!(active_entry.status, tau_core::AgentListStatus::Busy);
-    std::fs::remove_dir(&checkpoint_obstacle).expect("release checkpoint publication");
-    // Resume queues fresh initialization and restore suffixes on the managed
-    // persistence worker. The live snapshot above remains at its older
-    // checkpoint; release the writer leases before checking the repaired
-    // complete EOF.
+    // Release the writer leases before checking the repaired complete EOF.
     harness.shutdown().expect("shutdown resumed harness");
     drop(harness);
     for path in &paths {
         let bytes = std::fs::read(path).expect("recovered journal");
         assert!(!bytes.ends_with(&[1, 2, 3]));
     }
-    tau_core::AgentStore::open(state_dir.join("agents")).expect("strict agent replay");
+    tau_core::AgentStore::open(&agents).expect("strict agent replay");
     let sessions_dir = tau_config::settings::sessions_dir_of(&state_dir);
     let session_store = tau_core::SessionStore::open(&sessions_dir).expect("strict session replay");
     session_store
         .session_restore_events("s1")
         .expect("strict restore replay");
-    let released_entry = tau_core::list_agent_entries(&state_dir.join("agents"))
+    let released_entry = tau_core::list_agent_entries(&agents)
         .expect("list agents")
         .into_iter()
         .find(|entry| entry.id == main_id)
