@@ -270,6 +270,7 @@ impl BlobWorker {
                             HarnessCommand::TraceCompleted(Box::new(
                                 crate::trace_export::Completed {
                                     owner: request.owner,
+                                    args: request.args,
                                     result,
                                     _permit: permit,
                                 },

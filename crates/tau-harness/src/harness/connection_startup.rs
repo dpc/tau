@@ -597,21 +597,22 @@ impl Harness {
                 if owner.live_trace_call(self) {
                     let mut host = crate::InternalToolHost::new(self);
                     match completed.result {
-                        Ok(value) => host.finish_tool_with_cbor_result(
+                        Ok((value, display)) => host.finish_tool_with_cbor_result(
                             cid,
                             call.id.clone(),
                             owner.visible_tool_name().clone(),
                             call.tool_type,
                             value,
-                            None,
+                            Some(display),
                         ),
-                        Err(_) => host.finish_tool_with_error(
+                        Err(_) => host.finish_tool_with_display_error(
                             cid,
                             call.id.clone(),
                             owner.visible_tool_name().clone(),
                             call.tool_type,
                             "Trace unavailable.".into(),
                             None,
+                            Some(completed.args.display(tau_proto::ToolUseStatus::Error)),
                         ),
                     }
                 }

@@ -1,4 +1,28 @@
+use tau_proto::ToolUseStatus;
+
 use super::*;
+
+fn assert_control_display(h: &Harness, outer: &str, tool: &str, mode: &str, args: &str) {
+    let [id] = nested_calls(h, outer, tool)
+        .try_into()
+        .expect("one control");
+    let display = event_log_events(h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolResultDisplay(result) if result.call_id == id => result.display,
+            _ => None,
+        })
+        .expect("accepted control row");
+    assert_eq!(
+        display.parent_call_id.as_ref().map(ToolCallId::as_str),
+        Some(outer)
+    );
+    assert_eq!(display.mode, mode);
+    assert_eq!(display.args, args);
+    assert_eq!(display.status, ToolUseStatus::Success);
+    assert_eq!(display.status_text, "ok");
+    assert!(display.payload.is_none());
+}
 
 #[test]
 fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
@@ -27,12 +51,12 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
                 scheme::select(&mut h, &cid, "test/scheme");
                 (
                     "request_attention: (",
-                    r#"(wait ((import-tool "functions" "request_attention") 'reason "Approve?"))"#,
+                    r#"(wait ((import-tool "functions" "request_attention") 'reason " Approve? "))"#,
                 )
             } else {
                 (
                     "request_attention(*, reason:",
-                    "await tools.request_attention(reason='Approve?')",
+                    "await tools.request_attention(reason=' Approve? ')",
                 )
             };
             let prompt = start_exec_prompt(&mut h, true);
@@ -68,6 +92,7 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
                     snippet_result_for(&mut h, "ask").as_text(),
                     Some("Attention requested.")
                 );
+                assert_control_display(&h, "ask", "request_attention", "", "Approve?");
             } else {
                 drive(&mut h, 1);
                 assert!(event_log_contains_any_source(
@@ -149,7 +174,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 &[(
                     "report",
                     "main",
-                    "await tools.status(state='working', description='Checking the revision')",
+                    "await tools.status(state='working', description=' Checking the revision ')",
                 )],
             );
             if enabled {
@@ -157,6 +182,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                     snippet_result_for(&mut h, "report").as_text(),
                     Some("Status reported.")
                 );
+                assert_control_display(&h, "report", "status", "working", "Checking the revision");
             } else {
                 drive(&mut h, 1);
                 assert!(event_log_contains_any_source(&h, |event| matches!(
@@ -178,6 +204,80 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
             h.shutdown().expect("shutdown");
         }
     }
+}
+
+#[test]
+fn exec_status_rejection_does_not_display_a_rejected_report() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::ExecOnly);
+    h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
+    let prompt = start_exec_prompt(&mut h, true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "rejected",
+            "main",
+            r#"
+title = 'x' + 'é' * 79 + 'x'
+assert await tools.status(state='waiting', description=' ' + title + ' ') == 'Status reported.'
+failure = await tools.status(state='done', description='é' * 81)
+assert isinstance(failure, ToolError)
+failure.message
+"#,
+        )],
+    );
+    let result = snippet_result_for(&mut h, "rejected");
+    assert_eq!(
+        result.as_text(),
+        Some("status description must be at most 160 UTF-8 bytes")
+    );
+    let [accepted, rejected] = nested_calls(&h, "rejected", "status")
+        .try_into()
+        .expect("one accepted and one rejected report");
+    let events = event_log_events(&h);
+    let accepted = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolResultDisplay(result) if result.call_id == accepted => {
+                result.display.as_ref()
+            }
+            _ => None,
+        })
+        .expect("bounded display for the accepted report");
+    assert_eq!(accepted.args, format!("x{}…", "é".repeat(39)));
+    assert_eq!(accepted.mode, "waiting");
+    let error = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolError(error) if error.call_id == rejected => Some(error),
+            _ => None,
+        })
+        .expect("canonical rejection");
+    assert!(error.details.is_none());
+    let display = error.display.as_ref().expect("nested error correlation");
+    assert_eq!(display.status, ToolUseStatus::Error);
+    assert_eq!(
+        display.parent_call_id.as_ref().map(ToolCallId::as_str),
+        Some("rejected")
+    );
+    assert!(display.args.is_empty());
+    assert!(display.mode.is_empty());
+    assert!(display.payload.is_none());
+    let agent = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get(&prompt.agent_id)
+        .expect("agent");
+    let current = &agent.turn.work_status;
+    assert_eq!(current.phase(), tau_proto::AgentWorkStatusPhase::Waiting);
+    assert_eq!(
+        current.title(),
+        Some(format!("x{}x", "é".repeat(79)).as_str())
+    );
+    h.shutdown().expect("shutdown");
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use tau_config::settings::AgentTraceExportPolicy;
+use tau_proto::{ToolUseState, ToolUseStats, ToolUseStatus};
 
 use super::*;
 
@@ -123,11 +124,39 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
         ]),
     ))
     .expect("run trace tool");
+    let progress = event_log_events(&h)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::ToolProgress(p) if p.call_id.as_str() == call_id => p.display,
+            _ => None,
+        })
+        .expect("pending export row");
+    let assert_identity = |display: &ToolUseState| {
+        assert_eq!(display.args, target.as_str());
+        assert_eq!(display.mode, "tools");
+        assert!(display.parent_call_id.is_none());
+        assert!(display.payload.is_none());
+    };
+    assert_identity(&progress);
+    assert_eq!(progress.status, ToolUseStatus::InProgress);
+    assert!(progress.stats.is_empty());
     let deadline = Instant::now() + Duration::from_secs(10);
     let result = loop {
         if let Some(result) = event_log_events(&h).into_iter().find_map(|e| match e {
-            Event::ToolResult(v) if v.call_id.as_str() == call_id => Some(Some(v.result)),
-            Event::ToolError(v) if v.call_id.as_str() == call_id => Some(None),
+            Event::ToolResult(v) if v.call_id.as_str() == call_id => {
+                let display = v.display.expect("export receipt row");
+                assert_identity(&display);
+                assert_eq!(display.status, ToolUseStatus::Success);
+                Some(Some((v.result, display)))
+            }
+            Event::ToolError(v) if v.call_id.as_str() == call_id => {
+                let display = v.display.expect("unavailable trace row");
+                assert_identity(&display);
+                assert_eq!(display.status, ToolUseStatus::Error);
+                assert!(display.status_text.is_empty());
+                assert!(display.stats.is_empty());
+                Some(None)
+            }
             _ => None,
         }) {
             break result;
@@ -141,9 +170,16 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
         }
     };
     assert_eq!(result.is_some(), success);
-    if let Some(result) = result {
+    if let Some((result, display)) = result {
         let result: serde_json::Value = result.deserialized().expect("structured trace receipt");
         assert_eq!(result["truncated"], false);
+        assert_eq!(display.stats.bytes, result["bytes"].as_u64());
+        let [records] = display.progress_counters.as_slice() else {
+            panic!("one export record counter");
+        };
+        assert_eq!(records.label.as_deref(), Some("records"));
+        assert_eq!(records.complete, result["selected_records"].as_u64());
+        assert!(display.info_chips.is_empty());
         let key = result["blob"]
             .as_str()
             .expect("bare blob key")
@@ -154,6 +190,21 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
         assert!(text.contains("allowed-message"));
         assert!(!text.contains("private-message"));
         if !local {
+            let p = read_nth_prompt_created(&h, 1);
+            let qualified = format!("other/{target}");
+            h.handle_provider_response_finished(dispatch::provider_tool_response(
+                &p,
+                "remote-summary",
+                crate::trace_export::SUMMARY,
+                CborValue::Map(vec![("agent_id".into(), qualified.as_str().into())]),
+            ))
+            .expect("request an authorized summary from another session");
+            let (log, display) = await_trace_summary(&mut h, "remote-summary");
+            assert_eq!(log, "No authorized outer-turn boundaries recorded.");
+            assert_eq!(display.status, ToolUseStatus::Success);
+            assert_eq!(display.args, qualified);
+            assert_eq!(display.mode, "agent only");
+
             // C can trace B's project, not A's. B's receipt must not turn
             // this into a second route to A's bytes through the shared CAS.
             let project = h.session_runtime.project_root.clone();
@@ -192,6 +243,28 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
             let text = String::from_utf8(trace.bytes).expect("C trace JSONL");
             assert!(text.contains(crate::trace_export::NAME));
             assert!(!text.contains(&key.to_string()));
+        }
+    }
+}
+
+fn await_trace_summary(h: &mut Harness, call_id: &str) -> (String, ToolUseState) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(result) = event_log_events(h).into_iter().find_map(|e| match e {
+            Event::ToolResult(v) if v.call_id.as_str() == call_id => Some(v),
+            Event::ToolError(v) if v.call_id.as_str() == call_id => panic!("{v:?}"),
+            _ => None,
+        }) {
+            return (
+                result.result.deserialized::<String>().expect("direct log"),
+                result.display.expect("complete summary row"),
+            );
+        }
+        assert!(Instant::now() < deadline, "missing summary");
+        if let Ok(HarnessEvent::Command(cmd)) =
+            h.runtime_io.rx.recv_timeout(Duration::from_millis(20))
+        {
+            h.handle_harness_command(cmd).expect("worker completion");
         }
     }
 }
@@ -250,25 +323,13 @@ fn trace_summary_returns_outer_turns_directly() {
         &p,
         "summary",
         crate::trace_export::SUMMARY,
-        CborValue::Map(vec![]),
+        CborValue::Map(vec![(
+            "agent_id".into(),
+            format!("{}/{}", p.session_id, p.agent_id).into(),
+        )]),
     ))
     .expect("summary request");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let log = loop {
-        if let Some(result) = event_log_events(&h).into_iter().find_map(|e| match e {
-            Event::ToolResult(v) if v.call_id.as_str() == "summary" => Some(v.result),
-            Event::ToolError(v) if v.call_id.as_str() == "summary" => panic!("{v:?}"),
-            _ => None,
-        }) {
-            break result.deserialized::<String>().expect("direct log");
-        }
-        assert!(Instant::now() < deadline, "missing summary");
-        if let Ok(HarnessEvent::Command(cmd)) =
-            h.runtime_io.rx.recv_timeout(Duration::from_millis(20))
-        {
-            h.handle_harness_command(cmd).expect("worker completion");
-        }
-    };
+    let (log, display) = await_trace_summary(&mut h, "summary");
 
     assert!(log.contains("; wake: user; ctx: 2400\n"), "{log}");
     assert!(
@@ -276,6 +337,10 @@ fn trace_summary_returns_outer_turns_directly() {
         "{log}"
     );
     assert!(!log.contains("Private prose"));
+    assert_eq!(display.args, format!("{}/{}", p.session_id, p.agent_id));
+    assert_eq!(display.mode, "with descendants");
+    assert_eq!(display.stats, ToolUseStats::for_text(&log));
+    assert!(display.payload.is_none());
     assert_eq!(
         h.session_runtime
             .persistence_owner
@@ -284,6 +349,19 @@ fn trace_summary_returns_outer_turns_directly() {
             .wait_for_latest_durability_for_test(Duration::from_secs(5)),
         tau_core::DurabilityBarrierOutcome::Durable
     );
+    let journal = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(p.agent_id.as_str())
+        .expect("summary journal");
+    assert!(journal.iter().any(|entry| matches!(
+        &entry.event,
+        Event::ProviderToolResult(result)
+            if result.call_id.as_str() == "summary" && result.display.as_ref() == Some(&display)
+    )));
+    assert!(!journal.iter().any(|entry| matches!(
+        &entry.event, Event::ToolProgress(progress) if progress.call_id.as_str() == "summary"
+    )));
     let exported = tau_session_inspect::scoped_agent_trace(
         h.session_runtime.agent_store.agents_dir(),
         &p.agent_id,

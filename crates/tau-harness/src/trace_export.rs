@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use tau_proto::{
-    AgentId, BackgroundSupport, BlobError, CborValue, Event, SessionId, ToolGroup, ToolGroupName,
-    ToolName, ToolSpec, ToolType,
+    AgentId, BackgroundSupport, BlobError, CborValue, Event, PROGRESS_INDICATOR_TEXT,
+    ProgressCounter, ProgressUnit, SessionId, ToolGroup, ToolGroupName, ToolName, ToolSpec,
+    ToolType, ToolUseState, ToolUseStats, ToolUseStatus,
 };
 use tau_session_inspect::ScopedTraceFormat;
 
@@ -55,22 +56,71 @@ pub(crate) enum Arguments {
 }
 
 impl Arguments {
-    fn parse(call: &AgentOwnedInternalToolCall, own_id: &AgentId) -> Option<Self> {
+    fn parse(call: &AgentOwnedInternalToolCall, session: &SessionId) -> Option<Self> {
         if call.call().name.as_str() == SUMMARY {
             let args: SummaryArguments = call.call().arguments.deserialized().ok()?;
-            let target = args.agent_id.as_deref().unwrap_or(own_id.as_str());
+            let target = args
+                .agent_id
+                .as_deref()
+                .unwrap_or(call.conversation_id().as_str());
             let (qualifier, agent) = match target.split_once('/') {
                 Some((s, a)) => (Some(s.parse().ok()?), a),
                 None => (None, target),
             };
+            // Only the current session has live creator edges.
+            let descendants = args.include_descendants.unwrap_or(true)
+                && qualifier.as_ref().is_none_or(|q| q == session);
             Some(Self::Summary {
                 agent_id: agent.parse().ok()?,
                 qualifier,
-                descendants: args.include_descendants.unwrap_or(true),
+                descendants,
             })
         } else {
             let ExportArguments { agent_id, format } = call.call().arguments.deserialized().ok()?;
             Some(Self::Export { agent_id, format })
+        }
+    }
+
+    /// Project the validated selection for both direct and code-mode calls.
+    ///
+    /// See the [tool status line
+    /// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+    pub(crate) fn display(&self, status: ToolUseStatus) -> ToolUseState {
+        let (args, mode) = match self {
+            Self::Summary {
+                agent_id,
+                qualifier,
+                descendants,
+            } => (
+                match qualifier {
+                    Some(session) => format!("{session}/{agent_id}"),
+                    None => agent_id.to_string(),
+                },
+                if *descendants {
+                    "with descendants"
+                } else {
+                    "agent only"
+                },
+            ),
+            Self::Export { agent_id, format } => (
+                agent_id.to_string(),
+                match format {
+                    ScopedTraceFormat::Performance => "performance",
+                    ScopedTraceFormat::Tools => "tools",
+                },
+            ),
+        };
+        ToolUseState {
+            args,
+            mode: mode.into(),
+            status,
+            status_text: match status {
+                ToolUseStatus::Success => "ok",
+                ToolUseStatus::InProgress => PROGRESS_INDICATOR_TEXT,
+                _ => "",
+            }
+            .into(),
+            ..Default::default()
         }
     }
 }
@@ -98,7 +148,10 @@ pub(crate) struct Request {
 impl Request {
     /// Finish authorization and projection before publishing any readable
     /// bytes.
-    pub(crate) fn run(&self, store: &mut BlobStore) -> Result<CborValue, BlobError> {
+    pub(crate) fn run(
+        &self,
+        store: &mut BlobStore,
+    ) -> Result<(CborValue, ToolUseState), BlobError> {
         let (agent_id, format) = match &self.args {
             Arguments::Export { agent_id, format } => (agent_id, *format),
             Arguments::Summary {
@@ -106,7 +159,7 @@ impl Request {
                 qualifier,
                 ..
             } => {
-                return tau_session_inspect::scoped_turn_summary(
+                let summary = tau_session_inspect::scoped_turn_summary(
                     &self.agents_dir,
                     agent_id,
                     &self.session,
@@ -114,8 +167,10 @@ impl Request {
                     qualifier.as_ref(),
                     &self.edges,
                 )
-                .map(CborValue::Text)
-                .map_err(|_| BlobError::Unavailable);
+                .map_err(|_| BlobError::Unavailable)?;
+                let mut display = self.args.display(ToolUseStatus::Success);
+                display.stats = ToolUseStats::for_text(&summary);
+                return Ok((CborValue::Text(summary), display));
             }
         };
         let trace = tau_session_inspect::scoped_agent_trace(
@@ -134,17 +189,28 @@ impl Request {
             &trace.bytes,
             &|| false,
         )?;
-        Ok(CborValue::Map(vec![
+        let bytes = descriptor.size.get();
+        let records = trace.selected_records as u64;
+        let mut display = self.args.display(ToolUseStatus::Success);
+        display.stats.bytes = Some(bytes);
+        display.progress_counters.push(ProgressCounter {
+            label: Some("records".into()),
+            unit: ProgressUnit::Count,
+            complete: Some(records),
+            total: None,
+        });
+        if trace.truncated {
+            display.info_chips.push("truncated".into());
+        }
+        let result = CborValue::Map(vec![
             ("blob".into(), descriptor.key.to_string().into()),
-            ("bytes".into(), descriptor.size.get().into()),
-            (
-                "selected_records".into(),
-                (trace.selected_records as u64).into(),
-            ),
+            ("bytes".into(), bytes.into()),
+            ("selected_records".into(), records.into()),
             ("first_selected_seq".into(), trace.source_range.0.into()),
             ("last_selected_seq".into(), trace.source_range.1.into()),
             ("truncated".into(), trace.truncated.into()),
-        ]))
+        ]);
+        Ok((result, display))
     }
 }
 
@@ -152,8 +218,10 @@ impl Request {
 pub(crate) struct Completed {
     /// Original agent call, including its exact declaration reference.
     pub(crate) owner: AgentOwnedInternalToolCall,
-    /// Public result or a content-free failure.
-    pub(crate) result: Result<CborValue, BlobError>,
+    /// Requested selection to retain on failure.
+    pub(crate) args: Arguments,
+    /// Public result and display or a content-free failure.
+    pub(crate) result: Result<(CborValue, ToolUseState), BlobError>,
     /// Outstanding worker budget.
     pub(crate) _permit: Permit,
 }
@@ -227,20 +295,37 @@ impl InternalToolHandler for Handler {
             .agent_owned_internal_started_call(started)
             .ok_or("Only an agent can read traces.")
             .and_then(|owner| {
-                let args = Arguments::parse(&owner, owner.conversation_id())
+                let args = Arguments::parse(&owner, &host.current_session_id())
                     .ok_or("Invalid trace arguments.")?;
-                host.submit_trace_export(owner, args)
-                    .map_err(|_| "Trace unavailable.")
+                Ok((owner, args))
             });
-        if let Err(message) = result {
-            host.finish_tool_with_error(
+        match result {
+            Err(message) => host.finish_tool_with_error(
                 &cid,
                 call.id,
                 visible,
                 call.tool_type,
                 message.into(),
                 None,
-            );
+            ),
+            Ok((owner, args)) => {
+                let mut display = args.display(ToolUseStatus::InProgress);
+                if host.submit_trace_export(owner, args).is_ok() {
+                    host.publish_tool_progress(&cid, call.id, visible, display);
+                } else {
+                    display.status = ToolUseStatus::Error;
+                    display.status_text.clear();
+                    host.finish_tool_with_display_error(
+                        &cid,
+                        call.id,
+                        visible,
+                        call.tool_type,
+                        "Trace unavailable.".into(),
+                        None,
+                        Some(display),
+                    );
+                }
+            }
         }
         Ok(())
     }

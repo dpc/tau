@@ -588,6 +588,15 @@ impl Harness {
         );
     }
 
+    /// Find the parent from the live route, not producer-supplied metadata.
+    pub(crate) fn exec_child_parent_call_id(&self, call_id: &ToolCallId) -> Option<ToolCallId> {
+        self.tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .get(call_id)
+            .map(|owner| owner.parent_call_id.clone())
+    }
+
     /// Stamp display correlation from the authenticated route before a
     /// canonical terminal can settle the child. The transient UI projections
     /// inherit it even if a subscriber missed the corresponding start.
@@ -602,12 +611,7 @@ impl Harness {
             Event::ToolBackgroundError(e) => (&e.call_id, &mut e.display, ToolUseStatus::Error),
             _ => return,
         };
-        let parent = self
-            .tool_routing
-            .tool_runtime
-            .exec_inner_calls
-            .get(call_id)
-            .map(|owner| owner.parent_call_id.clone());
+        let parent = self.exec_child_parent_call_id(call_id);
         if parent.is_some() || display.is_some() {
             display
                 .get_or_insert_with(|| tau_proto::ToolUseState {

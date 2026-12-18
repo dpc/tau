@@ -1,7 +1,7 @@
 //! Callable internal tools that also authorize assistant response trailers.
 
 use tau_harness::InternalToolHost;
-use tau_proto::{BackgroundSupport, ToolName, ToolSpec, ToolType};
+use tau_proto::{BackgroundSupport, CborValue, ToolName, ToolSpec, ToolType};
 
 use super::{REQUEST_ATTENTION_TOOL_NAME, STATUS_TOOL_NAME};
 
@@ -91,18 +91,20 @@ pub(crate) fn handle_started(host: &mut InternalToolHost<'_>, started: &tau_prot
         value("reason").and_then(|reason| host.apply_attention_tool(&owner, &reason))
     };
     match result {
-        Ok(()) => host.finish_tool_with_result(
+        Ok(display) => host.finish_tool_with_cbor_result(
             owner.conversation_id(),
             call.id.clone(),
             owner.visible_tool_name().clone(),
             call.tool_type,
-            if call.name.as_str() == STATUS_TOOL_NAME {
-                "Status reported."
-            } else {
-                "Attention requested."
-            }
-            .to_owned(),
-            None,
+            CborValue::Text(
+                if call.name.as_str() == STATUS_TOOL_NAME {
+                    "Status reported."
+                } else {
+                    "Attention requested."
+                }
+                .to_owned(),
+            ),
+            Some(display),
         ),
         Err(error) => host.finish_tool_with_error(
             owner.conversation_id(),

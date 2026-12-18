@@ -1,3 +1,5 @@
+use tau_proto::ToolUseStatus;
+
 use super::*;
 use crate::event::HarnessCommand;
 
@@ -47,7 +49,9 @@ assert isinstance(sessions, dict), sessions
 assert len(sessions['sessions']) <= 1 and isinstance(sessions['scan_truncated'], bool), sessions
 assert isinstance(summary, str) and 'wake:' in summary, summary
 me = info.split('\n')[0].split(': ')[1]
-assert isinstance(await tools.agent_trace_export(agent_id='missing'), ToolError)
+missing = tools.agent_trace_export(agent_id='missing')
+assert await next_update(missing.handle) is None
+assert isinstance(await missing, ToolError)
 receipt = await tools.agent_trace_export(agent_id=me)
 assert isinstance(receipt,dict) and receipt['bytes'] > 0 and not receipt['truncated'], receipt
 info
@@ -73,6 +77,63 @@ info
     let key = saved.as_text().expect("blob");
     assert_eq!(key.len(), 24);
     assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+    let [summary] = nested_calls(&h, "outer", "agent_trace_summary")
+        .try_into()
+        .expect("one summary");
+    let [missing, receipt] = nested_calls(&h, "outer", "agent_trace_export")
+        .try_into()
+        .expect("two exports");
+    let events = event_log_events(&h);
+    for (id, target, mode, outcome) in [
+        (
+            summary,
+            prompt.agent_id.as_str(),
+            "agent only",
+            ToolUseStatus::Success,
+        ),
+        (missing, "missing", "performance", ToolUseStatus::Error),
+        (
+            receipt,
+            prompt.agent_id.as_str(),
+            "performance",
+            ToolUseStatus::Success,
+        ),
+    ] {
+        let pending = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ToolProgress(progress) if progress.call_id == id => {
+                    assert!(progress.message.is_none());
+                    assert!(progress.progress.is_none());
+                    progress.display.as_ref()
+                }
+                _ => None,
+            })
+            .expect("pending trace row");
+        let terminal = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ToolResultDisplay(result) if result.call_id == id => result.display.as_ref(),
+                Event::ToolError(error) if error.call_id == id => error.display.as_ref(),
+                _ => None,
+            })
+            .expect("complete trace row");
+        for display in [pending, terminal] {
+            assert_eq!(display.args, target);
+            assert_eq!(display.mode, mode);
+            assert_eq!(
+                display.parent_call_id.as_ref().map(ToolCallId::as_str),
+                Some("outer")
+            );
+            assert!(display.payload.is_none());
+        }
+        assert_eq!(pending.status, ToolUseStatus::InProgress);
+        assert_eq!(terminal.status, outcome);
+        assert_eq!(
+            terminal.stats.bytes.is_some(),
+            outcome == ToolUseStatus::Success
+        );
+    }
     assert!(h.tool_routing.tool_runtime.exec_inner_calls.is_empty());
     durable(&h);
     let trace = tau_session_inspect::scoped_agent_trace(

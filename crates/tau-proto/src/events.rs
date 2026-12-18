@@ -1023,7 +1023,8 @@ pub enum ToolFormat {
 
 /// Tool metadata used during registration and invocation.
 ///
-/// For invocation UI, see the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
+/// For invocation UI, see the [tool status line
+/// guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: ToolName,
@@ -1421,7 +1422,8 @@ pub struct ToolRequest {
 /// call. The event is also durable UI-visible evidence that the invoke really
 /// started.
 ///
-/// For progress and terminal display, see the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
+/// For progress and terminal display, see the [tool status line
+/// guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolStarted {
     /// Model-facing alias for display when the routing name differs.
@@ -1876,11 +1878,11 @@ impl From<ToolBackgroundErrorOutcome> for crate::ToolCompletionOutcome {
 ///   identity in each replacement, leave absent metrics unset, and use typed
 ///   fields for modes, ranges, and counts. Put expanded detail in
 ///   [`ToolUsePayload`], not in the status line.
-/// - Report the actual outcome. Use `ok` for success, and let the renderer
-///   add status decoration and fit the row to the available width.
+/// - Report the actual outcome. Use `ok` for success, and let the renderer add
+///   status decoration and fit the row to the available width.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolUseState {
-    /// Harness-authored parent correlation for a codemode child terminal.
+    /// Harness-authored parent correlation for a codemode child tool row.
     /// This is UI metadata and grants no tool or routing authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_call_id: Option<ToolCallId>,
@@ -1996,7 +1998,8 @@ pub enum ProgressUnit {
 /// reports only some of them — `read` and `ls` have lines/bytes but no
 /// matches; `grep` has all three.
 ///
-/// See the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
+/// See the [tool status line
+/// guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ToolUseStats {
     /// Number of matches produced by search-like tools.
@@ -2032,7 +2035,8 @@ impl ToolUseStats {
 
 /// Status severity for one rendered tool-use or progress item.
 ///
-/// See the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
+/// See the [tool status line
+/// guidelines](ToolUseState#tool-status-line-guidelines).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseStatus {
@@ -2051,7 +2055,8 @@ pub enum ToolUseStatus {
 
 /// Rich content rendered below the chip row.
 ///
-/// See the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
+/// See the [tool status line
+/// guidelines](ToolUseState#tool-status-line-guidelines).
 ///
 /// Extend this enum when a tool needs structured body content that a plain
 /// stats/counter/chip row cannot express. That is preferred over adding
@@ -2104,7 +2109,8 @@ pub struct ToolProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ProgressUpdate>,
     /// Optional complete replacement for the running tool-use UI state. See
-    /// the [tool status line guidelines](ToolUseState#tool-status-line-guidelines).
+    /// the [tool status line
+    /// guidelines](ToolUseState#tool-status-line-guidelines).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<ToolUseState>,
 }

@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod tests;
 
+use tau_proto::ToolUseState;
+
 use super::*;
 
 /// A validated control retained with its owning terminal publication.
@@ -100,15 +102,16 @@ impl ResponseTrailer {
 
 impl Harness {
     /// Apply a status tool call through the same reducer as a committed
-    /// trailer.
+    /// trailer, returning display metadata only for an accepted report.
     pub(crate) fn apply_status_control(
         &mut self,
         cid: &AgentId,
         state: &str,
         description: String,
-    ) -> Result<(), String> {
+    ) -> Result<ToolUseState, String> {
         let report = ResponseTrailer::status(state, description)?;
-        self.report_agent_work_status(cid, report).map(|_| ())
+        let display = accepted_control_display(state, report.title());
+        self.report_agent_work_status(cid, report).map(|_| display)
     }
 
     /// Validate and publish attention from a tool call.
@@ -116,10 +119,11 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         reason: &str,
-    ) -> Result<(), String> {
+    ) -> Result<ToolUseState, String> {
         let reason = ResponseTrailer::attention(reason)?;
+        let display = accepted_control_display("", &reason);
         self.publish_agent_attention(cid, reason)
-            .then_some(())
+            .then_some(display)
             .ok_or_else(|| "agent identity is unavailable".to_owned())
     }
 
@@ -143,6 +147,25 @@ impl Harness {
             }),
         );
         true
+    }
+}
+
+/// Describe a successful synchronous control using its canonical one-line
+/// label.
+///
+/// See the [tool status line
+/// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+fn accepted_control_display(mode: &str, label: &str) -> ToolUseState {
+    let args = if label.len() > 80 {
+        format!("{}…", &label[..label.floor_char_boundary(80)])
+    } else {
+        label.to_owned()
+    };
+    ToolUseState {
+        args,
+        mode: mode.to_owned(),
+        status_text: "ok".into(),
+        ..Default::default()
     }
 }
 

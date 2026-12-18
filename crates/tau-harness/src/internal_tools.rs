@@ -1078,13 +1078,14 @@ impl<'a> InternalToolHost<'a> {
         true
     }
 
-    /// Apply a validated status report from an agent-owned status call.
+    /// Apply an agent-owned status report and return its accepted display
+    /// state.
     pub fn apply_status_tool(
         &mut self,
         owner: &AgentOwnedInternalToolCall,
         state: &str,
         description: String,
-    ) -> Result<(), String> {
+    ) -> Result<ToolUseState, String> {
         if owner.call().name.as_str() != "status" {
             return Err("expected an agent-owned status call".to_owned());
         }
@@ -1092,12 +1093,13 @@ impl<'a> InternalToolHost<'a> {
             .apply_status_control(owner.conversation_id(), state, description)
     }
 
-    /// Request attention from an agent-owned attention call.
+    /// Request attention from an agent-owned call and return its accepted
+    /// display state.
     pub fn apply_attention_tool(
         &mut self,
         owner: &AgentOwnedInternalToolCall,
         reason: &str,
-    ) -> Result<(), String> {
+    ) -> Result<ToolUseState, String> {
         if owner.call().name.as_str() != "request_attention" {
             return Err("expected an agent-owned request_attention call".to_owned());
         }
@@ -1129,15 +1131,11 @@ impl<'a> InternalToolHost<'a> {
         let edges = match &args {
             Arguments::Summary {
                 agent_id,
-                qualifier,
                 descendants: true,
-            } if qualifier
-                .as_ref()
-                .is_none_or(|q| q == &h.session_runtime.current_session_id) =>
-            {
-                h.summary_creator_edges(agent_id)
-                    .ok_or(tau_proto::BlobError::Unavailable)?
-            }
+                ..
+            } => h
+                .summary_creator_edges(agent_id)
+                .ok_or(tau_proto::BlobError::Unavailable)?,
             _ => Vec::new(),
         };
         let settings = &h.config.accepted_harness_settings;
@@ -1308,14 +1306,16 @@ impl<'a> InternalToolHost<'a> {
 
     /// Publish provider-owned display state for an in-flight internal tool.
     ///
-    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+    /// See the [tool status line
+    /// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     pub fn publish_tool_progress(
         &mut self,
         conversation_id: &AgentId,
         call_id: ToolCallId,
         tool_name: ToolName,
-        display: ToolUseState,
+        mut display: ToolUseState,
     ) {
+        display.parent_call_id = self.harness.exec_child_parent_call_id(&call_id);
         self.harness.publish_for_agent(
             conversation_id,
             Event::ToolProgress(ToolProgress {
@@ -1330,7 +1330,8 @@ impl<'a> InternalToolHost<'a> {
 
     /// Complete an internal tool call with a final structured result.
     ///
-    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+    /// See the [tool status line
+    /// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     pub fn finish_tool_with_cbor_result(
         &mut self,
         conversation_id: &AgentId,
@@ -1372,7 +1373,8 @@ impl<'a> InternalToolHost<'a> {
 
     /// Complete an internal tool call with a final displayed error.
     ///
-    /// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+    /// See the [tool status line
+    /// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
     #[allow(clippy::too_many_arguments)]
     pub fn finish_tool_with_display_error(
         &mut self,

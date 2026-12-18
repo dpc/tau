@@ -697,7 +697,8 @@ fn normalize_inline_text(text: &str) -> String {
 
 /// Render a [`ToolUseState`] descriptor as a generic [`ToolCallDisplay`].
 ///
-/// See the [tool status line guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
+/// See the [tool status line
+/// guidelines](tau_proto::ToolUseState#tool-status-line-guidelines).
 pub(crate) fn render_tool_use_state(tool_name: &str, display: &ToolUseState) -> ToolCallDisplay {
     render_tool_use_state_inner(
         tool_name,
