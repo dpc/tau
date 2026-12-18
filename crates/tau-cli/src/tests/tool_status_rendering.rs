@@ -7251,6 +7251,112 @@ fn prompt_termination_retires_unfinished_native_tool_row() {
     assert!(!vt.screen_contains(100, "web_search"));
 }
 
+/// After attaching mid-stream, a native tool start can precede response UI.
+#[test]
+fn late_attached_provider_native_tool_anchors_response_and_compaction() {
+    assert_live_provider_native_tool_anchors_response_and_compaction(false);
+}
+
+/// With a provider receipt, a later inline compaction still needs the tool
+/// anchor.
+#[test]
+fn receipted_provider_native_tool_anchors_response_and_compaction() {
+    assert_live_provider_native_tool_anchors_response_and_compaction(true);
+}
+
+fn assert_live_provider_native_tool_anchors_response_and_compaction(with_receipt: bool) {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.switch_agent(agent_id("main"));
+    renderer.apply_setting("show-thinking", "true");
+    let prompt_id = "ap-native-anchor";
+    let agent_prompt_id = test_agent_prompt_id(prompt_id);
+    if with_receipt {
+        renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+            prompt_id, "s1",
+        )));
+        renderer.handle(&Event::ProviderPromptSubmitted(
+            tau_proto::ProviderPromptSubmitted {
+                agent_prompt_id: agent_prompt_id.clone(),
+                originator: tau_proto::PromptOriginator::User,
+            },
+        ));
+    }
+    let mut native_start = native_tool_started_update(prompt_id);
+    renderer.handle(&native_start);
+    let Event::ProviderResponseUpdated(update) = &mut native_start else {
+        unreachable!();
+    };
+    let native = update
+        .status
+        .as_mut()
+        .and_then(|status| status.native_tool.as_mut())
+        .expect("native activity");
+    native.display.mode = "search".to_owned();
+    native.display.args = "Rust releases".to_owned();
+    renderer.handle(&native_start);
+    renderer.handle(&Event::ProviderResponseUpdated(
+        provider_response_delta_update(
+            agent_prompt_id.clone(),
+            "streaming answer",
+            Some("streaming reasoning".to_owned()),
+            tau_proto::PromptOriginator::User,
+        ),
+    ));
+    renderer.handle(&Event::ProviderResponseUpdated(ProviderResponseUpdated {
+        agent_prompt_id,
+        agent_id: agent_id("main"),
+        deltas: Vec::new(),
+        compaction: Some(tau_proto::ProviderResponseCompactionUpdate {
+            current: None,
+            total: None,
+            status: tau_proto::ProviderResponseCompactionStatus::Started,
+            original_input_tokens: Some(226_200),
+            compaction_output_tokens: None,
+        }),
+        status: None,
+        response_stats: None,
+        originator: tau_proto::PromptOriginator::User,
+    }));
+    sync(&handle);
+
+    let screen = vt.screen_text(100).join("\n");
+    let [thinking, response, compact, tool] = [
+        "streaming reasoning",
+        "streaming answer",
+        "compact #226.2k",
+        "web_search",
+    ]
+    .map(|text| {
+        screen
+            .find(text)
+            .unwrap_or_else(|| panic!("missing {text:?}, receipt={with_receipt}: {screen}"))
+    });
+    assert!(
+        thinking < response && response < compact && compact < tool,
+        "receipt={with_receipt}: {screen}"
+    );
+    assert_eq!(screen.matches("web_search").count(), 1, "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|line| { line.contains("web_search") && line.contains("search Rust releases") }),
+        "{screen}"
+    );
+
+    renderer.handle(&Event::ProviderResponseFinished(finished_response(
+        prompt_id,
+        vec![assistant_message_item("settled answer")],
+    )));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "settled answer"));
+    assert!(!vt.screen_contains(100, "web_search"));
+}
+
 fn native_tool_started_update(prompt_id: &str) -> Event {
     Event::ProviderResponseUpdated(ProviderResponseUpdated {
         agent_prompt_id: test_agent_prompt_id(prompt_id),

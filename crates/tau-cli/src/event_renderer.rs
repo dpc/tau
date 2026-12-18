@@ -8108,6 +8108,13 @@ impl EventRenderer {
                 anchors.push(block_id);
             }
         }
+        anchors.extend(
+            self.transcript
+                .runtime
+                .native_tool_calls
+                .values()
+                .filter_map(|state| state.block_id),
+        );
         anchors
     }
 
