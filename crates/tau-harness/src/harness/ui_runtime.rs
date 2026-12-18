@@ -2583,22 +2583,21 @@ impl Harness {
                 AgentPublishCompletion::ToolTerminal { call_id, .. } => Some(call_id.clone()),
                 _ => None,
             });
-        to_cancel.retain(|target| {
-            Some(&target.call_id) != retained_terminal_call.as_ref()
-                && !self
-                    .tool_routing
-                    .tool_runtime
-                    .retained_terminals
-                    .contains_key(&target.call_id)
-        });
+        let runtime = &self.tool_routing.tool_runtime;
+        let terminal_owned = |id: &ToolCallId| {
+            retained_terminal_call.as_ref() == Some(id)
+                || runtime.retained_terminals.contains_key(id)
+                || runtime.pending_terminal_observations.contains_key(id)
+        };
+        to_cancel.retain(|target| !terminal_owned(&target.call_id));
+        let mut foreground_call_ids = Vec::new();
         for call_id in remaining_calls {
-            if retained_terminal_call.as_ref() == Some(&call_id)
-                || self
-                    .tool_routing
-                    .tool_runtime
-                    .retained_terminals
-                    .contains_key(&call_id)
-            {
+            if terminal_owned(&call_id) {
+                // A terminal parked in interception owns the call even before
+                // its first append attempt. Keep the turn open until commit.
+                if !runtime.tool_turn.is_backgrounded(&call_id) {
+                    foreground_call_ids.push(call_id);
+                }
                 continue;
             }
             if to_cancel.iter().any(|target| target.call_id == call_id) {
@@ -2626,7 +2625,7 @@ impl Harness {
             });
         }
 
-        let mut foreground_call_ids = Vec::new();
+        self.claim_waits_for_teardown(cid, to_cancel.iter().map(|target| &target.call_id));
         for target in to_cancel {
             self.publish_event(
                 Some(crate::harness::harness_connection_id()),

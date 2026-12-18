@@ -3979,8 +3979,18 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
                             == Some(tau_proto::ObservationId::from_bytes([73; 16]))
             )
         }),
-        1,
-        "restored notice durably names the old released generation"
+        0,
+        "restoring a passive completion must not activate the owner"
+    );
+    assert_passive_member(
+        &h,
+        &cid,
+        &reused,
+        tau_proto::ToolCallRef {
+            declaration: tau_proto::ObservationId::from_bytes([71; 16]),
+            item_index: 0,
+        },
+        tau_proto::ObservationId::from_bytes([73; 16]),
     );
     h.record_wait_tool_result(
         &final_tool_result(other.as_str(), "slow", "done"),
@@ -9074,4 +9084,551 @@ fn response_barriers_count_rejected_declarations_per_connection() {
             ("join", None)
         ]
     );
+}
+
+fn plural_arguments(ids: &[&str]) -> CborValue {
+    CborValue::Map(vec![(
+        "tool_call_ids".into(),
+        CborValue::Array(ids.iter().map(|id| CborValue::Text((*id).into())).collect()),
+    )])
+}
+
+fn hold_plural_terminal(h: &mut Harness, event: tau_proto::EventName) {
+    connect_test_tool(h, "terminal-gate");
+    h.handle_extension_event(
+        "terminal-gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(event)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("install terminal gate");
+}
+
+fn release_plural_terminal(h: &mut Harness, full: bool) {
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    if full {
+        reject_next_semantic_admission(h);
+    }
+    h.handle_extension_event(
+        "terminal-gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("approve terminal");
+}
+
+fn cancel_plural_turn(h: &mut Harness, cid: &AgentId) {
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(durable_agent_id_for_conversation(h, cid)),
+            agent_prompt_id: None,
+        },
+    );
+}
+
+/// Start a native join across an earlier background call and a sibling.
+fn start_plural_round(h: &mut Harness, wait: &str, foreground: bool) -> AgentId {
+    connect_ready_configured_extension(
+        h,
+        "join-worker",
+        "join-worker",
+        tau_proto::ClientKind::Tool,
+    );
+    let connection = crate::test_connection_id("join-worker");
+    h.tool_routing
+        .registry
+        .register(&connection, instant_background_test_tool_spec("earlier"));
+    h.tool_routing.registry.register(
+        &connection,
+        if foreground {
+            shared_test_tool_spec("sibling")
+        } else {
+            instant_background_test_tool_spec("sibling")
+        },
+    );
+    let cid = ensure_test_user_agent(h);
+    start_background_tool_and_finish_placeholder_turn(h, &cid, "first", "earlier");
+    h.submit_user_prompt(test_session_id("s1"), "join".to_owned())
+        .expect("prompt");
+    let prompt = read_nth_prompt_created(
+        h,
+        event_log_count(h, |e| matches!(e, Event::AgentPromptCreated(_))) - 1,
+    );
+    let mut response = provider_tool_response(
+        &prompt,
+        wait,
+        "wait",
+        plural_arguments(&["first", "middle"]),
+    );
+    response.output_items.extend(
+        provider_tool_response(&prompt, "middle", "sibling", CborValue::Map(Vec::new()))
+            .output_items,
+    );
+    h.handle_provider_response_finished(response)
+        .expect("start join");
+    h.handle_extension_event_inner(
+        &connection,
+        Event::ToolResultReported(final_tool_result("first", "earlier", "one")),
+    )
+    .expect("first");
+    assert!(h.wait_completion_is_retained_for_test(&cid, &"first".into()));
+    cid
+}
+
+#[test]
+fn plural_wait_parked_result_owns_turn_cancellation() {
+    for full in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = start_plural_round(&mut h, "join", false);
+        let id: ToolCallId = "join".into();
+        hold_plural_terminal(&mut h, tau_proto::EventName::PROVIDER_TOOL_RESULT);
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("join-worker"),
+            Event::ToolResultReported(final_tool_result("middle", "sibling", "two")),
+        )
+        .expect("last");
+        let expected = h.tool_routing.tool_runtime.pending_wait_settlements[&id]
+            .wait_terminal
+            .expect("terminal");
+        cancel_plural_turn(&mut h, &cid);
+        let pending = |h: &Harness| {
+            assert!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_cancel
+                    .is_some()
+            );
+            for source in ["first", "middle"] {
+                assert!(h.wait_completion_is_retained_for_test(&cid, &source.into()));
+            }
+        };
+        pending(&h);
+        release_plural_terminal(&mut h, full);
+        if full {
+            pending(&h);
+            h.retry_retained_tool_terminals(&cid);
+        }
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_cancel
+                .is_none()
+        );
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(durable_agent_id_for_conversation(&h, &cid).as_str())
+            .expect("records");
+        assert_eq!(
+            records
+                .iter()
+                .filter(
+                    |r| matches!(&r.event, Event::ProviderToolResult(result) if result.call_id == id)
+                )
+                .map(|r| r.observation_id)
+                .collect::<Vec<_>>(),
+            vec![expected]
+        );
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(&r.event, Event::ToolCancelled(c) if c.call_id == id))
+        );
+        assert!(
+            !h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key(&id)
+        );
+        check_plural_restoration(h, td.path(), false);
+    }
+}
+
+fn check_plural_restoration(mut h: Harness, path: &std::path::Path, available: bool) {
+    for cold in [false, true] {
+        if cold {
+            h.shutdown().expect("shutdown");
+            drop(h);
+            wait_for_session_unlock(path, "s1");
+            h = quiet_provider_harness_with_start_reason(
+                path,
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("resume");
+        }
+        let cid = ensure_test_user_agent(&mut h);
+        for source in ["first", "middle"] {
+            assert_eq!(
+                h.wait_completion_is_retained_for_test(&cid, &source.into()),
+                available,
+                "{source} cold={cold}"
+            );
+        }
+    }
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn plural_wait_turn_teardown_precedes_member_cancellation() {
+    for (wait, foreground, full) in [
+        ("a", false, false),
+        ("z", false, false),
+        ("z", true, false),
+        ("a", false, true),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = start_plural_round(&mut h, wait, foreground);
+        if full {
+            hold_plural_terminal(&mut h, tau_proto::EventName::TOOL_CANCELLED);
+        }
+        cancel_plural_turn(&mut h, &cid);
+        if full {
+            release_plural_terminal(&mut h, true);
+            assert!(
+                h.tool_routing
+                    .tool_runtime
+                    .retained_terminals
+                    .contains_key(&ToolCallId::from(wait))
+            );
+            // The source already committed while cancellation was retained.
+            // Neither it nor an activation may settle the claimed wait.
+            assert!(h.wait_completion_is_retained_for_test(&cid, &"middle".into()));
+            h.activate_waits_for(&cid, tau_proto::ObservationId::random());
+            h.retry_retained_tool_terminals(&cid);
+        }
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(durable_agent_id_for_conversation(&h, &cid).as_str())
+            .expect("records");
+        assert_eq!(
+            records
+                .iter()
+                .filter(
+                    |r| matches!(&r.event, Event::ToolCancelled(c) if c.call_id.as_str() == wait)
+                )
+                .count(),
+            1
+        );
+        assert!(!records.iter().any(|r| matches!(
+            &r.event,
+            Event::ProviderToolResult(result) if result.call_id.as_str() == wait
+        )));
+        assert!(records.iter().any(|r| matches!(
+            &r.event,
+            Event::AgentToolWaitSettled(s) if matches!(s.outcome, tau_proto::ToolWaitOutcome::Cancelled)
+        )));
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .suppressed_background_completion_prompts
+                .is_empty()
+        );
+        if foreground {
+            h.shutdown().expect("shutdown");
+        } else {
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_prompts
+                    .iter()
+                    .filter(|p| p.text == background_completion_prompt(&"middle".into())
+                        && p.is_passive_background_completion())
+                    .count(),
+                1
+            );
+            check_plural_restoration(h, td.path(), true);
+        }
+    }
+}
+
+#[test]
+fn plural_wait_direct_peer_commits_only_at_runtime_publication() {
+    for delayed in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        connect_ready_configured_extension(
+            &mut h,
+            "peer-caller",
+            "peer-caller",
+            tau_proto::ClientKind::Tool,
+        );
+        let request = |h: &mut Harness, id: &str, arguments| {
+            h.handle_extension_event(
+                "peer-caller",
+                TestProtocolItem::Message(TestMessage::Emit(tau_proto::Emit {
+                    event: Box::new(Event::ToolRequest(tau_proto::ToolRequest {
+                        call_id: id.into(),
+                        tool_name: ToolName::new("wait"),
+                        tool_type: tau_proto::ToolType::Function,
+                        arguments,
+                        agent_id: agent_id.clone(),
+                        originator: tau_proto::PromptOriginator::User,
+                    })),
+                    persist: false,
+                })),
+            )
+            .expect("peer request");
+        };
+        let finish = |h: &mut Harness, id: &str| {
+            h.record_wait_background_result(
+                &cid,
+                tau_proto::ToolBackgroundResult {
+                    provider_content: Vec::new(),
+                    captured_output: None,
+                    call_id: id.into(),
+                    tool_name: ToolName::new("slow"),
+                    tool_type: tau_proto::ToolType::Function,
+                    result: CborValue::Null,
+                    display: None,
+                    originator: tau_proto::PromptOriginator::User,
+                },
+                Some(tau_proto::ObservationId::random()),
+            );
+        };
+        for id in ["first", "middle"] {
+            h.tool_routing
+                .tool_runtime
+                .tool_agents
+                .insert(id.into(), cid.clone());
+            h.tool_routing.tool_runtime.pending_tools.insert(
+                id.into(),
+                PendingTool {
+                    cancellable: true,
+                    name: ToolName::new("slow"),
+                    internal_name: ToolName::new("slow"),
+                    tool_type: tau_proto::ToolType::Function,
+                    provider_media: None,
+                    image_storage: Default::default(),
+                },
+            );
+            h.record_wait_tool_call_ref(
+                &cid,
+                id.into(),
+                tau_proto::ToolCallRef {
+                    declaration: tau_proto::ObservationId::random(),
+                    item_index: 0,
+                },
+            );
+            h.record_wait_tool_request(&id.into());
+            if !delayed || id == "first" {
+                finish(&mut h, id);
+            }
+        }
+        hold_plural_terminal(&mut h, tau_proto::EventName::PROVIDER_TOOL_RESULT);
+        request(&mut h, "peer-join", plural_arguments(&["middle", "first"]));
+        if delayed {
+            finish(&mut h, "middle");
+        }
+        for source in ["first", "middle"] {
+            assert!(h.wait_completion_is_retained_for_test(&cid, &source.into()));
+            assert!(
+                h.tool_routing
+                    .tool_runtime
+                    .suppressed_background_completion_prompts
+                    .contains(&(cid.clone(), source.into()))
+            );
+        }
+        release_plural_terminal(&mut h, false);
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event, Event::ToolResult(result) if result.call_id.as_str() == "peer-join"
+                    && matches!(&result.result, CborValue::Map(root)
+                        if matches!(&root[0].1, CborValue::Array(members)
+                            if members.len() == 2
+                                && completion_receipt_matches(&members[0], "middle", "completed")
+                                && completion_receipt_matches(&members[1], "first", "completed")))
+            )),
+            1
+        );
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .suppressed_background_completion_prompts
+                .is_empty()
+        );
+        for source in ["first", "middle"] {
+            assert!(!h.wait_completion_is_retained_for_test(&cid, &source.into()));
+            let id = format!("exact-{source}");
+            request(
+                &mut h,
+                &id,
+                CborValue::Map(vec![(
+                    "tool_call_id".into(),
+                    CborValue::Text(source.into()),
+                )]),
+            );
+            assert!(event_log_contains_any_source(
+                &h,
+                |event| matches!(event, Event::ToolError(error) if error.call_id.as_str() == id && error.message == "already-consumed")
+            ));
+        }
+        assert!(
+            !h.session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(agent_id.as_str())
+                .expect("records")
+                .iter()
+                .any(|r| matches!(&r.event, Event::AgentToolWaitSettled(_)))
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+fn assert_passive_member(
+    h: &Harness,
+    cid: &AgentId,
+    id: &ToolCallId,
+    call: tau_proto::ToolCallRef,
+    terminal: tau_proto::ObservationId,
+) {
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[cid]
+            .dispatch
+            .pending_prompts
+            .iter()
+            .filter(|p| p.is_passive_background_completion()
+                && p.delivery_schedule.is_none()
+                && p.background_completion
+                    .as_ref()
+                    .is_some_and(|source| source.call_id == *id
+                        && source.source_call == Some(call)
+                        && source.source_terminal == Some(terminal)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn plural_wait_passive_notice_survives_message_wake_and_release() {
+    for cancel in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = start_plural_round(&mut h, "initial", false);
+        cancel_plural_turn(&mut h, &cid);
+        let id: ToolCallId = "middle".into();
+        let call = h.wait_tool_call_ref(&cid, &id).expect("call");
+        let terminal = h
+            .wait_tool_terminal_observation(&cid, &id)
+            .expect("terminal");
+        let recipient_id = durable_agent_id_for_conversation(&h, &cid);
+        let wake = |h: &mut Harness, message_id: &str| {
+            h.publish_event(
+                Some(crate::harness::harness_connection_id()),
+                Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                    delivery_delay: None,
+                    peer_address: None,
+                    intended_recipient: None,
+                    route_request: None,
+                    peer_review: None,
+                    message_id: tau_proto::AgentMessageId::parse(message_id).expect("message id"),
+                    sender_id: crate::parse_agent_id("manager"),
+                    sender_session_id: None,
+                    cli_origin: None,
+                    recipient_id: recipient_id.clone(),
+                    kind: tau_proto::AgentMessageKind::Message,
+                    watch_provider_status: None,
+                    watch_work_status: None,
+                    watch_long_wait: None,
+                    watch_lifecycle: None,
+                    sender_notice: None,
+                    recipient_notice: None,
+                    message: "manager message".to_owned().into(),
+                }),
+            );
+            h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(180));
+        };
+        wake(&mut h, "message-only");
+        assert_passive_member(&h, &cid, &id, call, terminal);
+        let prompt = read_nth_prompt_created(
+            &h,
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))) - 1,
+        );
+        let mut response = provider_tool_response(
+            &prompt,
+            "second",
+            "wait",
+            plural_arguments(&["middle", "last"]),
+        );
+        response.output_items.extend(
+            provider_tool_response(&prompt, "last", "sibling", CborValue::Map(Vec::new()))
+                .output_items,
+        );
+        h.handle_provider_response_finished(response)
+            .expect("start second join");
+        let notice = background_completion_prompt(&id);
+        assert!(
+            !h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .iter()
+                .any(|p| p.text == notice)
+        );
+        if cancel {
+            cancel_plural_turn(&mut h, &cid);
+        } else {
+            wake(&mut h, "interrupt");
+            h.handle_provider_response_finished(provider_text_response(
+                &active_prompt_for(&h, &cid),
+                recipient_id.clone(),
+                "done",
+            ))
+            .expect("finish message");
+        }
+        assert_passive_member(&h, &cid, &id, call, terminal);
+        assert_eq!(
+            agent_event_count(
+                &h,
+                |e| matches!(e, Event::AgentActivationQueued(a) if a.source_observation == Some(terminal))
+            ),
+            0
+        );
+        h.submit_user_prompt(test_session_id("s1"), "continue".to_owned())
+            .expect("follow up");
+        assert_eq!(
+            event_log_count(
+                &h,
+                |e| matches!(e, Event::AgentPromptSubmitted(p) if p.text == notice)
+            ),
+            1
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn plural_wait_member_only_cancellation_still_delivers_both_receipts() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    start_plural_round(&mut h, "join", false);
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("join-worker"),
+        Event::ToolCancelledReported(tau_proto::ToolCancelled {
+            output: None,
+            captured_output: None,
+            call_id: "middle".into(),
+            tool_name: ToolName::new("sibling"),
+            tool_type: tau_proto::ToolType::Function,
+            presentation: Default::default(),
+            display: None,
+        }),
+    )
+    .expect("cancel source alone");
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event, Event::ToolResult(result) if result.call_id.as_str() == "join"
+            && matches!(&result.result, CborValue::Map(root)
+                if matches!(&root[0].1, CborValue::Array(members)
+                    if members.len() == 2
+                        && completion_receipt_matches(&members[0], "first", "completed")
+                        && completion_receipt_matches(&members[1], "middle", "canceled")))
+    )));
+    check_plural_restoration(h, td.path(), false);
 }

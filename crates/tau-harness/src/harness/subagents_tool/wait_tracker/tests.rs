@@ -3050,14 +3050,15 @@ fn wait_all_interruption_restores_only_undelivered_notices() {
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("wait-all"),
         &ToolCallId::from("a"),
-        false,
+        None,
     );
     tracker.record_background_result(
         background_result("b", "suppressed while reserved"),
         owner.clone(),
         observation(),
     );
-    tracker.record_exact_all_notice_blocked(&ToolCallId::from("b"));
+    tracker
+        .record_exact_all_notice_blocked(&ToolCallId::from("b"), CompletionNoticeClass::Activating);
 
     let reply = tracker
         .activate_waits_for(&owner, observation().expect("observation"))
@@ -3202,7 +3203,7 @@ fn wait_all_preflight_and_interruption_are_atomic() {
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("active-wait"),
         &ToolCallId::from("a"),
-        true,
+        Some(CompletionNoticeClass::Activating),
     );
     let activation = tau_proto::ObservationId::from_bytes([33; 16]);
     let replies = tracker.activate_waits_for(&owner, activation);
@@ -3427,7 +3428,7 @@ fn wait_all_reuse_then_interruption_restores_old_generation() {
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("wait-all"),
         &ToolCallId::from("reused"),
-        true,
+        Some(CompletionNoticeClass::Activating),
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
@@ -3453,6 +3454,7 @@ fn wait_all_reuse_then_interruption_restores_old_generation() {
     assert_eq!(
         reply.remove_pending_notices,
         vec![CompletionNotice {
+            class: CompletionNoticeClass::Activating,
             call_id: ToolCallId::from("reused"),
             source_call: call_ref(1, 0),
             source_terminal: old_terminal,
@@ -3571,7 +3573,7 @@ fn wait_all_reuse_then_interruption_preserves_old_cancellation_receipt() {
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("wait-all"),
         &ToolCallId::from("reused"),
-        true,
+        Some(CompletionNoticeClass::Activating),
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
@@ -3798,7 +3800,7 @@ fn exact_current_generation_restores_released_generation_notice() {
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("wait-all"),
         &ToolCallId::from("reused"),
-        true,
+        Some(CompletionNoticeClass::Activating),
     );
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
     tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
@@ -3864,7 +3866,7 @@ fn wait_all_current_generation_restores_released_generation_notice() {
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("old-wait"),
         &ToolCallId::from("reused"),
-        true,
+        Some(CompletionNoticeClass::Activating),
     );
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
     tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
@@ -4034,7 +4036,7 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
                     phase: tau_proto::ToolSourcePhase::Background,
                     terminal,
                 },
-                restore_notice: true,
+                restore_notice: Some(CompletionNoticeClass::Activating),
             },
         );
     }
@@ -4058,6 +4060,7 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
         assert_eq!(
             reply.remove_pending_notices,
             vec![CompletionNotice {
+                class: CompletionNoticeClass::Activating,
                 call_id: call_id.clone(),
                 source_call: expected_call,
                 source_terminal: expected_terminal,
@@ -4170,4 +4173,55 @@ fn wait_all_compaction_claim_and_owner_teardown_preserve_runtime_boundaries() {
     assert!(retired.contains(&ToolCallId::from("wait-all")));
     assert!(tracker.exact_all_reservations.is_empty());
     assert!(tracker.pending_exact_all_commits.is_empty());
+}
+
+/// Disjoint waits in a parallel round must each win teardown before either
+/// source finishes, without freezing an unrelated, unclaimed wait.
+#[test]
+fn plural_wait_teardown_claims_are_per_call_and_preserve_fifo() {
+    let owner = conv("main");
+    let mut tracker = WaitTracker::default();
+    for (i, source, wait) in [(1, "a", "one"), (2, "b", "two"), (3, "c", "three")] {
+        track_call(&mut tracker, &owner, source, call_ref(i, 0));
+        tracker.record_tool_result(
+            &background_placeholder(source),
+            owner.clone(),
+            observation(),
+        );
+        tracker.retain_call_ref(wait.into(), call_ref(i, 1));
+        assert!(
+            start_wait_all(&mut tracker, &owner, wait, &[source])
+                .reply
+                .is_none()
+        );
+    }
+    for wait in ["one", "two"] {
+        tracker.claim_wait_for_teardown(&owner, &wait.into());
+    }
+    for source in ["b", "a"] {
+        assert!(
+            tracker
+                .record_background_result(
+                    background_result(source, "result"),
+                    owner.clone(),
+                    observation()
+                )
+                .is_empty()
+        );
+    }
+    let interrupted = tracker.activate_waits_for(&owner, observation().expect("activation"));
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(interrupted[0].wait_call_id.as_str(), "three");
+    for wait in ["one", "two"] {
+        let cancelled = tracker.record_tool_cancelled(&HashSet::from([wait.into()]), None);
+        assert_eq!(cancelled.cancelled_waits.len(), 1);
+        assert!(cancelled.replies.is_empty());
+    }
+    for (wait, expected) in [("first", "b"), ("second", "a")] {
+        let result = reply_result(start_reply(start_wait_any(&mut tracker, &owner, wait)));
+        assert_eq!(
+            cbor_map_text(&result, ORIGINAL_TOOL_CALL_ID_HEADER),
+            Some(expected)
+        );
+    }
 }

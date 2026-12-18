@@ -17,8 +17,8 @@ use tau_proto::{
     ToolError, ToolName, ToolResult, ToolResultKind, ToolType, ToolUseState, ToolUseStatus,
 };
 
-use super::WAIT_TOOL_NAME;
 use super::wait_activation::WaitActivation;
+use super::{CompletionNoticeClass, WAIT_TOOL_NAME};
 use crate::background_completion_outcome::BackgroundErrorOutcome;
 
 /// Bound retained terminal tombstones while preserving recent duplicate-wait
@@ -66,7 +66,7 @@ struct ReleasedCompletion {
     /// Original completed source terminal.
     completion: ExactAllCompletion,
     /// Whether runtime policy owed this generation a completion notice.
-    restore_notice: bool,
+    restore_notice: Option<CompletionNoticeClass>,
 }
 
 /// One selected completion queue entry.
@@ -239,7 +239,7 @@ struct ExactAllMember {
     completion_generation: Option<CompletionGeneration>,
     /// Whether interruption must restore a completion notice that reservation
     /// prevented from reaching the provider.
-    restore_notice: bool,
+    restore_notice: Option<CompletionNoticeClass>,
 }
 
 /// Installed or terminal-publication-pending transactional plural wait.
@@ -417,6 +417,8 @@ pub(super) struct WaitCancel {
 /// One generic completion prompt plus its generation-safe durable correlation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CompletionNotice {
+    /// Original queue policy before suppression.
+    pub(super) class: CompletionNoticeClass,
     /// Provider-visible display call ID used in the prompt text.
     pub(super) call_id: ToolCallId,
     /// Exact source declaration that owns this notice.
@@ -446,6 +448,8 @@ pub(super) struct WaitTracker {
     input_waiters: HashMap<AgentId, InputWaitRequest>,
     /// Owner-scoped wait registrations claimed by manual compaction.
     claimed_waits: HashMap<AgentId, ClaimedWait>,
+    /// Irrevocable claims for every installed wait in a cancelling tool round.
+    teardown_claims: HashMap<ToolCallId, ClaimedWait>,
     /// Runtime call ownership.
     call_owners: HashMap<ToolCallId, AgentId>,
     /// Source tool names retained for wait display.
@@ -498,6 +502,7 @@ impl WaitTracker {
             any_waiters: HashMap::new(),
             input_waiters: HashMap::new(),
             claimed_waits: HashMap::new(),
+            teardown_claims: HashMap::new(),
             call_owners: HashMap::new(),
             call_tool_names: HashMap::new(),
             call_refs: HashMap::new(),
@@ -533,6 +538,7 @@ impl WaitTracker {
             .chain(self.any_waiters.values())
             .chain(self.input_waiters.values().map(|wait| &wait.request))
             .chain(self.claimed_waits.values().map(ClaimedWait::request))
+            .chain(self.teardown_claims.values().map(ClaimedWait::request))
             .any(|wait| &wait.owner == owner && wait.complete_only)
     }
 
@@ -570,20 +576,31 @@ impl WaitTracker {
         owner: &AgentId,
         call_id: &ToolCallId,
     ) -> bool {
-        if self.claimed_waits.contains_key(owner) {
+        if self.claimed_waits.contains_key(owner) || self.teardown_claims.contains_key(call_id) {
             return false;
         }
+        if let Some(claimed) = self.take_wait_claim(owner, call_id) {
+            self.claimed_waits.insert(owner.clone(), claimed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Freeze this wait before any cancellation can settle its sources inline.
+    pub(super) fn claim_wait_for_teardown(&mut self, owner: &AgentId, call_id: &ToolCallId) {
+        if let Some(claim) = self.take_wait_claim(owner, call_id) {
+            self.teardown_claims.insert(call_id.clone(), claim);
+        }
+    }
+
+    // Singular waits leave the reply-producing maps. Plural waits stay in
+    // place to retain member terminals and FIFO reservations until commit.
+    fn take_wait_claim(&mut self, owner: &AgentId, call_id: &ToolCallId) -> Option<ClaimedWait> {
         let exact_target = self.waiters.iter().find_map(|(target, wait)| {
             (&wait.owner == owner && &wait.call_id == call_id).then(|| target.clone())
         });
-        let exact_all_wait = self
-            .exact_all_waits
-            .iter()
-            .find_map(|(wait_call_id, wait)| {
-                (&wait.request.owner == owner && &wait.request.call_id == call_id)
-                    .then(|| (wait_call_id.clone(), wait.request.clone()))
-            });
-        let claimed = if let Some(target) = exact_target {
+        if let Some(target) = exact_target {
             self.waiters
                 .remove(&target)
                 .map(|request| ClaimedWait::Exact {
@@ -591,9 +608,11 @@ impl WaitTracker {
                     request,
                     wake: None,
                 })
-        } else if let Some((_wait_call_id, request)) = exact_all_wait {
+        } else if let Some(wait) = self.exact_all_waits.get(call_id)
+            && &wait.request.owner == owner
+        {
             Some(ClaimedWait::ExactAll {
-                request,
+                request: wait.request.clone(),
                 wake: None,
             })
         } else if self
@@ -617,12 +636,6 @@ impl WaitTracker {
                 .map(|wait| ClaimedWait::Input { wait, wake: None })
         } else {
             None
-        };
-        if let Some(claimed) = claimed {
-            self.claimed_waits.insert(owner.clone(), claimed);
-            true
-        } else {
-            false
         }
     }
 
@@ -781,12 +794,14 @@ impl WaitTracker {
     }
 
     fn try_settle_exact_all(&mut self, wait_call_id: &ToolCallId) -> Option<WaitReply> {
-        if self.claimed_waits.values().any(|claimed| {
-            matches!(
-                claimed,
-                ClaimedWait::ExactAll { request, .. } if &request.call_id == wait_call_id
-            )
-        }) {
+        if self.teardown_claims.contains_key(wait_call_id)
+            || self.claimed_waits.values().any(|claimed| {
+                matches!(
+                    claimed,
+                    ClaimedWait::ExactAll { request, .. } if &request.call_id == wait_call_id
+                )
+            })
+        {
             return None;
         }
         let wait = self.exact_all_waits.get(wait_call_id)?;
@@ -852,6 +867,11 @@ impl WaitTracker {
         self.pending_exact_all_commits
             .insert(wait_call_id.clone(), wait);
         Some(reply)
+    }
+
+    /// Whether this wait still owns a plural settlement awaiting publication.
+    pub(super) fn has_pending_exact_all_commit(&self, id: &ToolCallId) -> bool {
+        self.pending_exact_all_commits.contains_key(id)
     }
 
     /// Consume every member only after the plural wait terminal commits.
@@ -986,11 +1006,12 @@ impl WaitTracker {
         let mut restore = Vec::new();
         let mut release = Vec::new();
         for member in &wait.members {
-            if member.restore_notice
+            if let Some(class) = member.restore_notice
                 && let Some(completion) = &member.completion
             {
                 let source_terminal = completion.terminal();
                 restore.push(CompletionNotice {
+                    class,
                     call_id: member.call_id.clone(),
                     source_call: member.call_ref,
                     source_terminal,
@@ -1622,7 +1643,7 @@ impl WaitTracker {
                     .unwrap_or_else(|| ToolName::new("tool")),
                 completion,
                 completion_generation: self.completed_membership.get(target).copied(),
-                restore_notice: false,
+                restore_notice: None,
             });
         }
 
@@ -1723,11 +1744,11 @@ impl WaitTracker {
         &mut self,
         wait_call_id: &ToolCallId,
         target: &ToolCallId,
-        removed_pending_notice: bool,
+        removed_pending_notice: Option<CompletionNoticeClass>,
     ) {
-        if !removed_pending_notice {
+        let Some(class) = removed_pending_notice else {
             return;
-        }
+        };
         if let Some(member) = self
             .exact_all_waits
             .get_mut(wait_call_id)
@@ -1735,13 +1756,17 @@ impl WaitTracker {
             .flat_map(|wait| wait.members.iter_mut())
             .find(|member| &member.call_id == target)
         {
-            member.restore_notice = true;
+            member.restore_notice = Some(class);
         }
     }
 
     /// Record that a queue-capable background completion notice was blocked by
     /// this member's active plural reservation.
-    pub(super) fn record_exact_all_notice_blocked(&mut self, target: &ToolCallId) {
+    pub(super) fn record_exact_all_notice_blocked(
+        &mut self,
+        target: &ToolCallId,
+        class: CompletionNoticeClass,
+    ) {
         let Some(call_ref) = self.call_refs.get(target).copied() else {
             return;
         };
@@ -1756,7 +1781,7 @@ impl WaitTracker {
             .flat_map(|wait| wait.members.iter_mut())
             .find(|member| member.call_ref == call_ref)
         {
-            member.restore_notice = true;
+            member.restore_notice = Some(class);
         }
     }
 
@@ -2091,8 +2116,9 @@ impl WaitTracker {
                     envelope: tau_proto::ToolOutputEnvelope::Identity,
                 },
             );
-            if restore_notice {
+            if let Some(class) = restore_notice {
                 reply.remove_pending_notices.push(CompletionNotice {
+                    class,
                     call_id: target,
                     source_call,
                     source_terminal: terminal,
@@ -2584,11 +2610,16 @@ impl WaitTracker {
             .filter(|(_, wait)| call_ids.contains(&wait.request().call_id))
             .map(|(owner, _)| owner.clone())
             .collect();
-        for owner in claimed_owners {
-            let claimed = self
-                .claimed_waits
-                .remove(&owner)
-                .expect("selected claimed wait exists");
+        let mut claims: Vec<_> = claimed_owners
+            .into_iter()
+            .filter_map(|owner| self.claimed_waits.remove(&owner))
+            .collect();
+        claims.extend(
+            call_ids
+                .iter()
+                .filter_map(|id| self.teardown_claims.remove(id)),
+        );
+        for claimed in claims {
             let request = match claimed {
                 ClaimedWait::Exact {
                     target,
@@ -2842,7 +2873,9 @@ impl WaitTracker {
         let exact_all_wait_ids: Vec<ToolCallId> = self
             .exact_all_waits
             .iter()
-            .filter(|(_, wait)| &wait.request.owner == owner)
+            .filter(|(id, wait)| {
+                &wait.request.owner == owner && !self.teardown_claims.contains_key(*id)
+            })
             .map(|(wait_call_id, _)| wait_call_id.clone())
             .collect();
         for wait_call_id in exact_all_wait_ids {
@@ -3001,6 +3034,14 @@ impl WaitTracker {
         if let Some(wait) = self.claimed_waits.remove(owner) {
             call_ids.push(wait.request().call_id.clone());
         }
+        self.teardown_claims.retain(|id, claim| {
+            if &claim.request().owner == owner {
+                call_ids.push(id.clone());
+                false
+            } else {
+                true
+            }
+        });
         self.waiters.retain(|_, wait| &wait.owner != owner);
         call_ids.sort();
         call_ids.dedup();

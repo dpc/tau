@@ -7,6 +7,7 @@
 use std::fmt::{self, Write as _};
 
 use super::invalid_tool_call::Rejection;
+use super::subagents_tool::CompletionNoticeClass;
 use super::*;
 use crate::agent::{DeliverySchedule, OutputLengthContinuationState};
 
@@ -834,7 +835,15 @@ impl Harness {
             .suppressed_background_completion_prompts
             .contains(&(cid.clone(), call_id.clone()))
         {
-            self.record_wait_exact_all_notice_blocked(cid, call_id);
+            let class = if matches!(
+                completion_prompt_mode,
+                BackgroundCompletionPromptMode::QueuePassive
+            ) {
+                CompletionNoticeClass::Passive
+            } else {
+                CompletionNoticeClass::Activating
+            };
+            self.record_wait_exact_all_notice_blocked(cid, call_id, class);
         }
         if !consumed
             && !matches!(
@@ -991,7 +1000,6 @@ impl Harness {
         );
     }
 
-    #[cfg(test)]
     pub(super) fn queue_passive_background_completion_prompt_with_source(
         &mut self,
         cid: &AgentId,
@@ -1138,7 +1146,7 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         call_id: ToolCallId,
-    ) -> bool {
+    ) -> Option<CompletionNoticeClass> {
         let current_call = self.wait_tool_call_ref(cid, &call_id);
         let current_terminal = self.wait_tool_terminal_observation(cid, &call_id);
         self.tool_routing
@@ -1146,7 +1154,7 @@ impl Harness {
             .suppressed_background_completion_prompts
             .insert((cid.clone(), call_id.clone()));
         let prompt = background_completion_prompt(&call_id);
-        let mut removed = false;
+        let mut removed = None;
         if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             conv.dispatch.pending_prompts.retain(|pending| {
                 let matches_generation =
@@ -1160,7 +1168,13 @@ impl Harness {
                                 })
                         });
                 let keep = pending.text != prompt || !matches_generation;
-                removed |= !keep;
+                if !keep {
+                    removed = Some(if pending.is_passive_background_completion() {
+                        CompletionNoticeClass::Passive
+                    } else {
+                        CompletionNoticeClass::Activating
+                    });
+                }
                 keep
             });
         }

@@ -2965,6 +2965,19 @@ impl Harness {
             match event {
                 Event::ProviderToolResult(result) => {
                     self.record_wait_tool_result(result, None);
+                    // Direct peer waits publish a runtime-only terminal, so no
+                    // durable settlement will commit their reservations.
+                    if result.kind == tau_proto::ToolResultKind::Final
+                        && result.tool_name.as_str() == super::subagents_tool::WAIT_TOOL_NAME
+                        && let Some(owner) = self
+                            .tool_routing
+                            .tool_runtime
+                            .peer_internal_tool_agents
+                            .get(call_id)
+                            .cloned()
+                    {
+                        self.commit_exact_all_wait_terminal(&owner, call_id);
+                    }
                     if let Some(cid) = self
                         .tool_routing
                         .tool_runtime
@@ -3151,12 +3164,20 @@ impl Harness {
             .tool_runtime
             .pending_cancellation_observations
             .remove(call_id);
-        if let Some(settlement) = self
-            .tool_routing
-            .tool_runtime
-            .take_wait_settlement_for_terminal(call_id, append_outcome.observation_id)
+        if !matches!(event, Event::ToolCancelled(_))
+            && let Some(settlement) = self
+                .tool_routing
+                .tool_runtime
+                .take_wait_settlement_for_terminal(call_id, append_outcome.observation_id)
         {
-            self.commit_exact_all_wait_terminal(&cid, call_id);
+            if matches!(event, Event::ProviderToolResult(_))
+                && matches!(
+                    settlement.outcome,
+                    tau_proto::ToolWaitOutcome::CompletionsDelivered { .. }
+                )
+            {
+                self.commit_exact_all_wait_terminal(&cid, call_id);
+            }
             self.append_best_effort_observation(
                 &cid,
                 tau_proto::ObservationId::random(),

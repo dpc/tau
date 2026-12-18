@@ -173,6 +173,13 @@ fn provider_status_update_is_stale(
 /// Model-visible name of the harness-owned wait tool.
 pub(crate) const WAIT_TOOL_NAME: &str = "wait";
 
+/// Delivery policy owed when a suppressed plural member is released.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CompletionNoticeClass {
+    Passive,
+    Activating,
+}
+
 /// Returns the normalized effective input-wait timeout in minutes.
 ///
 /// An absent `timeout_minutes` selects background-completion waiting and
@@ -737,17 +744,31 @@ impl Harness {
         self.publish_wait_replies(replies);
     }
 
+    /// Freeze all installed waits before cancellation broadcasts can settle
+    /// them.
+    pub(super) fn claim_waits_for_teardown<'a>(
+        &mut self,
+        owner: &AgentId,
+        ids: impl Iterator<Item = &'a ToolCallId>,
+    ) {
+        let tracker = self.agent_runtime.subagents.tracker_mut(owner);
+        for id in ids {
+            tracker.claim_wait_for_teardown(owner, id);
+        }
+    }
+
     /// Record that runtime prompt policy would have queued a reserved plural
     /// member's completion notice.
     pub(crate) fn record_wait_exact_all_notice_blocked(
         &mut self,
         owner: &AgentId,
         call_id: &ToolCallId,
+        class: CompletionNoticeClass,
     ) {
         self.agent_runtime
             .subagents
             .tracker_mut(owner)
-            .record_exact_all_notice_blocked(call_id);
+            .record_exact_all_notice_blocked(call_id, class);
     }
 
     /// Consume a terminal that a harness-owned control continuation delivered
@@ -873,6 +894,14 @@ impl Harness {
         owner: &AgentId,
         wait_call_id: &ToolCallId,
     ) {
+        if !self
+            .agent_runtime
+            .subagents
+            .tracker(owner)
+            .has_pending_exact_all_commit(wait_call_id)
+        {
+            return;
+        }
         let (consumed, replies) = self
             .agent_runtime
             .subagents
@@ -906,7 +935,16 @@ impl Harness {
             .filter(|cid| *cid == owner)
             .cloned()
         {
-            self.queue_background_completion_prompt_with_source(
+            let queue = match notice.class {
+                CompletionNoticeClass::Passive => {
+                    Self::queue_passive_background_completion_prompt_with_source
+                }
+                CompletionNoticeClass::Activating => {
+                    Self::queue_background_completion_prompt_with_source
+                }
+            };
+            queue(
+                self,
                 &cid,
                 &notice.call_id,
                 Some(notice.source_terminal),
@@ -3556,8 +3594,9 @@ impl Harness {
                 .input_wait_timeout_bounds(),
         );
         let bare = matches!(parsed, Ok(WaitTarget::AnyBackground));
-        // Runtime-only peer requests have no provider terminal to commit
-        // plural reservations. Keep their existing FIFO collection path.
+        // Selector-free peer requests keep FIFO collection rather than
+        // expanding to a provider join. Explicit sets still commit at
+        // publication.
         let peer_calls = &self.tool_routing.tool_runtime.peer_internal_tool_agents;
         let parsed = if bare && !peer_calls.contains_key(&call_id) {
             self.agent_runtime
