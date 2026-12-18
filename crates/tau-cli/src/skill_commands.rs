@@ -20,7 +20,9 @@ struct SkillSnapshot {
     /// Session owning the cached agent projections.
     session_id: Option<tau_proto::SessionId>,
     /// Frozen eligible skills, including unadvertised user-invocable skills.
-    agent_skills: BTreeMap<tau_proto::AgentId, Vec<tau_proto::DiscoveryEffectiveSkill>>,
+    agent_skills: BTreeMap<tau_proto::AgentId, Arc<[tau_proto::DiscoveryEffectiveSkill]>>,
+    /// Last projection, used only as an exact sharing candidate for siblings.
+    last_agent: Option<tau_proto::AgentId>,
     /// Selected existing agent; absence selects prospective-role completion.
     selected_agent: Option<tau_proto::AgentId>,
     /// Effective role and configured group for the next new agent.
@@ -54,6 +56,7 @@ impl SkillCommandState {
         let mut inner = locked(&self.inner);
         if inner.session_id.as_ref() != Some(&snapshot.session_id) {
             inner.agent_skills.clear();
+            inner.last_agent = None;
         }
         inner.session_id = Some(snapshot.session_id.clone());
         inner.session_skills = snapshot.skills.clone();
@@ -77,9 +80,17 @@ impl SkillCommandState {
             return;
         }
         inner.session_id = Some(snapshot.session_id.clone());
-        inner
-            .agent_skills
-            .insert(snapshot.agent_id.clone(), snapshot.effective_skills.clone());
+        // Workers commonly share the same frozen inventory. Compare just one
+        // candidate to keep attachment linear even when every role differs.
+        let skills = inner
+            .last_agent
+            .as_ref()
+            .and_then(|agent| inner.agent_skills.get(agent))
+            .filter(|skills| skills.as_ref() == snapshot.effective_skills.as_slice())
+            .cloned()
+            .unwrap_or_else(|| Arc::from(snapshot.effective_skills.as_slice()));
+        inner.agent_skills.insert(snapshot.agent_id.clone(), skills);
+        inner.last_agent = Some(snapshot.agent_id.clone());
     }
 
     /// Select an existing agent without falling back to the session inventory.
@@ -125,7 +136,7 @@ impl SkillCommandState {
             Some(agent) => inner
                 .agent_skills
                 .get(agent)
-                .map(Vec::as_slice)
+                .map(AsRef::as_ref)
                 .unwrap_or_default(),
             None => &inner.session_skills,
         };

@@ -1695,8 +1695,15 @@ fn output_transaction_blocks_concurrent_local_output_until_visible_snapshot_rest
         .history
         .iter()
         .filter_map(|id| snapshot.blocks.get(id))
-        .flat_map(|block| block.content.spans().iter())
-        .map(|span| span.text.as_str())
+        .map(|block| {
+            block
+                .materialize()
+                .content
+                .spans()
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>()
+        })
         .collect::<String>();
     assert!(rendered_text.contains("visible base"));
     assert!(rendered_text.contains("local visible output"));
@@ -1780,7 +1787,7 @@ fn set_block_retires_replaced_content_after_terminal_locks() {
             .blocks
             .get(&block_id)
             .expect("replacement must remain installed"),
-        &plain_block("new content")
+        &OutputBlock::from(plain_block("new content"))
     );
 }
 
@@ -1884,8 +1891,15 @@ fn output_snapshot_mutation_matches_terminal_handle() {
     );
     for (id, terminal_block) in &terminal.blocks {
         assert_eq!(
-            layout_block(terminal_block, 80),
-            layout_block(model.blocks.get(id).expect("matching model block"), 80),
+            layout_block(&terminal_block.materialize(), 80),
+            layout_block(
+                &model
+                    .blocks
+                    .get(id)
+                    .expect("matching model block")
+                    .materialize(),
+                80
+            ),
             "block {id:?} has different fixed-width layout"
         );
     }
@@ -5944,6 +5958,130 @@ fn assert_no_full_redraw_and_rows(
     assert_terminal_rows_match(parser, cols, height, expected);
 }
 
+/// Rolling the layout window must never clip an incremental append, even
+/// when the whole previous viewport falls out of the new cache.
+#[test]
+fn bounded_history_rolls_after_scroll_and_recovers_old_edits() {
+    let buf = SharedBuffer::new();
+    let mut parser = vt100::Parser::new(4, 40, 50);
+    let (_term, handle, _input_tx) =
+        Term::new_virtual(40, 4, "> ", Box::new(buf.clone()), CursorShape::Bar);
+    handle.set_redraw_history_size(5);
+    let old = handle.print_output("old", plain_block("old"));
+    flush_redraws(&handle, &buf, &mut parser);
+    assert_no_full_redraw_after(&handle, &buf, &mut parser, || {
+        handle.print_output(
+            "big",
+            plain_block(
+                (0..20)
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        );
+    });
+    assert_no_full_redraw_and_rows(
+        &handle,
+        &buf,
+        &mut parser,
+        40,
+        4,
+        &[
+            "old", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14",
+            "15", "16", "17", "18", "19", "new", "> ",
+        ],
+        || {
+            handle.print_output("new", plain_block("new"));
+        },
+    );
+    assert_full_redraw_after(&handle, &buf, &mut parser, || {
+        handle.set_block(old, plain_block("changed"));
+    });
+    assert_terminal_rows_match(&mut parser, 40, 4, &["16", "17", "18", "19", "new", "> "]);
+    handle.set_redraw_history_size(usize::MAX);
+    assert_full_redraw_after(&handle, &buf, &mut parser, || {
+        handle.invalidate_screen();
+    });
+    assert_terminal_rows_match(
+        &mut parser,
+        40,
+        4,
+        &[
+            "changed", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13",
+            "14", "15", "16", "17", "18", "19", "new", "> ",
+        ],
+    );
+}
+
+/// Snapshot selection and resize can skip parsing older replies, including
+/// across zero-height placeholders. Growing the suffix must recover them.
+#[test]
+fn bounded_history_materializes_only_needed_blocks() {
+    let buf = SharedBuffer::new();
+    let mut parser = vt100::Parser::new(4, 40, 50);
+    let (term, handle, input_tx) =
+        Term::new_virtual(40, 4, "> ", Box::new(buf.clone()), CursorShape::Bar);
+    handle.set_redraw_history_size(4);
+    let mut snapshot = OutputSnapshot::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    snapshot.print_output(
+        "old",
+        OutputBlock::deferred(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            plain_block("old")
+        }),
+    );
+    snapshot.print_output("big", plain_block("0\n1\n2\n3\n4\n5\n6\n7\n8\n9999999999x"));
+    let hidden = snapshot.print_output("placeholder", plain_block(""));
+    handle.replace_output_snapshot(snapshot);
+    flush_redraws(&handle, &buf, &mut parser);
+    assert_terminal_rows_match(&mut parser, 40, 4, &["6", "7", "8", "9999999999x", "> "]);
+    parser.screen_mut().set_size(4, 10);
+    input_tx.send(RawEvent::Resize(10, 4)).expect("resize");
+    assert!(matches!(
+        term.get_next_event().expect("resize"),
+        Event::Resize { .. }
+    ));
+    flush_redraws(&handle, &buf, &mut parser);
+    assert_terminal_rows_match(&mut parser, 10, 4, &["7", "8", "9999999999", "x", "> "]);
+    assert_no_full_redraw_after(&handle, &buf, &mut parser, || {
+        handle.set_block(hidden, plain_block("end"));
+    });
+    assert_terminal_rows_match(
+        &mut parser,
+        10,
+        4,
+        &["7", "8", "9999999999", "x", "end", "> "],
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    handle.set_redraw_history_size(20);
+    handle.invalidate_screen();
+    flush_redraws(&handle, &buf, &mut parser);
+    assert_terminal_rows_match(
+        &mut parser,
+        10,
+        4,
+        &[
+            "old",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9999999999",
+            "x",
+            "end",
+            "> ",
+        ],
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
 /// Basic append operations should keep Tau's retained model and vt100's
 /// scrollback in lockstep without full redraws.
 #[test]
@@ -7926,7 +8064,7 @@ fn hidden_lines_changed_detects_removed_scrollback_line() {
 /// used by `TermHandle::print_output`.
 fn append_history_for_cache_test(st: &mut SharedState, text: String) {
     let id = st.alloc_id();
-    st.layout.blocks.insert(id, plain_block(text));
+    st.layout.blocks.insert(id, plain_block(text).into());
     st.layout
         .block_debug_ids
         .insert(id, "cache-test".to_owned());
@@ -7936,7 +8074,7 @@ fn append_history_for_cache_test(st: &mut SharedState, text: String) {
 /// Adds a specified history entry so removal tests can place duplicate
 /// references without changing the block-store identity.
 fn append_history_id_for_cache_test(st: &mut SharedState, id: BlockId, text: String) {
-    st.layout.blocks.insert(id, plain_block(text));
+    st.layout.blocks.insert(id, plain_block(text).into());
     st.layout
         .block_debug_ids
         .insert(id, "cache-removal-test".to_owned());
@@ -8042,7 +8180,9 @@ fn queued_active_removal_skips_long_history_when_membership_is_absent() {
     assert_eq!(cache.refresh(&mut st), 10_000);
 
     let active = st.alloc_id();
-    st.layout.blocks.insert(active, plain_block("queued"));
+    st.layout
+        .blocks
+        .insert(active, plain_block("queued").into());
     st.layout
         .block_debug_ids
         .insert(active, "queued-active".to_owned());
@@ -8141,7 +8281,9 @@ fn randomized_block_removal_matches_reference_model() {
             0 => {
                 let text = format!("block {step}");
                 let id = st.alloc_id();
-                st.layout.blocks.insert(id, plain_block(text.clone()));
+                st.layout
+                    .blocks
+                    .insert(id, plain_block(text.clone()).into());
                 st.layout
                     .block_debug_ids
                     .insert(id, format!("block-{step}"));
@@ -8243,7 +8385,9 @@ fn benchmark_queued_active_removal_history_membership_scaling() {
         let mut cache = HistoryLayoutCache::default();
         cache.refresh(&mut st);
         let active = st.alloc_id();
-        st.layout.blocks.insert(active, plain_block("queued"));
+        st.layout
+            .blocks
+            .insert(active, plain_block("queued").into());
         st.layout.above_active.push(active);
         st.layout.history_removal_scan_entries = 0;
         let started = path_std_time::Instant::now();
@@ -8355,7 +8499,7 @@ fn history_append_replacing_active_rows_selects_full_frame() {
     let active_id = st.alloc_id();
     st.layout
         .blocks
-        .insert(active_id, plain_block("partial 0\npartial 1"));
+        .insert(active_id, plain_block("partial 0\npartial 1").into());
     st.layout
         .block_debug_ids
         .insert(active_id, "active-cache-test".to_owned());

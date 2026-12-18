@@ -74,7 +74,7 @@ pub(super) struct RendererResourcesState {
     /// Skill command state.
     pub(super) skill_state: SkillCommandState,
     /// Active terminal theme.
-    pub(super) theme: tau_themes::Theme,
+    pub(super) theme: std::sync::Arc<tau_themes::Theme>,
     /// Symbol shown before active input.
     pub(super) prompt_symbol: String,
     /// Symbol shown before submitted prompts.

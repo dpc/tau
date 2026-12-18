@@ -37,8 +37,8 @@ losing styles or structured links. It replaces whitespace used as a wrap
 separator with a line break and leaves other interior whitespace visible.
 Source and generated output bounds do not depend on pane width. Tau falls back
 to unpadded source if the minimum grid cannot fit or the projection exceeds
-those bounds. Finalized, streaming, and restored blocks retain semantic cells
-so Tau can lay out the table again on resize rather than wrap old padded rows.
+those bounds. On resize, Tau lays out tables from semantic cells or regenerates
+the tables from source rather than wrapping old padded rows.
 
 Inline links (`[label](target)`), HTTP(S) autolinks (`<url>`), and recognized
 bare HTTP(S) URLs are the other intentional text transformation. With
@@ -71,7 +71,9 @@ distinct colors.
 Live response and thinking styling updates incrementally as complete lines
 arrive and preserves parser context across chunks. An incomplete streamed line
 remains base-styled until a newline or final rendering supplies a complete parse.
-Final and static blocks parse the complete string immediately.
+Tau parses the complete string for final and static blocks. When publishing a
+finalized assistant block, Tau retains its source, theme, and OSC 8 settings
+and waits to parse the source until terminal layout needs the block’s rows.
 
 Formatting is scoped to submitted and queued user prompts, assistant response
 text, reasoning/thinking text, and agent-to-agent prose message bodies (including

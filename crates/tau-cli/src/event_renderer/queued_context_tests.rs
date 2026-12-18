@@ -10,7 +10,8 @@ fn queued_context_marker_style_and_compact_priority_match_user_prompts() {
             "queued.indicator": {fg: "yellow", italic: true}
         }}"#,
     )
-    .expect("theme");
+    .expect("theme")
+    .into();
     let agent = tau_proto::AgentId::parse("worker").expect("agent");
     let item = tau_proto::QueuedContextItem::ExternalMessage {
         publisher: tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),

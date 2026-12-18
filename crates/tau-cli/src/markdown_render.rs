@@ -1395,6 +1395,12 @@ fn parse_inline_with_style(
     recognize_delimiters: bool,
     work: &mut InlineWork,
 ) {
+    // A plain line needs no scanner index. This also avoids per-character
+    // run merging when reconstructing completed replies on every resize.
+    if !text.contains(['\\', '`', '[', '<', '*', '~', '_', ':']) {
+        push_run(runs, text, inherited_style);
+        return;
+    }
     let mut scanner = InlineScanner::new(text, work);
     parse_inline_range(
         &mut scanner,

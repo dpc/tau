@@ -37,7 +37,7 @@ mod file_editor;
 pub(crate) use tau_cli_term_raw::RawEvent as TestRawEvent;
 pub use tau_cli_term_raw::{
     Align, BlockId, Candidate, Cell, ClipboardExportLimit, ClipboardFileName, ClipboardFiles,
-    Color, CursorShape, OpaquePresentationFact, OutputSnapshot, PasteContent,
+    Color, CursorShape, OpaquePresentationFact, OutputBlock, OutputSnapshot, PasteContent,
     PresentationInvalidation, PresentationObservationKey, PriorityLine, PriorityLineAlignment,
     PriorityLinePriority, PriorityLineTruncation, ProgramStatus, PromptSubmission,
     RedrawSuppressionGuard, RendererDeliveryId, Span, Style, StyledBlock, StyledText, TermHandle,

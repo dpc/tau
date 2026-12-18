@@ -1107,7 +1107,7 @@ impl EventRenderer {
                 completion_data,
                 action_state: ActionCommandState::new(std::iter::empty::<&str>()),
                 skill_state: SkillCommandState::new(),
-                theme,
+                theme: theme.into(),
                 prompt_symbol,
                 submitted_prompt_symbol,
             },
@@ -2547,7 +2547,7 @@ impl EventRenderer {
 
     /// Applies a runtime `:theme` change to this renderer-only UI process.
     pub(crate) fn apply_theme(&mut self, theme: tau_themes::Theme) {
-        self.resources.theme = theme;
+        self.resources.theme = theme.into();
         self.hide_attention();
         self.hide_interactive_shell_queue();
         self.show_interactive_shell_queue();
@@ -8424,7 +8424,11 @@ impl EventRenderer {
                 .as_ref()
                 .and_then(|d| d.conversation_text.as_deref())
         {
-            let block = self.finished_message_block(text);
+            let block = Self::render_conversation_text(
+                &self.resources.theme,
+                text,
+                self.presentation.osc8_links,
+            );
             self.resources.handle.print_output("agent-response", block);
         }
     }

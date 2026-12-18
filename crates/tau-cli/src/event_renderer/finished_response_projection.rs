@@ -37,10 +37,10 @@ pub(super) struct FinishedResponseProjection {
     status_block: Option<tau_cli_term::StyledBlock>,
 }
 
-/// One classified, already-rendered durable provider output item.
+/// One classified, staged durable provider output item.
 enum FinishedContextProjection {
     /// Settled assistant message block.
-    Message(tau_cli_term::StyledBlock),
+    Message(tau_cli_term::OutputBlock),
     /// Tool placeholder retained until its lifecycle starts.
     ToolCall {
         /// Call id retained for placeholder publication and lifecycle
@@ -450,13 +450,32 @@ impl EventRenderer {
         self.resources.handle.redraw();
     }
 
-    pub(super) fn finished_message_block(&self, text: &str) -> tau_cli_term::StyledBlock {
+    /// Freeze the same presentation inputs that eager rendering used at
+    /// publication. Only the redraw owner needs the transient styled spans.
+    pub(super) fn finished_message_block(
+        &self,
+        text: impl Into<String>,
+    ) -> tau_cli_term::OutputBlock {
+        let text = text.into();
+        let theme = self.resources.theme.clone();
+        let osc8_links = self.presentation.osc8_links;
+        tau_cli_term::OutputBlock::deferred(move || {
+            Self::render_conversation_text(&theme, &text, osc8_links)
+        })
+    }
+
+    /// Use the same styling for assistant replies and eager user-tool prose.
+    pub(super) fn render_conversation_text(
+        theme: &tau_themes::Theme,
+        text: &str,
+        osc8_links: bool,
+    ) -> tau_cli_term::StyledBlock {
         markdown_prefixed_block_with_osc8(
-            &self.resources.theme,
+            theme,
             tau_themes::names::AGENT_RESPONSE,
             COMPLETED_AGENT_RESPONSE_PREFIX,
             text,
-            self.presentation.osc8_links,
+            osc8_links,
         )
     }
 
@@ -607,7 +626,7 @@ impl EventRenderer {
                     {
                         message_materializations += 1;
                     }
-                    FinishedContextProjection::Message(self.finished_message_block(&text))
+                    FinishedContextProjection::Message(self.finished_message_block(text))
                 }),
                 ContextItem::ToolCall(item) => {
                     let call = projected_calls

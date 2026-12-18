@@ -14,6 +14,8 @@
 //!   replays the capped log/history suffix plus fixed tail without rubber
 
 mod block_layout_state;
+mod output_block;
+pub use output_block::OutputBlock;
 mod clipboard_export;
 mod clipboard_export_handle;
 mod clipboard_export_limit;
@@ -445,7 +447,7 @@ impl SharedState {
     }
 
     /// Removes one block and every one of its rendered-zone references.
-    fn remove_block(&mut self, id: BlockId, observe_delta: bool) -> (bool, Option<StyledBlock>) {
+    fn remove_block(&mut self, id: BlockId, observe_delta: bool) -> (bool, Option<OutputBlock>) {
         let presentation_changed = observe_delta && self.block_is_visible(id);
         let removed_block = self.layout.blocks.remove(&id);
         let existed = removed_block.is_some();
@@ -1178,7 +1180,7 @@ fn remove_all_from_zone(zone: &mut Vec<BlockId>, id: BlockId) -> ZoneRemoval {
 /// Snapshot of terminal output zones, excluding prompt input/history state.
 #[derive(Clone, Debug, Default)]
 pub struct OutputSnapshot {
-    blocks: HashMap<BlockId, StyledBlock>,
+    blocks: HashMap<BlockId, OutputBlock>,
     block_debug_ids: HashMap<BlockId, String>,
     /// Next block identity allocated within this presentation model.
     next_id: u64,
@@ -1206,16 +1208,20 @@ impl OutputSnapshot {
         debug_id: impl Into<String>,
         block: impl Into<StyledBlock>,
     ) -> BlockId {
+        self.insert_block(debug_id.into(), OutputBlock::from(block))
+    }
+
+    fn insert_block(&mut self, debug_id: String, block: OutputBlock) -> BlockId {
         let id = BlockId(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
-        self.blocks.insert(id, block.into());
-        self.block_debug_ids.insert(id, debug_id.into());
+        self.blocks.insert(id, block);
+        self.block_debug_ids.insert(id, debug_id);
         id
     }
 
     /// Replaces one block in this output snapshot.
     pub fn set_block(&mut self, id: BlockId, block: impl Into<StyledBlock>) {
-        self.blocks.insert(id, block.into());
+        self.blocks.insert(id, OutputBlock::from(block));
         self.block_debug_ids
             .entry(id)
             .or_insert_with(|| format!("set-block-{}", id.0));
@@ -1282,9 +1288,9 @@ impl OutputSnapshot {
     pub fn print_output(
         &mut self,
         debug_id: impl Into<String>,
-        block: impl Into<StyledBlock>,
+        block: impl Into<OutputBlock>,
     ) -> BlockId {
-        let id = self.new_block(debug_id, block);
+        let id = self.insert_block(debug_id.into(), block.into());
         self.push_history(id);
         id
     }
@@ -1401,9 +1407,9 @@ struct OutputTransactionGuard<'a> {
 /// Styled blocks removed from the shared terminal presentation.
 enum RetiredStyledBlocks {
     /// One replaced or explicitly removed block.
-    One(StyledBlock),
+    One(OutputBlock),
     /// Every block displaced by an output snapshot replacement.
-    Snapshot(HashMap<BlockId, StyledBlock>),
+    Snapshot(HashMap<BlockId, OutputBlock>),
 }
 
 impl Drop for OutputTransactionGuard<'_> {
@@ -1958,7 +1964,7 @@ impl TermHandle {
         let mut st = self.lock();
         let id = st.alloc_id();
         let debug_id = debug_id.into();
-        let block = block.into();
+        let block = OutputBlock::from(block);
         let content_empty = block.is_empty();
         let retired_block = st.layout.blocks.insert(id, block);
         st.layout.block_debug_ids.insert(id, debug_id.clone());
@@ -1994,7 +2000,7 @@ impl TermHandle {
         observe_delta: bool,
     ) -> bool {
         let _transaction = self.output_transaction_barrier();
-        let block = block.into();
+        let block = OutputBlock::from(block);
         let content_empty = block.is_empty();
         let mut st = self.lock();
         let history_refs = st.layout.history_refs.get(&id).copied();
@@ -2219,7 +2225,7 @@ impl TermHandle {
     pub fn print_output(
         &self,
         debug_id: impl Into<String>,
-        block: impl Into<StyledBlock>,
+        block: impl Into<OutputBlock>,
     ) -> BlockId {
         let _transaction = self.output_transaction_barrier();
         let mut st = self.lock();
@@ -4800,7 +4806,7 @@ enum LineSource {
 /// swapping its content to empty without leaving a blank row).
 fn layout_id_list(
     ids: &[BlockId],
-    blocks: &HashMap<BlockId, StyledBlock>,
+    blocks: &HashMap<BlockId, OutputBlock>,
     block_debug_ids: &HashMap<BlockId, String>,
     width: usize,
     out: &mut Vec<CellRow>,
@@ -4811,7 +4817,7 @@ fn layout_id_list(
             if block.is_empty() {
                 continue;
             }
-            let lines = layout_block(block, width);
+            let lines = layout_block(&block.materialize(), width);
             for (wrapped_row, line) in lines.into_iter().enumerate() {
                 sources.push(LineSource::Block {
                     id: *id,
@@ -4837,6 +4843,9 @@ struct HistoryLayoutCache {
     previous_generation: TerminalHistoryGeneration,
     /// Rendered line where an append-only refresh began.
     appended_from_line: Option<usize>,
+    /// Absolute index of the first completely cached entry. A partial
+    /// predecessor can still occupy the rows before entry_line_offsets[0].
+    first_entry: usize,
     /// Start line for each cached history entry plus one final end offset.
     entry_line_offsets: Vec<usize>,
     /// Rendered persistent-history lines.
@@ -4852,6 +4861,7 @@ impl Default for HistoryLayoutCache {
             generation: TerminalHistoryGeneration::default(),
             previous_generation: TerminalHistoryGeneration::default(),
             appended_from_line: None,
+            first_entry: 0,
             entry_line_offsets: vec![0],
             lines: Vec::new(),
             sources: Vec::new(),
@@ -4860,36 +4870,53 @@ impl Default for HistoryLayoutCache {
 }
 
 impl HistoryLayoutCache {
-    /// Refreshes the changed history suffix and returns entries laid out.
+    /// Full replay may need the configured suffix even when active rows
+    /// currently cover it. Keep another viewport for shrinkage and rubber.
+    fn budget(replay: usize, height: usize) -> usize {
+        replay.max(height).saturating_add(height)
+    }
+
+    /// Returns true when the cached coordinate system had to change. Edits
+    /// touching discarded rows cannot be compared to terminal scrollback:
+    /// reconstruct the replay suffix and invalidate instead.
+    fn prepare(&mut self, st: &mut SharedState, full: bool) -> bool {
+        let dirty = st.layout.history_dirty_from.unwrap_or(0);
+        let changed = self.generation != st.layout.history_generation;
+        if (changed && (dirty < self.first_entry || full)) || self.width != st.terminal.width {
+            *self = Self::rebuild(st);
+            st.layout.history_dirty_from = None;
+            return true;
+        }
+
+        self.refresh(st);
+        let needed = st
+            .terminal
+            .redraw_history_size
+            .max(st.terminal.height.max(1));
+        if self.first_entry != 0 && self.lines.len() < needed {
+            // A larger replay setting or a large deletion needs older rows.
+            *self = Self::rebuild(st);
+            return true;
+        }
+        false
+    }
+
+    /// Refresh only the changed suffix in the current coordinate system.
     fn refresh(&mut self, st: &mut SharedState) -> usize {
         if self.width == st.terminal.width && self.generation == st.layout.history_generation {
             return 0;
         }
 
         let previous_generation = self.generation;
-        let previous_entry_count = self.entry_line_offsets.len().saturating_sub(1);
-        let width_changed = self.width != st.terminal.width;
-        let requested_dirty_from = st.layout.history_dirty_from.take().unwrap_or(0);
-        let can_reuse_prefix = !width_changed
-            && requested_dirty_from <= previous_entry_count
-            && requested_dirty_from <= st.layout.history.len();
-        let dirty_from = if can_reuse_prefix {
-            requested_dirty_from
-        } else {
-            0
-        };
-        let line_start = self
-            .entry_line_offsets
-            .get(dirty_from)
-            .copied()
-            .unwrap_or(0);
-        let append_only = can_reuse_prefix
-            && dirty_from == previous_entry_count
-            && previous_entry_count <= st.layout.history.len();
+        let previous_entry_count = self.first_entry + self.entry_line_offsets.len() - 1;
+        let dirty_from = st.layout.history_dirty_from.take().unwrap_or(0);
+        let line_start = self.entry_line_offsets[dirty_from - self.first_entry];
+        let append_only = self.width == st.terminal.width && dirty_from == previous_entry_count;
 
         self.lines.truncate(line_start);
         self.sources.truncate(line_start);
-        self.entry_line_offsets.truncate(dirty_from + 1);
+        self.entry_line_offsets
+            .truncate(dirty_from - self.first_entry + 1);
         for id in &st.layout.history[dirty_from..] {
             layout_id_list(
                 std::slice::from_ref(id),
@@ -4916,7 +4943,12 @@ impl HistoryLayoutCache {
             generation: st.layout.history_generation,
             ..Self::default()
         };
-        for id in &st.layout.history {
+        // Visit the newest blocks first. Reverse each block locally, then
+        // reverse once globally so wrapped-row source indices stay intact.
+        let budget = Self::budget(st.terminal.redraw_history_size, st.terminal.height.max(1));
+        cache.first_entry = st.layout.history.len();
+        for id in st.layout.history.iter().rev() {
+            let start = cache.lines.len();
             layout_id_list(
                 std::slice::from_ref(id),
                 &st.layout.blocks,
@@ -4925,9 +4957,65 @@ impl HistoryLayoutCache {
                 &mut cache.lines,
                 &mut cache.sources,
             );
+            cache.lines[start..].reverse();
+            cache.sources[start..].reverse();
+            cache.first_entry -= 1;
             cache.entry_line_offsets.push(cache.lines.len());
+            if cache.lines.len() >= budget {
+                break;
+            }
         }
+        cache.lines.reverse();
+        cache.sources.reverse();
+        cache.entry_line_offsets.reverse();
+        for offset in &mut cache.entry_line_offsets {
+            *offset = cache.lines.len() - *offset;
+        }
+        cache.trim(cache.lines.len().saturating_sub(budget));
         cache
+    }
+
+    fn trim(&mut self, rows: usize) {
+        if rows == 0 {
+            return;
+        }
+        let entries = self
+            .entry_line_offsets
+            .partition_point(|&offset| offset < rows);
+        self.first_entry += entries;
+        discard_prefix(&mut self.entry_line_offsets, entries);
+        for offset in &mut self.entry_line_offsets {
+            *offset -= rows;
+        }
+        discard_prefix(&mut self.lines, rows);
+        discard_prefix(&mut self.sources, rows);
+    }
+
+    /// Wait until scrolling has emitted every newly appended row, including
+    /// an arbitrarily large batch. Rebase both caches together in viewport
+    /// sized batches, leaving the physical Screen untouched.
+    fn roll(&mut self, model: &mut TerminalModel, replay: usize, height: usize) {
+        let rows = self
+            .lines
+            .len()
+            .saturating_sub(Self::budget(replay, height));
+        if rows < height {
+            return;
+        }
+        debug_assert!(rows < model.viewport_start);
+        self.trim(rows);
+        model.viewport_start -= rows;
+        model.history_height -= rows;
+        discard_prefix(&mut model.known_lines, rows);
+        discard_prefix(&mut model.known_sources, rows);
+    }
+}
+
+/// Release oversized backing arrays after e.g. a single huge response.
+fn discard_prefix<T>(values: &mut Vec<T>, count: usize) {
+    values.drain(..count);
+    if values.capacity() / 2 > values.len() {
+        values.shrink_to_fit();
     }
 }
 
@@ -5488,6 +5576,7 @@ fn layout_all_from_cached_history(history: &HistoryLayoutCache, tail: TailLayout
 }
 
 /// Lays out the full content (history + above + input + below).
+#[cfg(test)]
 fn layout_all(st: &SharedState) -> LayoutAll {
     let history = HistoryLayoutCache::rebuild(st);
     let tail = layout_tail(st, history.lines.len());
@@ -5618,7 +5707,10 @@ fn redraw_loop(
     let mut screen = Screen::new(w);
     let mut prev_width = w;
     let mut prev_height = h;
-    let mut history_cache = HistoryLayoutCache::default();
+    let mut history_cache = HistoryLayoutCache {
+        width: w,
+        ..Default::default()
+    };
     let mut terminal_model = TerminalModel::default();
 
     loop {
@@ -5627,6 +5719,7 @@ fn redraw_loop(
             &mut writer,
             &mut screen,
             &terminal_model,
+            &mut history_cache,
             prev_width,
             sync_condvar,
         ) {
@@ -5706,6 +5799,7 @@ fn redraw_loop(
             );
         }
 
+        history_cache.roll(&mut terminal_model, pass.redraw_history_size, pass.height);
         prev_width = pass.width;
         prev_height = pass.height;
 
@@ -5774,6 +5868,7 @@ fn render_shutdown_if_requested(
     writer: &mut BufWriter<Box<dyn Write + Send>>,
     screen: &mut Screen,
     terminal_model: &TerminalModel,
+    history: &mut HistoryLayoutCache,
     prev_width: usize,
     sync_condvar: &std::sync::Condvar,
 ) -> bool {
@@ -5789,9 +5884,15 @@ fn render_shutdown_if_requested(
     }
 
     // Final render + move cursor below all content.
-    let layout = layout_all(&st);
+    let reset = st.terminal.invalidate_screen;
+    let rebased = history.prepare(&mut st, reset);
+    let layout = layout_all_from_cached_history(history, layout_tail(&st, history.lines.len()));
     let height = st.terminal.height.max(1);
-    let plan = terminal_model.plan_view(&layout, height);
+    let plan = if reset || rebased {
+        TerminalModel::full_redraw_plan(&layout, height)
+    } else {
+        terminal_model.plan_view(&layout, height)
+    };
     let visible = plan.visible_lines(height);
     let cursor_in_visible = plan.cursor_in_visible(height);
     let status_reset = st.terminal.program_status.release();
@@ -5909,7 +6010,8 @@ fn prepare_redraw_pass(
         (!st.presentation_observations.is_empty()).then(|| st.presentation_observations.capture());
 
     let preparation_started = trace_enabled.then(path_std_time::Instant::now);
-    history_cache.refresh(&mut st);
+    let rebased = history_cache.prepare(&mut st, size_changed || force_full);
+    let force_full = force_full || (rebased && !size_changed);
     let tail = layout_tail(&st, history_cache.lines.len());
     let log_height = history_cache.lines.len() + tail.active_height;
     let fixed_height = tail.fixed_height();

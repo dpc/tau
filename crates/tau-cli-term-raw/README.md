@@ -15,7 +15,12 @@ The layout engine caches wrapped rows for persistent history. On an append,
 removal, or block replacement, it refreshes only the affected suffix. A block
 can appear more than once, so a replacement starts layout at its earliest
 reference. If the replacement leaves the content unchanged, the cache stays
-valid. Replacing the snapshot or changing the width rebuilds the entire cache.
+valid. The cache keeps recent rows for replay and viewport drawing. After
+scrolling, the renderer drops older rows from layout and terminal state but
+keeps the original blocks. After a snapshot replacement, a width change, or
+an edit that affects discarded rows, the renderer rebuilds the cache from
+the newest block backward. It builds styled spans for deferred blocks when
+layout reaches them.
 For a non-scrolling redraw, the renderer combines cached history with newly
 laid-out live, prompt, and status rows, then passes only the visible viewport
 to `Screen::update()`. That method compares the viewport with the previous

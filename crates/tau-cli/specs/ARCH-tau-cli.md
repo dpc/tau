@@ -556,11 +556,11 @@ space for its hidden target. Delimiter markers select left, right, or centered
 cell placement without changing raw provider text; the projection rejects rows
 or aggregate padding beyond its fixed bounds before allocating formatting.
 
-The CLI `redraw_history_size` setting bounds only how many already-rendered
-history rows the terminal UI replays to stdout when rebuilding Tau-owned
-scrollback after a full redraw. It does not truncate in-memory UI state,
-protocol events, durable session logs, provider/model context, or any other
-non-terminal history.
+The CLI `redraw_history_size` setting limits how many history rows the CLI
+replays to stdout when rebuilding Tau-owned scrollback after a full redraw.
+The setting also sizes the derived layout cache. It does not truncate
+retained transcripts, protocol events, durable session logs, provider/model
+context, or any other non-terminal history.
 
 `tau --ephemeral` is a session-persistence mode, not a privacy sandbox. It
 prevents the current harness process from writing session membership logs,

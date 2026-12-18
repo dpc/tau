@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 
 use crate::terminal_history_generation::TerminalHistoryGeneration;
-use crate::{BlockId, StyledBlock};
+use crate::{BlockId, OutputBlock};
 
 /// Rendered output blocks and their placement around the prompt.
 pub(super) struct BlockLayoutState {
     /// Central block storage.
-    pub(super) blocks: HashMap<BlockId, StyledBlock>,
+    pub(super) blocks: HashMap<BlockId, OutputBlock>,
     /// Human-readable labels for diagnostics.
     pub(super) block_debug_ids: HashMap<BlockId, String>,
     /// Next auto-increment id.

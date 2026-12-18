@@ -5071,7 +5071,8 @@ fn verbose_notification_payload_styles_are_independent() {
             "system.notification.payload": {fg: "red"}
         }}"#,
     )
-    .expect("custom notification theme");
+    .expect("custom notification theme")
+    .into();
     renderer.presentation.verbose_mode = true;
     renderer.presentation.show_internal_prompts = true;
     let payload = "**literal** `payload`\nlast line";

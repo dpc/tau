@@ -62,10 +62,11 @@ pinned nearest the prompt while assistant text continues streaming. Provider
 compaction status trails the response so it remains visible when a long response
 fills the viewport.
 
-For an ordinary selected-transcript final, the CLI stages expensive terminal
-projection for a canonical `provider.response_finished` before publishing it. It then retires the
-live thinking, compaction, and response blocks; installs settled reasoning,
-assistant, compaction, statistics, and tool-placeholder history; and publishes
+For an ordinary final in the selected transcript, the CLI stages immutable
+terminal projection inputs for a canonical `provider.response_finished`
+before publishing the settled UI state. It then retires the live thinking,
+compaction, and response blocks; installs settled reasoning, assistant,
+compaction, statistics, and tool-placeholder history; and publishes
 editor and status state inside one redraw-suppressed transaction. A frame may
 therefore contain the complete preceding live state or the complete settled final
 state, but never a partial-final mixture. An already-started redraw may finish the

@@ -227,7 +227,7 @@ impl RendererHandle {
     pub(crate) fn print_output(
         &self,
         debug_id: impl Into<String>,
-        block: impl Into<tau_cli_term::StyledBlock>,
+        block: impl Into<tau_cli_term::OutputBlock>,
     ) -> tau_cli_term::BlockId {
         if let Some(output) = &self.detached {
             output
