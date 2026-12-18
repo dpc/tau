@@ -575,7 +575,7 @@ fn attached_public_terminals_isolate_local_presentation() -> Result<(), Box<dyn 
         assert_transcript_rows(&first_before_resize, &identities.main, &identities)?;
     let first_main_style = first_status.styles;
     const WIDE_AGENT_USAGE: &str =
-        ":agent <new|switch|suspend|resume|auto|name> [agent_id]; current: main; active:";
+        ":agent <new|switch|load|suspend|resume|auto|name> [agent_id]; current: main; active:";
     if !first_before_resize
         .lines()
         .any(|line| line.contains(WIDE_AGENT_USAGE))
