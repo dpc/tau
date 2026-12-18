@@ -936,16 +936,18 @@ fn check_send_refuses_older_peer(connected: bool, minor: u32, expected: &str) {
         .tool_runtime
         .tool_agents
         .insert(call_id.clone(), main_cid.clone());
+    let recipient = format!("&{session}");
+    let body = "café ☕";
     crate::InternalToolHost::new(&mut h)
         .publish_external_agent_message(
             &main_cid,
             session,
             tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
-            "private message".to_owned(),
+            body.to_owned(),
             call_id.clone(),
             ToolName::new("message"),
             tau_proto::ToolType::Function,
-            tau_proto::CborValue::Null,
+            tau_proto::json_to_cbor(&serde_json::json!({"recipient_id":recipient,"message":body})),
             None,
         )
         .expect("start connected send");
@@ -958,12 +960,21 @@ fn check_send_refuses_older_peer(connected: bool, minor: u32, expected: &str) {
     assert!(h.peer_messaging.selecting.is_empty());
     assert!(h.peer_messaging.pending_external_message_auth.is_empty());
     let events = event_log_events(&h);
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, Event::ToolError(error)
-        if error.call_id == call_id && error.message.contains(expected)))
-    );
+    let display = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolError(error)
+                if error.call_id == call_id && error.message.contains(expected) =>
+            {
+                error.display.as_ref()
+            }
+            _ => None,
+        })
+        .expect("selection failure with display");
+    assert_eq!(display.args, recipient);
+    assert_eq!(display.stats.bytes, Some(body.len() as u64));
+    assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+    assert!(display.status_text.is_empty());
     assert!(
         !events
             .iter()

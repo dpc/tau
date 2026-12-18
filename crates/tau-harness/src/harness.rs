@@ -852,7 +852,9 @@ fn bounded_io_error_reason(error: &std::io::Error) -> &'static str {
     }
 }
 
-fn bounded_prompt_feedback_label(raw: &str, byte_limit: usize) -> String {
+/// Bound untrusted text for inline display without control or formatting
+/// characters.
+pub(crate) fn bounded_prompt_feedback_label(raw: &str, byte_limit: usize) -> String {
     const ELLIPSIS: &str = "…";
 
     let mut label = String::with_capacity(byte_limit);

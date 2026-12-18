@@ -881,8 +881,9 @@ impl Harness {
                     );
                     return Ok(());
                 }
-                let display =
+                let mut display =
                     crate::discovery_tool_display(&command.result, crate::DiscoveryKind::Sessions);
+                display.args = command.filter;
                 self.finish_harness_owned_tool_with_cbor_result(
                     &command.conversation_id,
                     command.call_id,

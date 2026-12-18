@@ -8,7 +8,7 @@ use crate::harness::tests::{channel_route as bridge, cli_messaging as cli};
 /// The real provider-to-harness dispatch and Python worker paths emit the same
 /// complete row for each call; only the nested path adds a parent.
 #[test]
-fn channel_control_rows_keep_their_identity_in_all_dispatch_modes() {
+fn control_and_session_discovery_rows_keep_their_identity_in_all_dispatch_modes() {
     use serde_json::json;
 
     for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
@@ -42,6 +42,13 @@ fn channel_control_rows_keep_their_identity_in_all_dispatch_modes() {
                 true,
             ),
             (
+                "session_list",
+                json!({"query":"café\u{202e}fixture","limit":1}),
+                "",
+                "query: café�fixture · limit: 1",
+                false,
+            ),
+            (
                 "channel_action",
                 json!({"operation":"topic_status","destination":"!route:bridge/room"}),
                 "topic_status",
@@ -66,6 +73,12 @@ fn channel_control_rows_keep_their_identity_in_all_dispatch_modes() {
             let td = TempDir::new().expect("state");
             let mut h = messaging(&td);
             h.config.accepted_harness_settings.startup.codemode = mode.into();
+            h.config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role")
+                .enable_tools
+                .push(ToolName::new("session_list"));
             let main = h.main_agent_id().expect("main").clone();
             let sink = bridge::connect(&mut h);
             if verb == "topic_status" {
@@ -111,6 +124,7 @@ fn channel_control_rows_keep_their_identity_in_all_dispatch_modes() {
                 );
                 batch(&mut h, &prompt, &[("outer", "main", &code)]);
             } else {
+                assert!(prompt.tools.iter().any(|spec| spec.name.as_str() == tool));
                 h.handle_provider_response_finished(provider_tool_response(
                     &prompt,
                     "direct",
@@ -143,6 +157,7 @@ fn channel_control_rows_keep_their_identity_in_all_dispatch_modes() {
             assert_display(&display);
             assert_eq!(display.status, tau_proto::ToolUseStatus::InProgress);
             assert_eq!(display.status_text, tau_proto::PROGRESS_INDICATOR_TEXT);
+            assert!(progress.message.is_none() && progress.progress.is_none());
             let call_id = progress.call_id;
             let find_terminal = |h: &Harness| {
                 event_log_events(h).into_iter().find(|e| match e {
@@ -191,6 +206,9 @@ fn channel_control_rows_keep_their_identity_in_all_dispatch_modes() {
                     assert_display(&display);
                     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
                     assert_eq!(display.status_text, "ok");
+                    if tool == "session_list" || tool == "session_connect" {
+                        assert_eq!(display.stats.matches, Some(0));
+                    }
                 }
                 (true, Event::ProviderToolError(error)) => {
                     let display = error.display.expect("failure row");
@@ -692,6 +710,16 @@ assert (await tools.route())["assignments"] == []
         |e| matches!(e, Event::AgentMessageReceived(m) if m.sender_id == main && m.recipient_id == worker)
     ));
     let events = event_log_events(&h);
+    let [listed, _revoked] = nested_calls(&h, "outer", "session_connect")
+        .try_into()
+        .expect("list and revoke");
+    let count = events.iter().find_map(|e| match e {
+        Event::ProviderToolResult(result) if result.call_id == listed => {
+            result.display.as_ref().and_then(|d| d.stats.matches)
+        }
+        _ => None,
+    });
+    assert_eq!(count, Some(1));
     let display = events
         .iter()
         .find_map(|e| match e {

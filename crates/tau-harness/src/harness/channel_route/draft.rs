@@ -16,7 +16,7 @@ pub(crate) struct DraftCompletion {
     pub parties: [(RouteMember, u64); 2],
     /// Exact live offer for a native draft; absent for peer reports.
     pub native: Option<(ConnectionId, tau_proto::ObservationId)>,
-    /// Compact summary of the attempted native message.
+    /// Compact summary of the attempted message.
     display: Option<tau_proto::ToolUseState>,
 }
 
@@ -70,6 +70,7 @@ impl Harness {
         request: &tau_proto::ExternalAgentMessageRequest,
         target: &AgentId,
         call: (ToolCallId, ToolName, tau_proto::ToolType),
+        display: tau_proto::ToolUseState,
     ) -> Result<(), String> {
         let caller = &request.sender_id;
         let peer = &request.recipient_session_id;
@@ -112,7 +113,7 @@ impl Harness {
                 call,
                 refused,
                 native: None,
-                display: None,
+                display: Some(display),
                 parties: [main, worker],
             },
             body,

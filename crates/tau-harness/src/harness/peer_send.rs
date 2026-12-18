@@ -13,7 +13,7 @@ use tau_proto::peer_lane::{
 };
 use tau_proto::{
     AgentMessageKind, ExternalAgentMessageRecipient as Recipient, ExternalAgentMessageRequest,
-    ObservationId,
+    ObservationId, ToolUseState, ToolUseStatus,
 };
 
 use super::peer_consent_io::{AdmittedSocket, observe};
@@ -159,6 +159,7 @@ impl Harness {
                     &request,
                     target,
                     (call.call_id, call.tool_name, call.tool_type),
+                    crate::message_tool_display(&call.details),
                 );
             }
             return Err("no current peer grant for this sender and destination".into());
@@ -264,13 +265,18 @@ impl Harness {
                 if let Some(source) = &s.release {
                     self.fail_peer_review(source, reason);
                 } else {
-                    self.finish_harness_owned_tool_with_error(
+                    self.finish_harness_owned_tool_with_display_error(
                         &s.call.conversation_id,
                         s.call.call_id,
                         s.call.tool_name,
                         s.call.tool_type,
                         reason.into(),
                         None,
+                        Some(ToolUseState {
+                            status: ToolUseStatus::Error,
+                            status_text: String::new(),
+                            ..crate::message_tool_display(&s.call.details)
+                        }),
                     );
                 }
                 return;

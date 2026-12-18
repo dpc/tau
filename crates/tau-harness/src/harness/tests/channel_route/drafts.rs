@@ -32,6 +32,88 @@ fn release(h: &mut Harness) {
     h.handle_disconnect(&crate::test_connection_id("draft-observer"));
 }
 
+#[cfg(feature = "codemode-integration-tests")]
+#[test]
+fn unauthorized_exact_peer_send_keeps_message_row_after_local_draft_settles() {
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .enable_tools
+        .push(ToolName::new("message"));
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let recipient = "&offline-peer/@remote-worker";
+    for (case, commit, body) in [("commit", true, "café ☕"), ("refused", false, "échec")] {
+        let observer = park(&mut h, tau_proto::EventName::AGENT_MESSAGE_RECEIVED);
+        let call = AgentToolCall {
+            call_ref: None,
+            id: case.into(),
+            tool_type: tau_proto::ToolType::Function,
+            name: ToolName::new("message"),
+            arguments: tau_proto::json_to_cbor(&json!({"recipient_id":recipient,"message":body})),
+        };
+        h.ensure_harness_owned_tool_tracking(&worker, &call, &call.name);
+        crate::InternalToolHost::new(&mut h)
+            .publish_external_agent_message(
+                &worker,
+                "offline-peer".parse().expect("session"),
+                tau_proto::ExternalAgentMessageRecipient::Exact(
+                    "remote-worker".parse().expect("agent"),
+                ),
+                body.to_owned(),
+                call.id.clone(),
+                call.name,
+                call.tool_type,
+                call.arguments,
+                None,
+            )
+            .expect("start local draft");
+        assert!(matches!(
+            intercepted_payload(&observer).0,
+            Event::AgentMessageReceived(draft)
+                if draft.sender_id == worker
+                    && draft.recipient_id == main
+                    && draft.message.body().ends_with(body)
+        ));
+        assert!(h.peer_messaging.selecting.is_empty(), "no remote selection");
+        let role = (!commit).then(|| h.config.available_roles.remove("engineer").expect("role"));
+        release(&mut h);
+        if let Some(role) = role {
+            h.config.available_roles.insert("engineer".into(), role);
+        }
+        let events = event_log_events(&h);
+        let errors = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ToolError(error) if error.call_id == call.id => Some(error),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [error] = errors.as_slice() else {
+            panic!("expected one terminal error for {case}: {errors:?}");
+        };
+        let reason = if commit {
+            "received your attempt"
+        } else {
+            "Local draft delivery failed"
+        };
+        assert!(error.message.contains(reason), "{}", error.message);
+        let display = error.display.as_ref().expect("local draft error row");
+        assert_eq!(display.args, recipient);
+        assert_eq!(display.stats.bytes, Some(body.len() as u64));
+        assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+        assert!(display.status_text.is_empty());
+        assert!(display.payload.is_none());
+    }
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn native_drafts_stay_local_until_worker_sends_again() {
     let dir = TempDir::new().expect("state");

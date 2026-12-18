@@ -124,14 +124,20 @@ impl Harness {
         display.publish_progress(self, caller, call, &name);
         let result = self.start_consent_control(caller, call, name.clone(), &display);
         match result {
-            Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
-                caller,
-                call.id.clone(),
-                name,
-                call.tool_type,
-                value,
-                Some(display.finished(None, None)),
-            ),
+            Ok(Some(value)) => {
+                let mut display = display.finished(None, None);
+                if let CborValue::Array(intents) = &value {
+                    display.stats.matches = Some(intents.len() as u64);
+                }
+                self.finish_harness_owned_tool_with_cbor_result(
+                    caller,
+                    call.id.clone(),
+                    name,
+                    call.tool_type,
+                    value,
+                    Some(display),
+                );
+            }
             Ok(None) => {}
             Err(reason) => self.finish_harness_owned_tool_with_display_error(
                 caller,

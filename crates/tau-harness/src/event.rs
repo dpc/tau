@@ -120,6 +120,8 @@ pub(crate) struct SessionDiscoveryCompletedCommand {
     pub(crate) tool_name: tau_proto::ToolName,
     /// Provider-declared tool type.
     pub(crate) tool_type: tau_proto::ToolType,
+    /// Compact scan filters shared by progress and terminal UI rows.
+    pub(crate) filter: String,
     /// Structured redacted discovery result.
     pub(crate) result: tau_proto::CborValue,
 }

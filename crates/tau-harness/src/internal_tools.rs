@@ -810,17 +810,40 @@ impl<'a> InternalToolHost<'a> {
         limit: usize,
     ) {
         self.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
+        let filter = match query.as_deref().filter(|query| !query.is_empty()) {
+            Some(query) => format!(
+                "query: {} · limit: {limit}",
+                crate::harness::bounded_prompt_feedback_label(query, 72)
+            ),
+            None => format!("limit: {limit}"),
+        };
         let Some(permit) = path_crate_runtime_dir::DiscoveryCallPermit::try_acquire() else {
-            self.harness.finish_harness_owned_tool_with_error(
+            self.harness.finish_harness_owned_tool_with_display_error(
                 conversation_id,
                 call.id.clone(),
                 visible_tool_name,
                 call.tool_type,
                 "session discovery is busy; retry later".to_owned(),
                 None,
+                Some(ToolUseState {
+                    args: filter,
+                    status: tau_proto::ToolUseStatus::Error,
+                    ..Default::default()
+                }),
             );
             return;
         };
+        self.publish_tool_progress(
+            conversation_id,
+            call.id.clone(),
+            visible_tool_name.clone(),
+            ToolUseState {
+                args: filter.clone(),
+                status: tau_proto::ToolUseStatus::InProgress,
+                status_text: tau_proto::PROGRESS_INDICATOR_TEXT.to_owned(),
+                ..Default::default()
+            },
+        );
         let tx = self.harness.runtime_io.tx.clone();
         let current_session_id = self.harness.session_runtime.current_session_id.clone();
         let inter_session_policy = self.harness.peer_access(PeerDirections::Outgoing);
@@ -830,6 +853,7 @@ impl<'a> InternalToolHost<'a> {
             call_id: call.id.clone(),
             tool_name: visible_tool_name,
             tool_type: call.tool_type,
+            filter,
             result: CborValue::Null,
         };
         std::thread::spawn(move || {
