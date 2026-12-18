@@ -106,18 +106,35 @@ pub(super) fn checked_extension_data_path(
     rel: &Path,
     allow_missing_leaf: bool,
 ) -> Result<PathBuf, ExtensionDataError> {
-    std::fs::create_dir_all(root)
-        .map_err(|error| ExtensionDataError::io("failed to create extension data root", error))?;
-    let root_metadata = std::fs::symlink_metadata(root)
-        .map_err(|error| ExtensionDataError::io("failed to stat extension data root", error))?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+    let stat_root = || std::fs::symlink_metadata(root);
+    let root_metadata = match stat_root() {
+        Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(root).map_err(|error| {
+                ExtensionDataError::io("failed to create extension data root", error)
+            })?;
+            stat_root()
+        }
+        result => result,
+    }
+    .map_err(|error| ExtensionDataError::io("failed to stat extension data root", error))?;
+    if !root_metadata.is_dir() {
         return Err(ExtensionDataError::new(
             tau_proto::ExtensionDataErrorKind::NotDir,
             "extension data root is not a real directory",
         ));
     }
-    set_private_dir_permissions(root)
-        .map_err(|error| ExtensionDataError::io("failed to chmod extension data root", error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Avoid metadata writes on ordinary reads, especially across harnesses
+        // that share the same Secret root.
+        if root_metadata.permissions().mode() & 0o7777 != 0o700 {
+            set_private_dir_permissions(root).map_err(|error| {
+                ExtensionDataError::io("failed to chmod extension data root", error)
+            })?;
+        }
+    }
     reject_symlink_ancestors(root, rel)?;
     if allow_missing_leaf {
         create_private_ancestor_dirs(root, rel)?;

@@ -518,6 +518,103 @@ fn list_files_rejects_directories_larger_than_extension_data_limit() {
     assert_eq!(err.kind, tau_proto::ExtensionDataErrorKind::QuotaExceeded);
 }
 
+/// Initial reads still create a missing private root, and later reads repair
+/// its mode, including clearing unexpected special permission bits.
+#[cfg(unix)]
+#[test]
+fn secret_read_creates_missing_root_and_repairs_its_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("secrets/ext/test");
+    let read = || read_credential(&root);
+    let mode = || std::fs::metadata(&root).expect("root").permissions().mode() & 0o7777;
+
+    let err = read().expect_err("credential absent");
+    assert_eq!(err.kind, tau_proto::ExtensionDataErrorKind::NotFound);
+    assert_eq!(mode(), 0o700);
+
+    std::fs::write(root.join("credential.json"), b"credential").expect("credential");
+    for wrong_mode in [0o755, 0o1700] {
+        std::fs::set_permissions(&root, path_std_fs::Permissions::from_mode(wrong_mode))
+            .expect("set wrong mode");
+        assert_eq!(mode(), wrong_mode);
+        assert_eq!(
+            read().expect("read after mode repair"),
+            tau_proto::ExtensionDataValue::ReadFile {
+                contents: b"credential".to_vec(),
+            }
+        );
+        assert_eq!(mode(), 0o700);
+    }
+}
+
+/// A hot read of a correctly protected root makes no attribute-changing
+/// operation. inotify detects a same-mode chmod even within one ctime tick.
+#[cfg(target_os = "linux")]
+#[test]
+fn secret_read_does_not_chmod_a_private_root_again() {
+    use std::mem::MaybeUninit;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    std::fs::set_permissions(root, path_std_fs::Permissions::from_mode(0o700)).expect("private");
+    std::fs::write(root.join("credential.json"), b"credential").expect("credential");
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).expect("inotify");
+    inotify::add_watch(&watch, root, WatchFlags::ATTRIB).expect("watch root attributes");
+
+    read_credential(root).expect("read from private root");
+
+    let mut buf = [MaybeUninit::uninit(); 1024];
+    let event = inotify::Reader::new(watch, &mut buf)
+        .next()
+        .expect_err("read must not modify root attributes");
+    assert_eq!(event, rustix::io::Errno::AGAIN);
+}
+
+/// A Secret read never treats a root symlink as a directory, even if its
+/// target exists and contains the requested file.
+#[cfg(unix)]
+#[test]
+fn secret_read_rejects_symlink_and_non_directory_roots() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let real = temp.path().join("real");
+    let link = temp.path().join("link");
+    std::fs::create_dir(&real).expect("target");
+    std::fs::set_permissions(&real, path_std_fs::Permissions::from_mode(0o755))
+        .expect("target mode");
+    let file = real.join("credential.json");
+    std::fs::write(&file, b"credential").expect("credential");
+    symlink(&real, &link).expect("symlink to target");
+
+    for root in [&link, &file] {
+        let err = read_credential(root).expect_err("reject non-directory root");
+        assert_eq!(err.kind, tau_proto::ExtensionDataErrorKind::NotDir);
+    }
+    assert_eq!(
+        std::fs::metadata(&real)
+            .expect("target")
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o755
+    );
+}
+
+#[cfg(unix)]
+fn read_credential(root: &Path) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
+    run_extension_data_read_file_with_limit(
+        root,
+        "credential.json".to_owned(),
+        MAX_SECRET_DATA_FILE_BYTES,
+    )
+}
+
 /// Proves CAS replaces only an exact generation and rejects a stale writer.
 #[test]
 fn compare_and_swap_replaces_only_the_expected_generation() {
