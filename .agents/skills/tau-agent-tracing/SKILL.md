@@ -24,6 +24,14 @@ tau agent trace <agent-id> --include-descendants \
 jq -c 'select(.record_type != "header")' "$trace"
 ```
 
+Pass a bare agent ID. Use `--agents-dir` to override the default journal
+directory (`<state-dir>/agents`). Use `session/agent` only with
+`agent_trace_summary`.
+
+If an inherited `TAU_MODEL_ALIASES` setting makes the CLI report that aliases
+are only valid when starting a new harness instance, rerun the command with
+`env -u TAU_MODEL_ALIASES` as a prefix.
+
 This view covers ordinary provider accounting, tool/background lifecycle, typed
 waits, outer turns, and standalone compaction without prompt, tool, or response
 bodies. Useful filters include:

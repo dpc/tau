@@ -6,6 +6,9 @@ semantic timeline; use explicit `--format tau-jsonl` for the complete journal
 artifact. It does not contact or attach to a harness and does not capture transient provider
 HTTP bodies, streaming deltas, or harness phase timing.
 
+Pass a bare agent ID such as `finished-worker`. The offline CLI reads journals
+from `--agents-dir`; use `session/agent` only with `agent_trace_summary`.
+
 ```console
 tau agent trace <agent-id> \
   [--include-descendants] \
@@ -61,7 +64,9 @@ An explicit per-tool `disable_tools` entry still overrides group enablement.
 ## Export from an agent
 
 Call `agent_trace_export` with `{"agent_id":"finished-worker"}` to get
-content-free `agent-performance-jsonl`. To inspect what the agent did, set
+content-free `agent-performance-jsonl`. Pass a bare agent ID even when the
+export includes cross-session occurrences covered by a grant. To inspect what
+the agent did, set
 `"format":"agent-tools-jsonl"`. This format includes lite text, reasoning,
 messages, tool arguments, and outputs that may contain secrets.
 

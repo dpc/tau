@@ -9,15 +9,18 @@ Call `agent_trace_summary {}` for your outer-turn starts and ends and those of y
 
 `ctx` shows the provider's input-token count from the first or last ordinary prompt. `status` shows the last accepted status trailer in the turn. `tools` counts visible provider-declared tool calls; `turns` counts visible ordinary prompt starts, including tool continuations.
 
-For detailed evidence, call `agent_trace_export` with
-the agent's `agent_id`, then pass the returned `blob` key to `import`. Start
-with the default content-free performance JSONL. Set `format` to
+For detailed evidence, call `agent_trace_export` with a bare agent ID such as
+`finished-worker`, then pass the returned `blob` key to `import`. Start with
+the default content-free performance JSONL. Set `format` to
 `agent-tools-jsonl` to inspect what the agent did within the export limits. The
 tool selects attributable work from your session and from project roots the
 calling harness has granted access to. Check `truncated` and the selected
 sequence range. Treat the key as sensitive.
 
-For offline CLI inspection, choose the least sensitive projection:
+For offline inspection, pass a bare agent ID to `tau agent trace`. Use
+`--agents-dir` to override the default journal directory (`<state-dir>/agents`).
+Use `session/agent` only with `agent_trace_summary`. Choose the least sensitive
+projection:
 
 ```console
 tau agent trace <agent-id> --include-descendants --format agent-performance-jsonl
