@@ -377,7 +377,7 @@ impl ClientHandle {
     /// thread has stopped, the encoded frame exceeds 8 MiB, the frame cannot be
     /// encoded or flushed, or the writer reports an I/O failure. A synchronous
     /// `ConfigError` waits for accepted pre-Ready detached output to drain
-    /// before entering the writer lane.
+    /// before writing the diagnostic.
     pub fn send(&self, message: tau_proto::HarnessInputMessage) -> ClientResult<()> {
         if matches!(&message, tau_proto::HarnessInputMessage::Ready(_)) {
             return Err(ClientError::handler(
@@ -973,6 +973,18 @@ impl ClientHandle {
 
     /// Atomically reject or publish the one terminal startup Ready frame.
     pub(crate) fn send_ready(&self, message: Option<String>) -> ClientResult<()> {
+        let ack = self.enqueue_ready(message)?;
+        Self::wait_for_ack(ack)?;
+        self.startup_complete.store(true, Ordering::Release);
+        self.sockets.activate();
+        Ok(())
+    }
+
+    /// Commit the startup decision under the gate, without waiting for I/O.
+    fn enqueue_ready(
+        &self,
+        message: Option<String>,
+    ) -> ClientResult<mpsc::Receiver<ClientResult<()>>> {
         let mut gate = self.startup_gate.lock().expect("lock startup gate");
         gate.check_ready_authority()?;
         let ack =
@@ -980,11 +992,7 @@ impl ClientHandle {
                 message,
             }))?;
         gate.mark_ready_enqueued();
-        drop(gate);
-        Self::wait_for_ack(ack)?;
-        self.startup_complete.store(true, Ordering::Release);
-        self.sockets.activate();
-        self.activate_detached()
+        Ok(ack)
     }
 
     /// Replays accepted configuration-derived output after static declarations.

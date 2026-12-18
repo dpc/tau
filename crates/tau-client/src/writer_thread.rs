@@ -197,14 +197,18 @@ where
         let result = match command {
             WriterCommand::Send(mut output, ack) => {
                 let result = write_output(&mut writer, &mut output);
-                let should_stop = result.is_err();
-                let ack_result = result.as_ref().copied().map_err(clone_error);
+                // Runtime commands can already be queued behind Ready. Activate
+                // here, before acknowledging it, without waiting for the drain.
+                let ready = matches!(output.message(), tau_proto::HarnessInputMessage::Ready(_));
+                let ack_result = match &result {
+                    Ok(()) if ready => receiver.detached.activate(),
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(clone_error(error)),
+                };
                 let _ = ack.send(ack_result);
-                if should_stop {
-                    result
-                } else {
-                    drain_detached_batch(&mut writer, &receiver.detached)
-                }
+                // Shutdown can close admission during Ready flush. Activation
+                // then fails for the runner, but the closed FIFO still drains.
+                result.and_then(|()| drain_detached_batch(&mut writer, &receiver.detached))
             }
             WriterCommand::DetachedReady => drain_detached_batch(&mut writer, &receiver.detached),
             WriterCommand::SendAfterDetached(mut output, ack) => {

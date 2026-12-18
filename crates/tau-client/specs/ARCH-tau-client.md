@@ -219,8 +219,11 @@ then use the ordered barrier only after process draining has ended. See
 [SPEC-streamed-tool-output](../../../specs/SPEC-streamed-tool-output.md).
 
 Before `Ready`, the FIFO retains accepted output without writing it. The writer
-activates ordered draining only after flushing `Ready`, so runtime output cannot
-overtake pre-Ready output. A successfully admitted pre-Ready `ConfigError`
+activates draining after flushing `Ready` and before acknowledging it. The writer
+then drains a captured batch before processing the next command, so runtime
+output cannot overtake pre-Ready output. If shutdown already closed admission,
+the writer reports `WriterClosed` to the runner and still drains accepted output.
+A successfully admitted pre-Ready `ConfigError`
 instead rejects `Ready`, activates draining, and remains behind every earlier
 accepted detached frame; synchronous pre-Ready `ConfigError` likewise drains
 earlier accepted FIFO entries before its acknowledged write. `Ready` is
