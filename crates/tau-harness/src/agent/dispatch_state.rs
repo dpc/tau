@@ -44,6 +44,10 @@ pub(crate) struct AgentDispatchState {
     pub(crate) pending_replay_activation: bool,
     /// Whether terminal teardown has begun and new work must be rejected.
     pub(crate) terminating: bool,
+    /// Invalidates trigger publications still parked behind interception.
+    pub(crate) inline_compaction_generation: u64,
+    /// Live inline request, never reconstructed from transcript history.
+    pub(crate) inline_compaction: Option<InlineCompaction>,
     /// Durable standalone-compaction runtime projection.
     pub(crate) activation_dispatch: ActivationDispatchState,
     /// Pending user/control-plane request to stop this conversation at
@@ -65,6 +69,17 @@ pub(crate) struct AgentDispatchState {
     pub(crate) prompt_index_initialized: bool,
     /// Correlation owned by one admitted prompt's first ordinary inference.
     pub(crate) next_prompt: Option<PromptCorrelation>,
+}
+
+/// A committed trigger awaiting dispatch or owned by one finite attempt.
+#[derive(Debug)]
+pub(crate) struct InlineCompaction {
+    /// Exact occurrence; passive input may follow it before dispatch.
+    pub(crate) node: tau_core::NodeId,
+    /// Destination selected by the inline command.
+    pub(crate) model: tau_proto::ModelId,
+    /// Bound at checkpoint claim; only a retry-safe failure can transfer it.
+    pub(crate) attempt: Option<AgentPromptId>,
 }
 
 /// One transient UI correlation; hints cannot outlive their request IDs.
@@ -116,6 +131,12 @@ impl ProviderDispatch {
 }
 
 impl AgentDispatchState {
+    /// Retire both the committed control and any uncommitted inline intent.
+    pub(crate) fn invalidate_inline_compaction(&mut self) {
+        self.inline_compaction = None;
+        self.inline_compaction_generation = self.inline_compaction_generation.wrapping_add(1);
+    }
+
     /// Discard queued prompts and any discovery-owned intent to fold them.
     pub(crate) fn clear_pending_prompts(&mut self) {
         self.pending_prompts.clear();

@@ -26,7 +26,9 @@ mod work_status;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 pub(crate) use delivery_schedule::{DeliveryDeadlineKind, DeliverySchedule};
-pub(crate) use dispatch_state::{AgentDispatchState, PromptCorrelation, ProviderDispatch};
+pub(crate) use dispatch_state::{
+    AgentDispatchState, InlineCompaction, PromptCorrelation, ProviderDispatch,
+};
 pub(crate) use execution_state::AgentExecutionState;
 pub(crate) use foreground_tool_round::ForegroundToolRound;
 pub(crate) use identity_state::{AgentIdentityState, ContextModelSelection, PreparedAgentContext};
@@ -947,6 +949,8 @@ impl Agent {
                 last_prompt_id: None,
                 next_prompt_index: 0,
                 prompt_index_initialized: false,
+                inline_compaction_generation: 0,
+                inline_compaction: None,
                 next_prompt: None,
             },
             turn: AgentTurnRuntimeState {

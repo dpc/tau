@@ -729,7 +729,10 @@ pub(crate) enum AgentPublishCompletion {
     },
     /// Dispatch inline compaction only after its trigger commits. Rejection
     /// abandons this process-local intent rather than creating retry ownership.
-    InlineCompactionDispatch,
+    InlineCompactionDispatch {
+        model: tau_proto::ModelId,
+        generation: u64,
+    },
     /// Retain a local pre-delivery failure or retry cancellation until its
     /// terminal fact commits.
     LocalDispatchFailure {
@@ -1012,7 +1015,7 @@ impl AgentPublishCompletion {
             } => owned_publication.as_ref(),
             Self::CorrelatedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch => None,
+            | Self::InlineCompactionDispatch { .. } => None,
         }
     }
 
@@ -1074,7 +1077,7 @@ impl AgentPublishCompletion {
             } => Some(owned_publication),
             Self::CorrelatedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch => None,
+            | Self::InlineCompactionDispatch { .. } => None,
         }
     }
 
@@ -1105,7 +1108,7 @@ impl AgentPublishCompletion {
             | Self::OrdinarySteer { .. } => Some(OwnedPublicationBranch::SemanticParent),
             Self::CorrelatedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch => None,
+            | Self::InlineCompactionDispatch { .. } => None,
         }
     }
 
@@ -1170,7 +1173,7 @@ impl AgentPublishCompletion {
             | Self::UncertainSupersession { .. }
             | Self::CorrelatedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch
+            | Self::InlineCompactionDispatch { .. }
             | Self::GatedFinal { .. }
             | Self::OutputLengthSteer { .. }
             | Self::OutputLengthDormantRepair { .. }
@@ -2485,7 +2488,7 @@ impl Harness {
             AgentPublishCompletion::RollingCompactionStart { .. } => false,
             AgentPublishCompletion::CorrelatedPrompt { .. }
             | AgentPublishCompletion::InitialPromptSubmission { .. } => false,
-            AgentPublishCompletion::InlineCompactionDispatch => false,
+            AgentPublishCompletion::InlineCompactionDispatch { .. } => false,
         };
         let agent_id = self.agent_id_for_event(&event).or_else(|| {
             self.agent_runtime

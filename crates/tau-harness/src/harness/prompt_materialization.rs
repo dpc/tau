@@ -1585,7 +1585,18 @@ impl Harness {
                 }),
             );
         }
-        if compaction_transaction.is_some() {
+        let live_inline = matches!(
+            (&conv.dispatch.inline_compaction, &checkpointed_inference, tree, head),
+            (Some(inline), Some((prompt, _)), Some(tree), Some(head))
+                if inline.attempt.as_ref() == Some(prompt)
+                    && inline.model == model
+                    && self.provider_runtime.model_info.get(&model).is_some_and(|info| info.supports_compaction)
+                    && tree.active_provider_window_contains(
+                        tau_proto::AgentHead::Node(head),
+                        tau_proto::AgentHead::Node(inline.node),
+                    )
+        );
+        if compaction_transaction.is_some() || live_inline {
             context.blocks.push(tau_proto::ContextBlock::UserInput(
                 tau_proto::UserInputBlock {
                     items: vec![ContextItem::CompactionTrigger],

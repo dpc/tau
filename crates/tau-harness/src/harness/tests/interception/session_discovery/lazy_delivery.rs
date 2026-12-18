@@ -460,3 +460,58 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     )).count(), 5);
     h.shutdown().expect("shutdown");
 }
+
+/// A passive delivery can overtake the committed inline trigger before
+/// checkpointing. The control item still terminates the materialized prompt.
+#[test]
+fn discovery_overtaking_inline_trigger_precedes_its_control_item() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    crate::harness::tests::dispatch::enable_remote_compaction_for_test_model(&mut h);
+    h.apply_fixture_session(
+        &crate::test_connection_id("discovery"),
+        snapshot(
+            vec![skill(
+                &tmp.path().join("skill.md"),
+                "inline-discovery",
+                None,
+            )],
+            vec![],
+        ),
+    );
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        h.session_runtime.current_session_id.clone(),
+        Some(id.as_str()),
+    );
+    let events = event_log_events(&h);
+    let trigger = events
+        .iter()
+        .position(|e| matches!(e, Event::AgentCompactionTriggered(_)))
+        .expect("trigger");
+    let delivery = events
+        .iter()
+        .position(
+            |e| matches!(e, Event::AgentUserMessageInjected(i) if i.discovery_context.is_some()),
+        )
+        .expect("discovery");
+    assert!(trigger < delivery);
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert!(
+        serde_json::to_string(&prompt.context)
+            .expect("context")
+            .contains("inline-discovery")
+    );
+    let items = prompt.context.flatten();
+    assert_eq!(items.last(), Some(&ContextItem::CompactionTrigger));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| matches!(i, ContextItem::CompactionTrigger))
+            .count(),
+        1
+    );
+    h.shutdown().expect("shutdown");
+}

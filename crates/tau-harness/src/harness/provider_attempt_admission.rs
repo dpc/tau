@@ -407,6 +407,9 @@ impl Harness {
             )
             .is_ok_and(|report| !report.delivered_to.is_empty());
         if !delivered {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                agent.dispatch.inline_compaction = None;
+            }
             self.prompt_coordination
                 .provider_admission
                 .pending

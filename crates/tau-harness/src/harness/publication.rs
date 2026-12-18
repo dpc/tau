@@ -3091,8 +3091,18 @@ impl Harness {
             {
                 c.turn.work_status.record_reminder_delivery();
             }
+            if let Event::ProviderResponseFinished(response) = &event
+                && c.dispatch
+                    .inline_compaction
+                    .as_ref()
+                    .and_then(|inline| inline.attempt.as_ref())
+                    == Some(&response.agent_prompt_id)
+            {
+                c.dispatch.inline_compaction = None;
+            }
             match (&event, append_outcome.as_ref()) {
                 (Event::AgentHeadMoved(moved), _) => {
+                    c.dispatch.invalidate_inline_compaction();
                     c.identity.head = moved.head.as_option();
                     c.identity.branch_generation = c.identity.branch_generation.saturating_add(1);
                     c.execution.loop_guard.invalidate_branch();

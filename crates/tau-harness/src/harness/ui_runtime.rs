@@ -431,6 +431,7 @@ impl Harness {
             self.send_ui_error_response(client_id, "cancellation is already pending");
             return;
         }
+        conv.dispatch.invalidate_inline_compaction();
         self.cancel_pending_context_claim(&cid);
         self.release_provider_attempt_for_agent(&cid);
         let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
@@ -1965,6 +1966,7 @@ impl Harness {
             self.send_ui_error_response(client_id, message);
             return Ok(true);
         }
+        let model_changed = self.model_for_agent_role(conv).as_ref() != Some(&resolved);
         self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::ModelChanged);
         let conv = self
             .agent_runtime
@@ -1973,6 +1975,9 @@ impl Harness {
             .get_mut(&cid)
             .expect("selected agent remains loaded");
         conv.turn.idle_compaction = None;
+        if model_changed {
+            conv.dispatch.invalidate_inline_compaction();
+        }
         conv.identity.model_override = Some(select.model.clone());
         *conv.identity.context_model.get_mut() = Some(crate::agent::ContextModelSelection {
             requested: select.model.clone(),

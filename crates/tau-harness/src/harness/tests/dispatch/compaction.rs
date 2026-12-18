@@ -7,6 +7,7 @@ use crate::agent::LoopCycleState;
 mod acceptance_teardown;
 mod checkpoint_recovery;
 mod growth_policy;
+mod inline_trigger;
 mod inline_wait;
 mod local_effectiveness;
 mod native_publication;

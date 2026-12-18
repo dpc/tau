@@ -473,13 +473,15 @@ impl Harness {
             .agent_id
             .clone()
             .expect("admitted manual compaction has a durable target");
-        let standalone_model = self.model_for_agent_role(conv).filter(|model| {
-            self.provider_runtime
-                .model_info
-                .get(model)
-                .is_some_and(tau_proto::ProviderModelInfo::supports_explicit_standalone_compaction)
-        });
-        if let Some(model) = standalone_model {
+        let Some(model) = self.model_for_agent_role(conv) else {
+            return;
+        };
+        if self
+            .provider_runtime
+            .model_info
+            .get(&model)
+            .is_some_and(tau_proto::ProviderModelInfo::supports_explicit_standalone_compaction)
+        {
             let current_head = conv
                 .identity
                 .head
@@ -561,7 +563,10 @@ impl Harness {
                 originator: conv.identity.originator.clone(),
                 resume_inference: false,
             }),
-            Some(AgentPublishCompletion::InlineCompactionDispatch),
+            Some(AgentPublishCompletion::InlineCompactionDispatch {
+                model,
+                generation: conv.dispatch.inline_compaction_generation,
+            }),
             false,
         );
     }

@@ -189,6 +189,9 @@ impl Harness {
             .provider_admission
             .deadlines
             .remove(&(retry.due, cid.clone()));
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.dispatch.invalidate_inline_compaction();
+        }
         // Escape already queued the stop if it arrived during failure
         // publication.
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
@@ -395,6 +398,11 @@ impl Harness {
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.in_flight_prompt = None;
             if checkpoint.is_some() {
+                if let Some(inline) = &mut agent.dispatch.inline_compaction
+                    && inline.attempt.as_ref() == Some(prompt)
+                {
+                    inline.attempt = Some(failed.retry.successor_agent_prompt_id.clone());
+                }
                 agent.dispatch.activation_dispatch =
                     path_crate_agent::ActivationDispatchState::None;
             } else if let path_crate_agent::ActivationDispatchState::Running {

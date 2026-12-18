@@ -1849,13 +1849,9 @@ fn assemble_prompt_context_window(
                     },
                 ));
             }
-            AgentEntry::CompactionTrigger { .. } => {
-                blocks.push(tau_proto::ContextBlock::UserInput(
-                    tau_proto::UserInputBlock {
-                        items: vec![ContextItem::CompactionTrigger],
-                    },
-                ));
-            }
+            // A request to compact is not reusable history. Materialization
+            // adds the live request's control item after the selected window.
+            AgentEntry::CompactionTrigger { .. } => {}
             AgentEntry::UserInput {
                 items,
                 submission_source,

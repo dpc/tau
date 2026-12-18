@@ -378,12 +378,22 @@ impl Harness {
             })
     }
 
-    /// Close an accepted startup whose initial dispatch cannot be admitted.
+    /// Abandon unclaimed inline work on dispatch rejection, and close an
+    /// accepted startup if this was its initial dispatch.
     pub(super) fn fail_start_dispatch_for_agent(
         &mut self,
         cid: &AgentId,
         reason: tau_proto::AgentStartFailure,
     ) -> bool {
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && agent
+                .dispatch
+                .inline_compaction
+                .as_ref()
+                .is_some_and(|inline| inline.attempt.is_none())
+        {
+            agent.dispatch.inline_compaction = None;
+        }
         let start_id = self
             .agent_runtime
             .agent_registry

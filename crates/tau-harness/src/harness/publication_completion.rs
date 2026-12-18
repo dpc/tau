@@ -602,7 +602,7 @@ impl Harness {
                 | AgentPublishCompletion::ToolTerminal { .. }
                 | AgentPublishCompletion::CorrelatedPrompt { .. }
                 | AgentPublishCompletion::InitialPromptSubmission { .. }
-                | AgentPublishCompletion::InlineCompactionDispatch
+                | AgentPublishCompletion::InlineCompactionDispatch { .. }
                 | AgentPublishCompletion::OutputLengthSteer { .. }
                 | AgentPublishCompletion::OutputLengthDormantRepair { .. }
                 | AgentPublishCompletion::ReactiveContextRecoveryStart { .. }
@@ -917,7 +917,19 @@ impl Harness {
         completion: AgentPublishCompletion,
         through: tau_proto::AgentHead,
     ) {
-        if matches!(completion, AgentPublishCompletion::InlineCompactionDispatch) {
+        if let AgentPublishCompletion::InlineCompactionDispatch { model, generation } = completion {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+                && generation == agent.dispatch.inline_compaction_generation
+            {
+                agent.dispatch.inline_compaction =
+                    through
+                        .as_option()
+                        .map(|node| crate::agent::InlineCompaction {
+                            node,
+                            model,
+                            attempt: None,
+                        });
+            }
             self.dispatch_prompt_after_publish_idle(cid);
             return;
         }
@@ -1437,7 +1449,10 @@ impl Harness {
             // The input was not admitted; discard its transient correlation.
             return;
         }
-        if matches!(completion, AgentPublishCompletion::InlineCompactionDispatch) {
+        if matches!(
+            completion,
+            AgentPublishCompletion::InlineCompactionDispatch { .. }
+        ) {
             // Inline compatibility has no durable request or retained retry.
             // The ordinary publication failure notice remains its diagnostic.
             return;
@@ -5582,6 +5597,18 @@ impl Harness {
                 .reduce(|a, b| a && b)
         });
         triggers.claim = Some((agent_prompt_id.clone(), inherited));
+        if let Some(inline) = &mut agent.dispatch.inline_compaction {
+            if inline.model == selection.model
+                && inline
+                    .attempt
+                    .as_ref()
+                    .is_none_or(|id| id == &agent_prompt_id)
+            {
+                inline.attempt = Some(agent_prompt_id.clone());
+            } else {
+                agent.dispatch.inline_compaction = None;
+            }
+        }
         agent.dispatch.activation_dispatch =
             path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
                 retry: retry.map(Box::new),
