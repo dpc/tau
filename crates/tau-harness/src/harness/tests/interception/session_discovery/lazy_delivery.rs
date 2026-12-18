@@ -5,7 +5,8 @@ use super::workdir_refresh::{
 };
 use super::*;
 use crate::harness::tests::dispatch::{
-    final_tool_result, provider_tool_response, shared_test_tool_spec,
+    enable_remote_compaction_for_test_model, final_tool_result, provider_tool_response,
+    shared_test_tool_spec,
 };
 
 /// Initial discovery remains passive until an ordinary turn, appears only in
@@ -467,7 +468,7 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
 fn discovery_overtaking_inline_trigger_precedes_its_control_item() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
-    crate::harness::tests::dispatch::enable_remote_compaction_for_test_model(&mut h);
+    enable_remote_compaction_for_test_model(&mut h);
     h.apply_fixture_session(
         &crate::test_connection_id("discovery"),
         snapshot(

@@ -1,5 +1,7 @@
 //! Admission races between worker settlement and credential FIFO drain.
 
+use tau_provider_codex::oauth::OAuthError;
+
 use super::*;
 use crate::openai_tests::cache_refresh_admission_tests::{reply, with_runtime};
 use crate::openai_tests::{chatgpt_auth, input_event, prompt};
@@ -74,9 +76,7 @@ fn prompt_oauth_401_overtakes_settled_waiter_before_preparation() {
                 .send(WorkerMessage::PromptOAuthRefreshFinished {
                     key,
                     owner,
-                    result: Err(tau_provider_codex::oauth::OAuthError::from_http_response(
-                        502, "{}",
-                    )),
+                    result: Err(OAuthError::from_http_response(502, "{}")),
                 })
                 .expect("transient failure");
             if parked {

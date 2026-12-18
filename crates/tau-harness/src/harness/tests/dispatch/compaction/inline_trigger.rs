@@ -1,6 +1,7 @@
 //! Inline control belongs to one live request, not the history it leaves
 //! behind.
 
+use super::super::provider_retry::make_retry_due;
 use super::*;
 
 fn request(h: &mut Harness, cid: &AgentId) {
@@ -249,7 +250,7 @@ fn inline_trigger_follows_only_the_retry_successor() {
     )
     .expect("retryable failure");
     append_user_message_via_event(&mut h, "s1", "during backoff");
-    super::super::provider_retry::make_retry_due(&mut h, &cid);
+    make_retry_due(&mut h, &cid);
     let retry = read_nth_prompt_created(&h, 1);
     assert_eq!(context_text_count(&retry, "during backoff"), 1);
     assert_trigger(&retry.context, true);
