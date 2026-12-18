@@ -7228,6 +7228,17 @@ fn tool_prompt_fragment_heading_uses_model_visible_tool_name() {
 /// while an exact replacement registration waits behind the Ready barrier.
 #[test]
 fn queued_tool_call_waits_for_staged_provider_until_ready() {
+    check_staged_tool_dispatch(None);
+}
+
+#[test]
+fn replacement_declaration_releases_staged_tool_call() {
+    for action in [InterceptAction::Pass(None), InterceptAction::Drop] {
+        check_staged_tool_dispatch(Some(action));
+    }
+}
+
+fn check_staged_tool_dispatch(reply: Option<InterceptAction>) {
     // Regression: prompt-owned calls must use the prompt's advertised tool
     // snapshot, not current role policy. A tool can sit behind another
     // in-flight call after the live provider disappears, current policy changes
@@ -7277,6 +7288,7 @@ fn queued_tool_call_waits_for_staged_provider_until_ready() {
         .push(ToolName::new("staged_tool"));
 
     let staged_sink = connect_handshaking_tool(&mut h, "conn-staged-tool");
+    h.extensions.initial_tool_preflight_complete = true;
     h.handle_extension_event(
         "conn-staged-tool",
         TestProtocolItem::Event(Event::ToolRegistrationDeclared(
@@ -7368,6 +7380,32 @@ fn queued_tool_call_waits_for_staged_provider_until_ready() {
     assert_eq!(h.tool_routing.tool_runtime.tool_turn.pending_len(), 1);
     assert_eq!(h.tool_routing.tool_runtime.tool_turn.in_flight_len(), 0);
 
+    if reply.is_some() {
+        // The waiting call already sees the staged registration. A separate
+        // declaration now holds the replacement behind Ready.
+        connect_test_tool(&mut h, "interceptor");
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::TOOL_REGISTRATION_DECLARED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("register interceptor");
+        h.handle_extension_event(
+            "conn-staged-tool",
+            TestProtocolItem::Event(Event::ToolRegistrationDeclared(
+                tau_proto::ToolRegistrationDeclared {
+                    tool: staged_tool_spec("other_tool"),
+                    tool_group: None,
+                    prompt_fragment: None,
+                },
+            )),
+        )
+        .expect("park other declaration");
+    }
     h.handle_extension_message(
         &crate::test_connection_id("conn-staged-tool"),
         TestMessage::Ready(tau_proto::Ready {
@@ -7376,7 +7414,28 @@ fn queued_tool_call_waits_for_staged_provider_until_ready() {
     )
     .expect("ready");
 
-    assert!(sink_has_tool_invoke(&staged_sink, "call-staged"));
+    let parked = reply.is_some();
+    if let Some(action) = reply {
+        assert!(!sink_has_tool_invoke(&staged_sink, "call-staged"));
+        assert_eq!(h.tool_routing.tool_runtime.tool_turn.pending_len(), 1);
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("resolve other declaration");
+    }
+    assert_eq!(
+        staged_sink
+            .lock()
+            .expect("sink")
+            .iter()
+            .filter(|routed| matches!(
+                peel_inner_event(&routed.frame),
+                Some(Event::ToolStarted(invoke)) if invoke.call_id.as_str() == "call-staged"
+            ))
+            .count(),
+        1
+    );
     assert_eq!(
         h.tool_routing
             .tool_runtime
@@ -7387,7 +7446,12 @@ fn queued_tool_call_waits_for_staged_provider_until_ready() {
     );
     let ownership = crate::tool_turn::finish_pending_tool_ownership_probe("call-staged");
     assert_eq!(ownership.pending_clones, 0);
-    assert_eq!(ownership.candidate_visits, 3);
+    // Ready checks the waiting call once even if activation is still parked.
+    if parked {
+        assert_eq!(ownership.candidate_visits, 4);
+    } else {
+        assert_eq!(ownership.candidate_visits, 3);
+    }
     assert_eq!(ownership.queue_pops, 1);
     assert_ne!(ownership.admission_text_ptr, 0);
     assert_eq!(ownership.admission_text_ptr, ownership.popped_text_ptr);

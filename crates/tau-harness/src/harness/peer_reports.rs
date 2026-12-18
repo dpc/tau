@@ -2453,10 +2453,19 @@ impl Harness {
         if remove {
             pending.remove(&source_id);
         }
-        if self.runtime_io.publication.pending_error.is_none()
-            && let Err(error) = self.maybe_finish_extension_activation(Some(&source_id))
-        {
-            self.runtime_io.publication.pending_error = Some(error);
+        if self.runtime_io.publication.pending_error.is_some() {
+            return;
+        }
+        if self.extensions.initial_tool_preflight_complete {
+            // A parked declaration can be the final blocker after Ready.
+            // Only the callback that actually activates should wake work.
+            let activated = self.finish_ready_extension_activation(&source_id);
+            self.finish_late_extension_activation(activated);
+        } else if let Err(error) = self.maybe_finish_extension_activation(Some(&source_id)) {
+            self.runtime_io
+                .publication
+                .pending_error
+                .get_or_insert(error);
         }
     }
 

@@ -452,9 +452,9 @@ fn cold_history_late_ready_activation_error_never_dispatches_queued_work() {
             Err(error)
         } else {
             h.runtime_io.publication.pending_error = Some(error);
-            Ok(())
+            Ok(true)
         };
-        h.finish_late_subscription_activation(outcome);
+        h.finish_late_extension_activation(outcome);
         assert!(h.runtime_io.publication.pending_error.is_some());
         assert!(!event_log_events(&h).iter().any(|event| matches!(
             event,

@@ -162,32 +162,8 @@ impl Harness {
         {
             return;
         }
-        let activated = self.maybe_finish_extension_activation(Some(connection));
-        self.finish_late_subscription_activation(activated);
-    }
-
-    /// Completes the post-activation callback boundary. Activation may already
-    /// have made the extension Ready before deferred operational work fails.
-    pub(super) fn finish_late_subscription_activation(
-        &mut self,
-        activated: Result<(), HarnessError>,
-    ) {
-        let result = activated.and_then(|()| {
-            if self.runtime_io.publication.pending_error.is_some() {
-                return Ok(());
-            }
-            self.drain_pending_tool_invocations()
-        });
-        if let Err(error) = result {
-            self.runtime_io
-                .publication
-                .pending_error
-                .get_or_insert(error);
-            return;
-        }
-        if self.runtime_io.publication.pending_error.is_none() {
-            self.try_advance_queue();
-        }
+        let activated = self.finish_ready_extension_activation(connection);
+        self.finish_late_extension_activation(activated);
     }
 
     /// Uses the same validated durable membership and ephemeral overlay as

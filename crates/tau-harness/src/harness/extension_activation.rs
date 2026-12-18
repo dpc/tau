@@ -1256,19 +1256,20 @@ impl Harness {
     }
 
     /// Activate one extension that has sent Ready, then publish its lifecycle
-    /// readiness only after its complete staged batch succeeds.
+    /// readiness only after its complete staged batch succeeds. Returns false
+    /// while Ready or any activation prerequisite is outstanding.
     pub(super) fn finish_ready_extension_activation(
         &mut self,
         source_id: &tau_proto::ConnectionId,
-    ) -> Result<(), HarnessError> {
+    ) -> Result<bool, HarnessError> {
         if !self.extensions.ready_received.contains(source_id) {
-            return Ok(());
+            return Ok(false);
         }
         // Ready receipt still clears the handshake deadline. A cold late
         // subscription holds the existing global dispatch barrier, without
         // inventing a timeout or bypass through declaration completion.
         if self.extension_subscription_is_pending(source_id) {
-            return Ok(());
+            return Ok(false);
         }
         if self
             .extensions
@@ -1295,13 +1296,39 @@ impl Harness {
                 .pending_agent_context_declarations
                 .contains_key(source_id)
         {
-            return Ok(());
+            return Ok(false);
         }
         let activated = self.activate_staged_extension_capabilities(source_id);
         self.extensions.ready_received.remove(source_id);
         self.set_extension_state(source_id, ExtensionState::Ready);
         self.emit_extension_ready(source_id);
-        self.finish_staged_extension_activation(source_id, activated)
+        self.finish_staged_extension_activation(source_id, activated)?;
+        Ok(true)
+    }
+
+    /// Completes the post-activation callback boundary. Activation may already
+    /// have made the extension Ready before deferred operational work fails.
+    pub(super) fn finish_late_extension_activation(
+        &mut self,
+        activated: Result<bool, HarnessError>,
+    ) {
+        let result = match activated {
+            Ok(true) if self.runtime_io.publication.pending_error.is_none() => {
+                self.drain_pending_tool_invocations()
+            }
+            Ok(_) => return,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            self.runtime_io
+                .publication
+                .pending_error
+                .get_or_insert(error);
+            return;
+        }
+        if self.runtime_io.publication.pending_error.is_none() {
+            self.try_advance_queue();
+        }
     }
 
     /// Complete the global initial stage barrier, or activate one post-startup
@@ -1313,6 +1340,7 @@ impl Harness {
         if self.extensions.initial_tool_preflight_complete {
             return source_id.map_or(Ok(()), |source_id| {
                 self.finish_ready_extension_activation(source_id)
+                    .map(|_| ())
             });
         }
         if !self.initial_extension_preflight_ready() {

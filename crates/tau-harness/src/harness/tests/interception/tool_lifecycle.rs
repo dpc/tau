@@ -104,6 +104,80 @@ fn dropping_tool_registration_declaration_prevents_canonical_state() {
     assert!(committed_tool_lifecycle_events(&h, "declared_drop").is_empty());
 }
 
+#[test]
+fn replacement_declaration_releases_queued_prompt() {
+    for (action, registered) in [
+        (InterceptAction::Pass(None), true),
+        (InterceptAction::Drop, false),
+    ] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        h.config.selected_model = Some("test/model".into());
+        h.extensions.initial_tool_preflight_complete = true;
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        connect_test_tool(&mut h, "interceptor");
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::TOOL_REGISTRATION_DECLARED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("register interceptor");
+        lifecycle::connect_handshaking_tool(&mut h, "replacement");
+        assert!(matches!(
+            h.submit_prompt_to_agent(
+                h.session_runtime.current_session_id.clone(),
+                agent.as_str(),
+                PendingPrompt::human_ui("queued".to_owned()),
+            )
+            .expect("submit"),
+            PromptSubmission::Queued
+        ));
+        for name in ["first_tool", "second_tool"] {
+            h.handle_extension_event(
+                "replacement",
+                TestProtocolItem::Event(tool_registration_declaration(name, "replacement")),
+            )
+            .expect("park declaration");
+        }
+        h.handle_extension_message(
+            &crate::test_connection_id("replacement"),
+            TestMessage::Ready(Default::default()),
+        )
+        .expect("Ready waits");
+        let starts = |h: &Harness| {
+            event_log_events(h)
+                .iter()
+                .filter(|e| matches!(e, Event::AgentPromptStarted(_)))
+                .count()
+        };
+        for action in [InterceptAction::Drop, action] {
+            assert_eq!(starts(&h), 0);
+            assert_eq!(
+                h.extensions.entries["replacement"].state,
+                path_crate_extension::ExtensionState::Handshaking
+            );
+            h.handle_extension_event(
+                "interceptor",
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+            )
+            .expect("resolve declaration");
+        }
+        assert_eq!(starts(&h), 1);
+        assert_eq!(
+            !h.tool_routing
+                .registry
+                .providers_for("second_tool")
+                .is_empty(),
+            registered
+        );
+    }
+}
+
 /// A pre-Ready tool declaration parked in interception retains its activation
 /// quota and blocks activation until the committed declaration is staged.
 #[test]
