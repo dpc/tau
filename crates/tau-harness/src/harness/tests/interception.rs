@@ -2027,7 +2027,14 @@ fn peer_receive_interception_drop_never_acknowledges_or_commits() {
     let connection_id = tau_proto::ConnectionId::parse("peer-client")
         .expect("test connection id must satisfy the identifier grammar");
 
-    queue_intercepted_peer_receive(&mut h, &connection_id, recipient_id, "drop");
+    queue_intercepted_peer_receive(&mut h, &connection_id, recipient_id.clone(), "drop");
+    let rates = h
+        .peer_messaging
+        .peer_input_rate
+        .get_mut(&recipient_id)
+        .expect("admission");
+    let admitted = *rates.back().expect("parked receive");
+    rates.push_front(admitted);
     h.handle_extension_event(
         "peer-drop-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
@@ -2036,6 +2043,7 @@ fn peer_receive_interception_drop_never_acknowledges_or_commits() {
     )
     .expect("drop receive");
 
+    assert_eq!(h.peer_messaging.peer_input_rate[&recipient_id], [admitted]);
     assert!(h.peer_messaging.pending_external_receive_acks.is_empty());
     assert!(committed_peer_receives(&h).is_empty());
 }

@@ -1,6 +1,7 @@
 //! CLI socket lifecycle and durable-delivery ordering regressions.
 
 use std::io::BufReader;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 
 use super::dispatch::event_log_count;
@@ -505,10 +506,21 @@ fn cli_message_disconnect_after_commit_expires_reply_without_retraction() {
 /// receive commit behind when an interceptor releases publication.
 #[test]
 fn cli_message_disconnect_before_commit_discards_pending_receive() {
+    check_disconnect_before_commit(false);
+}
+
+/// Disconnecting the deferred caller must leave the first receive intact.
+#[test]
+fn cli_message_disconnect_before_commit_discards_deferred_receive() {
+    check_disconnect_before_commit(true);
+}
+
+fn check_disconnect_before_commit(deferred: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = echo_harness(temp.path()).expect("harness");
     let agent = ensure_test_user_agent(&mut h);
-    let (connection, _reader) = caller(&mut h);
+    let (connection, reader) = caller(&mut h);
+    let blocker = deferred.then(|| caller(&mut h));
     let _interceptor = connect_test_tool(&mut h, "cli-disconnect-interceptor");
     h.handle_extension_event(
         "cli-disconnect-interceptor",
@@ -520,7 +532,18 @@ fn cli_message_disconnect_before_commit_discards_pending_receive() {
         })),
     )
     .expect("interceptor");
-    deliver(&mut h, &connection, agent, true);
+    if let Some((first, _)) = &blocker {
+        deliver(&mut h, first, agent.clone(), false);
+    }
+    deliver(&mut h, &connection, agent.clone(), true);
+    // Model a committed admission on the same clock tick as this receive.
+    let rates = h
+        .peer_messaging
+        .peer_input_rate
+        .get_mut(&agent)
+        .expect("admissions");
+    let expected = rates.clone();
+    rates.push_back(*rates.back().expect("parked receive"));
     let address = h
         .peer_messaging
         .cli_replies
@@ -529,6 +552,14 @@ fn cli_message_disconnect_before_commit_discards_pending_receive() {
         .expect("endpoint")
         .clone();
     h.handle_disconnect(&connection);
+    assert_eq!(
+        h.peer_messaging.peer_input_rate.get(&agent),
+        Some(&expected)
+    );
+    assert_eq!(
+        h.peer_messaging.pending_external_receive_acks.len(),
+        usize::from(deferred)
+    );
     assert!(h.publish_cli_response(&address, "late".to_owned()).is_err());
     h.handle_extension_event(
         "cli-disconnect-interceptor",
@@ -536,15 +567,34 @@ fn cli_message_disconnect_before_commit_discards_pending_receive() {
             action: InterceptAction::Pass(None),
         })),
     )
-    .expect("release abandoned receive");
-    assert!(
-        !event_log_events(&h)
-            .iter()
-            .any(|event| matches!(event, Event::AgentMessageReceived(_)))
+    .expect("pass intercepted receive");
+    if let Some((_, mut first)) = blocker {
+        assert!(matches!(
+            first.read_message().expect("first ACK"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                tau_proto::CliMessageResult::Delivered { .. }
+            ))
+        ));
+    }
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentMessageReceived(_))),
+        usize::from(deferred)
     );
     assert!(h.peer_messaging.cli_replies.is_empty());
     assert!(h.peer_messaging.pending_external_receive_acks.is_empty());
     h.shutdown().expect("shutdown");
+    drop(h);
+    let mut reader = reader.into_buffered_inner();
+    reader
+        .get_ref()
+        .get_ref()
+        .shutdown(Shutdown::Write)
+        .expect("close writes");
+    assert!(
+        std::io::BufRead::fill_buf(&mut reader)
+            .expect("caller EOF")
+            .is_empty()
+    );
 }
 
 /// A prose verdict after tool work cannot satisfy the caller. Give the

@@ -2545,10 +2545,13 @@ impl Harness {
         else {
             return;
         };
+        // Disconnect already released canceled admissions before draining
+        // publishes.
+        if pending.canceled {
+            return;
+        }
         self.release_peer_input_rate(&pending.recipient_id, pending.rate_admitted_at);
-        if pending.canceled
-            || pending.session_generation != self.session_runtime.current_session_generation
-        {
+        if pending.session_generation != self.session_runtime.current_session_generation {
             return;
         }
         match pending.completion {
