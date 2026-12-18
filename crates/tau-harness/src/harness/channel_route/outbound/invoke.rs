@@ -1,3 +1,4 @@
+use super::super::display::channel_action_display;
 use super::*;
 
 // An unauthorized private offer and an absent offer have the same model-visible
@@ -31,7 +32,7 @@ impl Harness {
         let display = if call.name.as_str() == crate::message_tool_display::MESSAGE_TOOL_NAME {
             crate::message_tool_display(&call.arguments)
         } else {
-            super::super::display::channel_action_display(&call.arguments)
+            channel_action_display(&call.arguments)
         };
         self.publish_channel_tool_progress(actor, call, &visible, display.clone());
         let display = Some(display);

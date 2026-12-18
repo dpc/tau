@@ -11,6 +11,7 @@ use crate::cwd_state::{CwdState, WorkdirSnapshot};
 use crate::dir_lock::{DIR_LOCK_TOOL_NAME, DirLockManager};
 use crate::display::ToolFailure;
 use crate::scheduler::SchedulerConfig;
+use crate::tool_started_identity::ToolStartedIdentity;
 use crate::{Output, approximate_tool_bytes, send_identity_failure};
 
 /// Exact manual grants established and not yet released by this response.
@@ -99,8 +100,7 @@ impl Start {
     }
 
     fn reject(self, tx: &Output, reason: &str) {
-        let (identity, _) =
-            crate::tool_started_identity::ToolStartedIdentity::split(self.invoke, self.local);
+        let (identity, _) = ToolStartedIdentity::split(self.invoke, self.local);
         let _ = send_identity_failure(identity, ToolFailure::new(reason), tx);
     }
 }

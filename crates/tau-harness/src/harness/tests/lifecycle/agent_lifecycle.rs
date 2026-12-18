@@ -2,7 +2,7 @@
 
 use super::super::dispatch::{
     context_overflow_response, enable_remote_compaction_for_test_model, provider_text_response,
-    provider_tool_response,
+    provider_tool_response, rewrite_agent_records,
 };
 use super::*;
 use crate::agent::OutputLengthContinuationState;
@@ -3894,11 +3894,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
             let cut = records.iter().position(|record| matches!(
                 &record.event, Event::ProviderResponseFinished(response) if response.agent_prompt_id == terminal_prompt.agent_prompt_id
             )).expect("terminal");
-            super::super::dispatch::rewrite_agent_records(
-                &state,
-                &terminal_prompt.agent_id,
-                &records[..=cut],
-            );
+            rewrite_agent_records(&state, &terminal_prompt.agent_id, &records[..=cut]);
         }
         let resumed =
             echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
