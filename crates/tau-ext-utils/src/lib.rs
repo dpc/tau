@@ -222,6 +222,8 @@ struct TimerRuntime {
     timezone_provider: Box<dyn HostTimezoneProvider>,
     /// Last successfully read host-local timezone and rules.
     local_timezone: Option<TimeZone>,
+    /// Active local deadlines need a pass using the cached timezone snapshot.
+    local_deadlines_dirty: bool,
     /// Monotonic instant of the last host-timezone refresh attempt.
     timezone_checked_at: Option<Instant>,
     /// Replayed live timer invocations awaiting their terminal success/error.
@@ -546,6 +548,11 @@ struct TimerEntry {
 }
 
 impl TimerEntry {
+    /// Whether the timer tracks the host's local clock.
+    fn is_local_wall_clock(&self) -> bool {
+        matches!(&self.recurrence, TimerRecurrence::WallClock { schedule, .. } if !schedule.is_utc())
+    }
+
     /// Return the current due timestamp, or `None` while timezone recovery
     /// waits.
     fn next_fire_at(&self) -> Option<UnixMicros> {
@@ -743,6 +750,7 @@ impl TimerRuntime {
             held_timer_calls: Vec::new(),
             timezone_provider: Box::new(SystemHostTimezoneProvider),
             local_timezone: None,
+            local_deadlines_dirty: false,
             timezone_checked_at: None,
             pending_invocations: HashMap::new(),
             replay_complete_agents: HashSet::new(),
@@ -991,16 +999,16 @@ impl TimerRuntime {
         fires
     }
 
-    /// Recalculate future local deadlines from one cadence-bounded host sample.
+    /// Apply the cached snapshot to active local deadlines that are not due.
     fn refresh_local_wall_clock_deadlines(&mut self, due: &HashSet<TimerKey>) {
         let has_active_local = self.timers.values().any(|timer| {
-            self.replay_complete_agents.contains(&timer.agent_id)
-                && matches!(
-                    &timer.recurrence,
-                    TimerRecurrence::WallClock { schedule, .. } if !schedule.is_utc()
-                )
+            self.replay_complete_agents.contains(&timer.agent_id) && timer.is_local_wall_clock()
         });
-        if !has_active_local || !self.refresh_host_timezone() {
+        if !has_active_local {
+            return;
+        }
+        self.refresh_host_timezone();
+        if self.local_timezone.is_none() || !std::mem::take(&mut self.local_deadlines_dirty) {
             return;
         }
         let local_timezone = self.local_timezone.as_ref();
@@ -1038,23 +1046,22 @@ impl TimerRuntime {
 
     /// Refresh the runtime-owned host timezone on a monotonic one-minute
     /// cadence.
-    fn refresh_host_timezone(&mut self) -> bool {
+    fn refresh_host_timezone(&mut self) {
         let now = Instant::now();
         let due = self
             .timezone_checked_at
             .is_none_or(|checked| HOST_TIMEZONE_REFRESH_SECONDS <= checked.elapsed().as_secs());
         if !due {
-            return false;
+            return;
         }
         self.timezone_checked_at = Some(now);
         match self.timezone_provider.current_timezone() {
             Ok(timezone) => {
                 self.local_timezone = Some(timezone);
-                true
+                self.local_deadlines_dirty = true;
             }
             Err(_error) => {
                 tracing::warn!("host local timezone refresh failed");
-                false
             }
         }
     }
@@ -1159,7 +1166,7 @@ impl TimerRuntime {
             return Ok(());
         }
         if done.error.is_none() {
-            self.replay_complete_agents.insert(done.agent_id.clone());
+            self.enable_agent_timers(&done.agent_id);
             self.sync_timer_indicators_for(HashSet::from([done.agent_id.clone()]))?;
             self.fire_due_now()?;
         } else {
@@ -1168,10 +1175,24 @@ impl TimerRuntime {
         Ok(())
     }
 
+    /// Activate an agent and apply any snapshot that passed it during replay.
+    fn enable_agent_timers(&mut self, agent_id: &AgentId) {
+        self.replay_complete_agents.insert(agent_id.clone());
+        if self.local_timezone.is_some()
+            && self
+                .timers
+                .values()
+                .any(|timer| &timer.agent_id == agent_id && timer.is_local_wall_clock())
+        {
+            self.local_deadlines_dirty = true;
+        }
+    }
+
     fn clear_session_state(&mut self) {
         self.awaiting_presets = None;
         self.held_timer_calls.clear();
         self.timers.clear();
+        self.local_deadlines_dirty = false;
         self.pending_invocations.clear();
         self.replay_complete_agents.clear();
         self.reported_timer_agents.clear();
@@ -1461,7 +1482,7 @@ impl TimerRuntime {
             }
             ScheduleTiming::WallClock(schedule) => {
                 if !schedule.is_utc() {
-                    let _refreshed = self.refresh_host_timezone();
+                    self.refresh_host_timezone();
                 }
                 let resolution = schedule.next_after(now, self.local_timezone.as_ref());
                 let deadline = match resolution {

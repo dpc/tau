@@ -441,6 +441,7 @@ fn runtime_with_timezone_provider(
         timers: HashMap::new(),
         timezone_provider,
         local_timezone: None,
+        local_deadlines_dirty: false,
         timezone_checked_at: None,
         pending_invocations: HashMap::new(),
         replay_complete_agents: HashSet::new(),
@@ -1188,13 +1189,14 @@ fn local_timezone_refresh_obeys_sixty_second_cadence() {
     );
 }
 
-/// An accepted local schedule remains reconstructable when timezone lookup is
-/// transiently unavailable and becomes due after a later shared refresh.
+/// A new live schedule can recover the host timezone for an overdue timer
+/// restored while timezone discovery was unavailable.
 #[test]
-fn restored_local_timer_recovers_after_timezone_lookup_failure() {
+fn live_schedule_recovers_overdue_local_timer() {
     let results = Rc::new(RefCell::new(VecDeque::from([
         Err("timezone unavailable".to_owned()),
         Ok(central_europe_timezone()),
+        Ok(eastern_timezone()), // Must not be sampled within the same cadence.
     ])));
     let mut rt = runtime_with_timezone_provider(Box::new(ScriptedHostTimezoneProvider {
         results: Rc::clone(&results),
@@ -1228,13 +1230,96 @@ fn restored_local_timer_recovers_after_timezone_lookup_failure() {
         rendered(&rt.list_timers(&agent, started_at).result),
         "count: 1\nformat: timer_id: deadline, recurrence\n\nlocal: awaiting local timezone, daily at 08:00 local"
     );
-    rt.replay_complete_agents.insert(agent.clone());
+    rt.complete_agent_replay(&AgentReplayComplete {
+        timer_presets_pending: false,
+        agent_id: agent.clone(),
+        session_id: None,
+        error: None,
+    })
+    .expect("complete");
     rt.timezone_checked_at = None;
 
-    let fires = rt.collect_due(UnixMicros::new(1_767_344_400_000_000)); // Jan 2 09:00Z
+    let now = UnixMicros::new(1_767_344_400_000_000); // Jan 2 09:00Z
+    schedule_local_daily(&mut rt, &agent, "new", "08:00", now);
 
+    let fires = rt.collect_due(now);
     assert_eq!(fires.len(), 1);
+    assert_eq!(fires[0].timer_id, "local");
     assert!(fires[0].prompt.contains("Coalesced 2 missed"));
+    assert!(rt.collect_due(now).is_empty());
+    assert_eq!(results.borrow().len(), 1);
+}
+
+fn schedule_local_daily(
+    rt: &mut TimerRuntime,
+    agent: &AgentId,
+    timer_id: &str,
+    time: &str,
+    anchor: UnixMicros,
+) {
+    schedule_timer(
+        rt,
+        agent,
+        ScheduleArgs {
+            timer_id: timer_id.to_owned(),
+            timing: ScheduleTiming::WallClock(WallClockSchedule::Daily(
+                DailySchedule::parse(time, WallClockZone::Local).expect("daily schedule"),
+            )),
+            message: "wake".to_owned(),
+        },
+        anchor,
+    )
+    .expect("schedule");
+}
+
+/// Scheduling uses a fresh snapshot for all active local timers without
+/// shifting an already-due deadline or activating a replaying agent.
+#[test]
+fn live_schedule_refreshes_local_deadlines_at_their_activation_boundary() {
+    let results = Rc::new(RefCell::new(VecDeque::from([
+        Ok(central_europe_timezone()),
+        Ok(eastern_timezone()),
+    ])));
+    let mut rt = runtime_with_timezone_provider(Box::new(ScriptedHostTimezoneProvider {
+        results: Rc::clone(&results),
+    }));
+    let agent = AgentId::parse("agent-one").expect("agent id");
+    let replaying = AgentId::parse("agent-two").expect("agent id");
+    rt.replay_complete_agents.insert(agent.clone());
+    let start = UnixMicros::new(1_767_225_600_000_000); // Jan 1 00:00Z
+    schedule_local_daily(&mut rt, &agent, "due", "08:00", start);
+    schedule_local_daily(&mut rt, &agent, "future", "10:00", start);
+    schedule_local_daily(&mut rt, &replaying, "hidden", "10:00", start);
+
+    let now = add_seconds(start, 7 * 3600); // Due in CET, still future in EST.
+    rt.timezone_checked_at = None;
+    schedule_local_daily(&mut rt, &agent, "new", "23:00", now);
+
+    let fires = rt.collect_due(now);
+    assert_eq!(fires.len(), 1);
+    assert_eq!(fires[0].timer_id, "due");
+    let deadline = |rt: &TimerRuntime, agent: &AgentId, timer_id: &str| {
+        rt.timers[&TimerKey {
+            agent_id: agent.clone(),
+            timer_id: timer_id.to_owned(),
+        }]
+            .next_fire_at()
+    };
+    let eastern_deadline = add_seconds(start, 15 * 3600);
+    assert_eq!(deadline(&rt, &agent, "future"), Some(eastern_deadline));
+    assert_eq!(
+        deadline(&rt, &replaying, "hidden"),
+        Some(add_seconds(start, 9 * 3600))
+    );
+    rt.complete_agent_replay(&AgentReplayComplete {
+        timer_presets_pending: false,
+        agent_id: replaying.clone(),
+        session_id: None,
+        error: None,
+    })
+    .expect("complete");
+    assert!(rt.collect_due(now).is_empty());
+    assert_eq!(deadline(&rt, &replaying, "hidden"), Some(eastern_deadline));
     assert!(results.borrow().is_empty());
 }
 

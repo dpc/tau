@@ -13,7 +13,7 @@ impl TimerRuntime {
         handle: ClientHandle,
     ) -> ClientResult<()> {
         self.awaiting_presets = None;
-        self.replay_complete_agents.insert(agent.clone());
+        self.enable_agent_timers(agent);
         for (invoke, started_at) in std::mem::take(&mut self.held_timer_calls) {
             report_timer_tool(self, handle.clone(), &invoke, started_at)?;
         }
