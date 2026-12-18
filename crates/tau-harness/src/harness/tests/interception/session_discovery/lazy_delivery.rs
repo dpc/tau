@@ -8,6 +8,7 @@ use crate::harness::tests::dispatch::{
     enable_remote_compaction_for_test_model, final_tool_result, provider_tool_response,
     shared_test_tool_spec,
 };
+use crate::harness::tests::lifecycle::connect_socket_ui;
 
 /// Initial discovery remains passive until an ordinary turn, appears only in
 /// chronological classified context, never the global instruction prefix.
@@ -229,6 +230,156 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
         }
         assert!(h.discovery_context_delta(&cid).is_none());
     }
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn discovery_instruction_updates_follow_selected_branch_after_cold_resume() {
+    // Start at the finalized discovery boundary. The scanner need not run
+    // for the selected branch to have a different receipt from another one.
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let file =
+        |name: &str, rule: &str, applies_to: Option<&str>| crate::discovery::DiscoveredAgentsFile {
+            applies_to: applies_to.map(Into::into),
+            scope: tau_proto::DiscoveryScope::User,
+            source_id: crate::harness::harness_connection_id().clone(),
+            file_path: tmp.path().join(name),
+            display_path: None,
+            content: format!("{}{rule}\n", "Common guidance.\n".repeat(20)),
+        };
+    let v1 = file("AGENTS.md", "First rule.", None);
+    let v2 = file("AGENTS.md", "Second rule.", None);
+    let v3 = file("AGENTS.md", "Third rule.", None);
+    let old_scope = file("AGENTS.scoped.md", "Scoped rule.", Some("/old"));
+    let new_scope = file("AGENTS.scoped.md", "Scoped rule.", Some("/new"));
+    let publish_snapshot = |h: &mut Harness, cid: &AgentId, files: &[_]| {
+        h.publish_for_agent(
+            cid,
+            Event::AgentInitializationContextSet(tau_proto::AgentInitializationContextSet {
+                discovery_items: crate::prompt::discovery_context_items(&[], files),
+                discovery_revision: 0,
+                discovery_refreshes: Vec::new(),
+                discovery_diagnostics: Vec::new(),
+                session_id: h.session_runtime.current_session_id.clone(),
+                agent_id: agent.clone(),
+                agent_initialization_id: tau_proto::AgentInitializationId::parse("branch-fixture")
+                    .expect("initialization id"),
+                agents_message: None,
+                effective_skills: Vec::new(),
+                agents_files: Vec::new(),
+            }),
+        );
+    };
+    let turn = |h: &mut Harness, cid: &AgentId| {
+        let index = prompt_created_count(h) as usize;
+        h.dispatch_prompt_for_agent(cid, PendingPrompt::user("continue".to_owned()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(h, index);
+        h.handle_provider_response_finished(provider_text_response(
+            &prompt.agent_prompt_id,
+            prompt.agent_id,
+            "done",
+        ))
+        .expect("finish");
+    };
+    let initial = crate::prompt::discovery_context_items(&[], std::slice::from_ref(&v1));
+    let identity = &initial[0].identity;
+    let assert_diff = |delivery: &tau_proto::DiscoveryContextDelivery, new_rule: &str| {
+        assert_eq!(
+            delivery.instruction_diffs.as_ref().expect("diffs")[identity].base_version,
+            initial[0].version
+        );
+        let text = delivery.render();
+        assert!(text.contains("updated=\"true\" format=\"diff\""), "{text}");
+        assert!(
+            text.contains(&format!("-First rule.\n+{new_rule}")),
+            "{text}"
+        );
+    };
+    let latest_delivery = |h: &Harness| {
+        event_log_events(h)
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::AgentUserMessageInjected(injected) => injected.discovery_context,
+                _ => None,
+            })
+            .expect("discovery delivery")
+    };
+
+    publish_snapshot(&mut h, &cid, &[v1.clone(), old_scope]);
+    turn(&mut h, &cid);
+    let earlier = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .head
+        .expect("first completed node");
+    publish_snapshot(&mut h, &cid, &[v2.clone(), new_scope.clone()]);
+    turn(&mut h, &cid);
+    assert_diff(&latest_delivery(&h), "Second rule.");
+
+    let (ui_id, _ui) = connect_socket_ui(&mut h);
+    h.handle_ui_navigate_tree(
+        &ui_id,
+        tau_proto::UiNavigateTree {
+            session_id: h.session_runtime.current_session_id.clone(),
+            target_agent_id: Some(agent.clone()),
+            target: tau_proto::UiTreeNavigationTarget::Node(earlier),
+        },
+    )
+    .expect("rewind to the first completed node");
+
+    let expected_update = |h: &mut Harness, cid: &AgentId| {
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[cid].identity.head,
+            Some(earlier)
+        );
+        publish_snapshot(h, cid, std::slice::from_ref(&v1));
+        assert!(h.discovery_context_delta(cid).is_none(), "already visible");
+
+        publish_snapshot(h, cid, std::slice::from_ref(&v3));
+        let revised = h.discovery_context_delta(cid).expect("new instruction");
+        assert_diff(&revised, "Third rule.");
+
+        publish_snapshot(h, cid, &[v2.clone(), new_scope.clone()]);
+        let update = h.discovery_context_delta(cid).expect("branch update");
+        assert_diff(&update, "Second rule.");
+        let scoped = update
+            .items
+            .iter()
+            .find(|item| item.applies_to.as_deref() == Some("/new"))
+            .expect("changed instruction scope");
+        assert!(update.updated.contains(&scoped.identity));
+        assert!(
+            !update
+                .instruction_diffs
+                .as_ref()
+                .expect("diffs")
+                .contains_key(&scoped.identity)
+        );
+        assert!(
+            update
+                .render()
+                .contains("<agents_md applies_to=\"/new\" updated=\"true\">\nCommon guidance.")
+        );
+        update
+    };
+    let live = expected_update(&mut h, &cid);
+    h.shutdown().expect("shutdown");
+    drop(h);
+
+    let mut h =
+        quiet_provider_harness_with_start_reason(tmp.path(), tau_proto::SessionStartReason::Resume)
+            .expect("cold resume");
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(agent.as_str()))
+        .expect("restored route");
+    assert_eq!(expected_update(&mut h, &cid), live);
+    turn(&mut h, &cid);
+    assert_eq!(latest_delivery(&h), live);
+    assert!(h.discovery_context_delta(&cid).is_none());
     h.shutdown().expect("shutdown");
 }
 

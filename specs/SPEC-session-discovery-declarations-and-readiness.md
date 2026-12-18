@@ -155,9 +155,11 @@ Each item has a kind-qualified identity (skill name or canonical AGENTS.md path)
 and a digest of its exact model-facing content and authority. Loader scope and
 actual built-in identity survive frozen snapshots and durable projections.
 Skill advertisements compare against the latest version announced to that agent,
-even across compaction, branch selection or restart. Instructions also check
-whether the current text is reconstructible in the selected context. First
-exposures remain full; changes, reversions, and repairs follow
+even across compaction, branch selection or restart. For instructions, the latest
+reconstructible delivery in the selected context determines whether to omit the
+item, mark it updated, or use it as a diff base. If no body survives, the harness
+delivers the full text and marks it updated only if it differs from the last
+announced version. Scope matching and diff eligibility follow
 [SPEC-discovery-context-presentation](SPEC-discovery-context-presentation.md).
 Removal alone causes no injection. Versioning includes the bounded model-readable
 body of each eligible advertised skill, without exposing that body or its digest.

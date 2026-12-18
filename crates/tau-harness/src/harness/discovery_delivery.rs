@@ -60,8 +60,8 @@ fn instruction_target_is_unique(
 }
 
 impl Harness {
-    /// Deduplicate discovery per agent and workdirs within the selected
-    /// context.
+    /// Deduplicate skill advertisements per agent, and instructions and
+    /// workdirs within the selected context.
     pub(super) fn discovery_context_delta(
         &self,
         cid: &AgentId,
@@ -99,31 +99,33 @@ impl Harness {
         for item in current {
             let key = item.identity.as_str();
             let previous = announced.get(key).map(String::as_str);
-            let is_instruction = key.starts_with("agents:");
-            let visible = visible_instructions
-                .get(key)
-                .copied()
-                .filter(|base| same_instruction_scope(base, item));
-            if previous == Some(item.version.as_str())
-                && (!is_instruction || visible.is_some_and(|base| base.version == item.version))
-            {
-                continue;
-            }
-            if let Some(previous) = previous.filter(|version| *version != item.version) {
-                updated.push(item.identity.clone());
-                if !is_instruction {
-                    items.push(tau_proto::DiscoveryContextItem {
-                        content: String::new(),
-                        ..item.clone()
-                    });
+            if !key.starts_with("agents:") {
+                if previous == Some(item.version.as_str()) {
                     continue;
                 }
+                let mut advertisement = item.clone();
+                if previous.is_some() {
+                    updated.push(item.identity.clone());
+                    advertisement.content.clear();
+                }
+                items.push(advertisement);
+                continue;
+            }
+
+            // Another branch can have announced a different version. Only
+            // the selected context tells us what the model can already see.
+            let visible = visible_instructions.get(key).copied();
+            let same_scope = visible.filter(|base| same_instruction_scope(base, item));
+            if same_scope.is_some_and(|base| base.version == item.version) {
+                continue;
+            }
+            if visible.is_some() || previous.is_some_and(|version| version != item.version) {
+                updated.push(item.identity.clone());
+                // Even a full update can carry an empty body, unlike a legacy
+                // bodyless update marker.
                 let diffs = instruction_diffs.get_or_insert_with(BTreeMap::new);
-                if let Some(diff) = visible
-                    .filter(|base| {
-                        base.version == previous
-                            && instruction_target_is_unique(item, current, &receipts)
-                    })
+                if let Some(diff) = same_scope
+                    .filter(|_| instruction_target_is_unique(item, current, &receipts))
                     .and_then(|base| {
                         tau_proto::DiscoveryInstructionDiff::shorter_than_replacement(base, item)
                     })
