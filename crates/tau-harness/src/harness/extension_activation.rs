@@ -1376,6 +1376,9 @@ impl Harness {
         source_id: &tau_proto::ConnectionId,
         message: String,
     ) -> Result<(), HarnessError> {
+        if self.is_retired_extension_connection(source_id) {
+            return Ok(());
+        }
         let lifecycle = self
             .extensions
             .entries

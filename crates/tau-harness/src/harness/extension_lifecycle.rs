@@ -619,6 +619,15 @@ impl Harness {
         }
     }
 
+    /// The reader and writer can independently report the same loss. Retained
+    /// entries still describe the generation for cleanup, not a live peer.
+    pub(super) fn is_retired_extension_connection(&self, id: &tau_proto::ConnectionId) -> bool {
+        self.extensions
+            .entries
+            .get(id)
+            .is_some_and(|entry| entry.state == ExtensionState::Disconnected)
+    }
+
     pub(super) fn is_provider_extension(&self, connection_id: &tau_proto::ConnectionId) -> bool {
         self.extensions
             .entries

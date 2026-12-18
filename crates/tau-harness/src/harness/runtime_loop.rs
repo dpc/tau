@@ -1147,6 +1147,9 @@ impl Harness {
                 self.handle_runtime_disconnect(connection_id, served_clients)?;
             }
             HarnessEvent::ReadFailed {
+                ref connection_id, ..
+            } if self.is_retired_extension_connection(connection_id) => {}
+            HarnessEvent::ReadFailed {
                 connection_id,
                 error,
             } => {
@@ -1368,6 +1371,9 @@ impl Harness {
         connection_id: ConnectionId,
         served_clients: &mut usize,
     ) -> Result<(), HarnessError> {
+        if self.is_retired_extension_connection(&connection_id) {
+            return Ok(());
+        }
         let was_provider = self.is_provider_extension(&connection_id);
         // Remember participation before removing the final UI; startup and
         // runtime EOF can arrive before the next policy checkpoint.

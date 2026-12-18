@@ -521,7 +521,7 @@ fn retired_shared_generation_is_not_reported_as_directed_delivery() {
     );
     assert!(matches!(
         control_rx.recv_timeout(Duration::from_secs(1)),
-        Ok(HarnessEvent::ReadFailed { .. })
+        Ok(HarnessEvent::Disconnected { connection_id: id }) if id == connection_id
     ));
 
     let retired = bus
@@ -655,7 +655,14 @@ fn writer_failure_still_reaps_supervised_child() {
     ))
     .expect("admit output");
     drop(tx);
-    wait_for_supervised_cleanup(&harness_rx, "failing-writer");
+    assert!(matches!(
+        harness_rx.recv_timeout(Duration::from_secs(5)),
+        Ok(HarnessEvent::Disconnected { connection_id }) if connection_id.as_str() == "failing-writer"
+    ));
+    assert!(matches!(
+        harness_rx.recv_timeout(Duration::from_secs(5)),
+        Ok(HarnessEvent::SupervisedWriterCleanupComplete { connection_id }) if connection_id.as_str() == "failing-writer"
+    ));
     writer.join().expect("join failing writer");
     assert!(!process_exists(pid));
 }

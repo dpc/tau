@@ -247,7 +247,7 @@ pub(crate) enum HarnessEvent {
         /// Process-local time when the complete transport frame decoded.
         decoded_at: Instant,
     },
-    /// A connection's reader hit clean EOF.
+    /// A connection's reader hit clean EOF or its downlink failed.
     Disconnected {
         connection_id: tau_proto::ConnectionId,
     },
@@ -1330,10 +1330,16 @@ fn spawn_writer_thread_inner(
             let mut writer_failed = false;
             while let Some(pending) = log.next_egress(consumer) {
                 let message = pending.frame();
-                let Ok(frame_bytes) = w.write_message_with_size(message) else {
-                    can_write_disconnect = false;
-                    writer_failed = true;
-                    break;
+                let frame_bytes = match w.write_message_with_size(message) {
+                    Ok(size) => size,
+                    Err(error) => {
+                        if matches!(error, ciborium::ser::Error::Value(_)) {
+                            tracing::warn!("failed to serialize outgoing protocol frame");
+                        }
+                        can_write_disconnect = false;
+                        writer_failed = true;
+                        break;
+                    }
                 };
                 if w.flush().is_err() {
                     can_write_disconnect = false;
@@ -1356,10 +1362,8 @@ fn spawn_writer_thread_inner(
                 WriterShutdown::Supervised { .. } => true,
             };
             if writer_failed && report_failure {
-                let _ = failure_tx.send(HarnessEvent::ReadFailed {
-                    connection_id,
-                    error: "connection writer failed".to_owned(),
-                });
+                // Downlink loss says nothing about the peer's input frames.
+                let _ = failure_tx.send(HarnessEvent::Disconnected { connection_id });
             }
         }
 

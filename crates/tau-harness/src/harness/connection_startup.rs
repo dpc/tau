@@ -435,6 +435,9 @@ impl Harness {
         &mut self,
         connection_id: &tau_proto::ConnectionId,
     ) -> Result<(), HarnessError> {
+        if self.is_retired_extension_connection(connection_id) {
+            return Ok(());
+        }
         let name = self
             .runtime_io
             .bus
@@ -450,11 +453,12 @@ impl Harness {
             .connection(connection_id)
             .is_some_and(|m| m.origin == ConnectionOrigin::Socket);
         let was_provider = self.is_provider_extension(connection_id);
-        let optional_pre_ready_extension = self
-            .extensions
-            .entries
-            .get(connection_id)
-            .is_some_and(|entry| !entry.require && entry.state != ExtensionState::Ready);
+        let optional_pre_ready_extension = !self.extensions.initial_tool_preflight_complete
+            && self
+                .extensions
+                .entries
+                .get(connection_id)
+                .is_some_and(|entry| !entry.require && entry.state != ExtensionState::Ready);
         if optional_pre_ready_extension {
             tracing::warn!(
                 target: "tau_harness::startup",
@@ -490,6 +494,9 @@ impl Harness {
         connection_id: &tau_proto::ConnectionId,
         error: String,
     ) -> Result<(), HarnessError> {
+        if self.is_retired_extension_connection(connection_id) {
+            return Ok(());
+        }
         if self.extensions.entries.contains_key(connection_id) {
             return self.handle_extension_protocol_failure(
                 connection_id,

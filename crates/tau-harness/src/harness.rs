@@ -2802,6 +2802,10 @@ impl Harness {
                         break 'interaction Err(error);
                     }
                 }
+                HarnessEvent::Disconnected { ref connection_id }
+                | HarnessEvent::ReadFailed {
+                    ref connection_id, ..
+                } if self.is_retired_extension_connection(connection_id) => continue,
                 HarnessEvent::Disconnected { connection_id } => {
                     let was_provider = self.is_provider_extension(&connection_id);
                     self.handle_disconnect(&connection_id);

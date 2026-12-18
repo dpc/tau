@@ -4721,10 +4721,158 @@ fn optional_extension_spawn_failure_is_mandatory_warning_and_nonfatal() {
 }
 
 #[test]
+fn late_transport_events_do_not_reclassify_tool_loss() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    h.extensions.initial_tool_preflight_complete = false;
+    connect_handshaking_tool(&mut h, "survivor");
+    connect_handshaking_tool(&mut h, "lost");
+    let lost = crate::test_connection_id("lost");
+    h.handle_startup_disconnect(&lost)
+        .expect("writer loss or EOF");
+    h.handle_startup_disconnect(&lost)
+        .expect("other half closed");
+    h.handle_startup_read_failure(&lost, "late frame".to_owned())
+        .expect("retired reader");
+    assert!(!h.extensions.initial_tool_preflight_complete);
+
+    let survivor = crate::test_connection_id("survivor");
+    h.handle_extension_message(&survivor, TestMessage::Ready(Default::default()))
+        .expect("ready");
+    assert_eq!(h.extensions.entries[&survivor].state, ExtensionState::Ready);
+    h.handle_runtime_event(
+        HarnessEvent::Disconnected {
+            connection_id: survivor.clone(),
+        },
+        &mut 0,
+    )
+    .expect("runtime writer loss");
+    h.handle_runtime_event(
+        HarnessEvent::ReadFailed {
+            connection_id: survivor,
+            error: "late frame".to_owned(),
+        },
+        &mut 0,
+    )
+    .expect("runtime retired reader");
+    assert!(!event_log_events(&h).iter().any(|event| matches!(event,
+        Event::HarnessNotice(info) if info.kind == tau_proto::notice_kind::HARNESS_INTERNAL_WARNING
+    )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn optional_config_failure_owns_exit_across_transport_loops() {
+    for kind in [tau_proto::ClientKind::Tool, tau_proto::ClientKind::Provider] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path().join("state")).expect("start");
+        h.extensions.initial_tool_preflight_complete = false;
+        connect_handshaking_tool(&mut h, "blocker");
+        let id = crate::test_connection_id("bad-config");
+        connect_handshaking_extension(&mut h, id.as_str(), kind);
+        h.extensions.entries.get_mut(&id).expect("entry").require = false;
+        h.handle_extension_message(
+            &id,
+            TestMessage::ConfigError(tau_proto::ConfigError {
+                message: "missing token".to_owned(),
+            }),
+        )
+        .expect("optional config rejection");
+        h.handle_startup_disconnect(&id).expect("stale EOF");
+        h.handle_startup_read_failure(&id, "late frame".to_owned())
+            .expect("stale read failure");
+        h.handle_startup_disconnect(&crate::test_connection_id("blocker"))
+            .expect("finish startup");
+        assert!(h.extensions.initial_tool_preflight_complete);
+
+        let stale = || {
+            [
+                HarnessEvent::Disconnected {
+                    connection_id: id.clone(),
+                },
+                HarnessEvent::ReadFailed {
+                    connection_id: id.clone(),
+                    error: "late frame".to_owned(),
+                },
+            ]
+        };
+        for event in stale() {
+            h.handle_runtime_event(event, &mut 0)
+                .expect("runtime stale event");
+        }
+        for event in stale() {
+            h.runtime_io
+                .tx
+                .send(event)
+                .expect("queue interactive stale event");
+        }
+        h.send_user_message("s1", "still here", None)
+            .expect("interactive response");
+
+        let events = event_log_events(&h);
+        let notices = |kind: &str| {
+            events.iter().filter(|event| matches!(event,
+            Event::HarnessNotice(info) if info.kind == kind && info.message.contains("bad-config")
+        )).count()
+        };
+        assert_eq!(notices(tau_proto::notice_kind::EXTENSION_CONFIG_ERROR), 1);
+        assert_eq!(
+            notices(tau_proto::notice_kind::EXTENSION_OPTIONAL_SKIPPED),
+            1
+        );
+        assert_eq!(notices(tau_proto::notice_kind::HARNESS_INTERNAL_WARNING), 0);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event,
+                    Event::ExtensionExited(exit) if exit.extension_name == "bad-config"
+                ))
+                .count(),
+            1
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn optional_replacement_loss_during_session_init_keeps_restart_eligible() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let mut config = supervised_test_config("replacement", "exec cat >/dev/null");
+    config.require = false;
+    let (id, _) = connect_supervised_test_process(&mut h, config, tau_proto::ClientKind::Tool);
+    let entry = h.extensions.entries.get_mut(&id).expect("entry");
+    entry.restart_attempt = 1;
+    entry.state = ExtensionState::Handshaking;
+
+    connect_test_tool(&mut h, "session-source");
+    let source = crate::test_connection_id("session-source");
+    h.session_runtime.turn_state = TurnState::InitializingSession {
+        session_id: h.session_runtime.current_session_id.clone(),
+        reason: tau_proto::SessionStartReason::Initial,
+        waiting_on: HashSet::from([source.clone()]),
+    };
+    for connection_id in [id.clone(), source] {
+        h.runtime_io
+            .tx
+            .send(HarnessEvent::Disconnected { connection_id })
+            .expect("queue disconnect");
+    }
+    h.wait_for_session_init().expect("session init");
+    drive_crashed_extension_cleanup(&mut h, "replacement", Instant::now());
+    assert!(h.extensions.restart_deadlines.contains_key(&id));
+    assert!(!event_log_events(&h).iter().any(|event| matches!(event,
+        Event::HarnessNotice(info) if info.kind == tau_proto::notice_kind::EXTENSION_OPTIONAL_SKIPPED
+    )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn optional_pre_ready_disconnect_is_mandatory_warning_replayed_and_nonfatal() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("start");
+    h.extensions.initial_tool_preflight_complete = false;
     let conn_id = "optional-pre-ready-drop";
     let _extension_sink = connect_handshaking_tool(&mut h, conn_id);
     h.extensions
