@@ -3473,15 +3473,30 @@ impl Harness {
                     .agent_store
                     .has_managed_persistence_lease(agent_id)
             });
+        let relevant = |record: &tau_core::PersistedAgentEvent| {
+            matches!(
+                record.event,
+                Event::AgentStarted(_)
+                    | Event::MessageDelivered(_)
+                    | Event::ProviderStandaloneExecutionAccounted(_)
+                    | Event::ProviderStandaloneExecutionAccountingCorrected(_)
+            )
+        };
         let mut native_complete = true;
         let mut journals = Vec::new();
         for agent_id in leased {
             let events = match self
                 .session_runtime
                 .agent_store
-                .agent_events(agent_id.as_str())
+                .agent_event_history(agent_id.as_str())
             {
-                Ok(events) => events,
+                // Keep the actual first record: only it can establish creation.
+                Ok(events) => events
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, record)| *index == 0 || relevant(record))
+                    .map(|(_, record)| record.clone())
+                    .collect::<Vec<_>>(),
                 Err(error) => {
                     self.fail_standalone_accounting_restore(&agent_id, &error.to_string());
                     return;
@@ -3535,13 +3550,7 @@ impl Harness {
                                 native_complete = false;
                                 return false;
                             }
-                            matches!(
-                                record.event,
-                                Event::AgentStarted(_)
-                                    | Event::MessageDelivered(_)
-                                    | Event::ProviderStandaloneExecutionAccounted(_)
-                                    | Event::ProviderStandaloneExecutionAccountingCorrected(_)
-                            )
+                            relevant(record)
                         })
                         .collect();
                 journals.push((agent_id, events));

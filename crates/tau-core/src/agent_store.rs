@@ -15,6 +15,7 @@ mod preparation;
 mod retirement;
 mod snapshot;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -1835,6 +1836,15 @@ impl AgentStore {
         &self,
         agent_id: &str,
     ) -> Result<Vec<PersistedAgentEvent>, AgentStoreError> {
+        self.agent_event_history(agent_id).map(Cow::into_owned)
+    }
+
+    /// Like [Self::agent_events], borrowing complete resident histories and
+    /// owning records only when reading an unprepared journal from disk.
+    pub fn agent_event_history(
+        &self,
+        agent_id: &str,
+    ) -> Result<Cow<'_, [PersistedAgentEvent]>, AgentStoreError> {
         let parsed_agent_id =
             AgentId::parse(agent_id).map_err(|source| AgentStoreError::InvalidAgentId {
                 agent_id: agent_id.to_owned(),
@@ -1844,11 +1854,11 @@ impl AgentStore {
             let events = self
                 .ephemeral_events
                 .get(&parsed_agent_id)
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default();
-            AgentTree::try_from_events(parsed_agent_id, &events)
+            AgentTree::try_from_events(parsed_agent_id, events)
                 .map_err(|source| AgentStoreError::InvalidEvent { source })?;
-            return Ok(events);
+            return Ok(Cow::Borrowed(events));
         }
         if let Some(projection) = self.managed_projections.get(&parsed_agent_id) {
             if projection.history.first_resident_seq != 0 {
@@ -1856,9 +1866,11 @@ impl AgentStore {
                     agent_id: parsed_agent_id,
                 });
             }
-            return Ok(projection.history.records.clone());
+            return Ok(Cow::Borrowed(&projection.history.records));
         }
-        self.agent_identity_probe(&parsed_agent_id).read(None)
+        self.agent_identity_probe(&parsed_agent_id)
+            .read(None)
+            .map(Cow::Owned)
     }
 
     /// Returns the first start role known to this store without reading a

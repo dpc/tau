@@ -187,7 +187,8 @@ impl Harness {
             reason: self.session_runtime.current_session_start_reason,
         });
         if selector_matches_event(selectors, &session_started) {
-            self.send_catch_up_event(client_id, None, session_started);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, session_started);
         }
         self.replay_session_history(client_id, selectors)
     }
@@ -309,12 +310,14 @@ impl Harness {
             }
             return outcome;
         }
-        let mut validated_agent_events = path_std_collections::HashMap::new();
+        // Keep one validated snapshot through both passes. Resident journals
+        // stay borrowed until all metadata and load snapshots have been sent.
+        let mut validated_agent_events = Vec::new();
         for agent_id in &loaded_agents {
             match self
                 .session_runtime
                 .agent_store
-                .agent_events(agent_id.as_str())
+                .agent_event_history(agent_id.as_str())
             {
                 Ok(events) => {
                     let tree = tau_core::AgentTree::from_events(agent_id.clone(), &events);
@@ -333,14 +336,14 @@ impl Harness {
                         .collect::<Vec<_>>();
                     for event in metadata_events {
                         if selector_matches_event(selectors, &event) {
-                            self.send_catch_up_event(client_id, None, event);
+                            self.runtime_io.send_catch_up_event(client_id, None, event);
                         }
                     }
-                    validated_agent_events.insert(agent_id.clone(), events);
+                    validated_agent_events.push(events);
                 }
                 Err(error) => {
                     let message = format!("failed to load agent `{agent_id}` for replay: {error}");
-                    self.send_replay_error(client_id, &message);
+                    self.runtime_io.send_replay_error(client_id, &message);
                     outcome.add_agent_error(agent_id.clone(), message);
                 }
             }
@@ -368,16 +371,13 @@ impl Harness {
                 ephemeral: self.agent_is_ephemeral(agent_id),
             });
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(client_id, None, event);
+                self.runtime_io.send_catch_up_event(client_id, None, event);
             }
         }
 
-        for agent_id in &loaded_agents {
-            let Some(events) = validated_agent_events.remove(agent_id) else {
-                continue;
-            };
-            for entry in events {
-                let event = project_agent_replay_event(entry.event, is_ui);
+        for events in validated_agent_events {
+            for entry in events.iter() {
+                let event = project_agent_replay_event(entry.event.clone(), is_ui);
                 if !selector_matches_event(selectors, &event) {
                     continue;
                 }
@@ -402,7 +402,7 @@ impl Harness {
             .collect::<Vec<_>>();
         for event in stats_events {
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(client_id, None, event);
+                self.runtime_io.send_catch_up_event(client_id, None, event);
             }
         }
         self.replay_active_queued_prompts(client_id, selectors);
@@ -576,7 +576,7 @@ impl Harness {
                         .collect::<Vec<_>>();
                     for event in metadata_events {
                         if selector_matches_event(&selectors, &event) {
-                            self.send_catch_up_event(&client_id, None, event);
+                            self.runtime_io.send_catch_up_event(&client_id, None, event);
                         }
                     }
                     for entry in events {
@@ -609,7 +609,7 @@ impl Harness {
             {
                 let event = Event::AgentStatsUpdated(stats);
                 if selector_matches_event(&selectors, &event) {
-                    self.send_catch_up_event(&client_id, None, event);
+                    self.runtime_io.send_catch_up_event(&client_id, None, event);
                 }
             }
             self.emit_agent_replay_complete(
@@ -622,29 +622,7 @@ impl Harness {
     }
 
     pub(super) fn send_replay_error(&mut self, client_id: &tau_proto::ConnectionId, message: &str) {
-        self.send_catch_up_event(
-            client_id,
-            None,
-            Event::HarnessNotice(tau_proto::HarnessNotice {
-                kind: tau_proto::notice_kind::HARNESS_REPLAY_ERROR.to_owned(),
-                message: message.to_owned(),
-                level: tau_proto::NoticeLevel::Warning,
-                purpose: tau_proto::NoticePurpose::Alert,
-            }),
-        );
-    }
-
-    fn send_catch_up_event(
-        &mut self,
-        client_id: &tau_proto::ConnectionId,
-        source: Option<&tau_proto::ConnectionId>,
-        event: Event,
-    ) {
-        let _ = self.runtime_io.bus.send_to(
-            client_id,
-            source,
-            HarnessOutputMessage::deliver_replay(tau_proto::UnixMicros::now(), event),
-        );
+        self.runtime_io.send_replay_error(client_id, message);
     }
 
     fn replay_active_queued_prompts(
@@ -687,7 +665,7 @@ impl Harness {
 
         for event in queued_prompt_events {
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(client_id, None, event);
+                self.runtime_io.send_catch_up_event(client_id, None, event);
             }
         }
     }
@@ -710,7 +688,8 @@ impl Harness {
     ) {
         let session_dir_event = self.current_session_dir_event();
         if selector_matches_event(selectors, &session_dir_event) {
-            self.send_catch_up_event(client_id, None, session_dir_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, session_dir_event);
         }
 
         let mut agent_state_events = self
@@ -735,7 +714,7 @@ impl Harness {
         });
         for event in agent_state_events {
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     event,
@@ -747,7 +726,7 @@ impl Harness {
         for info in replayable_harness_notices {
             let event = Event::HarnessNotice(info);
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     event,
@@ -786,7 +765,7 @@ impl Harness {
             .collect();
         for event in extension_events {
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     event,
@@ -818,7 +797,7 @@ impl Harness {
                 models,
             });
             if selector_matches_event(selectors, &provider_event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     provider_event,
@@ -832,7 +811,7 @@ impl Harness {
                 .clone(),
         );
         if selector_matches_event(selectors, &session_skills) {
-            self.send_catch_up_event(
+            self.runtime_io.send_catch_up_event(
                 client_id,
                 Some(crate::harness::harness_connection_id()),
                 session_skills,
@@ -849,7 +828,7 @@ impl Harness {
         for projection in initialized {
             let event = Event::HarnessAgentContextInitialized(projection);
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     event,
@@ -867,7 +846,7 @@ impl Harness {
         for snapshot in quota_snapshots {
             let event = Event::HarnessProviderQuotaChanged(snapshot);
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     event,
@@ -882,7 +861,7 @@ impl Harness {
                 schema: published.schema,
             });
             if selector_matches_event(selectors, &action_event) {
-                self.send_catch_up_event(
+                self.runtime_io.send_catch_up_event(
                     client_id,
                     Some(crate::harness::harness_connection_id()),
                     action_event,
@@ -899,7 +878,8 @@ impl Harness {
                 .model_choices(&self.provider_runtime.available_models),
         });
         if selector_matches_event(selectors, &models_event) {
-            self.send_catch_up_event(client_id, None, models_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, models_event);
         }
         let roles_event = Event::HarnessRolesAvailable(HarnessRolesAvailable {
             roles: role_infos(
@@ -912,7 +892,8 @@ impl Harness {
             custom_prompts: self.config.custom_prompts.clone(),
         });
         if selector_matches_event(selectors, &roles_event) {
-            self.send_catch_up_event(client_id, None, roles_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, roles_event);
         }
         let harness_settings = &self.config.accepted_harness_settings;
         let selected_event = Event::HarnessRoleSelected(HarnessRoleSelected {
@@ -935,7 +916,8 @@ impl Harness {
             role: self.config.selected_role.clone(),
         });
         if selector_matches_event(selectors, &selected_event) {
-            self.send_catch_up_event(client_id, None, selected_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, selected_event);
         }
         let context_event = Event::HarnessContextUsageChanged(HarnessContextUsageChanged {
             input_tokens: self
@@ -954,7 +936,8 @@ impl Harness {
                 .context_percent_used,
         });
         if selector_matches_event(selectors, &context_event) {
-            self.send_catch_up_event(client_id, None, context_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, context_event);
         }
         let mut watch_entries = self
             .agent_runtime
@@ -978,7 +961,7 @@ impl Harness {
             .collect();
         for event in watch_events {
             if selector_matches_event(selectors, &event) {
-                self.send_catch_up_event(client_id, None, event);
+                self.runtime_io.send_catch_up_event(client_id, None, event);
             }
         }
         let effort_levels = self
@@ -992,7 +975,8 @@ impl Harness {
                 capability: effort_levels,
             });
         if selector_matches_event(selectors, &effort_levels_event) {
-            self.send_catch_up_event(client_id, None, effort_levels_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, effort_levels_event);
         }
         let verbosity_levels = self
             .config
@@ -1005,7 +989,8 @@ impl Harness {
                 levels: verbosity_levels,
             });
         if selector_matches_event(selectors, &verbosity_levels_event) {
-            self.send_catch_up_event(client_id, None, verbosity_levels_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, verbosity_levels_event);
         }
         let thinking_levels = self
             .config
@@ -1019,8 +1004,37 @@ impl Harness {
             },
         );
         if selector_matches_event(selectors, &thinking_levels_event) {
-            self.send_catch_up_event(client_id, None, thinking_levels_event);
+            self.runtime_io
+                .send_catch_up_event(client_id, None, thinking_levels_event);
         }
+    }
+}
+
+impl super::RuntimeIoState {
+    fn send_replay_error(&mut self, client_id: &tau_proto::ConnectionId, message: &str) {
+        self.send_catch_up_event(
+            client_id,
+            None,
+            Event::HarnessNotice(tau_proto::HarnessNotice {
+                kind: tau_proto::notice_kind::HARNESS_REPLAY_ERROR.to_owned(),
+                message: message.to_owned(),
+                level: tau_proto::NoticeLevel::Warning,
+                purpose: tau_proto::NoticePurpose::Alert,
+            }),
+        );
+    }
+
+    fn send_catch_up_event(
+        &mut self,
+        client_id: &tau_proto::ConnectionId,
+        source: Option<&tau_proto::ConnectionId>,
+        event: Event,
+    ) {
+        let _ = self.bus.send_to(
+            client_id,
+            source,
+            HarnessOutputMessage::deliver_replay(tau_proto::UnixMicros::now(), event),
+        );
     }
 }
 
