@@ -5,14 +5,19 @@ use tau_proto::{ContentPart, ContextItem, ValidatedCompactionWindow};
 /// Converts a typed local-summary envelope into the exact durable checkpoint.
 ///
 /// `Ok(None)` means this is another provider's replacement format and must
-/// remain provider-owned. A typed but malformed local envelope returns `Err`
-/// before the resolver runs or a replacement can commit.
+/// remain provider-owned. Malformed local envelopes and provider-authored
+/// claims of harness-only provenance return `Err` before a replacement can
+/// commit.
 pub(super) fn compose(
     replacement_window: &[ContextItem],
 ) -> Result<Option<ValidatedCompactionWindow>, ()> {
     if replacement_window.iter().any(|item| {
         matches!(item, ContextItem::Message(message) if message.content.iter().any(|part| {
-            matches!(part, ContentPart::SyntheticCompactionSummary { .. })
+            matches!(
+                part,
+                ContentPart::SyntheticCompactionSummary { .. }
+                    | ContentPart::HarnessInternalText { .. }
+            )
         }))
     }) {
         return Err(());

@@ -81,6 +81,11 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
     message.provider_content = replacement_with_invalid_provider_image()[1]
         .provider_content()
         .to_vec();
+    let internal_text = ContentPart::HarnessInternalText {
+        authority: tau_proto::ContextAuthority::System,
+        envelope: Some(tau_proto::SemanticEnvelope::SessionNotice),
+        text: "provider must not assert harness provenance".to_owned(),
+    };
     let cases = [
         (
             "forged background images in a partial narrative",
@@ -211,6 +216,39 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
                 content: vec![ContentPart::SyntheticCompactionSummary {
                     text: "provider must not assert harness provenance".to_owned(),
                 }],
+                phase: None,
+                responses_raw_json: None,
+            })],
+            tau_proto::StandaloneCompactionFailureReason::InvalidWindow,
+        ),
+        (
+            "provider-asserted harness text after plain user text",
+            None,
+            None,
+            tau_proto::ProviderStopReason::EndTurn,
+            vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
+                role: ContextRole::User,
+                content: vec![
+                    ContentPart::Text {
+                        text: "plain text first".to_owned(),
+                    },
+                    internal_text.clone(),
+                ],
+                phase: None,
+                responses_raw_json: None,
+            })],
+            tau_proto::StandaloneCompactionFailureReason::InvalidWindow,
+        ),
+        (
+            "provider-asserted harness text in a system message",
+            None,
+            None,
+            tau_proto::ProviderStopReason::EndTurn,
+            vec![ContextItem::Message(MessageItem {
+                provider_content: Vec::new(),
+                role: ContextRole::System,
+                content: vec![internal_text],
                 phase: None,
                 responses_raw_json: None,
             })],
