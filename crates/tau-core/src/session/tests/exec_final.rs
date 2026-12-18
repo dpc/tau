@@ -199,3 +199,47 @@ fn exec_final_rejects_stale_or_ineligible_rounds() {
     result.kind = ToolResultKind::BackgroundPlaceholder;
     assert!(!replay(background).can_accept_exec_final(&answer));
 }
+
+/// EndTurn cannot settle a prior Continue while an aggregate owes inference.
+/// Synthetic cancellation and a plain answer both remove that debt.
+#[test]
+fn explicit_response_continuation_finish_respects_tool_aggregate() {
+    for terminal in ["result", "cancelled", "no calls"] {
+        let (mut events, answer, _) = exec_trace();
+        let result = events.pop().expect("result");
+        let Event::ProviderResponseFinished(response) = events.last_mut().expect("response") else {
+            unreachable!()
+        };
+        response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
+        // A failed response does not rearm the output-length budget;
+        // isolate the aggregate predicate from that independent guard.
+        response.error = Some("synthetic failure".to_owned());
+        match terminal {
+            "result" => events.push(result),
+            "cancelled" => events.push(Event::ToolCancelled(tau_proto::ToolCancelled {
+                call_id: answer.call_id,
+                tool_name: ToolName::new("exec"),
+                tool_type: ToolType::Function,
+                output: None,
+                captured_output: None,
+                presentation: Default::default(),
+                display: None,
+            })),
+            _ => response.output_items.clear(),
+        }
+        let mut live = AgentTree::from_events(agent_id(), &[]);
+        let mut records = Vec::new();
+        for event in events {
+            append_model_event(&mut live, &mut records, event, terminal);
+        }
+        assert_eq!(live, AgentTree::from_events(agent_id(), &records));
+        let owes = terminal == "result";
+        assert_eq!(live.pending_tool_round_continuation().is_some(), owes);
+        assert_eq!(live.pending_inference_boundary().is_some(), owes);
+        assert_eq!(
+            live.response_continuation_finish_repair(),
+            (!owes).then_some(answer.outer_turn_id),
+            "{terminal}"
+        );
+    }
+}

@@ -2152,3 +2152,198 @@ fn interrupted_error_publication_retries_exactly_once_and_respects_cancellation(
         h.shutdown().expect("shutdown");
     }
 }
+
+/// EndTurn with a tool call is executable. Use an unavailable tool to
+/// close the round with a canonical error without executing anything.
+/// Restart after its canonical error must preserve the same successor as live.
+#[test]
+fn explicit_response_continuation_end_turn_tool_error() {
+    check_end_turn_tool_error(false);
+}
+
+/// A second standalone preflight can take over the closed round before
+/// the successor checkpoint. Its ownership must also prevent a finish.
+#[test]
+fn explicit_response_continuation_end_turn_tool_error_with_preflight() {
+    check_end_turn_tool_error(true);
+}
+
+fn check_end_turn_tool_error(compact_after_tool: bool) {
+    use crate::harness::tests::lifecycle::response_continuation::{
+        enable_partial_preflight, partial_response,
+    };
+    let temp = TempDir::new().expect("temp");
+    let state = temp.path();
+    let mut h = quiet_provider_harness(state).expect("start");
+    enable_partial_preflight(&mut h);
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".into()))
+        .expect("dispatch");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(partial_response(&first))
+        .expect("partial");
+    let compact = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(standalone_compaction_success_response(
+        &compact, "Summary",
+    ))
+    .expect("compact");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(first.agent_id.as_str())
+        .expect("records");
+    let end = records
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentCompacted(_)))
+        .expect("compaction");
+    let cut = records[..=end].to_vec();
+    let tree = tau_core::AgentTree::try_from_events(first.agent_id.clone(), &cut).expect("replay");
+    assert!(matches!(
+        tree.standalone_compaction_recovery(),
+        Some(tau_core::StandaloneCompactionRecovery::AwaitingCheckpoint { .. })
+    ));
+    assert!(tree.pending_response_continuation().is_none());
+    let turn = tree.response_continuation_outer_turn().expect("turn");
+    h.shutdown().expect("shutdown");
+    install_agent_crash_cut(state, first.agent_id.as_str(), &cut);
+    h = quiet_provider_harness_with_start_reason(state, tau_proto::SessionStartReason::Resume)
+        .expect("resume compact");
+    let second = read_nth_prompt_created(&h, 0);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(first.agent_id.as_str())
+        .expect("tree");
+    assert_eq!(tree.response_continuation_count(), 1);
+    assert_eq!(
+        tree.prompt_started(&second.agent_prompt_id)
+            .expect("start")
+            .outer_turn_id
+            .as_ref(),
+        Some(&turn)
+    );
+    // A transaction-backed inference doesn't rearm output-length recovery,
+    // so that independent guard can't mask premature finish repair.
+    if compact_after_tool {
+        enable_partial_preflight(&mut h);
+    }
+    let mut response = provider_tool_response(
+        &second,
+        "malformed",
+        "unavailable_tool",
+        CborValue::Map(Vec::new()),
+    );
+    response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
+    response.usage = partial_response(&second).usage;
+    h.handle_provider_response_finished(response)
+        .expect("tool response");
+    h.drain_publish_idle_dispatches();
+    if compact_after_tool {
+        let compact2 = read_nth_prompt_created(&h, 1);
+        assert_eq!(
+            compact2.operation,
+            tau_proto::PromptOperation::StandaloneCompaction
+        );
+        h.handle_provider_response_finished(standalone_compaction_success_response(
+            &compact2,
+            "Summary 2",
+        ))
+        .expect("compact2");
+    }
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(first.agent_id.as_str())
+        .expect("records");
+    let tool_end = records.iter().position(|r| {
+        matches!(&r.event, Event::ProviderToolError(e) if e.call_id.as_str() == "malformed")
+    }).expect("canonical error");
+    let end = if compact_after_tool {
+        records
+            .iter()
+            .rposition(|r| matches!(r.event, Event::AgentCompacted(_)))
+            .filter(|end| *end > tool_end)
+            .expect("post-tool compaction")
+    } else {
+        tool_end
+    };
+    let cut = records[..=end].to_vec();
+
+    for cold in [false, true] {
+        if cold {
+            h.shutdown().expect("shutdown");
+            install_agent_crash_cut(state, first.agent_id.as_str(), &cut);
+            h = quiet_provider_harness_with_start_reason(
+                state,
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("restore");
+            h.drain_publish_idle_dispatches();
+        }
+        assert!(!event_log_contains_any_source(&h, |e| matches!(
+            e,
+            Event::ToolStarted(_)
+        )));
+        let index = if cold {
+            0
+        } else {
+            1 + usize::from(compact_after_tool)
+        };
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            index + 1
+        );
+        let next = read_nth_prompt_created(&h, index);
+        assert_eq!(next.operation, tau_proto::PromptOperation::Inference);
+        if !compact_after_tool {
+            let errors = next.context.flatten_iter().filter(|item| {
+                matches!(item, ContextItem::ToolResult(result) if result.call_id.as_str() == "malformed")
+            });
+            assert_eq!(errors.count(), 1);
+        }
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            0
+        );
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(first.agent_id.as_str())
+            .expect("tree");
+        assert_eq!(
+            tree.prompt_started(&next.agent_prompt_id)
+                .expect("start")
+                .outer_turn_id
+                .as_ref(),
+            Some(&turn)
+        );
+        h.handle_provider_response_finished(provider_text_response(
+            &next.agent_prompt_id,
+            next.agent_id,
+            "Final",
+        ))
+        .expect("final");
+        h.drain_publish_idle_dispatches();
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(first.agent_id.as_str())
+            .expect("records");
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r.event, Event::AgentInferenceDispatchStarted(_)))
+                .count(),
+            3
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| {
+                    matches!(&r.event, Event::AgentOuterTurnFinished(f) if f.outer_turn_id == turn)
+                })
+                .count(),
+            1
+        );
+    }
+}

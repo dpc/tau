@@ -7,7 +7,9 @@ use super::super::dispatch::{
 use super::*;
 
 /// Construct a paid partial response without inventing input or tool work.
-fn partial_response(prompt: &AgentPromptCreated) -> ProviderResponseFinished {
+pub(in crate::harness::tests) fn partial_response(
+    prompt: &AgentPromptCreated,
+) -> ProviderResponseFinished {
     let mut response = provider_text_response(
         &prompt.agent_prompt_id,
         prompt.agent_id.clone(),
@@ -556,14 +558,9 @@ fn explicit_response_continuation_retries_rejected_checkpoint_once() {
     );
 }
 
-/// Fresh partial-response usage may compact before the next sampling without
-/// finishing the outer turn, resetting its budget, or duplicating its
-/// checkpoint.
-#[test]
-fn explicit_response_continuation_preserves_compaction_interleaving() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    enable_remote_compaction_for_test_model(&mut h);
+/// Force a standalone preflight between partial response and successor.
+pub(in crate::harness::tests) fn enable_partial_preflight(h: &mut Harness) {
+    enable_remote_compaction_for_test_model(h);
     h.provider_runtime
         .model_info
         .get_mut(&"test/model".into())
@@ -587,6 +584,16 @@ fn explicit_response_continuation_preserves_compaction_interleaving() {
             },
         },
     );
+}
+
+/// Fresh partial-response usage may compact before the next sampling without
+/// finishing the outer turn, resetting its budget, or duplicating its
+/// checkpoint.
+#[test]
+fn explicit_response_continuation_preserves_compaction_interleaving() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_partial_preflight(&mut h);
     let cid = ensure_test_user_agent(&mut h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".to_owned()))
         .expect("dispatch");

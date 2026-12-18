@@ -619,3 +619,103 @@ fn assert_settled(
         assert_eq!(records.iter().filter(|r| matches!(&r.event, Event::ProviderResponseFinished(response) if &response.agent_prompt_id == *prompt)).count(), 1);
     }
 }
+
+/// A failed standalone preflight owns the partial answer even across a
+/// model switch. Neither the crash cut nor its repaired journal may prepare
+/// the old model or keep the original turn open.
+#[test]
+fn explicit_response_continuation_failed_preflight() {
+    use crate::harness::tests::lifecycle::response_continuation::{
+        enable_partial_preflight, partial_response,
+    };
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("start");
+    enable_partial_preflight(&mut h);
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".into()))
+        .expect("dispatch");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(partial_response(&first))
+        .expect("partial");
+    let compact = read_nth_prompt_created(&h, 1);
+    let mut failure = standalone_compaction_success_response(&compact, "unused");
+    failure.output_items.clear();
+    failure.error = Some("failed preflight".into());
+    h.handle_provider_response_finished(failure)
+        .expect("failure");
+    h.drain_publish_idle_dispatches();
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(first.agent_id.as_str())
+        .expect("records");
+    let end = records
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentStandaloneCompactionFailed(_)))
+        .expect("failure");
+    let cut = records[..=end].to_vec();
+    let tree = tau_core::AgentTree::try_from_events(first.agent_id.clone(), &cut).expect("replay");
+    let turn = tree.response_continuation_outer_turn().expect("turn");
+    assert!(tree.pending_response_continuation().is_none());
+    assert_eq!(
+        tree.response_continuation_finish_repair().as_ref(),
+        Some(&turn)
+    );
+    let settled = |records: &[tau_core::PersistedAgentEvent]| {
+        assert_eq!(records.iter().filter(|r| {
+            matches!(&r.event, Event::AgentOuterTurnFinished(f)
+                if f.outer_turn_id == turn && f.disposition == tau_proto::AgentOuterTurnDisposition::Settled)
+        }).count(), 1);
+    };
+    settled(&records);
+    h.shutdown().expect("shutdown");
+    interrupted_inference::install_agent_crash_cut(temp.path(), first.agent_id.as_str(), &cut);
+    for restart in 0..2 {
+        let mut f = resume_provider(temp.path(), true);
+        let cid =
+            f.h.runtime_agent_id_for_target_agent(Some(first.agent_id.as_str()))
+                .expect("agent");
+        f.h.drain_publish_idle_dispatches();
+        assert!(!f.h.has_deferred_prompt_dispatch_for(&cid));
+        assert!(preparations(&f, &cid).is_empty());
+        assert!(f.executions(&cid).is_empty());
+        assert_eq!(
+            event_log_count(&f.h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        settled(&snapshot(&f, &first.agent_id));
+        if restart == 1 {
+            // A new model can start a later turn. The old blocked transaction
+            // must not mask the new response before its own checkpoint.
+            f.h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("later".into()))
+                .expect("new turn");
+            let later = read_nth_prompt_created(&f.h, 0);
+            assert_eq!(later.model, tau_proto::ModelId::from("other/model"));
+            f.h.handle_provider_response_finished(partial_response(&later))
+                .expect("later partial");
+            let records = snapshot(&f, &first.agent_id);
+            let end = records
+                .iter()
+                .position(|r| {
+                    matches!(&r.event, Event::ProviderResponseFinished(response)
+                    if response.agent_prompt_id == later.agent_prompt_id)
+                })
+                .expect("later partial");
+            let tree =
+                tau_core::AgentTree::try_from_events(first.agent_id.clone(), &records[..=end])
+                    .expect("later replay");
+            assert!(matches!(
+                tree.standalone_compaction_recovery(),
+                Some(tau_core::StandaloneCompactionRecovery::Blocked { .. })
+            ));
+            assert_eq!(
+                tree.pending_response_continuation()
+                    .expect("fresh debt")
+                    .agent_prompt_id,
+                later.agent_prompt_id
+            );
+        }
+        f.h.shutdown().expect("shutdown");
+        wait_for_session_unlock(temp.path(), "s1");
+    }
+}
