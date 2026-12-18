@@ -8,6 +8,11 @@ use crate::harness::tests::{channel_route as bridge, cli_messaging as cli};
 fn messaging(td: &TempDir) -> Harness {
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     enable_worker(&mut h, Codemode::ExecOnly);
+    enable_messaging(&mut h);
+    h
+}
+
+fn enable_messaging(h: &mut Harness) {
     h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
     let role = h.config.selected_role.clone();
     h.config
@@ -26,9 +31,8 @@ fn messaging(td: &TempDir) -> Harness {
             ]
             .map(ToolName::new),
         );
-    configure_main_role(&mut h, &role);
+    configure_main_role(h, &role);
     h.ensure_main_agent().expect("main").expect("available");
-    h
 }
 
 #[test]
@@ -127,6 +131,48 @@ assert isinstance(await reply(recipient_id=address, message="duplicate"), ToolEr
         matches!(reader.read_message().expect("response"), Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response { message })) if message == "final")
     );
     assert!(h.peer_messaging.cli_replies.is_empty());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn shell_batch_checks_exit_and_truncation_before_messaging() {
+    let td = TempDir::new().expect("state");
+    let mut h = real_shell_harness(td.path(), Codemode::ExecOnly);
+    enable_messaging(&mut h);
+    let prompt = start_exec_prompt(&mut h, true);
+    let (connection, mut reader) = cli::caller(&mut h);
+    cli::deliver(&mut h, &connection, prompt.agent_id.clone(), true);
+    let address = h
+        .peer_messaging
+        .cli_replies
+        .keys()
+        .next()
+        .expect("CLI address");
+    let code = format!(
+        r#"
+import asyncio
+failed, clipped = await asyncio.gather(
+    tools.exec_command(cmd="exit 7", stream=False),
+    tools.exec_command(cmd="printf '%01048577d' 1", stream=False),
+)
+assert not isinstance(failed, ToolError) and not isinstance(clipped, ToolError)
+assert failed['shell_process_facts']['exit_code'] == 7 and not failed['truncated']
+assert clipped['shell_process_facts']['exit_code'] == 0 and clipped['truncated']
+receipt = await tools.message(recipient_id={address:?}, message="exit 7; output clipped")
+assert isinstance(receipt, str), receipt
+'sent'
+"#
+    );
+    assert_snippet(&mut h, &prompt, &code, "sent");
+    assert!(matches!(
+        reader.read_message().expect("ack"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Delivered { .. }
+        ))
+    ));
+    assert!(
+        matches!(reader.read_message().expect("response"), Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response { message })) if message == "exit 7; output clipped")
+    );
     h.shutdown().expect("shutdown");
 }
 

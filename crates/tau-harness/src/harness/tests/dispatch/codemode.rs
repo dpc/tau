@@ -1734,6 +1734,92 @@ fn nested_batch_survives_queued_handoff_and_reverse_completion() {
 }
 
 #[test]
+fn same_vm_followups_wait_for_the_snippet_not_the_nested_call() {
+    for await_in_launcher in [true, false] {
+        let td = TempDir::new().expect("test directory");
+        let (mut h, prompt) = setup(td.path(), true);
+        let launch = if await_in_launcher {
+            "phase = 'launching'\njob = tools.structured()\nassert await job == 'released'\nphase = 'ready'"
+        } else {
+            "job = tools.structured()\nphase = 'ready'\n'detached'"
+        };
+        batch(&mut h, &prompt, &[("launch", "main", launch)]);
+        if await_in_launcher {
+            callback(&mut h); // Start the child.
+            callback(&mut h); // Park on its result.
+            // Open the provider continuation while the worker is parked.
+            // Advance only the background clock; the child remains blocked by
+            // the fixture.
+            let deadline = h.next_provisional_background_deadline().expect("fallback");
+            h.process_background_deadlines_at(deadline);
+            assert!(event_log_contains_any_source(&h, |e| matches!(e,
+                Event::ProviderToolResult(r) if r.call_id.as_str() == "launch"
+                    && r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder
+            )));
+        } else {
+            assert_eq!(
+                snippet_result_for(&mut h, "launch").as_text(),
+                Some("detached")
+            );
+        }
+        let [child]: [ToolCallId; 1] = nested_calls(&h, "launch", "structured")
+            .try_into()
+            .expect("one fixture child");
+        let continuation = read_nth_prompt_created(&h, 1);
+        batch(
+            &mut h,
+            &continuation,
+            &[
+                (
+                    "first",
+                    "main",
+                    "assert phase == 'ready'\nphase = 'first'\n'first'",
+                ),
+                (
+                    "second",
+                    "main",
+                    "assert phase == 'first'\nphase = 'second'\n'second'",
+                ),
+                ("control", "other", "'other VM'"),
+            ],
+        );
+        assert_eq!(
+            snippet_result_for(&mut h, "control").as_text(),
+            Some("other VM"),
+        );
+        if await_in_launcher {
+            assert!(!event_log_contains_any_source(&h, |e| match e {
+                Event::ProviderToolResult(r) => matches!(r.call_id.as_str(), "first" | "second"),
+                Event::ProviderToolError(r) => matches!(r.call_id.as_str(), "first" | "second"),
+                _ => false,
+            }));
+        } else {
+            assert_eq!(snippet_result_for(&mut h, "first").as_text(), Some("first"));
+            assert_eq!(
+                snippet_result_for(&mut h, "second").as_text(),
+                Some("second")
+            );
+        }
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("nested-owner"),
+            Event::ToolResultReported(final_tool_result(child.as_str(), "structured", "released")),
+        )
+        .expect("release fixture child");
+        if await_in_launcher {
+            assert_eq!(snippet_result_for(&mut h, "first").as_text(), Some("first"));
+            assert_eq!(
+                snippet_result_for(&mut h, "second").as_text(),
+                Some("second")
+            );
+        } else {
+            let continuation = read_nth_prompt_created(&h, 2);
+            assert_snippet(&mut h, &continuation, "await job", "released");
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn nested_capacity_returns_immediate_failures_without_starting_excess_calls() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
