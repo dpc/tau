@@ -2836,10 +2836,24 @@ impl Harness {
             }
             return;
         }
+        // Recheck only the live main restriction. The two projections were
+        // both made from the originating prompt's grants. Keep the original
+        // approved event and reducer intact until one interpretation admits.
+        let vetoed_terminal = sync_head_for.as_ref().and_then(|sync| {
+            let Some(AgentPublishCompletion::GatedFinal {
+                trailer_admission: Some(admission),
+                ..
+            }) = sync.completion()
+            else {
+                return None;
+            };
+            (!self.has_canonical_main_authority(&sync.cid))
+                .then(|| Event::ProviderResponseFinished(admission.vetoed_response.clone()))
+        });
         let semantic_persist_started = Instant::now();
         let append_result = self.persist_semantic_event(
             persistence_source,
-            &event,
+            vetoed_terminal.as_ref().unwrap_or(&event),
             persist,
             parent_for_fold,
             sync_head_for.as_ref(),
@@ -2995,6 +3009,54 @@ impl Harness {
                 return;
             }
         };
+        let vetoed = vetoed_terminal.is_some();
+        if let Some(terminal) = vetoed_terminal {
+            event = terminal;
+        }
+        if let Some(sync) = sync_head_for.as_mut()
+            && let Some(PostCommitContinuation::AgentPublish(completion)) = &mut sync.continuation
+            && let AgentPublishCompletion::GatedFinal {
+                trailer_admission,
+                disposition,
+                response_trailers,
+                ..
+            } = completion.as_mut()
+            && let Some(admission) = trailer_admission.take()
+            && let Event::ProviderResponseFinished(response) = &event
+        {
+            if vetoed {
+                *disposition = admission.vetoed_disposition;
+                *response_trailers = admission.vetoed_trailers;
+            }
+            let bounded_failure = vetoed && admission.size_choice.is_some();
+            if let Some(size_choice) = admission.size_choice {
+                self.finish_sized_trailer_choice(&sync.cid, response, bounded_failure, size_choice);
+            }
+            if let Some(effects) = admission.effects
+                && matches!(disposition, GatedFinalDisposition::Accept { .. })
+            {
+                let settles_turn = if vetoed {
+                    effects.vetoed_settles_turn
+                } else {
+                    effects.allowed_settles_turn
+                };
+                if settles_turn {
+                    self.prepare_terminal_notice_state(
+                        &sync.cid,
+                        !bounded_failure,
+                        effects.context_size_alerts,
+                    );
+                }
+                self.apply_automatic_compaction_preparation(
+                    &sync.cid,
+                    if vetoed {
+                        effects.vetoed
+                    } else {
+                        effects.allowed
+                    },
+                );
+            }
+        }
         if let Event::SessionAgentUnloaded(unloaded) = &event
             && self
                 .agent_runtime

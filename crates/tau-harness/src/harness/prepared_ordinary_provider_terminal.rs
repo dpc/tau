@@ -13,23 +13,62 @@ pub(super) struct PreparedOrdinaryProviderTerminal {
     pub(super) normalized_tool_calls: NormalizedFinishedToolCalls,
     /// Continuation ownership and cursor to install at the old effect boundary.
     pub(super) output_length: prepared_output_length_continuation::PreparedOutputLengthContinuation,
-    /// Final-status gate decided against the prepared response.
-    pub(super) final_status_plan: ProviderTerminalPlan,
     /// Validated controls withheld until this terminal commits.
     pub(super) trailers: Vec<response_trailer::ResponseTrailer>,
+    /// Frozen non-tool query classification used by later reducers.
+    pub(super) is_non_tool_ext_query: bool,
+    /// Policy with all the controls authorized at response arrival.
+    pub(super) policy: PreparedOrdinaryTerminalPolicy,
+    /// Alternate canonical response and policy if main eligibility is revoked.
+    pub(super) vetoed: Option<Box<PreparedTrailerVeto>>,
+    /// Trailer-free policy if cancellation wins while status is revocable.
+    pub(super) cancellation_automatic:
+        Option<prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision>,
+}
+
+/// Terminal policy computed from a single view of the accepted controls.
+pub(super) struct PreparedOrdinaryTerminalPolicy {
+    /// Final-status gate decided against the prepared response.
+    pub(super) final_status_plan: ProviderTerminalPlan,
     /// Prompt-frozen availability to install before outer-turn policy effects.
     pub(super) status_was_available: Option<bool>,
     /// Whether the final-status gate challenges this response.
     pub(super) final_status_challenged: bool,
     /// Whether the side conversation retains a pending-message wake.
     pub(super) continues_for_pending_message_wake: bool,
-    /// Frozen non-tool query classification used by later reducers.
-    pub(super) is_non_tool_ext_query: bool,
     /// Ordinary success classification used by watcher and turn reducers.
     pub(super) successful: bool,
     /// Exact eager decision and diagnostic, without cursor allocation.
     pub(super) automatic:
         prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision,
+}
+
+/// Ready-to-publish alternative where all main-only trailers remain prose.
+pub(super) struct PreparedTrailerVeto {
+    /// Alternate output and canonical policy fields before wire enrichment.
+    pub(super) response: ProviderResponseFinished,
+    /// Remaining prompt-authorized controls in canonical order.
+    pub(super) trailers: Vec<response_trailer::ResponseTrailer>,
+    /// Policy classification against just the remaining controls.
+    pub(super) policy: PreparedOrdinaryTerminalPolicy,
+}
+
+/// Shared inputs for policy projections before and after a live veto.
+struct OrdinaryPolicyInputs {
+    /// Whether tool dispatch, rather than final status, owns the terminal.
+    requested_tool_calls: bool,
+    /// Whether an inline compaction boundary suppresses eager decisions.
+    contains_compaction: bool,
+    /// Whether the side conversation continues for a queued wake.
+    continues_for_pending_message_wake: bool,
+    /// Whether the terminal can apply controls.
+    successful: bool,
+    /// Cursor after output-length preparation but before eager preparation.
+    next_prompt_index: Option<u64>,
+    /// Reported usage for threshold evaluation.
+    input_tokens: Option<u64>,
+    /// Independent local CLI reply addresses to challenge.
+    replies: Vec<String>,
 }
 
 impl Harness {
@@ -104,10 +143,6 @@ impl Harness {
         } else {
             Vec::new()
         };
-        let report = trailers
-            .iter()
-            .rev()
-            .find_map(response_trailer::ResponseTrailer::report);
         let replies = if successful
             && !requested_tool_calls
             && !is_non_tool_prompt_surface
@@ -119,13 +154,119 @@ impl Harness {
         } else {
             Vec::new()
         };
+        let inputs = OrdinaryPolicyInputs {
+            requested_tool_calls,
+            contains_compaction: projection.contains_compaction,
+            continues_for_pending_message_wake: self
+                .finished_side_conversation_continues_for_pending_message_wake(
+                    cid,
+                    response,
+                    requested_tool_calls,
+                    is_non_tool_ext_query,
+                ),
+            successful,
+            next_prompt_index: output_length.next_prompt_index,
+            input_tokens,
+            replies,
+        };
+        let vetoed = trailers
+            .iter()
+            .any(|trailer| trailer.requires_main(self))
+            .then(|| {
+                // Reconstitute the original typed parts. An authorized run may
+                // have included line endings owned by a now-vetoed control.
+                let mut response = response.clone();
+                response.output_items = tau_proto::response_trailer::provider_output(
+                    &response.output_items,
+                    &response.accepted_trailer_text,
+                );
+                response.accepted_trailer_text.clear();
+                let mut projection =
+                    terminal_response_projection::TerminalResponseProjection::from_response(
+                        &response,
+                    );
+                let status = trailers.iter().any(|trailer| trailer.report().is_some());
+                let attention = trailers.iter().any(|trailer| trailer.report().is_none());
+                let remaining =
+                    Self::project_response_trailers(&mut response, &mut projection, |trailer| {
+                        !trailer.requires_main(self)
+                            && if trailer.report().is_some() {
+                                status
+                            } else {
+                                attention
+                            }
+                    });
+                let policy =
+                    self.prepare_ordinary_terminal_policy(cid, &mut response, &remaining, &inputs);
+                Box::new(PreparedTrailerVeto {
+                    response,
+                    trailers: remaining,
+                    policy,
+                })
+            });
+        let policy = self.prepare_ordinary_terminal_policy(cid, response, &trailers, &inputs);
+        let cancellation_automatic = trailers
+            .iter()
+            .any(|trailer| trailer.report().is_some() && trailer.requires_main(self))
+            .then(|| {
+                if policy.final_status_challenged {
+                    return policy.automatic.clone();
+                }
+                let mut canceled = response.clone();
+                canceled.stop_reason = ProviderStopReason::Error;
+                self.prepare_ordinary_terminal_policy(
+                    cid,
+                    &mut canceled,
+                    &[],
+                    &OrdinaryPolicyInputs {
+                        successful: false,
+                        replies: Vec::new(),
+                        ..inputs
+                    },
+                )
+                .automatic
+            });
+        PreparedOrdinaryProviderTerminal {
+            requested_tool_calls,
+            missing_tool_calls,
+            normalized_tool_calls,
+            output_length,
+            trailers,
+            is_non_tool_ext_query,
+            policy,
+            vetoed,
+            cancellation_automatic,
+        }
+    }
+
+    /// Plan one complete canonical candidate without consuming any live state.
+    fn prepare_ordinary_terminal_policy(
+        &self,
+        cid: &AgentId,
+        response: &mut ProviderResponseFinished,
+        trailers: &[response_trailer::ResponseTrailer],
+        inputs: &OrdinaryPolicyInputs,
+    ) -> PreparedOrdinaryTerminalPolicy {
+        let OrdinaryPolicyInputs {
+            requested_tool_calls,
+            contains_compaction,
+            continues_for_pending_message_wake,
+            successful,
+            next_prompt_index,
+            input_tokens,
+            ref replies,
+        } = *inputs;
+        let report = trailers
+            .iter()
+            .rev()
+            .find_map(response_trailer::ResponseTrailer::report);
         let (final_status_plan, status_was_available) = self
             .prepare_final_status_provider_terminal(
                 cid,
                 response,
                 requested_tool_calls,
-                &trailers,
-                replies,
+                trailers,
+                replies.clone(),
             );
         let final_status_challenged = matches!(
             final_status_plan,
@@ -144,20 +285,13 @@ impl Harness {
         {
             *outer_turn_finish_owed = false;
         }
-        let continues_for_pending_message_wake = self
-            .finished_side_conversation_continues_for_pending_message_wake(
-                cid,
-                response,
-                requested_tool_calls,
-                is_non_tool_ext_query,
-            );
         // A challenge only needs a decision if cancellation replaces it.
         // Project that unsuccessful terminal without the candidate's trailer.
         let eager_decision_eligible = response.failure_kind
             != Some(tau_proto::ProviderFailureKind::OutputTooLarge)
             && response.stop_reason != ProviderStopReason::Continue
             && !requested_tool_calls
-            && !projection.contains_compaction
+            && !contains_compaction
             && !continues_for_pending_message_wake
             && !response
                 .failure_kind
@@ -200,7 +334,7 @@ impl Harness {
                     },
                     preserve_working: successful
                         && matches!(final_status_plan, ProviderTerminalPlan::Other),
-                    next_prompt_index: output_length.next_prompt_index,
+                    next_prompt_index,
                 },
             )
         } else {
@@ -209,17 +343,11 @@ impl Harness {
         if !final_status_challenged {
             response.automatic_compaction_decision = automatic.decision.clone();
         }
-        PreparedOrdinaryProviderTerminal {
-            requested_tool_calls,
-            missing_tool_calls,
-            normalized_tool_calls,
-            output_length,
+        PreparedOrdinaryTerminalPolicy {
             final_status_plan,
-            trailers,
             status_was_available,
             final_status_challenged,
             continues_for_pending_message_wake,
-            is_non_tool_ext_query,
             successful,
             automatic,
         }

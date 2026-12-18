@@ -209,7 +209,7 @@ fn complete_preparation_projects_continuation_cursor_into_automatic_decision() {
             index
         );
         h.apply_output_length_preparation(&cid, prepared.output_length);
-        h.apply_automatic_compaction_preparation(&cid, prepared.automatic);
+        h.apply_automatic_compaction_preparation(&cid, prepared.policy.automatic);
         assert_eq!(
             h.agent_runtime.agent_registry.agents[&cid]
                 .dispatch

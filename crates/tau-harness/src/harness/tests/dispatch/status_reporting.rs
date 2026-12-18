@@ -627,6 +627,162 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
     h.shutdown().expect("shutdown");
 }
 
+/// Keep fenced lookalikes in both the full transcript and watcher summary.
+#[test]
+fn response_trailers_respect_fences_across_message_boundaries() {
+    use tau_proto::MessagePhase::PartialAnswer;
+
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
+    let cid = ensure_test_user_agent(&mut h);
+    let role = h.role_name_for_agent_id(&cid);
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("configured role")
+        .enable_tools
+        .push(ToolName::new("request_attention"));
+    let live = connect_test_tool(&mut h, "fence-observer");
+    h.runtime_io.bus.set_protocol_version(
+        &crate::test_connection_id("fence-observer"),
+        tau_proto::PROTOCOL_VERSION,
+    );
+    h.complete_subscription(
+        &crate::test_connection_id("fence-observer"),
+        vec![],
+        vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_ATTENTION_REQUESTED,
+        )],
+    )
+    .expect("subscribe");
+
+    let status = "tau-status: done - Real";
+    for (messages, visible) in [
+        (
+            vec![
+                ("Example:", None),
+                ("\x60\x60\x60text\ntau-status: done - Fake", None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                ("Example:", None),
+                ("\x60\x60\x60text\ntau-status: done - Fake", None),
+                ("\x60\x60\x60", None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                ("Example:", None),
+                ("\x60\x60\x60text\n", None),
+                (status, None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                ("Example:", None),
+                ("~~~text\nbody", None),
+                ("~~~\n", Some(PartialAnswer)),
+                (status, None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                ("Example:", None),
+                ("\x60\x60\x60text\ntau-request-attention: Fake", None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                ("\x60\x60\x60text\nhello", None),
+                ("\x60\x60\x60\ntau-status: done - Fake", None),
+            ],
+            None,
+        ),
+        (vec![("Example:", None), (status, None)], Some("Example:")),
+        // The leading bare fence closes the logical fence carried from the
+        // prior message; it is not a new message-local opener.
+        (
+            vec![
+                ("\x60\x60\x60text\nhello\n", None),
+                ("\x60\x60\x60\ntau-status: done - Real", None),
+            ],
+            Some("\x60\x60\x60text\nhello\n\x60\x60\x60"),
+        ),
+    ] {
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("example".into()))
+            .expect("dispatch prompt");
+        let AgentTurnState::AgentThinking { agent_prompt_id } =
+            &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state
+        else {
+            panic!("expected dispatched prompt");
+        };
+        let prompt = agent_prompt_id.clone();
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        let mut response = provider_text_response(&prompt, id.clone(), messages[0].0);
+        for (text, phase) in &messages[1..] {
+            let mut next = provider_text_response(&prompt, id.clone(), text);
+            let ContextItem::Message(message) = &mut next.output_items[0] else {
+                panic!("expected message");
+            };
+            message.phase = *phase;
+            response.output_items.append(&mut next.output_items);
+        }
+        let original = response.output_items.clone();
+        h.handle_provider_response_finished(response)
+            .expect("commit response");
+        let canonical = event_log_events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt => Some(r),
+                _ => None,
+            })
+            .expect("canonical response");
+        let work = &h.agent_runtime.agent_registry.agents[&cid].turn.work_status;
+        if let Some(visible) = visible {
+            assert_eq!(work.phase(), tau_proto::AgentWorkStatusPhase::Done);
+            assert_eq!(work.title(), Some("Real"));
+            assert_eq!(
+                assistant_text_from_output_items(&canonical.output_items).as_deref(),
+                Some(visible)
+            );
+            assert!(!canonical.accepted_trailer_text.is_empty());
+            assert_eq!(
+                tau_proto::response_trailer::provider_output(
+                    &canonical.output_items,
+                    &canonical.accepted_trailer_text
+                ),
+                original
+            );
+        } else {
+            assert_eq!(
+                work.phase(),
+                tau_proto::AgentWorkStatusPhase::Unreported,
+                "{messages:?}"
+            );
+            assert_eq!(canonical.output_items, original, "{messages:?}");
+            assert!(canonical.accepted_trailer_text.is_empty(), "{messages:?}");
+        }
+    }
+    assert!(
+        !live
+            .lock()
+            .expect("observer frames")
+            .iter()
+            .any(|routed| matches!(
+                peel_inner_event(&routed.frame),
+                Some(Event::AgentAttentionRequested(_))
+            ))
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// An exact current prompt snapshot without status must not inherit stale
 /// status availability from a prior terminal.
 #[test]

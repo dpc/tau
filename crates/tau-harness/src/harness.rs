@@ -175,12 +175,10 @@ use crate::harness::provider_runtime_state::ProviderRuntimeState;
 mod provider_usage_writer;
 use crate::harness::provider_startup::ProviderStartupSnapshot;
 use crate::harness::provider_terminal_plan::{
-    AutomaticCompactionOrPendingMessageWakeClassification,
-    AutomaticCompactionOrPendingMessageWakePlan, FinalStatusGatedPlan,
-    OutputLengthContinuationSourceClassification, OutputLengthContinuationSourcePlan,
-    OutputLengthContinuationTerminalClassification, OutputLengthContinuationTerminalPlan,
-    ProviderTerminalPlan, ReactiveContextRecoveryPlan, SideConversationTerminalClassification,
-    SideConversationTerminalPlan, StandaloneCompactionRejection, StandaloneCompactionTerminalPlan,
+    FinalStatusGatedPlan, OutputLengthContinuationSourceClassification,
+    OutputLengthContinuationSourcePlan, ProviderTerminalPlan, ReactiveContextRecoveryPlan,
+    SideConversationTerminalClassification, SideConversationTerminalPlan,
+    StandaloneCompactionRejection, StandaloneCompactionTerminalPlan,
 };
 use crate::harness::publication_state::PublicationState;
 use crate::harness::reactive_context_recovery_reducer::CommittedReactiveContextRecovery;

@@ -11,13 +11,8 @@ pub(crate) enum ProviderTerminalPlan {
     ReactiveContextRecovery(Box<ReactiveContextRecoveryPlan>),
     /// The terminal is governed by the agent's final-status contract.
     FinalStatusGated(FinalStatusGatedPlan),
-    /// The terminal is commit-gated by an automatic compaction decision or a
-    /// pending side-conversation message wake.
-    AutomaticCompactionOrPendingMessageWake(AutomaticCompactionOrPendingMessageWakePlan),
     /// The terminal is a committed source for one output-length continuation.
     OutputLengthContinuationSource(OutputLengthContinuationSourcePlan),
-    /// The terminal settles one reserved output-length continuation successor.
-    OutputLengthContinuationTerminal(OutputLengthContinuationTerminalPlan),
     /// The terminal completes one extension-originated side conversation.
     SideConversation(SideConversationTerminalPlan),
     /// The terminal belongs to another provider-terminal family.
@@ -101,21 +96,6 @@ pub(crate) struct SideConversationTerminalClassification<'a> {
     pub(super) is_non_tool_ext_query: bool,
 }
 
-/// Exact post-commit reducer selected for a reserved output-length successor.
-pub(crate) struct OutputLengthContinuationTerminalPlan {
-    /// Typed reducer retained by the existing gated-final publication envelope.
-    pub(super) reducer: super::gated_final::CommittedGatedFinalReducer,
-}
-
-/// Complete semantic input for classifying one reserved output-length
-/// successor.
-pub(crate) struct OutputLengthContinuationTerminalClassification<'a> {
-    /// Whether final-status challenge authority already owns this terminal.
-    pub(super) final_status_challenged: bool,
-    /// Exact fully prepared provider response.
-    pub(super) response: &'a tau_proto::ProviderResponseFinished,
-}
-
 /// Exact post-commit reducer selected for an output-length continuation source.
 pub(crate) struct OutputLengthContinuationSourcePlan {
     /// Typed reducer retained across publication and interception.
@@ -146,25 +126,4 @@ pub(crate) enum FinalStatusGatedPlan {
     Challenge(super::gated_final::FinalChallenge),
     /// Apply ordinary committed terminal projection after the response commits.
     Accept,
-}
-
-/// Exact deferred tool effect for an automatic-compaction-owned or pending
-/// message-wake terminal.
-pub(crate) struct AutomaticCompactionOrPendingMessageWakePlan {
-    /// Tool effect withheld until the response commits.
-    pub(super) tool_effect: super::CommittedOutputLengthToolEffect,
-}
-
-/// Complete semantic input for classifying an automatic-compaction-owned or
-/// pending-message-wake terminal.
-pub(crate) struct AutomaticCompactionOrPendingMessageWakeClassification {
-    /// Whether final-status ownership already claimed this terminal.
-    pub(super) final_status_owned: bool,
-    /// Whether the eager automatic-compaction policy owns this terminal.
-    pub(super) automatic_compaction_owned: bool,
-    /// Whether a pending side-conversation message must wake after this
-    /// terminal.
-    pub(super) continues_for_pending_message_wake: bool,
-    /// Exact deferred tool effect, including its normalized call payload.
-    pub(super) tool_effect: super::CommittedOutputLengthToolEffect,
 }

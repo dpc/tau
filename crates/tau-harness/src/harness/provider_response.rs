@@ -555,7 +555,7 @@ impl Harness {
             Self::prepare_reactive_context_recovery_fields(&mut response);
         }
         let prepared_accounting = self.prepare_provider_accounting(&mut response);
-        let prepared_ordinary = (!standalone_compaction && !reactive_recovery)
+        let mut prepared_ordinary = (!standalone_compaction && !reactive_recovery)
             .then(|| self.prepare_ordinary_provider_terminal(&cid, &mut response, &mut projection));
         let prepared_standalone_accounting = standalone_compaction
             .then(|| self.admit_standalone_accounting(&response, standalone_success))
@@ -689,29 +689,45 @@ impl Harness {
                 true,
             );
         }
-        if refresh_success && (!standalone_compaction || standalone_success) {
+        let mut trailer_size_choice = None;
+        if let Some(ordinary) = prepared_ordinary.as_mut()
+            && let Some(mut vetoed) = ordinary.vetoed.take()
+        {
+            vetoed.response.streamed_tool_items = response.streamed_tool_items.clone();
+            vetoed.response.full_tool_call_displays = response.full_tool_call_displays.clone();
+            if !measure_provider_terminal(Event::ProviderResponseFinished(vetoed.response.clone()))
+                .1
+            {
+                *vetoed = self.prepare_oversized_trailer_veto(&cid, vetoed.response);
+                if !measure_provider_terminal(Event::ProviderResponseFinished(
+                    vetoed.response.clone(),
+                ))
+                .1
+                {
+                    self.runtime_io
+                        .provider_terminal_timing
+                        .finish_rejected_candidate();
+                    return Err(HarnessError::Participant(
+                        "bounded provider terminal cannot fit its routing/accounting identity"
+                            .into(),
+                    ));
+                }
+                trailer_size_choice = Some(gated_final::DeferredTrailerSizeChoice {
+                    probe: self.prepare_provider_probe(&cid, &response.agent_prompt_id),
+                    reported_usage: prepared_accounting.reported_usage.clone(),
+                    vetoed_status_was_available: vetoed.policy.status_was_available,
+                });
+            }
+            ordinary.vetoed = Some(vetoed);
+        }
+        if trailer_size_choice.is_none()
+            && refresh_success
+            && (!standalone_compaction || standalone_success)
+        {
             self.complete_provider_probe(&cid, &response.agent_prompt_id);
         }
-        if response.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge) {
-            self.publish_event(
-                Some(harness_connection_id()),
-                Event::ProviderResponseUpdated(tau_proto::ProviderResponseUpdated {
-                    agent_prompt_id: response.agent_prompt_id.clone(),
-                    agent_id: response.agent_id.clone(),
-                    deltas: Vec::new(),
-                    response_stats: None,
-                    compaction: None,
-                    status: Some(tau_proto::ProviderResponseStatusUpdate {
-                        text: "Provider output was too large to deliver.".to_owned(),
-                        clear_response: true,
-                        retry: None,
-                        native_tool: None,
-                    }),
-                    originator: response.originator.clone(),
-                }),
-            );
-        }
-        if !standalone_compaction || standalone_success {
+        self.publish_output_too_large_notice(&response);
+        if trailer_size_choice.is_none() && (!standalone_compaction || standalone_success) {
             self.provider_runtime.cache_residency.finish_prompt(
                 &response.agent_prompt_id,
                 refresh_success,
@@ -796,47 +812,8 @@ impl Harness {
             .prompt_runtime
             .semantic_output
             .remove(&response.agent_prompt_id);
-        let safe_failure_kind = provider_watch_failure_kind(&response);
-        if !standalone_compaction
-            && let Some(failure_kind) = safe_failure_kind
-            && let Some(public_id) = self.ensure_agent_id_for_agent(&cid)
-            && !self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .is_some_and(|agent| agent.turn.lifecycle_notification_only_turn)
-        {
-            let turn_generation = self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .map_or(tau_proto::AgentOuterTurnGeneration::initial(), |agent| {
-                    agent.turn.turn_generation
-                });
-            self.update_agent_watch_provider_status(
-                &public_id,
-                tau_proto::AgentWatchProviderStatusNotification {
-                    session_id: self.session_runtime.current_session_id.clone(),
-                    subscription_id: String::new(),
-                    turn_generation,
-                    agent_prompt_id: response.agent_prompt_id.clone(),
-                    state: tau_proto::AgentWatchProviderState::TerminalError {
-                        failure_kind,
-                        attempt: response.provider_attempt.get(),
-                    },
-                    initial: false,
-                },
-            );
-        } else if !standalone_compaction
-            && response.error.is_none()
-            && let Some(public_id) = self.ensure_agent_id_for_agent(&cid)
-        {
-            self.agent_runtime
-                .agent_watch
-                .provider_status
-                .remove(public_id.as_str());
+        if !standalone_compaction && trailer_size_choice.is_none() {
+            self.project_finished_response_provider_status(&cid, &response);
         }
 
         self.apply_finished_response_usage(
@@ -889,16 +866,13 @@ impl Harness {
         let prepared_ordinary_provider_terminal::PreparedOrdinaryProviderTerminal {
             requested_tool_calls,
             missing_tool_calls,
-            mut normalized_tool_calls,
+            normalized_tool_calls,
             output_length,
-            final_status_plan,
             trailers,
-            status_was_available,
-            final_status_challenged,
-            continues_for_pending_message_wake,
             is_non_tool_ext_query,
-            successful,
-            automatic,
+            mut policy,
+            vetoed,
+            cancellation_automatic,
         } = prepared_ordinary.expect("ordinary canonical terminal was prepared before effects");
         if requested_tool_calls
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
@@ -912,290 +886,109 @@ impl Harness {
             ));
         }
         self.apply_output_length_preparation(&cid, output_length);
-        if let Some(status_was_available) = status_was_available
+        if let Some(status_was_available) = policy.status_was_available
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
         {
             agent.turn.terminal_status_was_available = status_was_available;
         }
-        if !requested_tool_calls
-            && !final_status_challenged
-            && response.stop_reason != ProviderStopReason::Continue
-            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-        {
-            agent.turn.terminal_notice_eligible = successful;
-            agent.turn.terminal_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
-            agent.turn.terminal_context_size_alerts = context_size_alerts.clone();
+        let settles_turn =
+            !requested_tool_calls && response.stop_reason != ProviderStopReason::Continue;
+        let defer_policy_effects =
+            cancellation_automatic.is_some() || trailer_size_choice.is_some();
+        if !defer_policy_effects {
+            if settles_turn && !policy.final_status_challenged {
+                self.prepare_terminal_notice_state(
+                    &cid,
+                    policy.successful,
+                    context_size_alerts.clone(),
+                );
+            }
+            if !policy.final_status_challenged {
+                self.apply_automatic_compaction_preparation(
+                    &cid,
+                    std::mem::take(&mut policy.automatic),
+                );
+            }
         }
-        let cancellation_automatic = if final_status_challenged {
-            automatic
-        } else {
-            self.apply_automatic_compaction_preparation(&cid, automatic);
-            Default::default()
-        };
         self.runtime_io
             .provider_terminal_timing
             .finish_stage_if_open(provider_terminal_timing::ProviderTerminalStage::Classification);
-        let completion = match final_status_plan {
-            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge(challenge)) => {
-                Some(AgentPublishCompletion::GatedFinal {
-                    response_trailers: Vec::new(),
-                    batch_parent: self
-                        .agent_runtime
-                        .agent_registry
-                        .agents
-                        .get(&cid)
-                        .and_then(|agent| agent.identity.head)
-                        .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                    disposition: GatedFinalDisposition::Challenge {
-                        challenge,
-                        cancellation: Box::new(gated_final::ChallengeCancellation {
-                            automatic: cancellation_automatic,
-                            is_non_tool_ext_query,
-                            source: source.cloned(),
-                        }),
-                    },
-                    owned_publication: None,
-                })
-            }
-            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept) => {
-                Some(AgentPublishCompletion::GatedFinal {
-                    response_trailers: Vec::new(),
-                    batch_parent: self
-                        .agent_runtime
-                        .agent_registry
-                        .agents
-                        .get(&cid)
-                        .and_then(|agent| agent.identity.head)
-                        .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                    disposition: GatedFinalDisposition::Accept {
-                        terminal: Box::new(CommittedGatedFinal {
-                            response: self.clone_finished_response_for_timing(
-                                provider_terminal_timing::ProviderTerminalStage::RetainedPlanClone,
-                                &response,
-                            ),
-                            response_contains_compaction,
-                            input_tokens,
-                            context_size_alerts: context_size_alerts.clone(),
-                            is_non_tool_ext_query,
-                            source: source.cloned(),
-                            tool_effect: CommittedOutputLengthToolEffect::None,
-                            reducer: CommittedGatedFinalReducer::Shared,
-                        }),
-                    },
-                    owned_publication: None,
-                })
-            }
-            ProviderTerminalPlan::StandaloneCompaction(_) => {
-                unreachable!("standalone classification returns before shared terminal accounting")
-            }
-            ProviderTerminalPlan::ReactiveContextRecovery(_) => {
-                unreachable!("reactive recovery returns before final-status classification")
-            }
-            ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(_) => {
-                unreachable!("commit-gated classification runs after final-status classification")
-            }
-            ProviderTerminalPlan::OutputLengthContinuationSource(_) => {
-                unreachable!("output-length classification runs after final-status classification")
-            }
-            ProviderTerminalPlan::OutputLengthContinuationTerminal(_) => {
-                unreachable!(
-                    "output-length terminal classification runs after source classification"
-                )
-            }
-            ProviderTerminalPlan::SideConversation(_) => {
-                unreachable!("side-conversation classification runs after response publication")
-            }
-            ProviderTerminalPlan::Other => None,
-        };
-        let commit_gated_owns_terminal = completion.is_none()
-            && (response.automatic_compaction_decision.is_some()
-                || continues_for_pending_message_wake);
-        let commit_gated_plan =
-            Self::classify_automatic_compaction_or_pending_message_wake_terminal(
-                AutomaticCompactionOrPendingMessageWakeClassification {
-                    final_status_owned: completion.is_some(),
-                    automatic_compaction_owned: response.automatic_compaction_decision.is_some(),
-                    continues_for_pending_message_wake,
-                    tool_effect: if commit_gated_owns_terminal && requested_tool_calls {
-                        CommittedOutputLengthToolEffect::Dispatch(std::mem::take(
-                            &mut normalized_tool_calls,
-                        ))
-                    } else {
-                        CommittedOutputLengthToolEffect::None
-                    },
-                },
-            );
-        let completion = match commit_gated_plan {
-            ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(
-                AutomaticCompactionOrPendingMessageWakePlan { tool_effect },
-            ) => Some(AgentPublishCompletion::GatedFinal {
-                response_trailers: Vec::new(),
-                batch_parent: self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| agent.identity.head)
-                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                disposition: GatedFinalDisposition::Accept {
-                    terminal: Box::new(CommittedGatedFinal {
-                        response: self.clone_finished_response_for_timing(
-                            provider_terminal_timing::ProviderTerminalStage::RetainedPlanClone,
-                            &response,
-                        ),
-                        response_contains_compaction,
-                        input_tokens,
-                        context_size_alerts: context_size_alerts.clone(),
-                        is_non_tool_ext_query,
-                        source: source.cloned(),
-                        tool_effect,
-                        reducer:
-                            CommittedGatedFinalReducer::AutomaticCompactionOrPendingMessageWake,
-                    }),
-                },
-                owned_publication: None,
-            }),
-            ProviderTerminalPlan::Other => completion,
-            ProviderTerminalPlan::StandaloneCompaction(_)
-            | ProviderTerminalPlan::ReactiveContextRecovery(_)
-            | ProviderTerminalPlan::FinalStatusGated(_)
-            | ProviderTerminalPlan::OutputLengthContinuationSource(_)
-            | ProviderTerminalPlan::OutputLengthContinuationTerminal(_)
-            | ProviderTerminalPlan::SideConversation(_) => {
-                unreachable!("earlier provider-terminal family reached commit-gated classification")
-            }
-        };
-        let output_length_source_plan = self.classify_output_length_continuation_source_terminal(
+
+        let completion = if let ProviderTerminalPlan::OutputLengthContinuationSource(
+            OutputLengthContinuationSourcePlan { reducer },
+        ) = self.classify_output_length_continuation_source_terminal(
             OutputLengthContinuationSourceClassification {
                 response: &response,
                 assistant_text: assistant_text.as_deref(),
             },
-        );
-        let completion = match output_length_source_plan {
-            ProviderTerminalPlan::OutputLengthContinuationSource(
-                OutputLengthContinuationSourcePlan { reducer },
-            ) => Some(AgentPublishCompletion::OutputLengthContinuation {
+        ) {
+            debug_assert!(vetoed.is_none(), "only completed responses carry trailers");
+            AgentPublishCompletion::OutputLengthContinuation {
                 batch_parent: self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| agent.identity.head)
-                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
+                    .selected_head_for_agent(&cid)
+                    .unwrap_or(tau_proto::AgentHead::Root),
                 reducer,
                 owned_publication: None,
-            }),
-            ProviderTerminalPlan::Other => completion,
-            ProviderTerminalPlan::StandaloneCompaction(_)
-            | ProviderTerminalPlan::ReactiveContextRecovery(_)
-            | ProviderTerminalPlan::FinalStatusGated(_)
-            | ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(_)
-            | ProviderTerminalPlan::OutputLengthContinuationTerminal(_)
-            | ProviderTerminalPlan::SideConversation(_) => {
-                unreachable!(
-                    "earlier provider-terminal family reached output-length source classification"
-                )
+            }
+        } else {
+            let tool_effect = if requested_tool_calls {
+                CommittedOutputLengthToolEffect::Dispatch(normalized_tool_calls)
+            } else {
+                CommittedOutputLengthToolEffect::None
+            };
+            let trailer_admission = vetoed.map(|vetoed| {
+                let bounded_failure = trailer_size_choice.is_some();
+                let effects = defer_policy_effects.then(|| gated_final::DeferredTrailerEffects {
+                    canceled: cancellation_automatic.unwrap_or_else(|| policy.automatic.clone()),
+                    allowed: policy.automatic.clone(),
+                    vetoed: vetoed.policy.automatic.clone(),
+                    allowed_settles_turn: settles_turn,
+                    vetoed_settles_turn: bounded_failure || settles_turn,
+                    context_size_alerts: context_size_alerts.clone(),
+                });
+                let vetoed_disposition = self.ordinary_gated_final_disposition(
+                    &vetoed.response,
+                    vetoed.policy,
+                    if bounded_failure {
+                        CommittedOutputLengthToolEffect::None
+                    } else {
+                        tool_effect.clone()
+                    },
+                    response_contains_compaction,
+                    input_tokens,
+                    &context_size_alerts,
+                    is_non_tool_ext_query,
+                    source,
+                );
+                Box::new(gated_final::TrailerAdmission {
+                    vetoed_response: vetoed.response,
+                    vetoed_trailers: vetoed.trailers,
+                    vetoed_disposition,
+                    effects,
+                    size_choice: trailer_size_choice,
+                })
+            });
+            let disposition = self.ordinary_gated_final_disposition(
+                &response,
+                policy,
+                tool_effect,
+                response_contains_compaction,
+                input_tokens,
+                &context_size_alerts,
+                is_non_tool_ext_query,
+                source,
+            );
+            AgentPublishCompletion::GatedFinal {
+                response_trailers: trailers,
+                trailer_admission,
+                batch_parent: self
+                    .selected_head_for_agent(&cid)
+                    .unwrap_or(tau_proto::AgentHead::Root),
+                disposition,
+                owned_publication: None,
             }
         };
-        let output_length_terminal_plan = Self::classify_output_length_continuation_terminal(
-            OutputLengthContinuationTerminalClassification {
-                final_status_challenged,
-                response: &response,
-            },
-        );
-        let completion = match output_length_terminal_plan {
-            ProviderTerminalPlan::OutputLengthContinuationTerminal(
-                OutputLengthContinuationTerminalPlan { reducer },
-            ) => Some(AgentPublishCompletion::GatedFinal {
-                response_trailers: Vec::new(),
-                batch_parent: self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| agent.identity.head)
-                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                disposition: GatedFinalDisposition::Accept {
-                    terminal: Box::new(CommittedGatedFinal {
-                        response: self.clone_finished_response_for_timing(
-                            provider_terminal_timing::ProviderTerminalStage::RetainedPlanClone,
-                            &response,
-                        ),
-                        response_contains_compaction,
-                        input_tokens,
-                        context_size_alerts: context_size_alerts.clone(),
-                        is_non_tool_ext_query,
-                        source: source.cloned(),
-                        tool_effect: if requested_tool_calls {
-                            CommittedOutputLengthToolEffect::Dispatch(std::mem::take(
-                                &mut normalized_tool_calls,
-                            ))
-                        } else {
-                            CommittedOutputLengthToolEffect::None
-                        },
-                        reducer,
-                    }),
-                },
-                owned_publication: None,
-            }),
-            ProviderTerminalPlan::Other => completion,
-            ProviderTerminalPlan::StandaloneCompaction(_)
-            | ProviderTerminalPlan::ReactiveContextRecovery(_)
-            | ProviderTerminalPlan::FinalStatusGated(_)
-            | ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(_)
-            | ProviderTerminalPlan::OutputLengthContinuationSource(_)
-            | ProviderTerminalPlan::SideConversation(_) => {
-                unreachable!(
-                    "earlier provider-terminal family reached output-length terminal classification"
-                )
-            }
-        };
-        // Every terminal owns its post-commit effects, including plain
-        // responses without final-status or compaction policy. Offering
-        // publication is not acceptance: interception and persistence
-        // admission may both defer it.
-        let completion = completion.or_else(|| {
-            Some(AgentPublishCompletion::GatedFinal {
-                response_trailers: Vec::new(),
-                batch_parent: self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| agent.identity.head)
-                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                disposition: GatedFinalDisposition::Accept {
-                    terminal: Box::new(CommittedGatedFinal {
-                        response: self.clone_finished_response_for_timing(
-                            provider_terminal_timing::ProviderTerminalStage::RetainedPlanClone,
-                            &response,
-                        ),
-                        response_contains_compaction,
-                        input_tokens,
-                        context_size_alerts: context_size_alerts.clone(),
-                        is_non_tool_ext_query,
-                        source: source.cloned(),
-                        tool_effect: if requested_tool_calls {
-                            CommittedOutputLengthToolEffect::Dispatch(std::mem::take(
-                                &mut normalized_tool_calls,
-                            ))
-                        } else {
-                            CommittedOutputLengthToolEffect::None
-                        },
-                        reducer: CommittedGatedFinalReducer::Ordinary,
-                    }),
-                },
-                owned_publication: None,
-            })
-        });
-        let mut completion = completion;
-        if let Some(AgentPublishCompletion::GatedFinal {
-            response_trailers, ..
-        }) = &mut completion
-        {
-            *response_trailers = trailers;
-        }
-        self.publish_finished_response_for_agent(&cid, source, &response, completion, false);
+        self.publish_finished_response_for_agent(&cid, source, &response, Some(completion), false);
         if !requested_tool_calls {
             self.clear_prompt_tool_snapshot(&response.agent_prompt_id);
         }
@@ -1203,6 +996,132 @@ impl Harness {
             .provider_terminal_timing
             .finish_accepted_terminal();
         Ok(())
+    }
+
+    /// Shape the bounded failure independently of a valid primary projection.
+    /// The provider has already been billed for the same observed usage.
+    fn prepare_oversized_trailer_veto(
+        &self,
+        cid: &AgentId,
+        response: ProviderResponseFinished,
+    ) -> prepared_ordinary_provider_terminal::PreparedTrailerVeto {
+        let usage = response.usage.clone();
+        let rates = response.estimated_api_cost_rates;
+        let cost = response.estimated_api_cost_increment;
+        let mut report = tau_proto::ProviderResponseFinishedReport::from(response);
+        report.discard_oversized_output();
+        let mut response = report.into_canonical(tau_proto::FinalStatusDisposition::Accepted);
+        response.usage = usage;
+        response.estimated_api_cost_rates = rates;
+        response.estimated_api_cost_increment = cost;
+        let prepared = self.prepare_ordinary_provider_terminal(
+            cid,
+            &mut response,
+            &mut terminal_response_projection::TerminalResponseProjection::from_output_items(&[]),
+        );
+        prepared_ordinary_provider_terminal::PreparedTrailerVeto {
+            response,
+            trailers: prepared.trailers,
+            policy: prepared.policy,
+        }
+    }
+
+    /// Clear provisional output when only the bounded error could be admitted.
+    pub(super) fn publish_output_too_large_notice(&mut self, response: &ProviderResponseFinished) {
+        if response.failure_kind != Some(tau_proto::ProviderFailureKind::OutputTooLarge) {
+            return;
+        }
+        self.publish_event(
+            Some(harness_connection_id()),
+            Event::ProviderResponseUpdated(tau_proto::ProviderResponseUpdated {
+                agent_prompt_id: response.agent_prompt_id.clone(),
+                agent_id: response.agent_id.clone(),
+                deltas: Vec::new(),
+                response_stats: None,
+                compaction: None,
+                status: Some(tau_proto::ProviderResponseStatusUpdate {
+                    text: "Provider output was too large to deliver.".to_owned(),
+                    clear_response: true,
+                    retry: None,
+                    native_tool: None,
+                }),
+                originator: response.originator.clone(),
+            }),
+        );
+    }
+
+    /// Publish live watcher health for the selected ordinary terminal.
+    pub(super) fn finish_sized_trailer_choice(
+        &mut self,
+        cid: &AgentId,
+        response: &ProviderResponseFinished,
+        bounded_failure: bool,
+        choice: gated_final::DeferredTrailerSizeChoice,
+    ) {
+        if bounded_failure {
+            if let Some(status_was_available) = choice.vetoed_status_was_available
+                && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            {
+                agent.turn.terminal_status_was_available = status_was_available;
+            }
+            self.clear_prompt_tool_snapshot(&response.agent_prompt_id);
+        } else if let Some(probe) = choice.probe {
+            self.complete_prepared_provider_probe(probe);
+        }
+        self.provider_runtime.cache_residency.finish_prompt(
+            &response.agent_prompt_id,
+            !bounded_failure,
+            choice.reported_usage.as_ref().or(response.usage.as_ref()),
+        );
+        self.project_finished_response_provider_status(cid, response);
+    }
+
+    /// Publish live watcher health for the selected ordinary terminal.
+    pub(super) fn project_finished_response_provider_status(
+        &mut self,
+        cid: &AgentId,
+        response: &ProviderResponseFinished,
+    ) {
+        let safe_failure_kind = provider_watch_failure_kind(response);
+        if let Some(failure_kind) = safe_failure_kind
+            && let Some(public_id) = self.ensure_agent_id_for_agent(cid)
+            && !self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)
+                .is_some_and(|agent| agent.turn.lifecycle_notification_only_turn)
+        {
+            let turn_generation = self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)
+                .map_or(tau_proto::AgentOuterTurnGeneration::initial(), |agent| {
+                    agent.turn.turn_generation
+                });
+            self.update_agent_watch_provider_status(
+                &public_id,
+                tau_proto::AgentWatchProviderStatusNotification {
+                    session_id: self.session_runtime.current_session_id.clone(),
+                    subscription_id: String::new(),
+                    turn_generation,
+                    agent_prompt_id: response.agent_prompt_id.clone(),
+                    state: tau_proto::AgentWatchProviderState::TerminalError {
+                        failure_kind,
+                        attempt: response.provider_attempt.get(),
+                    },
+                    initial: false,
+                },
+            );
+        } else if response.error.is_none()
+            && let Some(public_id) = self.ensure_agent_id_for_agent(cid)
+        {
+            self.agent_runtime
+                .agent_watch
+                .provider_status
+                .remove(public_id.as_str());
+        }
     }
 
     /// Normalize and publish billing for a dispatched terminal rejected before
@@ -1513,16 +1432,8 @@ impl Harness {
             ProviderTerminalPlan::FinalStatusGated(_) => {
                 unreachable!("final-status classification runs after shared terminal accounting")
             }
-            ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(_) => {
-                unreachable!("commit-gated classification runs after shared terminal accounting")
-            }
             ProviderTerminalPlan::OutputLengthContinuationSource(_) => {
                 unreachable!("output-length classification runs after shared terminal accounting")
-            }
-            ProviderTerminalPlan::OutputLengthContinuationTerminal(_) => {
-                unreachable!(
-                    "output-length terminal classification runs after shared terminal accounting"
-                )
             }
             ProviderTerminalPlan::SideConversation(_) => {
                 unreachable!(
@@ -4747,24 +4658,77 @@ impl Harness {
         (plan, Some(status_was_available))
     }
 
-    /// Classify the commit-gated automatic-compaction or pending-message-wake
-    /// family after final-status ownership and eager decision effects settle.
-    fn classify_automatic_compaction_or_pending_message_wake_terminal(
-        AutomaticCompactionOrPendingMessageWakeClassification {
-            final_status_owned,
-            automatic_compaction_owned,
-            continues_for_pending_message_wake,
-            tool_effect,
-        }: AutomaticCompactionOrPendingMessageWakeClassification,
-    ) -> ProviderTerminalPlan {
-        if final_status_owned
-            || (!automatic_compaction_owned && !continues_for_pending_message_wake)
+    /// Build the exact completion reducer for either canonical interpretation.
+    #[expect(clippy::too_many_arguments)]
+    fn ordinary_gated_final_disposition(
+        &mut self,
+        response: &ProviderResponseFinished,
+        policy: prepared_ordinary_provider_terminal::PreparedOrdinaryTerminalPolicy,
+        tool_effect: CommittedOutputLengthToolEffect,
+        response_contains_compaction: bool,
+        input_tokens: Option<u64>,
+        context_size_alerts: &BTreeMap<String, tau_config::settings::ContextSizeAlert>,
+        is_non_tool_ext_query: bool,
+        source: Option<&tau_proto::ConnectionId>,
+    ) -> GatedFinalDisposition {
+        let final_status_owned = match policy.final_status_plan {
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge(challenge)) => {
+                return GatedFinalDisposition::Challenge {
+                    challenge,
+                    cancellation: Box::new(gated_final::ChallengeCancellation {
+                        automatic: policy.automatic,
+                        is_non_tool_ext_query,
+                        source: source.cloned(),
+                    }),
+                };
+            }
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept) => true,
+            ProviderTerminalPlan::Other => false,
+            _ => unreachable!("unrelated terminal plan passed to ordinary final reducer"),
+        };
+        let reducer = if matches!(
+            response.output_length_disposition,
+            tau_proto::OutputLengthDisposition::ContinuationTerminal { .. }
+        ) {
+            CommittedGatedFinalReducer::OutputLengthContinuationTerminal
+        } else if final_status_owned {
+            CommittedGatedFinalReducer::Shared
+        } else if response.automatic_compaction_decision.is_some()
+            || policy.continues_for_pending_message_wake
         {
-            return ProviderTerminalPlan::Other;
+            CommittedGatedFinalReducer::AutomaticCompactionOrPendingMessageWake
+        } else {
+            CommittedGatedFinalReducer::Ordinary
+        };
+        GatedFinalDisposition::Accept {
+            terminal: Box::new(CommittedGatedFinal {
+                response: self.clone_finished_response_for_timing(
+                    provider_terminal_timing::ProviderTerminalStage::RetainedPlanClone,
+                    response,
+                ),
+                response_contains_compaction,
+                input_tokens,
+                context_size_alerts: context_size_alerts.clone(),
+                is_non_tool_ext_query,
+                source: source.cloned(),
+                tool_effect,
+                reducer,
+            }),
         }
-        ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(
-            AutomaticCompactionOrPendingMessageWakePlan { tool_effect },
-        )
+    }
+
+    /// Install the notice state for a settled terminal before its reducer runs.
+    pub(super) fn prepare_terminal_notice_state(
+        &mut self,
+        cid: &AgentId,
+        successful: bool,
+        context_size_alerts: BTreeMap<String, tau_config::settings::ContextSizeAlert>,
+    ) {
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.turn.terminal_notice_eligible = successful;
+            agent.turn.terminal_outer_turn_id = agent.turn.outer_turn.owned_id().cloned();
+            agent.turn.terminal_context_size_alerts = context_size_alerts;
+        }
     }
 
     /// Classify one fully prepared output-length continuation source without
@@ -4792,29 +4756,6 @@ impl Harness {
                 assistant_text: assistant_text.map(str::to_owned),
             },
         })
-    }
-
-    /// Classify one fully prepared reserved output-length successor without
-    /// changing runtime state.
-    fn classify_output_length_continuation_terminal(
-        OutputLengthContinuationTerminalClassification {
-            final_status_challenged,
-            response,
-        }: OutputLengthContinuationTerminalClassification,
-    ) -> ProviderTerminalPlan {
-        if final_status_challenged
-            || !matches!(
-                response.output_length_disposition,
-                tau_proto::OutputLengthDisposition::ContinuationTerminal { .. }
-            )
-        {
-            return ProviderTerminalPlan::Other;
-        }
-        ProviderTerminalPlan::OutputLengthContinuationTerminal(
-            OutputLengthContinuationTerminalPlan {
-                reducer: CommittedGatedFinalReducer::OutputLengthContinuationTerminal,
-            },
-        )
     }
 
     /// Perform ordinary or delegated completion only after an accepted gated
@@ -4974,9 +4915,7 @@ impl Harness {
                 ProviderTerminalPlan::StandaloneCompaction(_)
                 | ProviderTerminalPlan::ReactiveContextRecovery(_)
                 | ProviderTerminalPlan::FinalStatusGated(_)
-                | ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(_)
-                | ProviderTerminalPlan::OutputLengthContinuationSource(_)
-                | ProviderTerminalPlan::OutputLengthContinuationTerminal(_) => {
+                | ProviderTerminalPlan::OutputLengthContinuationSource(_) => {
                     unreachable!(
                         "unrelated provider-terminal family reached committed side-conversation classification"
                     )

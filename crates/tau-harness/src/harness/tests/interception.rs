@@ -707,6 +707,7 @@ fn challenged_working_final_append_failure_retains_retry_owner() {
             batch_parent,
             disposition: GatedFinalDisposition::Challenge { .. },
             owned_publication: Some(publication),
+            ..
         } if response_trailers.is_empty() && *batch_parent == owning_head
             && publication.semantic_parent
                 == tau_core::AgentEventParent::from_head(owning_head)
@@ -947,6 +948,7 @@ fn retained_working_final_rejects_root_and_descendant_head_drift() {
 
     let make_completion = |batch_parent, suffix: &str| AgentPublishCompletion::GatedFinal {
         response_trailers: Vec::new(),
+        trailer_admission: None,
         batch_parent,
         disposition: GatedFinalDisposition::Challenge {
             cancellation: Default::default(),

@@ -8,6 +8,17 @@ use super::*;
 /// Provider namespace within one exact connection incarnation.
 type ProfileScope = (tau_proto::ConnectionId, tau_proto::ProviderName);
 
+/// Exact provider cooldown evidence that an admitted success may clear.
+#[derive(Clone)]
+pub(in crate::harness) struct PreparedProviderProbe {
+    /// Provider connection and namespace that own the evidence.
+    scope: ProfileScope,
+    /// Credential epoch observed for the attempt.
+    epoch: u64,
+    /// Failure generation the attempt was authorized to probe.
+    generation: u64,
+}
+
 /// Shared cooldown authority, independent of any materialized request.
 #[derive(Default)]
 pub(super) struct ProviderCooldowns {
@@ -113,25 +124,52 @@ impl Harness {
         cid: &AgentId,
         prompt: &AgentPromptId,
     ) {
-        let state = &mut self.prompt_coordination.provider_admission;
-        let Some(pending) = state
+        if let Some(probe) = self.prepare_provider_probe(cid, prompt) {
+            self.complete_prepared_provider_probe(probe);
+        }
+    }
+
+    /// Capture an attempt's proof before route cleanup if its success still
+    /// depends on which bounded terminal can commit.
+    pub(in crate::harness) fn prepare_provider_probe(
+        &self,
+        cid: &AgentId,
+        prompt: &AgentPromptId,
+    ) -> Option<PreparedProviderProbe> {
+        let pending = self
+            .prompt_coordination
+            .provider_admission
             .pending
             .get(cid)
-            .filter(|pending| &pending.request.agent_prompt_id == prompt)
-        else {
-            return;
-        };
-        let scope = (
-            pending.source.clone(),
-            pending.request.model.provider.clone(),
-        );
+            .filter(|pending| &pending.request.agent_prompt_id == prompt)?;
+        Some(PreparedProviderProbe {
+            scope: (
+                pending.source.clone(),
+                pending.request.model.provider.clone(),
+            ),
+            epoch: pending.profile_epoch?,
+            generation: pending.probe_generation?,
+        })
+    }
+
+    /// Apply a successful probe only to the exact still-current evidence.
+    pub(in crate::harness) fn complete_prepared_provider_probe(
+        &mut self,
+        probe: PreparedProviderProbe,
+    ) {
+        let PreparedProviderProbe {
+            scope,
+            epoch,
+            generation,
+        } = probe;
+        let state = &mut self.prompt_coordination.provider_admission;
         let release = state
             .cooldowns
             .evidence
             .get(&scope)
             .is_some_and(|evidence| {
-                pending.profile_epoch == Some(evidence.epoch)
-                    && pending.probe_generation == Some(evidence.generation)
+                epoch == evidence.epoch
+                    && generation == evidence.generation
                     && state.cooldowns.epochs.get(&scope) == Some(&evidence.epoch)
             });
         if !release {

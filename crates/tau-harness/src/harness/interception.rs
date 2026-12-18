@@ -803,6 +803,9 @@ pub(crate) enum AgentPublishCompletion {
     GatedFinal {
         /// Model-authored controls applied in order after this append.
         response_trailers: Vec<super::response_trailer::ResponseTrailer>,
+        /// Retained projection without main-only controls if live authority
+        /// lapses.
+        trailer_admission: Option<Box<super::gated_final::TrailerAdmission>>,
         /// Selected transcript head that owned the provider response.
         batch_parent: tau_proto::AgentHead,
         /// Exact post-commit terminal or continuation behavior.

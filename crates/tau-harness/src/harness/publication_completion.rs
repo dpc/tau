@@ -561,12 +561,28 @@ impl Harness {
             && let AgentPublishCompletion::GatedFinal {
                 disposition,
                 response_trailers,
+                trailer_admission,
                 ..
             } = completion.as_mut()
         {
             sync.notify_watchers = false;
             response_trailers.clear();
             Self::mark_provider_response_cancelled(response);
+            // Cancellation discards both successful interpretations. The
+            // existing challenge reducer owns its own cancellation decision.
+            if let Some(admission) = trailer_admission.take() {
+                if admission.size_choice.is_some() {
+                    self.provider_runtime
+                        .cache_residency
+                        .drop_prompt(&response.agent_prompt_id);
+                }
+                if let Some(effects) = admission.effects
+                    && matches!(disposition, GatedFinalDisposition::Accept { .. })
+                {
+                    response.automatic_compaction_decision = effects.canceled.decision.clone();
+                    self.apply_automatic_compaction_preparation(&cid, effects.canceled);
+                }
+            }
             self.cancel_gated_final(&cid, response, disposition, output_length_terminal);
         } else if output_length_terminal {
             Self::mark_provider_response_cancelled(response);
@@ -4810,9 +4826,7 @@ impl Harness {
                     ProviderTerminalPlan::StandaloneCompaction(_)
                     | ProviderTerminalPlan::ReactiveContextRecovery(_)
                     | ProviderTerminalPlan::FinalStatusGated(_)
-                    | ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(_)
-                    | ProviderTerminalPlan::OutputLengthContinuationSource(_)
-                    | ProviderTerminalPlan::OutputLengthContinuationTerminal(_) => {
+                    | ProviderTerminalPlan::OutputLengthContinuationSource(_) => {
                         unreachable!(
                             "unrelated provider-terminal family reached restored side-conversation classification"
                         )

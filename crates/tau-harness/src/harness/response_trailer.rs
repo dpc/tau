@@ -68,13 +68,33 @@ impl ResponseTrailer {
     /// route.
     fn authorized(&self, harness: &Harness, cid: &AgentId, prompt: &AgentPromptId) -> bool {
         let runtime = &harness.prompt_coordination.prompt_runtime;
-        let (name, prompts) = match self {
-            Self::Status(_) => ("status", &runtime.trailer_prompts.status),
-            Self::Attention(_) => ("request_attention", &runtime.trailer_prompts.attention),
+        let prompts = match self {
+            Self::Status(_) => &runtime.trailer_prompts.status,
+            Self::Attention(_) => &runtime.trailer_prompts.attention,
         };
+        let name = self.tool_name();
         prompts.contains(prompt)
             && harness.tool_identity_is_authorized(&ToolName::new(name), Some(cid))
             && harness.has_internal_capability(name)
+    }
+
+    /// Registered internal capability backing this control.
+    fn tool_name(&self) -> &'static str {
+        match self {
+            Self::Status(_) => "status",
+            Self::Attention(_) => "request_attention",
+        }
+    }
+
+    /// Whether this already-granted control also requires live main
+    /// eligibility.
+    pub(super) fn requires_main(&self, harness: &Harness) -> bool {
+        harness
+            .config
+            .tool_policy
+            .canonical_main_only
+            .iter()
+            .any(|name| name.as_str() == self.tool_name())
     }
 
     /// Project the report for final-status and compaction policy before commit.
@@ -194,7 +214,13 @@ fn trailer_lines(text: &str, eligible_start: usize) -> Vec<(usize, ResponseTrail
 /// Whether the prefix ends inside a Markdown code fence.
 fn inside_fence(before: &str) -> bool {
     let mut fence = None;
-    for line in before.lines() {
+    advance_fence(&mut fence, before);
+    fence.is_some()
+}
+
+/// Scan text starting at a logical line boundary, carrying any open fence.
+fn advance_fence(fence: &mut Option<(u8, usize)>, text: &str) {
+    for line in text.lines() {
         let unindented = line.trim_start_matches(' ');
         if line.len() - unindented.len() > 3 {
             continue;
@@ -207,15 +233,14 @@ fn inside_fence(before: &str) -> bool {
             continue;
         }
         let suffix = &unindented[width..];
-        match fence {
+        match *fence {
             Some((kind, count)) if kind == marker && count <= width && suffix.trim().is_empty() => {
-                fence = None
+                *fence = None
             }
-            None if marker == b'~' || !suffix.contains('`') => fence = Some((marker, width)),
+            None if marker == b'~' || !suffix.contains('`') => *fence = Some((marker, width)),
             _ => {}
         }
     }
-    fence.is_some()
 }
 
 impl Harness {
@@ -226,6 +251,19 @@ impl Harness {
         cid: &AgentId,
         response: &mut ProviderResponseFinished,
         projection: &mut terminal_response_projection::TerminalResponseProjection,
+    ) -> Vec<ResponseTrailer> {
+        let prompt = response.agent_prompt_id.clone();
+        Self::project_response_trailers(response, projection, |trailer| {
+            trailer.authorized(self, cid, &prompt)
+        })
+    }
+
+    /// Reproject from the original typed text, removing only still-granted
+    /// controls. Recalculate whitespace cuts as runs can split at a veto.
+    pub(super) fn project_response_trailers(
+        response: &mut ProviderResponseFinished,
+        projection: &mut terminal_response_projection::TerminalResponseProjection,
+        authorized: impl Fn(&ResponseTrailer) -> bool,
     ) -> Vec<ResponseTrailer> {
         let Some(aggregate) = projection.assistant_text.as_deref() else {
             return Vec::new();
@@ -238,6 +276,8 @@ impl Harness {
         let mut end = 0;
         let mut cuts = Vec::new();
         let mut saw_partial = false;
+        let mut full_fence = None;
+        let mut summary_fence = None;
         let mut has_prose = false;
         let mut previous_cut_end = 0;
         for (index, item) in response.output_items.iter().enumerate() {
@@ -261,7 +301,17 @@ impl Harness {
                 }
             }
             let check_summary = saw_partial;
-            saw_partial |= message.phase == Some(tau_proto::MessagePhase::PartialAnswer);
+            let partial = message.phase == Some(tau_proto::MessagePhase::PartialAnswer);
+            saw_partial |= partial;
+            // Directives cannot change the fence state, so the whole message
+            // also gives the state at the start of any trailing block.
+            advance_fence(&mut full_fence, &aggregate[start..end]);
+            if !partial {
+                advance_fence(&mut summary_fence, &aggregate[start..end]);
+            }
+            if full_fence.is_some() || (!partial && summary_fence.is_some()) {
+                continue;
+            }
             if !plain || !tau_proto::response_trailer::contains_prefix(&aggregate[start..end]) {
                 continue;
             }
@@ -271,7 +321,7 @@ impl Harness {
             }
             // Partial answers are omitted in watcher summaries. Also check
             // whether the trailer is inside a fence in that view.
-            if check_summary && message.phase != Some(tau_proto::MessagePhase::PartialAnswer) {
+            if check_summary && !partial {
                 let mut summary = assistant_text_from_output_items(&response.output_items[..index])
                     .unwrap_or_default();
                 let eligible = summary.len();
@@ -285,14 +335,11 @@ impl Harness {
             // paragraphs or attach the next message to a closing fence.
             let mut lines = lines.into_iter().peekable();
             while let Some((first, trailer)) = lines.next() {
-                if !trailer.authorized(self, cid, &response.agent_prompt_id) {
+                if !authorized(&trailer) {
                     continue;
                 }
                 let mut accepted = vec![trailer];
-                while lines
-                    .peek()
-                    .is_some_and(|(_, t)| t.authorized(self, cid, &response.agent_prompt_id))
-                {
+                while lines.peek().is_some_and(|(_, t)| authorized(t)) {
                     accepted.push(lines.next().expect("peeked").1);
                 }
                 let cut_end = lines.peek().map_or(end, |(pos, _)| *pos);

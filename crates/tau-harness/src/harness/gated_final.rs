@@ -2,7 +2,56 @@
 
 use std::collections::BTreeMap;
 
-use tau_proto::{ConnectionId, ProviderResponseFinished};
+use tau_proto::{ConnectionId, ProviderResponseFinished, ProviderTokenUsage};
+
+use super::prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision;
+use super::provider_attempt_admission::PreparedProviderProbe;
+use super::response_trailer::ResponseTrailer;
+
+/// Alternate interpretation retained until the exact branch admits the event.
+#[derive(Clone)]
+pub(crate) struct TrailerAdmission {
+    /// Provider output with main-only controls restored to prose.
+    pub(super) vetoed_response: ProviderResponseFinished,
+    /// Remaining accepted controls, in their original order.
+    pub(super) vetoed_trailers: Vec<ResponseTrailer>,
+    /// Reducer prepared against the vetoed response.
+    pub(super) vetoed_disposition: GatedFinalDisposition,
+    /// Live state delayed because a status veto can affect terminal policy.
+    pub(super) effects: Option<DeferredTrailerEffects>,
+    /// Success effects withheld if the vetoed interpretation exceeds the wire
+    /// limit.
+    pub(super) size_choice: Option<DeferredTrailerSizeChoice>,
+}
+
+/// Effects that can only consume state after one candidate is admitted.
+#[derive(Clone)]
+pub(super) struct DeferredTrailerEffects {
+    /// Policy effects when all originally authorized controls commit.
+    pub(super) allowed: PreparedAutomaticCompactionDecision,
+    /// Policy effects when the live veto applies.
+    pub(super) vetoed: PreparedAutomaticCompactionDecision,
+    /// Trailer-free policy effects if cancellation replaces the success.
+    pub(super) canceled: PreparedAutomaticCompactionDecision,
+    /// Whether the authorized terminal settles the turn.
+    pub(super) allowed_settles_turn: bool,
+    /// The vetoed terminal can settle even when the allowed variant calls
+    /// tools.
+    pub(super) vetoed_settles_turn: bool,
+    /// Prompt-frozen context size notices.
+    pub(super) context_size_alerts: BTreeMap<String, tau_config::settings::ContextSizeAlert>,
+}
+
+/// Provider outcomes dependent on which interpretation fits delivery.
+#[derive(Clone)]
+pub(super) struct DeferredTrailerSizeChoice {
+    /// Generation-qualified probe that only a deliverable success may resolve.
+    pub(super) probe: Option<PreparedProviderProbe>,
+    /// Original cache counters used to record a successful response.
+    pub(super) reported_usage: Option<ProviderTokenUsage>,
+    /// Status availability for the bounded error's final-turn policy.
+    pub(super) vetoed_status_was_available: Option<bool>,
+}
 
 /// Publication-local post-commit behavior for one gated final candidate.
 #[derive(Clone)]

@@ -522,3 +522,635 @@ fn canonical_main_required_tools_cannot_restore_withheld_authority() {
     assert!(h.tool_identity_is_authorized(&ToolName::new("other_zulip_send"), Some(&ordinary)));
     h.shutdown().expect("shutdown");
 }
+
+/// Give main a separate provider of a required tool, so its eligibility can
+/// change without disconnecting either the model or the terminal interceptor.
+fn trailer_main(h: &mut Harness, restricted: Option<&str>) -> AgentId {
+    h.install_internal_tool_handlers(vec![Arc::new(super::dispatch::RejectingStatusTool)]);
+    let role = h.config.available_roles.get_mut("engineer").expect("role");
+    role.required_tools = vec![ToolName::new("trailer_required")];
+    role.enable_tools.push(ToolName::new("request_attention"));
+    configure_main_role(h, "engineer");
+    if let Some(name) = restricted {
+        h.config.tool_policy.canonical_main_only = vec![ToolName::new(name)];
+    }
+    connect_trailer_required_tool(h, "trailer-tool");
+    let main = h.ensure_main_agent().expect("ensure main").expect("main");
+    assert!(h.main_agent_is_eligible(&main));
+    main
+}
+
+fn connect_trailer_required_tool(h: &mut Harness, provider: &str) {
+    connect_ready_configured_extension(h, provider, provider, tau_proto::ClientKind::Tool);
+    h.tool_routing.registry.register(
+        &crate::test_connection_id(provider),
+        super::dispatch::shared_test_tool_spec("trailer_required"),
+    );
+}
+
+fn intercept_trailer_terminal(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let frames = connect_test_tool(h, "trailer-interceptor");
+    h.handle_extension_event(
+        "trailer-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept provider terminals");
+    frames
+}
+
+fn release_trailer_terminal(h: &mut Harness) {
+    h.handle_extension_event(
+        "trailer-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release parked terminal");
+}
+
+fn read_trailer_terminal(h: &Harness, id: &tau_proto::AgentPromptId) -> ProviderResponseFinished {
+    let terminals = event_log_events(h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ProviderResponseFinished(response) if &response.agent_prompt_id == id => {
+                Some(response)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [terminal] = <[_; 1]>::try_from(terminals).expect("exactly one canonical terminal");
+    terminal
+}
+
+fn assert_live_provider_history(h: &Harness, index: usize, original: &[ContextItem]) {
+    let prompt = read_nth_prompt_created(h, index);
+    let actual = prompt.context.flatten_iter()
+        .filter(|item| matches!(item, ContextItem::Message(message) if message.role == tau_proto::ContextRole::Assistant))
+        .collect::<Vec<_>>();
+    assert!(actual.starts_with(original), "exact prefix: {actual:?}");
+}
+
+fn done_only_trailer_compaction(h: &mut Harness) {
+    super::dispatch::enable_remote_compaction_for_test_model(h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .compactions
+        .insert(
+            "finished".to_owned(),
+            tau_config::settings::CompactionPolicy {
+                threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(100),
+                enable: true,
+                when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
+                    at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
+                    statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
+                },
+            },
+        );
+}
+
+/// A live veto changes transcript presentation but not provider history.
+/// A capacity-rejected attempt never permanently revokes a frozen grant.
+#[test]
+fn parked_attention_trailer_rechecks_main_at_each_admission() {
+    use super::dispatch::{event_log_count, provider_text_response};
+    use crate::harness::assistant_text_from_output_items;
+
+    for (full, reconnect, restricted, cancel) in [
+        (false, false, true, false),
+        (true, false, true, false),
+        (true, true, true, false),
+        (false, false, false, false),
+        (false, false, true, true),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        let mut h = quiet_provider_harness(&state).expect("harness");
+        let main = trailer_main(&mut h, restricted.then_some("request_attention"));
+        let live = connect_test_tool(&mut h, "trailer-observer");
+        let observer = crate::test_connection_id("trailer-observer");
+        h.runtime_io
+            .bus
+            .set_protocol_version(&observer, tau_proto::PROTOCOL_VERSION);
+        h.complete_subscription(
+            &observer,
+            vec![],
+            vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_ATTENTION_REQUESTED,
+            )],
+        )
+        .expect("subscribe to live attention");
+        let _interceptor = intercept_trailer_terminal(&mut h);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("finish".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let raw = "Résumé.\ntau-status: done - Ready\ntau-request-attention: Approve release?";
+        let response =
+            provider_text_response(&prompt.agent_prompt_id, prompt.agent_id.clone(), raw);
+        let original = response.output_items.clone();
+        h.handle_provider_response_finished(response)
+            .expect("park terminal");
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::ProviderResponseFinished(_)
+            )),
+            0
+        );
+        h.handle_disconnect(&crate::test_connection_id("trailer-tool"));
+        assert!(!h.main_agent_is_eligible(&main));
+        if !restricted {
+            h.config
+                .available_roles
+                .get_mut("engineer")
+                .expect("role")
+                .enable_tools
+                .retain(|tool| tool.as_str() != "request_attention");
+        }
+        if cancel {
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(prompt.agent_id.clone()),
+                    agent_prompt_id: Some(prompt.agent_prompt_id.clone()),
+                },
+            );
+        }
+        if full {
+            reject_next_semantic_admission(&h);
+        }
+        release_trailer_terminal(&mut h);
+        if full {
+            assert_eq!(
+                event_log_count(&h, |event| matches!(
+                    event,
+                    Event::ProviderResponseFinished(_)
+                )),
+                0
+            );
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&main]
+                    .turn
+                    .work_status
+                    .phase(),
+                tau_proto::AgentWorkStatusPhase::Unreported
+            );
+            if reconnect {
+                connect_trailer_required_tool(&mut h, "trailer-tool-again");
+                assert!(h.main_agent_is_eligible(&main));
+            }
+            h.retry_pending_agent_publish_completion(&main);
+            h.retry_pending_agent_publish_completion(&main);
+        }
+        let terminal = read_trailer_terminal(&h, &prompt.agent_prompt_id);
+        let permitted = !cancel && (!restricted || reconnect);
+        assert_eq!(
+            live.lock()
+                .expect("observer frames")
+                .iter()
+                .filter(|frame| matches!(
+                    peel_inner_event(&frame.frame), Some(Event::AgentAttentionRequested(request))
+                        if request.reason == "Approve release?"
+                ))
+                .count(),
+            usize::from(permitted),
+        );
+        if cancel {
+            assert_eq!(terminal.error.as_deref(), Some("cancelled"));
+            assert!(terminal.output_items.is_empty());
+            assert!(terminal.accepted_trailer_text.is_empty());
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&main]
+                    .turn
+                    .work_status
+                    .phase(),
+                tau_proto::AgentWorkStatusPhase::Unreported
+            );
+        } else {
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&main]
+                    .turn
+                    .work_status
+                    .phase(),
+                tau_proto::AgentWorkStatusPhase::Done
+            );
+            assert_eq!(
+                assistant_text_from_output_items(&terminal.output_items).as_deref(),
+                Some(if permitted {
+                    "Résumé."
+                } else {
+                    "Résumé.\ntau-request-attention: Approve release?"
+                })
+            );
+            assert_eq!(
+                tau_proto::response_trailer::provider_output(
+                    &terminal.output_items,
+                    &terminal.accepted_trailer_text
+                ),
+                original,
+            );
+        }
+
+        // Verify the model sees the same typed assistant message on each
+        // side of a real journal restart, not just after direct reconstruction.
+        if restricted && !full && !cancel {
+            let name = ToolName::new("request_attention");
+            let spec = h
+                .tool_routing
+                .registry
+                .resolve_provider(&name)
+                .expect("internal attention is registered")
+                .tool
+                .clone();
+            let call = ToolCallId::new("stale-attention-call");
+            h.prompt_coordination
+                .prompt_runtime
+                .tool_specs
+                .insert(prompt.agent_prompt_id.clone(), vec![spec]);
+            h.prompt_coordination
+                .prompt_runtime
+                .record_tool_call_prompt(call.clone(), prompt.agent_prompt_id.clone());
+            h.execute_agent_tool_call(
+                &main,
+                &AgentToolCall {
+                    call_ref: None,
+                    id: call.clone(),
+                    name,
+                    tool_type: tau_proto::ToolType::Function,
+                    arguments: CborValue::Map(vec![(
+                        CborValue::Text("reason".into()),
+                        CborValue::Text("Approve release?".into()),
+                    )]),
+                },
+            )
+            .expect("reject the same control through its direct tool route");
+            assert_eq!(
+                event_log_count(&h, |event| matches!(
+                    event, Event::ProviderToolError(error) if error.call_id == call
+                        && error.message.contains("restricted to the available canonical session main")
+                )),
+                1
+            );
+            connect_trailer_required_tool(&mut h, "trailer-tool-again");
+            h.dispatch_prompt_for_agent(&main, PendingPrompt::user("live follow-up".into()))
+                .expect("continue");
+            assert_live_provider_history(&h, 1, &original);
+            let follow_up = read_nth_prompt_created(&h, 1);
+            h.handle_provider_response_finished(provider_text_response(
+                &follow_up.agent_prompt_id,
+                follow_up.agent_id,
+                "",
+            ))
+            .expect("park follow-up");
+            release_trailer_terminal(&mut h);
+            h.shutdown().expect("shutdown");
+            drop(h);
+            wait_for_session_unlock(&state, "s1");
+            let mut resumed = quiet_provider_harness_with_start_reason(
+                &state,
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("cold replay");
+            resumed
+                .dispatch_prompt_for_agent(&main, PendingPrompt::user("cold follow-up".into()))
+                .expect("continue after replay");
+            assert_live_provider_history(&resumed, 0, &original);
+            resumed.shutdown().expect("shutdown");
+        } else {
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+/// Restoring a status line as prose must also restore the final-status and
+/// eager-compaction policy that would have applied without that report.
+#[test]
+fn parked_status_trailer_veto_matches_arrival_veto() {
+    use tau_proto::{AgentWorkStatusPhase as Phase, FinalStatusDisposition as Disposition};
+
+    use super::dispatch::{event_log_count, provider_text_response};
+
+    for (prior_working, unanswered, reported, done_policy, expected_status, disposition) in [
+        (
+            false,
+            false,
+            "working",
+            false,
+            Phase::Unreported,
+            Disposition::Accepted,
+        ),
+        (
+            true,
+            false,
+            "done",
+            false,
+            Phase::Working,
+            Disposition::Challenged,
+        ),
+        (
+            true,
+            true,
+            "done",
+            false,
+            Phase::Unknown,
+            Disposition::Accepted,
+        ),
+        (
+            false,
+            false,
+            "done",
+            true,
+            Phase::Unreported,
+            Disposition::Accepted,
+        ),
+    ] {
+        for early_veto in [true, false] {
+            let tmp = TempDir::new().expect("tempdir");
+            let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+            let main = trailer_main(&mut h, Some("status"));
+            if done_policy {
+                done_only_trailer_compaction(&mut h);
+            }
+            if prior_working {
+                h.report_agent_work_status(
+                    &main,
+                    crate::WorkStatusReport::new(Phase::Working, "Started".into()).expect("report"),
+                )
+                .expect("working");
+            }
+            let interceptor = intercept_trailer_terminal(&mut h);
+            h.dispatch_prompt_for_agent(&main, PendingPrompt::user("finish".into()))
+                .expect("dispatch");
+            let prompt = read_nth_prompt_created(&h, 0);
+            if unanswered {
+                h.agent_runtime
+                    .agent_registry
+                    .agents
+                    .get_mut(&main)
+                    .expect("main")
+                    .turn
+                    .work_status
+                    .record_reminder_delivery();
+            }
+            let mut response = provider_text_response(
+                &prompt.agent_prompt_id,
+                prompt.agent_id.clone(),
+                &format!("Result.\ntau-status: {reported} - Ready"),
+            );
+            response.usage = Some(tau_proto::ProviderTokenUsage {
+                prompt_sent_tokens: 250,
+                ..Default::default()
+            });
+            let original = response.output_items.clone();
+            let disconnect = |h: &mut Harness| {
+                h.handle_disconnect(&crate::test_connection_id("trailer-tool"));
+                assert!(!h.main_agent_is_eligible(&main));
+            };
+            let cursor = h.agent_runtime.agent_registry.agents[&main]
+                .dispatch
+                .next_prompt_index;
+            if early_veto {
+                disconnect(&mut h);
+            }
+            h.handle_provider_response_finished(response)
+                .expect("park terminal");
+            assert!(h.runtime_io.publication.pending_intercept.is_some());
+            let Event::ProviderResponseFinished(parked) = intercepted_payload(&interceptor).0
+            else {
+                panic!("expected parked terminal");
+            };
+            assert_eq!(
+                parked.automatic_compaction_decision.is_some(),
+                done_policy && !early_veto
+            );
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&main]
+                    .dispatch
+                    .next_prompt_index,
+                cursor
+            );
+            if !early_veto {
+                disconnect(&mut h);
+            }
+            release_trailer_terminal(&mut h);
+            let terminal = read_trailer_terminal(&h, &prompt.agent_prompt_id);
+            assert_eq!(terminal.final_status_disposition, disposition);
+            assert_eq!(terminal.output_items, original);
+            assert!(terminal.accepted_trailer_text.is_empty());
+            assert!(terminal.automatic_compaction_decision.is_none());
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&main]
+                    .turn
+                    .work_status
+                    .phase(),
+                expected_status
+            );
+            assert_eq!(
+                event_log_count(&h, |event| matches!(
+                    event, Event::AgentPromptSteered(steer) if steer.text == crate::harness::WORKING_FINAL_STATUS_REMINDER
+                )),
+                usize::from(disposition == Disposition::Challenged)
+            );
+            if done_policy {
+                assert_eq!(
+                    h.agent_runtime.agent_registry.agents[&main]
+                        .dispatch
+                        .next_prompt_index,
+                    cursor
+                );
+                let records = h
+                    .session_runtime
+                    .agent_store
+                    .snapshot_agent_events_for_test(prompt.agent_id.as_str())
+                    .expect("durable records");
+                let cold = tau_core::AgentTree::try_from_events(prompt.agent_id, &records)
+                    .expect("cold replay");
+                assert!(cold.standalone_compaction_recovery().is_none());
+            }
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+/// A status-dependent eager decision remains provisional across Full, and
+/// cancellation cannot carry the success policy into the canceled terminal.
+#[test]
+fn parked_status_eager_decision_commits_only_for_admitted_success() {
+    use tau_proto::AgentWorkStatusPhase as Phase;
+
+    use super::dispatch::{event_log_count, provider_text_response, provider_tool_response};
+
+    for canceled in [false, true] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let main = trailer_main(&mut h, Some("status"));
+        done_only_trailer_compaction(&mut h);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("finish".into()))
+            .expect("dispatch");
+        let initial = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(provider_tool_response(
+            &initial,
+            "trailer-eager-tool",
+            "self_info",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("complete tool round");
+        let prompt = read_nth_prompt_created(&h, 1);
+        let interceptor = intercept_trailer_terminal(&mut h);
+        let mut response = provider_text_response(
+            &prompt.agent_prompt_id,
+            prompt.agent_id.clone(),
+            "Result.\ntau-status: done - Ready",
+        );
+        response.usage = Some(tau_proto::ProviderTokenUsage {
+            prompt_sent_tokens: 250,
+            ..Default::default()
+        });
+        let cursor = h.agent_runtime.agent_registry.agents[&main]
+            .dispatch
+            .next_prompt_index;
+        h.handle_provider_response_finished(response)
+            .expect("park success");
+        let Event::ProviderResponseFinished(parked) = intercepted_payload(&interceptor).0 else {
+            panic!("expected parked terminal");
+        };
+        assert!(parked.automatic_compaction_decision.is_some());
+        reject_next_semantic_admission(&h);
+        release_trailer_terminal(&mut h);
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&main]
+                .dispatch
+                .next_prompt_index,
+            cursor
+        );
+        if canceled {
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(prompt.agent_id.clone()),
+                    agent_prompt_id: Some(prompt.agent_prompt_id.clone()),
+                },
+            );
+        }
+        h.retry_pending_agent_publish_completion(&main);
+        h.retry_pending_agent_publish_completion(&main);
+        let terminal = read_trailer_terminal(&h, &prompt.agent_prompt_id);
+        assert_eq!(
+            terminal.automatic_compaction_decision,
+            if canceled {
+                None
+            } else {
+                parked.automatic_compaction_decision
+            },
+        );
+        assert_eq!(terminal.error.as_deref(), canceled.then_some("cancelled"));
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&main]
+                .turn
+                .work_status
+                .phase(),
+            if canceled {
+                Phase::Unreported
+            } else {
+                Phase::Done
+            },
+        );
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::AgentOuterTurnFinished(_)
+            )),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::AgentStandaloneCompactionStarted(_)
+            )),
+            usize::from(!canceled)
+        );
+        assert!(
+            h.prompt_coordination
+                .prompt_runtime
+                .pending_publish_completions
+                .is_empty()
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Keeping some controls as prose splits the original omission run. An
+/// oversized split must not prevent the fitting authorized terminal.
+#[test]
+fn trailer_wire_limit_applies_to_the_selected_interpretation() {
+    use tau_proto::{AgentWorkStatusPhase as Phase, ProviderFailureKind};
+
+    use super::dispatch::provider_text_response;
+
+    let trailers = "\ntau-status: done - Finished\ntau-request-attention: Approve?".repeat(96);
+    let mut text =
+        "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize - trailers.len() - 1024);
+    text.push_str(&trailers);
+    for revoked in [false, true] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let main = trailer_main(&mut h, Some("request_attention"));
+        let intercepted = intercept_trailer_terminal(&mut h);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("finish".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let mut response = provider_text_response(&prompt.agent_prompt_id, prompt.agent_id, &text);
+        response.usage = Some(tau_proto::ProviderTokenUsage {
+            prompt_sent_tokens: 250,
+            response_received_tokens: 20,
+            ..Default::default()
+        });
+        h.handle_provider_response_finished(response)
+            .expect("park fitting terminal");
+        let Event::ProviderResponseFinished(parked) = intercepted_payload(&intercepted).0 else {
+            panic!("expected parked terminal");
+        };
+        assert!(parked.failure_kind.is_none());
+        assert_eq!(parked.accepted_trailer_text.len(), 1);
+        if revoked {
+            h.handle_disconnect(&crate::test_connection_id("trailer-tool"));
+            assert!(!h.main_agent_is_eligible(&main));
+        }
+        release_trailer_terminal(&mut h);
+        let terminal = read_trailer_terminal(&h, &prompt.agent_prompt_id);
+        assert_eq!(
+            terminal.failure_kind,
+            revoked.then_some(ProviderFailureKind::OutputTooLarge)
+        );
+        assert_eq!(terminal.usage, parked.usage);
+        assert_eq!(terminal.output_items.is_empty(), revoked);
+        assert_eq!(terminal.accepted_trailer_text.len(), usize::from(!revoked));
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&main]
+                .turn
+                .work_status
+                .phase(),
+            if revoked {
+                Phase::Unreported
+            } else {
+                Phase::Done
+            }
+        );
+        h.shutdown().expect("shutdown");
+    }
+}

@@ -4246,6 +4246,12 @@ impl Harness {
     }
 
     /// Final harness-owned veto; in-flight main candidates confer no authority.
+    pub(super) fn has_canonical_main_authority(&self, cid: &AgentId) -> bool {
+        self.main_agent_id() == Some(cid) && self.main_agent_is_eligible(cid)
+    }
+
+    /// Evaluate live restrictions on a registered tool, independently of
+    /// prompt-local grants.
     pub(super) fn tool_identity_is_authorized(
         &self,
         name: &ToolName,
@@ -4253,8 +4259,7 @@ impl Harness {
     ) -> bool {
         if matches!(name.as_str(), "message_release" | "message_reject") {
             return agent_id.is_some_and(|id| {
-                self.main_agent_id() == Some(id)
-                    && self.main_agent_is_eligible(id)
+                self.has_canonical_main_authority(id)
                     && self
                         .session_runtime
                         .agent_store
@@ -4272,10 +4277,7 @@ impl Harness {
                     || (name.as_str() == crate::trace_export::SUMMARY
                         && tool.as_str() == crate::trace_export::NAME)
             });
-        !restricted
-            || agent_id.is_some_and(|id| {
-                self.main_agent_id() == Some(id) && self.main_agent_is_eligible(id)
-            })
+        !restricted || agent_id.is_some_and(|id| self.has_canonical_main_authority(id))
     }
 
     pub(super) fn resolve_enabled_tool_spec_for_prompt(

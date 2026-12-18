@@ -3,6 +3,8 @@
 use super::*;
 mod cooldown;
 
+pub(super) use cooldown::PreparedProviderProbe;
+
 /// Process-local preparation ownership; durable retry obligations live in
 /// trees.
 #[derive(Default)]
