@@ -5,6 +5,7 @@ use tau_proto::UnixMicros;
 use tau_proto::timer_cron::TimerCron;
 
 use crate::daily_schedule::{WallClockZone, timestamp, unix_micros};
+use crate::wall_clock_schedule::transitions_between;
 
 /// A crontab expression interpreted in UTC or the current host timezone.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,12 +62,7 @@ impl CronSchedule {
         let end = timezone.to_datetime(next);
         let mut count = self.count_civil(start, end)?;
         let mut before = timezone.to_offset(subsequent);
-        for transition in timezone.following(subsequent) {
-            // A forward jump can remove matches immediately before `next`,
-            // even if `next` is the instant of the transition itself.
-            if next < transition.timestamp() {
-                break;
-            }
+        for transition in transitions_between(timezone, subsequent, next) {
             let after = transition.offset();
             let gap_start = before.to_datetime(transition.timestamp()).max(start);
             let gap_end = after.to_datetime(transition.timestamp()).min(end);

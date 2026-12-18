@@ -1,4 +1,5 @@
-use jiff::tz::TimeZone;
+use jiff::Timestamp;
+use jiff::tz::{TimeZone, TimeZoneTransition};
 use tau_proto::UnixMicros;
 
 use crate::{CronSchedule, DailySchedule};
@@ -54,4 +55,21 @@ impl WallClockSchedule {
             Self::Cron(schedule) => schedule.advance_past(first, now, local_timezone),
         }
     }
+}
+
+/// Iterate over the transitions after `first` through `next`, inclusive at
+/// the upper bound because a jump at the next occurrence can skip earlier days.
+pub(crate) fn transitions_between(
+    timezone: &TimeZone,
+    first: Timestamp,
+    next: Timestamp,
+) -> impl Iterator<Item = TimeZoneTransition<'_>> {
+    let mut previous = first;
+    timezone.following(first).take_while(move |transition| {
+        let current = transition.timestamp();
+        // Jiff can repeat the last transition of a TZif without a POSIX tail.
+        let advanced = previous < current;
+        previous = current;
+        advanced && current <= next
+    })
 }

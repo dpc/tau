@@ -1,4 +1,5 @@
 use super::*;
+use crate::cron_schedule::CronSchedule;
 
 fn central_europe_timezone() -> TimeZone {
     TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("Central European timezone")
@@ -110,4 +111,41 @@ fn weekly_gap_coalesces_only_matching_sundays() {
             .expect("advance retained deadline"),
         (micros("2026-04-12T00:30:00Z"), 2)
     );
+}
+
+/// A forward jump exactly at the next occurrence still removes dates from
+/// the calendar count between the first and next deadlines.
+#[test]
+fn coalescing_skips_a_missing_date_when_next_is_the_transition() {
+    let ts = |s: &str| s.parse::<Timestamp>().expect("timestamp");
+    let micros = |t| unix_micros(t).expect("microseconds");
+    let transition = ts("2011-12-30T10:00:00Z");
+
+    // Minimal TZif v1: one transition, two local-time types, four abbreviation
+    // bytes. Like Apia's date-line move, the jump skips all of December 30.
+    let mut tzif = b"TZif".to_vec();
+    tzif.extend([0; 16]); // Version byte and reserved bytes.
+    for count in [0_i32, 0, 0, 1, 2, 4] {
+        tzif.extend(count.to_be_bytes());
+    }
+    tzif.extend(
+        i32::try_from(transition.as_second())
+            .expect("TZif v1 time")
+            .to_be_bytes(),
+    );
+    tzif.push(1); // Switch to the second local-time type.
+    tzif.extend((-10_i32 * 3600).to_be_bytes());
+    tzif.extend([0, 0]); // Standard time, abbreviation at offset 0.
+    tzif.extend((14_i32 * 3600).to_be_bytes());
+    tzif.extend([0, 2]); // Standard time, abbreviation at offset 2.
+    tzif.extend(b"A\0B\0");
+    let zone = TimeZone::tzif("Test/DateLine", &tzif).expect("timezone");
+
+    let daily = DailySchedule::parse("00:00", WallClockZone::Local).expect("daily schedule");
+    let cron = CronSchedule::parse("0 0 * * *", WallClockZone::Local).expect("cron schedule");
+    let first = micros(ts("2011-12-28T10:00:00Z"));
+    let now = micros(ts("2011-12-30T09:59:59Z"));
+    let expected = (micros(transition), 2);
+    assert_eq!(daily.advance_past(first, now, Some(&zone)), Ok(expected));
+    assert_eq!(cron.advance_past(first, now, Some(&zone)), Ok(expected));
 }

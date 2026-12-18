@@ -6,6 +6,8 @@ use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use tau_proto::UnixMicros;
 
+use crate::wall_clock_schedule::transitions_between;
+
 /// Stable reference used by schedules that explicitly select UTC.
 static UTC_TIMEZONE: TimeZone = TimeZone::UTC;
 
@@ -182,10 +184,7 @@ impl DailySchedule {
     ) -> Result<u64, String> {
         let mut gaps = 0_u64;
         let mut before = timezone.to_offset(first);
-        for transition in timezone.following(first) {
-            if next <= transition.timestamp() {
-                break;
-            }
+        for transition in transitions_between(timezone, first, next) {
             let after = transition.offset();
             let gap_start = before.to_datetime(transition.timestamp());
             let gap_end = after.to_datetime(transition.timestamp());
