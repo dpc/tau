@@ -23,6 +23,71 @@ fn create_saved_agent(h: &mut Harness) -> AgentId {
     durable_agent_id_for_conversation(h, &cid)
 }
 
+/// A stop before creation has no local role, even if a different writer later
+/// creates that journal. An unloaded agent keeps its role without the journal.
+#[test]
+fn stopped_agent_list_uses_only_local_start_roles() {
+    use crate::internal_tools::{InternalAgentState, InternalToolHost};
+
+    let temp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(temp.path()).expect("managed harness");
+    let retired = create_saved_agent(&mut h);
+    let original = h.config.selected_role.clone();
+    let operator = connect_operator(&mut h);
+    let unload = request(retired.clone());
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&operator, &unload),
+        Some(UnloadSessionAgentOutcome::Unloaded)
+    );
+    await_cold_storage(&mut h, &retired);
+    let journal = agent_dir(&h, &retired).join("events.cbor");
+    fs::rename(&journal, journal.with_extension("hidden")).expect("hide retired journal");
+
+    let stopped = crate::parse_agent_id("stopped-before-creation");
+    h.agent_runtime
+        .agent_registry
+        .stopped_ids
+        .insert(stopped.clone());
+    project_agent_fixture(temp.path())
+        .append_agent_event(
+            stopped.as_str(),
+            None,
+            Event::AgentStarted(tau_proto::AgentStarted {
+                creator: Some(tau_proto::AgentCreator::default()),
+                agent_id: stopped.clone(),
+                parent_agent: None,
+                role: "foreign".into(),
+                display_name: None,
+                metadata: Vec::new(),
+                ephemeral: false,
+            }),
+        )
+        .expect("seed cold role");
+    assert_eq!(
+        h.session_runtime
+            .agent_store
+            .agent_started_role(stopped.as_str())
+            .expect("cold read")
+            .as_deref(),
+        Some("foreign")
+    );
+
+    h.config.selected_role = "fallback".into();
+    let summaries = InternalToolHost::new(&mut h).current_agent_summaries();
+    for (id, role) in [
+        (retired, original),
+        (stopped, h.config.selected_role.clone()),
+    ] {
+        let row = summaries
+            .iter()
+            .find(|row| row.agent_id == id.as_str())
+            .expect("stopped agent");
+        assert_eq!(row.state, InternalAgentState::Stopped);
+        assert_eq!(row.role, role);
+    }
+}
+
 /// A connected publisher may omit a previously published key on reload.
 #[test]
 fn operator_unload_scopes_extension_values_to_one_live_initialization() {

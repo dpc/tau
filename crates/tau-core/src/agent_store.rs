@@ -1851,6 +1851,27 @@ impl AgentStore {
         self.agent_identity_probe(&parsed_agent_id).read(None)
     }
 
+    /// Returns the first start role known to this store without reading a
+    /// journal.
+    #[must_use]
+    pub fn loaded_agent_started_role(&self, agent_id: &AgentId) -> Option<&str> {
+        if let Some(projection) = self.managed_projections.get(agent_id) {
+            return projection.history.first_started_role.as_deref();
+        }
+        if let Some(facts) = self.retired_agents.get(agent_id) {
+            return facts.first_started_role.as_deref();
+        }
+        self.ephemeral_events
+            .get(agent_id)?
+            .iter()
+            .find_map(|record| {
+                let Event::AgentStarted(started) = &record.event else {
+                    return None;
+                };
+                Some(started.role.as_str())
+            })
+    }
+
     /// Returns the role from the first creation event while avoiding a clone of
     /// an already-retained durable history.
     pub fn agent_started_role(&self, agent_id: &str) -> Result<Option<String>, AgentStoreError> {

@@ -769,10 +769,9 @@ impl<'a> InternalToolHost<'a> {
                         .harness
                         .session_runtime
                         .agent_store
-                        .agent_started_role(agent_id.as_str())
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| self.harness.config.selected_role.clone());
+                        .loaded_agent_started_role(agent_id)
+                        .unwrap_or(&self.harness.config.selected_role)
+                        .to_owned();
                     InternalAgentSummary {
                         group: self.harness.role_group_name_for_role(&role),
                         agent_id: agent_id.to_string(),

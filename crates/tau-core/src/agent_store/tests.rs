@@ -1855,6 +1855,10 @@ fn agent_started_role_preserves_existing_fallbacks() {
         .append_agent_event(ephemeral_id.as_str(), None, started_event(&ephemeral_id))
         .expect("memory-only creation appends");
     assert_eq!(
+        ephemeral.loaded_agent_started_role(&ephemeral_id),
+        Some("engineer")
+    );
+    assert_eq!(
         ephemeral
             .agent_started_role(ephemeral_id.as_str())
             .expect("memory-only role lookup"),
@@ -1916,6 +1920,10 @@ fn managed_history_role_preserves_nonzero_creation_after_recovery() {
         .expect("projection")
         .history
         .evict_before(3);
+    assert_eq!(
+        store.loaded_agent_started_role(&agent_id),
+        expected.as_deref()
+    );
     assert_eq!(
         store
             .agent_started_role(agent_id.as_str())
