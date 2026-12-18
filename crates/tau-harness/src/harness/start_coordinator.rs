@@ -679,8 +679,7 @@ impl Harness {
         None
     }
 
-    /// Remove runtime-only installation state when creation committed but
-    /// session membership did not.
+    /// Withdraw the failed installation even if membership never committed.
     fn cleanup_failed_start_runtime(
         &mut self,
         cid: &AgentId,
@@ -709,16 +708,7 @@ impl Harness {
             .remove(agent_id);
         self.prompt_coordination
             .context_discovery
-            .pending_agents
-            .remove(agent_id);
-        self.prompt_coordination
-            .context_discovery
-            .frozen_agents
-            .remove(agent_id);
-        self.prompt_coordination
-            .context_discovery
-            .initialized_agent_context
-            .remove(agent_id);
+            .retire_agent(agent_id);
         self.agent_runtime
             .agent_registry
             .agent_routes
@@ -744,6 +734,9 @@ impl Harness {
             .output_residencies
             .retain(|_, owner| owner != cid);
         self.agent_runtime.agent_registry.agents.remove(cid);
+        // No unload reaction is guaranteed. Release the failed load's pins
+        // before cancellation can reenter publication for the same ID.
+        self.retire_history_load(agent_id);
         self.cancel_agent_synchronized_publications(cid);
     }
 

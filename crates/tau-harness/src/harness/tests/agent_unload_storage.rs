@@ -23,6 +23,81 @@ fn create_saved_agent(h: &mut Harness) -> AgentId {
     durable_agent_id_for_conversation(h, &cid)
 }
 
+/// A connected publisher may omit a previously published key on reload.
+#[test]
+fn operator_unload_scopes_extension_values_to_one_live_initialization() {
+    let temp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(temp.path()).expect("managed harness");
+    let agent = create_saved_agent(&mut h);
+    let other = create_saved_agent(&mut h);
+    connect_ready_configured_extension(
+        &mut h,
+        "publisher",
+        "publisher",
+        tau_proto::ClientKind::Tool,
+    );
+    let publish = |h: &mut Harness, id: &AgentId, key: &str| {
+        let event = tau_proto::ExtAgentContextPublish {
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: id.clone(),
+            agent_initialization_id: h.prompt_coordination.context_discovery.frozen_agents[id]
+                .initialization_id
+                .clone(),
+            key: key.into(),
+            value: tau_proto::AgentContextValue(serde_json::json!("visible")),
+        };
+        h.apply_agent_context_publish(&crate::test_connection_id("publisher"), event.clone());
+        event
+    };
+    let values = |h: &Harness, id: &AgentId| {
+        h.prompt_coordination
+            .context_discovery
+            .agent_context
+            .template_value(Some(id))
+    };
+    let first = publish(&mut h, &agent, "old");
+    publish(&mut h, &other, "other");
+    let operator = connect_operator(&mut h);
+    let unload = request(agent.clone());
+    reject_next_semantic_admission(&h);
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&operator, &unload),
+        Some(UnloadSessionAgentOutcome::TransitionRejected)
+    );
+    assert_eq!(values(&h, &agent)["old"][0]["value"], "visible");
+
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&operator, &unload),
+        Some(UnloadSessionAgentOutcome::Unloaded)
+    );
+    assert_eq!(values(&h, &agent), serde_json::json!({}));
+    await_cold_storage(&mut h, &agent);
+    reload_runtime_with_incarnation(&mut h, &agent, 999);
+    drive_storage_until(&mut h, |h| !h.has_retired_agent(&agent));
+    let second = publish(&mut h, &agent, "new");
+    assert_ne!(
+        first.agent_initialization_id,
+        second.agent_initialization_id
+    );
+    h.apply_agent_context_publish(&crate::test_connection_id("publisher"), first);
+    let current = values(&h, &agent);
+    assert!(current.get("old").is_none());
+    assert_eq!(current["new"][0]["value"], "visible");
+    assert_eq!(current["delegate_roles"][0]["extension_name"], "harness");
+    assert_eq!(values(&h, &other)["other"][0]["value"], "visible");
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let resumed = quiet_provider_harness_with_start_reason(
+        temp.path(),
+        tau_proto::SessionStartReason::Resume,
+    )
+    .expect("resume");
+    assert!(values(&resumed, &agent).get("new").is_none());
+    assert!(values(&resumed, &agent).get("old").is_none());
+}
+
 fn agent_dir(h: &Harness, agent: &AgentId) -> PathBuf {
     h.session_runtime
         .agent_store

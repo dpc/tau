@@ -2511,6 +2511,16 @@ fn main_initialization_failure_preserves_membership_and_retires_runtime() {
                 let initialization = h.prompt_coordination.context_discovery.pending_agents[&main]
                     .initialization_id
                     .clone();
+                h.apply_agent_context_publish(
+                    &crate::test_connection_id("main-discovery"),
+                    tau_proto::ExtAgentContextPublish {
+                        session_id: h.session_runtime.current_session_id.clone(),
+                        agent_id: main.clone(),
+                        agent_initialization_id: initialization.clone(),
+                        key: "fixture".into(),
+                        value: tau_proto::AgentContextValue(serde_json::json!("early")),
+                    },
+                );
                 h.handle_extension_context_ready(
                     &crate::test_connection_id("main-discovery"),
                     tau_proto::ExtensionContextReady {
@@ -2550,6 +2560,13 @@ fn main_initialization_failure_preserves_membership_and_retires_runtime() {
                     .context_discovery
                     .pending_agents
                     .contains_key(&main)
+            );
+            assert_eq!(
+                h.prompt_coordination
+                    .context_discovery
+                    .agent_context
+                    .template_value(Some(&main)),
+                serde_json::json!({})
             );
             assert!(h.ensure_main_agent().is_err());
             assert!(event_log_events(&h).iter().all(|event| !matches!(event,

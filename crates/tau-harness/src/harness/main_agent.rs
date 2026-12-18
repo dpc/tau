@@ -164,16 +164,7 @@ impl Harness {
     pub(super) fn retire_unavailable_main_context(&mut self, main: &AgentId) {
         self.prompt_coordination
             .context_discovery
-            .pending_agents
-            .remove(main);
-        self.prompt_coordination
-            .context_discovery
-            .frozen_agents
-            .remove(main);
-        self.prompt_coordination
-            .context_discovery
-            .initialized_agent_context
-            .remove(main);
+            .retire_agent(main);
         self.agent_runtime
             .agent_registry
             .navigation_modes

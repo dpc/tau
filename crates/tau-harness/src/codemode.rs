@@ -509,6 +509,16 @@ impl Runtime {
         self.vms.clear();
     }
 
+    /// Capture an exact worker retirement for delayed delivery across reload.
+    #[cfg(all(test, feature = "codemode-integration-tests"))]
+    pub(crate) fn retirement_for_test(&self, key: Key) -> Completed {
+        Completed {
+            incarnation: self.vms[&key].alive.clone(),
+            key,
+            outcome: None,
+        }
+    }
+
     pub(crate) fn retire_agent(&mut self, agent: &AgentId) {
         self.resets.remove(agent);
         self.implicit_wait_warned.remove(agent);

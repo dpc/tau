@@ -73,6 +73,12 @@ impl AgentContextStore {
             );
     }
 
+    /// Forget contributions from all connections for the retiring
+    /// initialization.
+    pub(super) fn remove_agent(&mut self, agent: &tau_proto::AgentId) {
+        self.by_agent.remove(agent);
+    }
+
     /// Remove every contribution published by one extension connection.
     pub(crate) fn remove_contributor(&mut self, contributor: &tau_proto::ConnectionId) {
         self.by_agent.retain(|_, keys| {

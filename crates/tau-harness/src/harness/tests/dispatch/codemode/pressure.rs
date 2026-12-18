@@ -66,6 +66,114 @@ fn message(h: &mut Harness, sender: AgentId, recipient: AgentId) {
     h.try_advance_queue();
 }
 
+/// Operator reservation is reversible. Only commit retires the VM, and an
+/// old worker callback cannot retire the same key after reload.
+#[test]
+fn operator_unload_reclaims_vm_only_on_commit() {
+    use tau_proto::UnloadSessionAgentOutcome;
+
+    use crate::harness::tests::agent_unload::{directed_outcome, request};
+    use crate::harness::tests::agent_unload_storage::{
+        await_cold_storage, connect_operator, drive_storage_until, request_unload,
+    };
+    use crate::harness::tests::history_reader::reload_runtime_with_incarnation;
+
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let agent = prompt.agent_id.clone();
+    h.runtime_io.codemode.session_limit = Some(1);
+    batch(&mut h, &prompt, &[("seed", "main", "secret = 42")]);
+    drive(&mut h, 1);
+    let last = read_nth_prompt_created(&h, 1);
+    finish(&mut h, last);
+    let operator = connect_operator(&mut h);
+    connect_test_tool(&mut h, "unload-interceptor");
+    h.handle_extension_event(
+        "unload-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::SESSION_AGENT_UNLOADED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept unload");
+    let unload = request(agent.clone());
+    let release = |h: &mut Harness| {
+        h.handle_extension_event(
+            "unload-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release unload")
+    };
+    request_unload(&mut h, &unload);
+    assert_eq!(directed_outcome(&operator, &unload), None);
+    assert!(!h.runtime_io.codemode.is_empty());
+    reject_next_semantic_admission(&h);
+    release(&mut h);
+    assert_eq!(
+        directed_outcome(&operator, &unload),
+        Some(UnloadSessionAgentOutcome::TransitionRejected)
+    );
+    h.dispatch_prompt_for_agent(&agent, PendingPrompt::user("resume".into()))
+        .expect("resume");
+    let next = read_nth_prompt_created(&h, 2);
+    batch(&mut h, &next, &[("check", "main", "secret")]);
+    assert_eq!(snippet_result_for(&mut h, "check").as_text(), Some("42"));
+    let last = read_nth_prompt_created(&h, 3);
+    finish(&mut h, last);
+    let late = h.runtime_io.codemode.retirement_for_test((
+        agent.clone(),
+        Interpreter::Python,
+        "main".into(),
+    ));
+    request_unload(&mut h, &unload);
+    release(&mut h);
+    assert_eq!(
+        directed_outcome(&operator, &unload),
+        Some(UnloadSessionAgentOutcome::Unloaded)
+    );
+    assert!(h.runtime_io.codemode.is_empty());
+    await_cold_storage(&mut h, &agent);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h
+        .runtime_io
+        .codemode
+        .acquire_slots(&crate::parse_agent_id("other"))
+        .is_err()
+    {
+        assert!(Instant::now() < deadline, "supervisor still charged");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    reload_runtime_with_incarnation(&mut h, &agent, 999);
+    drive_storage_until(&mut h, |h| !h.has_retired_agent(&agent));
+    // The synthetic reload defaults to engineer; restore the fixture's exec
+    // grant.
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&agent)
+        .expect("reloaded")
+        .identity
+        .role = Some(h.config.selected_role.clone());
+    h.dispatch_prompt_for_agent(&agent, PendingPrompt::user("fresh".into()))
+        .expect("reload");
+    let next = read_nth_prompt_created(&h, 4);
+    batch(
+        &mut h,
+        &next,
+        &[("fresh", "main", "secret"), ("queued", "main", "43")],
+    );
+    h.complete_exec(late);
+    assert_eq!(snippet_result_for(&mut h, "queued").as_text(), Some("43"));
+    assert!(event_log_contains_any_source(&h, |e| matches!(e,
+        Event::ProviderToolError(r) if r.call_id.as_str() == "fresh" && r.message.contains("secret")
+    )));
+    h.shutdown().expect("shutdown");
+}
+
 fn check_protected_owner(h: &mut Harness, owner: &AgentId) {
     let agent = h
         .agent_runtime

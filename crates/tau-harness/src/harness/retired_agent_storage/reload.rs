@@ -98,6 +98,9 @@ impl Harness {
             .expect("validated");
         slot.handoff = None;
         slot.phase = Phase::Adopted;
+        // Unload discarded the old context bucket, including the harness's
+        // own role catalog. Rebuild it before discovery can resume prompts.
+        self.publish_delegate_roles_context();
         self.install_load_discovery(id, &ticket.loaded.agent_initialization_id);
         self.seed_agent_creator_topology(id);
         self.install_ready_agent_runtime(&load.cid, id, load.metadata, false);

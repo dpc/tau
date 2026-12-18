@@ -4913,16 +4913,7 @@ impl Harness {
                 .remove(&unloaded.agent_id);
             self.prompt_coordination
                 .context_discovery
-                .pending_agents
-                .remove(&unloaded.agent_id);
-            self.prompt_coordination
-                .context_discovery
-                .frozen_agents
-                .remove(&unloaded.agent_id);
-            self.prompt_coordination
-                .context_discovery
-                .initialized_agent_context
-                .remove(&unloaded.agent_id);
+                .retire_agent(&unloaded.agent_id);
             self.prompt_coordination
                 .prompt_runtime
                 .shown_tool_failure_examples
@@ -4961,6 +4952,7 @@ impl Harness {
                 .tool_runtime
                 .output_residencies
                 .retain(|_, owner| owner != &cid);
+            self.runtime_io.codemode.retire_agent(&cid);
             self.agent_runtime.agent_registry.agents.remove(&cid);
             self.cancel_agent_synchronized_publications(&cid);
         }

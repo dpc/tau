@@ -56,6 +56,15 @@ pub(crate) struct ContextDiscoveryState {
 }
 
 impl ContextDiscoveryState {
+    /// Retire discovery and extension values together at the end of a live
+    /// load.
+    pub(super) fn retire_agent(&mut self, agent: &AgentId) {
+        self.pending_agents.remove(agent);
+        self.frozen_agents.remove(agent);
+        self.initialized_agent_context.remove(agent);
+        self.agent_context.remove_agent(agent);
+    }
+
     /// Creates the initial built-in discovery projection for one session.
     pub(crate) fn new(
         session_id: SessionId,

@@ -1267,6 +1267,118 @@ fn acceptance_commit_racing_cancellation_emits_one_failure_obligation() {
     assert_start_coordinator_empty(&h);
 }
 
+/// A rejected membership append has no committed load or unload reaction to
+/// release the installation pins, even when the failure terminal itself parks.
+#[test]
+fn rejected_membership_releases_history_on_start_failure_commit() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let sink = connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Action,
+    );
+    connect_test_tool(&mut h, "load-interceptor");
+    h.handle_extension_event(
+        "load-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::SESSION_AGENT_LOADED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept membership");
+    h.handle_start_agent_request(
+        &crate::test_connection_id("requester"),
+        request("failed-load", "initial"),
+    )
+    .expect("start");
+    let agent = directed_acceptance(&sink, "failed-load")
+        .expect("accepted")
+        .agent_id;
+    assert!(event_log_events(&h).iter().any(|event| matches!(event,
+        Event::AgentStarted(started) if started.agent_id == agent)));
+    assert!(h.history_load_is_pending(&agent));
+    let late = tau_proto::ExtAgentContextPublish {
+        session_id: h.session_runtime.current_session_id.clone(),
+        agent_id: agent.clone(),
+        agent_initialization_id: h.prompt_coordination.context_discovery.pending_agents[&agent]
+            .initialization_id
+            .clone(),
+        key: "fixture".into(),
+        value: tau_proto::AgentContextValue(serde_json::json!("early")),
+    };
+    let source = crate::test_connection_id("requester");
+    h.apply_agent_context_publish(&source, late.clone());
+    reject_next_semantic_admission(&h);
+    h.runtime_io
+        .publication
+        .reject_next_start_terminal_live_admission_for_test = true;
+    h.handle_extension_event(
+        "load-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("reject load");
+    assert_eq!(h.runtime_io.publication.retained_start_terminals.len(), 1);
+    assert!(h.history_load_is_pending(&agent));
+    h.retry_retained_start_terminals();
+    h.retry_retained_start_terminals();
+    assert_start_coordinator_empty(&h);
+    assert!(!h.history_load_is_pending(&agent));
+    h.apply_agent_context_publish(&source, late);
+    let discovery = &h.prompt_coordination.context_discovery;
+    assert!(!discovery.pending_agents.contains_key(&agent));
+    assert_eq!(
+        discovery.agent_context.template_value(Some(&agent)),
+        serde_json::json!({})
+    );
+    assert_eq!(
+        event_log_events(&h)
+            .iter()
+            .filter(|event| matches!(event,
+        Event::AgentStartFailed(failed) if failed.agent_id == agent))
+            .count(),
+        1
+    );
+    assert!(directed_result(&sink, "failed-load").is_some_and(|result| result.error.is_some()));
+    assert_eq!(
+        h.session_runtime
+            .persistence_owner
+            .as_ref()
+            .expect("owner")
+            .wait_for_latest_durability_for_test(Duration::from_secs(5)),
+        tau_core::DurabilityBarrierOutcome::Durable
+    );
+    h.observe_semantic_persistence_progress();
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent_history_is_evicted(&agent)
+    );
+    drop(h);
+    let reopened =
+        quiet_provider_harness_with_start_reason(tmp.path(), tau_proto::SessionStartReason::Resume)
+            .expect("cold reopen");
+    assert!(
+        !reopened
+            .agent_runtime
+            .agent_registry
+            .roster_loaded
+            .contains(&agent)
+    );
+    assert!(
+        !reopened
+            .agent_runtime
+            .agent_registry
+            .agent_routes
+            .contains_key(&agent)
+    );
+}
+
 /// Temporary live publication pressure retains the compact failure owner and a
 /// later capacity wake commits exactly one terminal and directed result.
 #[test]
