@@ -1,3 +1,4 @@
+use std::process::Command;
 use std::time::Duration;
 
 use tau_config::settings::{
@@ -60,7 +61,7 @@ fn file_secret_values_are_trimmed() {
 #[test]
 fn uppercase_configured_secret_name_matches_normalized_env() {
     if std::env::var_os("TAU_TEST_SECRET_CASE").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        let status = Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",
                 "secrets::tests::uppercase_configured_secret_name_matches_normalized_env",

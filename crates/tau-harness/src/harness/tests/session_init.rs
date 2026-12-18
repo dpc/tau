@@ -1,6 +1,7 @@
 //! Production-wiring tests for bounded session-context provider initialization.
 
 use std::collections::HashSet;
+use std::sync::mpsc;
 
 use super::lifecycle::connect_handshaking_tool;
 use super::*;
@@ -231,7 +232,7 @@ fn session_init_surfaces_failure_from_disconnected_ready_interceptor() {
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         park_invalid_session(&mut h, kind.clone());
         // Isolate the exact FIFO cut from unrelated persistence wakes.
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         h.runtime_io.rx = rx;
         tx.send(HarnessEvent::Disconnected {
             connection_id: crate::test_connection_id("interceptor"),
@@ -301,7 +302,7 @@ fn startup_receives_preserve_publication_failure_over_expiry() {
         Harness::recv_event_until,
         Harness::recv_session_init_event_until,
     ] {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         h.runtime_io.rx = rx;
         tx.send(HarnessEvent::SupervisedWriterCleanupComplete {
             connection_id: crate::test_connection_id("queued"),

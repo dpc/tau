@@ -1,5 +1,7 @@
 //! Tests for extension lifecycle behavior.
 
+use tau_config::settings::TauDirs;
+
 use super::super::super::{MAX_EXTENSION_ACTIVATION_BYTES, MAX_EXTENSION_ACTIVATION_MESSAGES};
 use super::super::dispatch::provider_text_response;
 use super::*;
@@ -4627,7 +4629,7 @@ fn required_spawn_failure_reaps_unconnected_supervised_child() {
     let error = Harness::from_config(
         &config,
         temp.path().join("state"),
-        tau_config::settings::TauDirs::default(),
+        TauDirs::default(),
         "s1",
         tau_proto::SessionStartReason::Initial,
         crate::HarnessStorageMode::Durable,

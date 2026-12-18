@@ -558,6 +558,7 @@ fn harness_process_rejects_attach_session_mismatch() {
 /// transport.
 #[test]
 fn malformed_secret_emits_one_redacted_startup_disconnect() {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     let temp = tempfile::tempdir().expect("tempdir");
     let runtime = bounded_runtime_tempdir();
@@ -568,10 +569,7 @@ fn malformed_secret_emits_one_redacted_startup_disconnect() {
         temp.path(),
         runtime.path(),
     )
-    .env(
-        "TAU_SECRET_TEST",
-        std::ffi::OsStr::from_bytes(b"canary\xff"),
-    )
+    .env("TAU_SECRET_TEST", OsStr::from_bytes(b"canary\xff"))
     .stderr(Stdio::piped())
     .output()
     .expect("run initial UI child");

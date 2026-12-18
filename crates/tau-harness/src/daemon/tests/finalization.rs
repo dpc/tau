@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use tau_core::{Connection, ConnectionOrigin, PendingConnectionMetadata};
 
 use super::*;
-use crate::event::SynchronousSink;
+use crate::event::{ChannelSink, SynchronousSink};
 use crate::extension::{ExtensionEntry, ExtensionState, spawn_in_process};
 
 const SHUTDOWN_FAILURE: &str = "injected in-process shutdown failure";
@@ -233,7 +233,7 @@ fn install_runner(
     )
     .expect("spawn failed runner");
     let connection_id = spawned.connection_id;
-    let sink = crate::event::ChannelSink::new(
+    let sink = ChannelSink::new(
         &spawned.writer_tx,
         harness.runtime_io.event_log.clone(),
         harness.runtime_io.tx.clone(),
