@@ -3,20 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use tau_config::secret_sources::{
-    EnvironmentDisposition, load_secret_sources as load_config_secret_sources,
-    resolve_declared_secret,
-};
+use tau_config::secret_sources::resolve_declared_secret;
 pub use tau_config::secret_sources::{SecretSourceError as SecretsError, SecretSources};
 use tau_proto::SecretValue;
 
 use crate::settings::{Config, ExtensionStartupDiagnostic, ExtensionStartupDiagnosticKind};
-
-/// Collect all `TAU_SECRET_*` variables and remove them from this process.
-#[allow(unsafe_code)]
-pub fn load_secret_sources() -> Result<SecretSources, SecretsError> {
-    load_config_secret_sources(EnvironmentDisposition::RemoveAfterSnapshot)
-}
 
 /// Secret resolution result for all configured extensions.
 #[derive(Debug)]

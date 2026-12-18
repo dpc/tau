@@ -273,10 +273,6 @@ impl From<tau_session_inspect::InspectError> for CliError {
 // banner, and `tau --version`).
 // ---------------------------------------------------------------------------
 
-fn run_harness_component_default() -> Result<(), Box<dyn std::error::Error>> {
-    tau_harness::run_component_with_internal_tools(tau_harness_tools::builtin_handlers())
-}
-
 fn build_revision() -> String {
     tau_harness::version::build_revision()
 }
@@ -790,14 +786,25 @@ pub struct Component {
 
 /// Parses CLI arguments via clap and dispatches to the appropriate
 /// command.
-pub fn main_with_args() -> ExitCode {
-    main_with_args_and_components(&[])
+///
+/// # Safety
+/// Invoke only at single-threaded process entry, before installing callbacks
+/// or starting workers. Harness commands mutate the process environment.
+#[allow(unsafe_code)]
+pub unsafe fn main_with_args() -> ExitCode {
+    // SAFETY: same process entry contract.
+    unsafe { main_with_args_and_components(&[]) }
 }
 
 /// Parses CLI arguments via clap and dispatches to the appropriate
 /// command, using caller-provided component registrations for
 /// `component` dispatch.
-pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
+///
+/// # Safety
+/// Invoke only at single-threaded process entry, before installing callbacks
+/// or starting workers. Harness commands mutate the process environment.
+#[allow(unsafe_code)]
+pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCode {
     if std::env::args_os()
         .skip(1)
         .eq([OsString::from("__tau-sharing-worker")])
@@ -831,6 +838,16 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
             command,
         } = cli::Cli::from_arg_matches(&clap_matches)
             .expect("arguments accepted by Cli::command must parse as Cli");
+        // Capture immediately after synchronous argument parsing. In
+        // particular, exec preparation, tracing, and component callbacks may
+        // start threads.
+        let harness_environment = (!version && (
+            matches!(&command, Some(cli::Command::Serve { .. }))
+            || matches!(&command, Some(cli::Command::Component { name, .. }) if name == "harness")
+        )).then(|| {
+            // SAFETY: process entry contract still holds up to this point.
+            unsafe { tau_harness::HarnessEnvironment::capture() }
+        });
         let command = match command {
             Some(cli::Command::Exec(mut args)) => {
                 if let Some(role) = args.role.take() {
@@ -1648,6 +1665,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                 if name == "harness" && initial_ui_stdio {
                     ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
                     return tau_harness::run_component_with_internal_tools_and_initial_ui_stdio(
+                        harness_environment.expect("harness component"),
                         tau_harness_tools::builtin_handlers(),
                         harness_config_file.as_deref(),
                         roots,
@@ -1657,6 +1675,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                 if name == "harness" {
                     ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
                     return tau_harness::run_component_with_cli_options(
+                        harness_environment.expect("harness component"),
                         tau_harness_tools::builtin_handlers(),
                         extension_cli_overrides.clone(),
                         harness_config_file.as_deref(),
@@ -1664,20 +1683,12 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                     )
                     .map_err(|error| CliError::Participant(error.to_string()));
                 }
-                let built_in_components = [Component {
-                    name: "harness",
-                    runner: run_harness_component_default,
-                    logging: ComponentLogging::CliStderr,
-                }];
-                let component = built_in_components
+                let component = components
                     .iter()
-                    .chain(components)
                     .find(|component| component.name == name)
                     .ok_or_else(|| {
-                        let available = built_in_components
-                            .iter()
-                            .chain(components)
-                            .map(|component| component.name)
+                        let available = std::iter::once("harness")
+                            .chain(components.iter().map(|component| component.name))
                             .collect::<Vec<_>>()
                             .join(", ");
                         CliError::Participant(format!(
@@ -1716,6 +1727,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> ExitCode {
                     )?,
                 };
                 let options = tau_harness::FixedSessionServeOptions {
+                    environment: harness_environment.expect("serve"),
                     extra_agents_dirs: harness
                         .extra_agents_dirs
                         .into_iter()

@@ -92,3 +92,7 @@ tau-provider-codex = { workspace = true, features = ["test-support"] }
 tau-provider-responses.workspace = true
 tracing-subscriber.workspace = true
 tungstenite.workspace = true
+
+[[test]]
+name = "embedded_environment"
+harness = false

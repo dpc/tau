@@ -515,6 +515,76 @@ fn fixed_session_stderr_mirror_does_not_reinterpret_empty_tau_log() {
     );
 }
 
+/// Both process entrypoints export defaults, preserve overrides and keep
+/// one-shot secrets out of the initial and replacement child environments.
+#[test]
+fn harness_environment_survives_supervised_respawn() {
+    for serve in [true, false] {
+        let environment = TestEnvironment::new();
+        let script = environment.temp.path().join("observe");
+        let observations = environment.temp.path().join("generations");
+        std::fs::write(&script, r#"#!/bin/sh
+test -n "$TAU_BUILD" && test "$TAU_VERSION" = override && test "$TAU_LAST_MODIFIED" = custom && test -z "${TAU_SECRET_TOKEN+x}" || exit 1
+echo "$$" >> "$1"
+exec "$2" component ext-std-notifications
+"#).expect("write observer");
+        std::fs::set_permissions(&script, Permissions::from_mode(0o700))
+            .expect("make observer executable");
+        let argv = serde_json::to_string(&[
+            &script,
+            &observations,
+            &PathBuf::from(env!("CARGO_BIN_EXE_tau")),
+        ])
+        .expect("serialize observer argv");
+        std::fs::write(environment.config_home.join("tau/harness.yaml"), format!(
+            "extensions:\n  provider-builtin:\n    enable: false\n  core-shell:\n    enable: false\n  std-notifications:\n    command: {argv}\n    require: true\n    tau_runtime_socket_access: ambient\n    secrets:\n      token: {{}}\n"
+        )).expect("write harness configuration");
+        let mut command = environment.command();
+        if serve {
+            command.args(["serve", "--session", "environment", "--create"]);
+        } else {
+            command
+                .args(["component", "harness"])
+                .env("TAU_SESSION_ID", "environment");
+        }
+        command
+            .env("TAU_VERSION", "override")
+            .env("TAU_LAST_MODIFIED", "custom")
+            .env("TAU_SECRET_TOKEN", "canary");
+        let mut server = OwnedProcessGroup::spawn_piped_stderr(&command, environment.temp.path())
+            .expect("start harness");
+        environment.wait_for_metadata();
+        let pid = std::fs::read_to_string(&observations).expect("read first generation");
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", pid.trim()])
+                .status()
+                .expect("terminate first generation")
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&observations)
+            .expect("read generations")
+            .lines()
+            .count()
+            < 2
+        {
+            assert!(
+                Instant::now() < deadline,
+                "replacement did not inherit environment (serve={serve})"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = server.terminate().expect("stop harness");
+        if serve {
+            assert!(status.success(), "{status}");
+        } else {
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(status.signal(), Some(15));
+        }
+    }
+}
+
 /// A real supervised respawn keeps old and new same-name stderr loggers
 /// separately attributed even when the old pipe writes after generation one
 /// starts.

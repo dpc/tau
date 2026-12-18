@@ -19,8 +19,7 @@ use tau_config::provider_settings::{
     read_provider_profile,
 };
 use tau_config::secret_sources::{
-    EnvironmentDisposition, MAX_SECRET_DATA_FILE_BYTES, load_secret_sources,
-    resolve_declared_secret,
+    MAX_SECRET_DATA_FILE_BYTES, load_secret_sources, resolve_declared_secret,
 };
 use tau_config::settings::TauDirs;
 
@@ -652,8 +651,7 @@ impl SetupStore {
         extension_instance: &tau_proto::ExtensionName,
         source: &NamedSecretSource,
     ) -> path_std_io::Result<Vec<u8>> {
-        let sources = load_secret_sources(EnvironmentDisposition::Retain)
-            .map_err(path_std_io::Error::other)?;
+        let sources = load_secret_sources().map_err(path_std_io::Error::other)?;
         let value = resolve_declared_secret(
             &self.state_dir,
             &sources,

@@ -13,15 +13,6 @@ use crate::settings::ExtensionSecretEntry;
 /// Maximum complete file size accepted by Tau's extension Secret scope.
 pub const MAX_SECRET_DATA_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Whether loading removes one-shot secret variables from the process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EnvironmentDisposition {
-    /// Keep variables available to the setup process.
-    Retain,
-    /// Remove variables after capturing one startup snapshot.
-    RemoveAfterSnapshot,
-}
-
 /// Error from resolving a named secret without exposing its value.
 #[derive(Debug)]
 pub enum SecretSourceError {
@@ -112,20 +103,32 @@ pub fn is_secret_environment_key(key: &OsStr) -> bool {
     key.as_encoded_bytes().starts_with(b"TAU_SECRET_")
 }
 
-/// Load and optionally remove `TAU_SECRET_*` values using the harness's exact
-/// case-normalization and collision semantics.
+/// Read named secrets without modifying the environment (for provider setup).
+pub fn load_secret_sources() -> Result<SecretSources, SecretSourceError> {
+    snapshot_secret_sources(|_| {})
+}
+
+/// Take all one-shot named secrets, removing even malformed entries on error.
+///
+/// # Safety
+/// Call only during single-threaded process startup before any concurrent
+/// environment access, including by non-Rust libraries.
 #[allow(unsafe_code)]
-pub fn load_secret_sources(
-    disposition: EnvironmentDisposition,
-) -> Result<SecretSources, SecretSourceError> {
+pub unsafe fn take_secret_sources() -> Result<SecretSources, SecretSourceError> {
+    snapshot_secret_sources(|key| {
+        // SAFETY: caller guarantees exclusive access for the entire snapshot.
+        unsafe { std::env::remove_var(key) }
+    })
+}
+
+fn snapshot_secret_sources(consume: impl Fn(&OsStr)) -> Result<SecretSources, SecretSourceError> {
     let mut environment = HashMap::new();
-    let mut keys = Vec::new();
     let mut failure = None;
     for (key, value) in std::env::vars_os() {
         if !is_secret_environment_key(&key) {
             continue;
         }
-        keys.push(key.clone());
+        consume(&key);
         let Ok(key) = key.into_string() else {
             failure.get_or_insert(SecretSourceError::EnvironmentNameNotUnicode);
             continue;
@@ -145,13 +148,6 @@ pub fn load_secret_sources(
         };
         if !value.is_empty() && environment.insert(name.clone(), value).is_some() {
             failure.get_or_insert(SecretSourceError::EnvironmentCollision(name));
-        }
-    }
-    if disposition == EnvironmentDisposition::RemoveAfterSnapshot {
-        for key in keys {
-            // Called by the single-threaded setup/startup boundary before
-            // children.
-            unsafe { std::env::remove_var(key) };
         }
     }
     if let Some(error) = failure {

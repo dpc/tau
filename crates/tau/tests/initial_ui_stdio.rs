@@ -553,3 +553,44 @@ fn harness_process_rejects_attach_session_mismatch() {
     let status = child.wait().expect("wait child");
     assert!(!status.success());
 }
+
+/// The early one-shot capture error still goes through the initial UI
+/// transport.
+#[test]
+fn malformed_secret_emits_one_redacted_startup_disconnect() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runtime = bounded_runtime_tempdir();
+    let output = initial_ui_stdio_command(
+        env!("CARGO_BIN_EXE_tau"),
+        &temp,
+        temp.path(),
+        temp.path(),
+        runtime.path(),
+    )
+    .env(
+        "TAU_SECRET_TEST",
+        std::ffi::OsStr::from_bytes(b"canary\xff"),
+    )
+    .stderr(Stdio::piped())
+    .output()
+    .expect("run initial UI child");
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
+    let mut reader = PeerInputReader::new(output.stdout.as_slice());
+    let Some(HarnessOutputMessage::Disconnect(disconnect)) =
+        reader.read_message().expect("read disconnect")
+    else {
+        panic!(
+            "expected startup disconnect: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let reason = disconnect.reason.expect("disconnect reason");
+    assert!(
+        reason.contains("environment value is not Unicode"),
+        "{reason}"
+    );
+    assert!(!reason.contains("canary"));
+    assert!(reader.read_message().expect("read EOF").is_none());
+}

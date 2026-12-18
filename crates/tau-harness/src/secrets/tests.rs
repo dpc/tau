@@ -1,4 +1,3 @@
-use std::sync::Mutex;
 use std::time::Duration;
 
 use tau_config::settings::{
@@ -8,8 +7,6 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::settings::{Config, ExtensionConfig};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn config_with_secret(optional: bool) -> Config {
     let mut secrets = BTreeMap::new();
@@ -61,34 +58,21 @@ fn file_secret_values_are_trimmed() {
 }
 
 #[test]
-#[allow(unsafe_code)]
-fn env_overrides_file_and_is_removed() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
-    let td = TempDir::new().expect("tempdir");
-    let dir = td.path().join("secrets");
-    std::fs::create_dir_all(&dir).expect("mkdir secrets");
-    std::fs::write(dir.join("mail_password.yaml"), "file").expect("write");
-    // SAFETY: serialized test-only environment mutation.
-    unsafe { std::env::set_var("TAU_SECRET_MAIL_PASSWORD", "env") };
-
-    let sources = load_secret_sources().expect("load sources");
-    assert!(std::env::var("TAU_SECRET_MAIL_PASSWORD").is_err());
-    let resolved = resolve_extension_secrets(&config_with_secret(false), td.path(), &sources)
-        .expect("resolve secrets");
-
-    assert_eq!(
-        resolved.secrets["std-email"]["mail_password"].expose_secret(),
-        "env"
-    );
-}
-
-#[test]
-#[allow(unsafe_code)]
 fn uppercase_configured_secret_name_matches_normalized_env() {
-    // Secret names in config and TAU_SECRET_* suffixes are treated
-    // case-insensitively, while the key handed to the extension stays as
-    // configured so extension config can reference the same spelling.
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    if std::env::var_os("TAU_TEST_SECRET_CASE").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "secrets::tests::uppercase_configured_secret_name_matches_normalized_env",
+            ])
+            .env_clear()
+            .env("TAU_TEST_SECRET_CASE", "1")
+            .env("TAU_SECRET_google_calendar_client_id", "client")
+            .status()
+            .expect("run secret observer");
+        assert!(status.success());
+        return;
+    }
     let mut config = config_with_secret(false);
     let extension = config.extensions.get_mut("std-email").expect("extension");
     extension.secrets.clear();
@@ -96,10 +80,7 @@ fn uppercase_configured_secret_name_matches_normalized_env() {
         "GOOGLE_CALENDAR_CLIENT_ID".to_owned(),
         ExtensionSecretEntry { optional: false },
     );
-    // SAFETY: serialized test-only environment mutation.
-    unsafe { std::env::set_var("TAU_SECRET_GOOGLE_CALENDAR_CLIENT_ID", "client") };
-
-    let sources = load_secret_sources().expect("load sources");
+    let sources = tau_config::secret_sources::load_secret_sources().expect("load sources");
     let tempdir = TempDir::new().expect("tempdir");
     let resolved =
         resolve_extension_secrets(&config, tempdir.path(), &sources).expect("resolve secrets");
@@ -289,37 +270,4 @@ fn invalid_secret_names_are_rejected_before_path_join() {
     let err = resolve_extension_secrets(&config, td.path(), &SecretSources::default())
         .expect_err("invalid secret name should fail");
     assert!(err.to_string().contains("../bad"));
-}
-
-#[test]
-#[allow(unsafe_code)]
-fn secret_sources_debug_redacts_values() {
-    // Secret source values may come from TAU_SECRET_* environment variables;
-    // Debug output must stay safe if the type is logged accidentally.
-    let _guard = ENV_LOCK.lock().expect("env lock");
-    // SAFETY: serialized test-only environment mutation.
-    unsafe { std::env::set_var("TAU_SECRET_MAIL_PASSWORD", "super-secret") };
-    let sources =
-        load_config_secret_sources(EnvironmentDisposition::RemoveAfterSnapshot).expect("sources");
-
-    let rendered = format!("{sources:?}");
-
-    assert!(rendered.contains("mail_password"));
-    assert!(rendered.contains("names"));
-    assert!(!rendered.contains("super-secret"));
-}
-
-#[test]
-#[allow(unsafe_code)]
-fn normalized_env_name_collisions_are_rejected() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
-    // SAFETY: serialized test-only environment mutation.
-    unsafe {
-        std::env::set_var("TAU_SECRET_COLLIDE", "one");
-        std::env::set_var("TAU_SECRET_collide", "two");
-    }
-    let err = load_secret_sources().expect_err("collision should fail");
-    assert!(err.to_string().contains("collide"));
-    assert!(std::env::var("TAU_SECRET_COLLIDE").is_err());
-    assert!(std::env::var("TAU_SECRET_collide").is_err());
 }

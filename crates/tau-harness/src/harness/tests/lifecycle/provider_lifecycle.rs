@@ -452,8 +452,8 @@ fn output_length_failed_route_thinking_preservation_requires_exact_identity() {
     h.shutdown().expect("shutdown");
 }
 
-/// Proves normal startup returns a redacted typed error, removes the malformed
-/// source, and launches no configured process when a raw value is not Unicode.
+/// Proves normal startup propagates a redacted snapshot error and launches no
+/// configured process when a raw value is not Unicode.
 #[cfg(unix)]
 #[test]
 fn raw_secret_source_error_prevents_provider_start() {
@@ -507,7 +507,7 @@ fn raw_secret_source_error_prevents_provider_start() {
                 exit_on_disconnect: false,
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
-                ignore_startup_environment: false,
+                environment: Some(tau_config::secret_sources::load_secret_sources()),
                 extra_agents_dirs: Vec::new(),
                 memory_only_agent_store: false,
                 project_root: tempdir.path().canonicalize().expect("project root"),
@@ -529,11 +529,6 @@ fn raw_secret_source_error_prevents_provider_start() {
             "unexpected startup error: {error:?}"
         );
         assert!(!error.to_string().contains("startup-secret-value"));
-        assert!(
-            !std::env::vars_os()
-                .any(|(key, _)| { tau_config::secret_sources::is_secret_environment_key(&key) }),
-            "failed startup must consume malformed matching sources"
-        );
         return;
     }
 
@@ -1490,7 +1485,7 @@ fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
                 exit_on_disconnect: false,
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
-                ignore_startup_environment: true,
+                environment: None,
                 extra_agents_dirs: Vec::new(),
                 memory_only_agent_store: false,
                 project_root: temp.path().canonicalize().expect("project root"),

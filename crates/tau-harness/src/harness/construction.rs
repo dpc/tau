@@ -33,8 +33,8 @@ fn blob_socket(enabled: bool) -> Result<Option<PathBuf>, HarnessError> {
 struct HarnessConstructionInputs {
     /// Initial session reason and persistence policy.
     launch: HarnessSessionLaunch,
-    /// Whether startup suppresses ambient secrets and user discovery.
-    ignore_startup_environment: bool,
+    /// Owned startup sources; absent when user discovery is also suppressed.
+    environment: Option<SecretSources>,
     /// Additional explicitly configured user instruction and skill roots.
     extra_agents_dirs: Vec<PathBuf>,
     /// Whether the agent store is process-local independently of extension
@@ -663,6 +663,7 @@ impl Harness {
         eager_session_id: &str,
         eager_session_start_reason: tau_proto::SessionStartReason,
         storage_mode: crate::HarnessStorageMode,
+        environment: Option<SecretSources>,
     ) -> Result<Self, HarnessError> {
         let mut initial_client_error_stream = None;
         Self::from_config_with_initial_client(
@@ -678,43 +679,7 @@ impl Harness {
                 exit_on_disconnect: false,
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
-                ignore_startup_environment: false,
-                extra_agents_dirs: Vec::new(),
-                memory_only_agent_store: false,
-                project_root: std::env::current_dir()?.canonicalize()?,
-                extension_stderr_mirror: None,
-                #[cfg(test)]
-                before_session_init: None,
-            },
-            &mut initial_client_error_stream,
-        )
-        .map(|(harness, _)| harness)
-    }
-    /// Creates a harness from configuration resolved without startup
-    /// environment transports and suppresses environment-backed secret sources.
-    pub(crate) fn from_config_without_startup_environment(
-        config: &Config,
-        state_dir: impl Into<PathBuf>,
-        dirs: tau_config::settings::TauDirs,
-        eager_session_id: &str,
-        eager_session_start_reason: tau_proto::SessionStartReason,
-        storage_mode: crate::HarnessStorageMode,
-    ) -> Result<Self, HarnessError> {
-        let mut initial_client_error_stream = None;
-        Self::from_config_with_initial_client_policy(
-            config,
-            state_dir,
-            dirs,
-            eager_session_id,
-            HarnessSessionLaunch {
-                mode: HarnessSessionLaunchMode::from_reason(eager_session_start_reason),
-                storage_mode,
-            },
-            HarnessStartupInputs {
-                exit_on_disconnect: false,
-                initial_client: None,
-                internal_tool_handlers: Vec::new(),
-                ignore_startup_environment: true,
+                environment: environment.map(Ok),
                 extra_agents_dirs: Vec::new(),
                 memory_only_agent_store: false,
                 project_root: std::env::current_dir()?.canonicalize()?,
@@ -761,7 +726,7 @@ impl Harness {
             exit_on_disconnect,
             initial_client,
             internal_tool_handlers,
-            ignore_startup_environment,
+            environment,
             extra_agents_dirs,
             memory_only_agent_store,
             project_root,
@@ -776,7 +741,7 @@ impl Harness {
             eager_session_id,
             HarnessConstructionInputs {
                 launch,
-                ignore_startup_environment,
+                environment: environment.transpose()?,
                 extra_agents_dirs,
                 memory_only_agent_store,
                 project_root,
@@ -934,7 +899,7 @@ impl Harness {
     > {
         let HarnessConstructionInputs {
             launch,
-            ignore_startup_environment,
+            environment,
             extra_agents_dirs,
             memory_only_agent_store,
             project_root,
@@ -957,11 +922,8 @@ impl Harness {
             memory_only_agent_store,
         )?;
         tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "session store opened");
-        let secret_sources = if ignore_startup_environment {
-            Default::default()
-        } else {
-            load_secret_sources()?
-        };
+        let ignore_startup_environment = environment.is_none();
+        let secret_sources = environment.unwrap_or_default();
         let ProviderStartupSnapshot {
             settings: provider_settings_snapshots,
             bound_names: provider_bound_names,

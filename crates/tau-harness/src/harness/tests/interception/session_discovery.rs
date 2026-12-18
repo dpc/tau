@@ -88,6 +88,7 @@ fn configured_user_instructions_without_shell() {
         "s1",
         tau_proto::SessionStartReason::Initial,
         crate::HarnessStorageMode::SessionEphemeral,
+        Some(Default::default()),
     )
     .expect("configured startup without extensions");
     let role = h.config.selected_role.clone();

@@ -18,6 +18,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+use tau_config::secret_sources::SecretSources;
 use tau_proto::{
     ClientKind, ConnectionId, Disconnect, Event, EventName, EventSelector, HarnessInputMessage,
     HarnessOutputMessage, HarnessOutputWriter, Hello, PROTOCOL_VERSION, Subscribe, UiCreateAgent,
@@ -665,6 +666,24 @@ fn open_listener(path: &Path) -> Result<ListenerHandle, HarnessError> {
     Ok(ListenerHandle::Bound(bind_listener(path)?))
 }
 
+/// Reusable hosts cannot safely consume ambient variables once threads exist.
+pub(crate) fn library_environment(
+    ignore: bool,
+    sources: SecretSources,
+) -> Result<Option<SecretSources>, HarnessError> {
+    if ignore {
+        return Ok(None);
+    }
+    if std::env::vars_os()
+        .any(|(key, _)| tau_config::secret_sources::is_secret_environment_key(&key))
+    {
+        return Err(HarnessError::Participant(
+            "ambient TAU_SECRET_* variables require take_secret_sources at single-threaded process startup; pass the snapshot to the harness".to_owned(),
+        ));
+    }
+    Ok(Some(sources))
+}
+
 /// Runs one embedded interaction and returns progress plus the final
 /// agent response.
 pub fn run_embedded_message_with_trace(
@@ -710,12 +729,38 @@ pub fn run_embedded_message_with_options_and_internal_tools(
     options: EmbeddedOptions,
     internal_tool_handlers: crate::InternalToolHandlers,
 ) -> Result<InteractionOutcome, HarnessError> {
+    run_embedded_message_with_sources(
+        state_dir,
+        session_id,
+        message,
+        options,
+        internal_tool_handlers,
+        SecretSources::default(),
+    )
+}
+
+/// Like [`run_embedded_message_with_options_and_internal_tools`] with a
+/// snapshot taken at process startup. Hermetic launches ignore both the
+/// snapshot and ambient named secrets.
+/// Non-hermetic launches reject any remaining `TAU_SECRET_*` variables even
+/// with a snapshot. Use [`tau_config::secret_sources::take_secret_sources`]
+/// at single-threaded process entry.
+pub fn run_embedded_message_with_sources(
+    state_dir: impl Into<PathBuf>,
+    session_id: &str,
+    message: &str,
+    options: EmbeddedOptions,
+    internal_tool_handlers: crate::InternalToolHandlers,
+    sources: SecretSources,
+) -> Result<InteractionOutcome, HarnessError> {
+    let environment = library_environment(options.ignore_startup_environment, sources)?;
     with_embedded_runtime_dir(options, |options| {
         run_embedded_message_with_options_and_internal_tools_inner(
             state_dir,
             session_id,
             message,
             options,
+            environment,
             internal_tool_handlers,
         )
     })
@@ -734,6 +779,7 @@ fn run_embedded_message_with_options_and_internal_tools_inner(
     session_id: &str,
     message: &str,
     options: EmbeddedOptions,
+    environment: Option<SecretSources>,
     internal_tool_handlers: crate::InternalToolHandlers,
 ) -> Result<InteractionOutcome, HarnessError> {
     let state_dir = state_dir.into();
@@ -753,25 +799,15 @@ fn run_embedded_message_with_options_and_internal_tools_inner(
     }
     .map_err(|error| HarnessError::Participant(error.to_string()))?;
     validate_allowed_extensions(&config, options.allowed_extensions.as_ref())?;
-    let mut harness = if options.ignore_startup_environment {
-        Harness::from_config_without_startup_environment(
-            &config,
-            &state_dir,
-            dirs,
-            session_id,
-            tau_proto::SessionStartReason::Initial,
-            HarnessStorageMode::Durable,
-        )
-    } else {
-        Harness::from_config(
-            &config,
-            &state_dir,
-            dirs,
-            session_id,
-            tau_proto::SessionStartReason::Initial,
-            HarnessStorageMode::Durable,
-        )
-    }?;
+    let mut harness = Harness::from_config(
+        &config,
+        &state_dir,
+        dirs,
+        session_id,
+        tau_proto::SessionStartReason::Initial,
+        HarnessStorageMode::Durable,
+        environment,
+    )?;
     harness.install_internal_tool_handlers(internal_tool_handlers);
     let mut outcome = match harness.send_user_message(session_id, message, None) {
         Ok(outcome) => outcome,
@@ -967,6 +1003,31 @@ pub fn run_daemon_with_internal_tools(
     options: ServeOptions,
     internal_tool_handlers: crate::InternalToolHandlers,
 ) -> Result<(), HarnessError> {
+    run_daemon_with_sources(
+        socket_path,
+        state_dir,
+        eager_session_id,
+        options,
+        internal_tool_handlers,
+        SecretSources::default(),
+    )
+}
+
+/// Like [`run_daemon_with_internal_tools`] with a snapshot taken at process
+/// startup. Hermetic launches ignore both the snapshot and ambient named
+/// secrets.
+/// Non-hermetic launches reject any remaining `TAU_SECRET_*` variables even
+/// with a snapshot. Use [`tau_config::secret_sources::take_secret_sources`]
+/// at single-threaded process entry.
+pub fn run_daemon_with_sources(
+    socket_path: impl Into<PathBuf>,
+    state_dir: impl Into<PathBuf>,
+    eager_session_id: &str,
+    options: ServeOptions,
+    internal_tool_handlers: crate::InternalToolHandlers,
+    sources: SecretSources,
+) -> Result<(), HarnessError> {
+    let environment = library_environment(options.ignore_startup_environment, sources)?;
     validate_serve_options(&options)?;
     let socket_path = socket_path.into();
     let state_dir = state_dir.into();
@@ -1011,7 +1072,7 @@ pub fn run_daemon_with_internal_tools(
             exit_on_disconnect: options.exit_on_disconnect,
             initial_client: None,
             internal_tool_handlers,
-            ignore_startup_environment: options.ignore_startup_environment,
+            environment: environment.map(Ok),
             extra_agents_dirs: Vec::new(),
             memory_only_agent_store: false,
             project_root,
@@ -1797,6 +1858,8 @@ fn next_render_request_id(prefix: &str) -> String {
 
 /// Runtime-path identity and optional initial-client transport for one daemon.
 struct RuntimeHarnessLaunch<'a> {
+    /// Process environment captured before workers start.
+    environment: HarnessEnvironment,
     /// Additional core harness user discovery roots from CLI arguments.
     extra_agents_dirs: Vec<PathBuf>,
     /// Whether foreground startup emits its identity on stdout after readiness.
@@ -1836,6 +1899,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     launch: RuntimeHarnessLaunch<'_>,
 ) -> Result<(), HarnessError> {
     let RuntimeHarnessLaunch {
+        environment,
         extra_agents_dirs,
         ready_json,
         prepare_configured_main,
@@ -1878,7 +1942,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
                 exit_on_disconnect: options.exit_on_disconnect,
                 initial_client,
                 internal_tool_handlers,
-                ignore_startup_environment: false,
+                environment: Some(environment.0),
                 extra_agents_dirs,
                 memory_only_agent_store: std::env::var_os(MEMORY_ONLY_AGENT_STORE_ENV).is_some(),
                 project_root,
@@ -2028,31 +2092,36 @@ fn canonical_project_root(project_root: &Path) -> Result<PathBuf, HarnessError> 
     Ok(canonical)
 }
 
-/// Entrypoint for `tau component harness`.
-pub fn run_component() -> Result<(), Box<dyn std::error::Error>> {
-    run_component_with_internal_tools(Vec::new())
-}
+/// One-shot environment prepared for a CLI harness process. Keep errors
+/// until startup has established its initial-client error transport.
+pub struct HarnessEnvironment(Result<SecretSources, crate::secrets::SecretsError>);
 
-/// Entrypoint for `tau component harness` with injected internal tool handlers.
-pub fn run_component_with_internal_tools(
-    internal_tool_handlers: crate::InternalToolHandlers,
-) -> Result<(), Box<dyn std::error::Error>> {
-    run_component_with_internal_tools_and_initial_client(
-        internal_tool_handlers,
-        ComponentLaunch::Direct(Vec::new()),
-        None,
-        Vec::new(),
-    )
+impl HarnessEnvironment {
+    /// Publish inherited build defaults and consume all named secrets.
+    ///
+    /// # Safety
+    /// Call only at single-threaded process entry before starting workers
+    /// or installing callbacks that could access the environment.
+    #[allow(unsafe_code)]
+    pub unsafe fn capture() -> Self {
+        // SAFETY: the caller owns exclusive access throughout both operations.
+        unsafe {
+            crate::version::export_to_env();
+            Self(tau_config::secret_sources::take_secret_sources())
+        }
+    }
 }
 
 /// Runs a direct harness component with explicit CLI startup options.
 pub fn run_component_with_cli_options(
+    environment: HarnessEnvironment,
     internal_tool_handlers: crate::InternalToolHandlers,
     extension_cli_overrides: Vec<tau_config::settings::ExtensionCliOverride>,
     config_file: Option<&Path>,
     extra_agents_dirs: Vec<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     run_component_with_internal_tools_and_initial_client(
+        environment,
         internal_tool_handlers,
         ComponentLaunch::Direct(extension_cli_overrides),
         config_file,
@@ -2062,6 +2131,8 @@ pub fn run_component_with_cli_options(
 
 /// Complete inputs for one supported foreground fixed-session launch.
 pub struct FixedSessionServeOptions<'a> {
+    /// Process environment captured before workers start.
+    pub environment: HarnessEnvironment,
     /// Additional core harness user discovery roots from CLI arguments.
     pub extra_agents_dirs: Vec<PathBuf>,
     /// Opt in to selected-session legacy/older-wire-major reset; accepted only
@@ -2150,6 +2221,7 @@ fn run_fixed_session_component_with_internal_tools(
     session_launch_mode: HarnessSessionLaunchMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let FixedSessionServeOptions {
+        environment,
         extra_agents_dirs,
         reset_incompatible_session,
         session_id,
@@ -2181,7 +2253,6 @@ fn run_fixed_session_component_with_internal_tools(
         role_cli_overrides,
         harness_config_overrides,
     )?;
-    crate::version::export_to_env();
     let project_root = std::env::current_dir()?;
     run_harness_daemon_with_internal_tools_and_initial_client(
         &project_root,
@@ -2194,6 +2265,7 @@ fn run_fixed_session_component_with_internal_tools(
         session_launch_mode,
         internal_tool_handlers,
         RuntimeHarnessLaunch {
+            environment,
             extra_agents_dirs,
             ready_json,
             prepare_configured_main: true,
@@ -2215,11 +2287,13 @@ fn run_fixed_session_component_with_internal_tools(
 /// Entrypoint for `tau component harness` with injected internal tool handlers
 /// and an initial UI connection carried over stdio.
 pub fn run_component_with_internal_tools_and_initial_ui_stdio(
+    environment: HarnessEnvironment,
     internal_tool_handlers: crate::InternalToolHandlers,
     config_file: Option<&Path>,
     extra_agents_dirs: Vec<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     run_component_with_internal_tools_and_initial_client(
+        environment,
         internal_tool_handlers,
         ComponentLaunch::SpawnedInitialUiStdio,
         config_file,
@@ -2251,6 +2325,7 @@ impl ComponentLaunch {
 }
 
 fn run_component_with_internal_tools_and_initial_client(
+    environment: HarnessEnvironment,
     internal_tool_handlers: crate::InternalToolHandlers,
     launch: ComponentLaunch,
     config_file: Option<&Path>,
@@ -2283,11 +2358,6 @@ fn run_component_with_internal_tools_and_initial_client(
             build = %crate::version::build_revision(),
             "harness component starting",
         );
-        // Make TAU_VERSION/TAU_BUILD/TAU_LAST_MODIFIED visible to anything
-        // we spawn (shell extension, sub-agents) by reading our own
-        // `built` snapshot — saves the parent CLI from having to forward
-        // these via env vars on every daemon launch.
-        crate::version::export_to_env();
         let project_root = std::env::current_dir()?;
         tracing::debug!(target: "tau_harness::startup", project_root = %project_root.display(), elapsed_ms = startup_started_at.elapsed().as_millis(), "resolved project root");
         let extension_overrides = launch.extension_overrides(std::env::var_os(
@@ -2326,6 +2396,7 @@ fn run_component_with_internal_tools_and_initial_client(
             HarnessSessionLaunchMode::from_status(session_status),
             internal_tool_handlers,
             RuntimeHarnessLaunch {
+                environment,
                 extra_agents_dirs,
                 ready_json: false,
                 prepare_configured_main: false,

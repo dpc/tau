@@ -129,17 +129,17 @@ pub use crate::daemon::run_embedded_message_with_test_provider;
 pub use crate::daemon::{
     BootstrapId, BootstrapPromptOptions, CreateOrExistingSessionServeOptions,
     CreateSessionServeOptions, EPHEMERAL_ENV, EXPLICIT_AGENTS_DIRS_ONLY_ENV, EmbeddedOptions,
-    ExistingSessionServeOptions, FixedSessionServeOptions, HarnessStorageMode,
+    ExistingSessionServeOptions, FixedSessionServeOptions, HarnessEnvironment, HarnessStorageMode,
     INITIAL_UI_INTRODUCTION_NOTICE_ENV, InteractionOutcome, MEMORY_ONLY_AGENT_STORE_ENV,
     MEMORY_ONLY_ENV, ServeOptions, SessionLaunchStatus, get_daemon_rendered_system_prompt,
-    get_daemon_rendered_tool_definitions, run_component, run_component_with_cli_options,
-    run_component_with_internal_tools, run_component_with_internal_tools_and_initial_ui_stdio,
+    get_daemon_rendered_tool_definitions, run_component_with_cli_options,
+    run_component_with_internal_tools_and_initial_ui_stdio,
     run_create_or_existing_session_component_with_internal_tools,
     run_create_session_component_with_internal_tools, run_daemon, run_daemon_with_internal_tools,
-    run_embedded_message, run_embedded_message_with_options,
-    run_embedded_message_with_options_and_internal_tools, run_embedded_message_with_trace,
-    run_existing_session_component_with_internal_tools, send_daemon_message,
-    send_daemon_message_with_trace,
+    run_daemon_with_sources, run_embedded_message, run_embedded_message_with_options,
+    run_embedded_message_with_options_and_internal_tools, run_embedded_message_with_sources,
+    run_embedded_message_with_trace, run_existing_session_component_with_internal_tools,
+    send_daemon_message, send_daemon_message_with_trace,
 };
 #[cfg(any(test, feature = "echo-agent"))]
 pub use crate::daemon::{

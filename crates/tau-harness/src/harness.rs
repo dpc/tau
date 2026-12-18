@@ -211,9 +211,7 @@ use crate::prompt::{
 use crate::provider_cache_residency::{
     ProviderCacheResidency, RuntimeCacheClock, RuntimeCacheJitter,
 };
-use crate::secrets::{
-    ResolvedExtensionSecrets, load_secret_sources, resolve_extension_secrets_excluding,
-};
+use crate::secrets::{ResolvedExtensionSecrets, resolve_extension_secrets_excluding};
 use crate::session_init_deadline::SessionInitDeadline;
 use crate::settings::{Config, ExtensionStartupDiagnostic, ExtensionStartupDiagnosticKind};
 use crate::tool_turn::{
@@ -1931,9 +1929,8 @@ pub(crate) struct HarnessStartupInputs {
     /// Harness-owned tool handlers whose names must be reserved before
     /// extensions.
     pub(crate) internal_tool_handlers: InternalToolHandlers,
-    /// Whether startup ignores environment override and secret-source
-    /// transports.
-    pub(crate) ignore_startup_environment: bool,
+    /// Owned process snapshot or its startup error; absent in hermetic mode.
+    pub(crate) environment: Option<Result<SecretSources, crate::secrets::SecretsError>>,
     /// Additional explicitly configured user instruction and skill roots.
     pub(crate) extra_agents_dirs: Vec<PathBuf>,
     /// Whether this diagnostic startup keeps all agent state process-local
@@ -2865,6 +2862,7 @@ impl Harness {
             "s1",
             tau_proto::SessionStartReason::Initial,
             crate::HarnessStorageMode::Durable,
+            crate::daemon::library_environment(false, SecretSources::default())?,
         )?;
         harness.config.selected_model = Some("test/model".parse().expect("model id"));
 

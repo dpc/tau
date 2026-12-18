@@ -82,22 +82,21 @@ fn short_built_time(_time: &str) -> Option<String> {
 /// Existing values are preserved — the env-var-only invocation path
 /// (`tau component harness` launched without a parent CLI) still benefits
 /// from values set externally, e.g. by integration tests.
-pub fn export_to_env() {
-    set_env_if_absent("TAU_VERSION", env!("CARGO_PKG_VERSION"));
-    set_env_if_absent("TAU_BUILD", &build_revision());
-    if let Some(date) = build_last_modified() {
-        set_env_if_absent("TAU_LAST_MODIFIED", &date);
-    }
-}
-
-fn set_env_if_absent(key: &str, value: &str) {
-    if std::env::var_os(key).is_some() {
-        return;
-    }
-    // Safety: called from `run_component` during single-threaded
-    // startup before any extension subprocesses are spawned.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var(key, value);
+///
+/// # Safety
+/// Caller must have exclusive access to the process environment.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn export_to_env() {
+    for (key, value) in [
+        ("TAU_VERSION", Some(env!("CARGO_PKG_VERSION").to_owned())),
+        ("TAU_BUILD", Some(build_revision())),
+        ("TAU_LAST_MODIFIED", build_last_modified()),
+    ] {
+        if let Some(value) = value
+            && std::env::var_os(key).is_none()
+        {
+            // SAFETY: caller guarantees single-threaded process startup.
+            unsafe { std::env::set_var(key, value) };
+        }
     }
 }
