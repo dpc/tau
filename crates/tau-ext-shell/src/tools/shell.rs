@@ -414,6 +414,13 @@ fn run_command_live_for_surface_with_authorized_cwd(
         cwd = ?cwd,
         "starting shell command"
     );
+    if control
+        .cancel_rx
+        .as_ref()
+        .is_some_and(|rx| rx.try_recv().is_ok())
+    {
+        return Ok(CommandOutcome::Cancelled { output: None });
+    }
     let child = shell_config
         .spawn_isolated(
             &command,

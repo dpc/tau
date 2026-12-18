@@ -17,6 +17,43 @@ fn output_text(result: &CborValue) -> &str {
     crate::test_output::text(result, "output").expect("output body")
 }
 
+#[test]
+fn queued_model_shell_cancellation_skips_spawn() {
+    let directory = tempfile::tempdir().expect("directory");
+    let shell_config: ShellConfig = serde_json::from_value(serde_json::json!({
+        "command": directory.path().join("missing-shell"),
+    }))
+    .expect("shell config");
+    let arguments = shell_args("printf hello");
+    let run = |cancel_rx| {
+        run_command_live(
+            &arguments,
+            &shell_config,
+            ShellCommandMode::READ_WRITE_HIDDEN,
+            false,
+            Some(cancel_rx),
+        )
+    };
+
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    drop(cancel_tx);
+    let failure = run(cancel_rx).expect_err("a closed channel still attempts spawn");
+    assert_eq!(
+        crate::test_output::text(
+            failure.details.as_deref().expect("details"),
+            "termination_reason"
+        ),
+        Some("start_error")
+    );
+
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    cancel_tx.send(()).expect("queue cancellation");
+    assert!(matches!(
+        run(cancel_rx).expect("skip spawning the missing executable"),
+        CommandOutcome::Cancelled { output: None }
+    ));
+}
+
 /// Even without WouldBlock, one pass yields with its reader open, and the
 /// next pass captures the unread tail before closing at EOF.
 #[cfg(unix)]
