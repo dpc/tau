@@ -4641,6 +4641,8 @@ fn optional_extension_spawn_failure_is_mandatory_warning_and_nonfatal() {
 fn late_transport_events_do_not_reclassify_tool_loss() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    // Fixture startup can warn about missing user configuration.
+    let startup_events = event_log_events(&h).len();
     h.extensions.initial_tool_preflight_complete = false;
     connect_handshaking_tool(&mut h, "survivor");
     connect_handshaking_tool(&mut h, "lost");
@@ -4672,7 +4674,7 @@ fn late_transport_events_do_not_reclassify_tool_loss() {
         &mut 0,
     )
     .expect("runtime retired reader");
-    assert!(!event_log_events(&h).iter().any(|event| matches!(event,
+    assert!(!event_log_events(&h)[startup_events..].iter().any(|event| matches!(event,
         Event::HarnessNotice(info) if info.kind == tau_proto::notice_kind::HARNESS_INTERNAL_WARNING
     )));
     h.shutdown().expect("shutdown");
