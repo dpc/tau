@@ -19,8 +19,9 @@ extensions, and an extension entry can override it with the same field. A
 selected profile can replace this global default before command-line layers.
 The shipped default is `read_only`;
 `TAU_EXTENSION_TAU_STATE_ACCESS` accepts only those exact lowercase values and
-is a final process-wide force after all configuration layers. The CLI rejects
-that force on attach because it cannot change an existing daemon.
+is a final process-wide force after all configuration layers. `tau attach`
+ignores this variable and other ambient daemon-launch overrides. It rejects
+explicit daemon-launch flags because it cannot reconfigure an existing daemon.
 Each supervised component independently defaults
 `tau_runtime_socket_access` to `hidden`; only the explicit `ambient` value
 presents its ambient view of Tau harness runtime sockets.

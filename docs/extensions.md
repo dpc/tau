@@ -138,8 +138,9 @@ extensions:
 
 `TAU_EXTENSION_TAU_STATE_ACCESS=hidden|read_only tau` overrides every
 supervised extension in one new persistent daemon. A memory-only harness still
-forces `hidden` afterward. The setting is intentionally rejected by `tau attach`
-and never reaches extension child environments. Secrets stay masked in every
+forces `hidden` afterward. `tau attach` ignores this variable and other ambient
+daemon-launch overrides. It rejects explicit daemon-launch flags. Tau strips
+this variable from extension child environments. Secrets stay masked in every
 mode. Both modes restore only the extension's own durable state directory
 read-write. Providers additionally receive their selected credential-free
 settings read-only. Provider captures cross the

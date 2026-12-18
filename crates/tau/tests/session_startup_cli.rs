@@ -143,6 +143,7 @@ fn public_attach_ignores_all_ambient_launch_override_environments() {
         ("TAU_PROFILE", ""),
         ("TAU_ENABLE_EXTENSIONS", ","),
         ("TAU_EXTENSION_TAU_STATE_ACCESS", "not-a-mode"),
+        ("TAU_EXTENSION_TAU_STATE_ACCESS", "hidden"),
         ("TAU_PROVIDER_ALIASES", "{"),
         ("TAU_MODEL_ALIASES", "{"),
         ("TAU_HARNESS_CONFIG_FILE", "missing-harness.yaml"),
@@ -159,15 +160,15 @@ fn public_attach_ignores_all_ambient_launch_override_environments() {
 
         assert!(
             !output.status.success(),
-            "{variable} must reach attach resolution"
+            "{variable}={value:?} must reach attach resolution"
         );
         assert!(
             stderr.contains("no running sessions are available to attach"),
-            "{variable} must not alter attach dispatch: {stderr}"
+            "{variable}={value:?} must not alter attach dispatch: {stderr}"
         );
         assert!(
             !stderr.contains("cannot apply"),
-            "{variable} must be ignored rather than rejected: {stderr}"
+            "{variable}={value:?} must be ignored rather than rejected: {stderr}"
         );
     }
 }

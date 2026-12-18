@@ -37,8 +37,9 @@ tree. Memory-only harnesses always force `hidden`, create no host state, and
 mask an existing state root if one exists. The emergency
 `TAU_EXTENSION_TAU_STATE_ACCESS=hidden|read_only` environment setting
 forces every supervised extension for one newly started persistent daemon. A
-memory-only harness still forces `hidden` afterward. `tau attach` rejects the
-setting and Tau removes it before child execution.
+memory-only harness still forces `hidden` afterward. `tau attach` ignores this
+variable and other ambient daemon-launch overrides. It rejects explicit
+daemon-launch flags. Tau strips this variable from extension child environments.
 
 A persistent harness restores the exact `<state>/ext/<instance>` directory
 read-write for that instance in both modes. This direct state directory
