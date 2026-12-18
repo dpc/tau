@@ -5323,6 +5323,14 @@ fn ready_admitted_before_delayed_wake_retains_decode_deadline_authority() {
     admitted_rx
         .recv_timeout(Duration::from_secs(1))
         .expect("Ready admitted before wake");
+    // A fatal publication takes precedence even over an observed on-time
+    // frame. Leave the observation intact for the ordinary wait below.
+    h.runtime_io.publication.pending_error =
+        Some(HarnessError::Participant("fatal startup".into()));
+    assert!(
+        matches!(h.wait_for_extensions_ready_at(deadline - STARTUP_TIMEOUT),
+        Err(HarnessError::Participant(reason)) if reason == "fatal startup")
+    );
 
     let release = std::thread::spawn(move || {
         let observed = observed_rx.recv_timeout(Duration::from_secs(1));
@@ -5440,6 +5448,14 @@ fn initial_subscribe_admitted_before_delayed_wake_retains_decode_authority() {
     admitted_rx
         .recv_timeout(Duration::from_secs(1))
         .expect("Subscribe admitted before wake");
+    // A fatal publication takes precedence even over an observed on-time
+    // frame. Leave the observation intact for the ordinary wait below.
+    h.runtime_io.publication.pending_error =
+        Some(HarnessError::Participant("fatal startup".into()));
+    assert!(
+        matches!(h.wait_for_initial_ui_subscribe_at(deadline - STARTUP_TIMEOUT),
+        Err(HarnessError::Participant(reason)) if reason == "fatal startup")
+    );
 
     let release = std::thread::spawn(move || {
         let observed = observed_rx.recv_timeout(Duration::from_secs(1));

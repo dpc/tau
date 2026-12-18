@@ -3,6 +3,7 @@
 //! Extension lifecycle and cache owners supply deadlines; this loop only
 //! invokes them in order.
 
+use super::connection_startup::StartupRecvError;
 use super::*;
 use crate::agent::WorkWaitCut;
 use crate::event::{ShutdownCause, StartupFrameKind};
@@ -105,9 +106,6 @@ impl Harness {
     /// [`HarnessError::SessionInitTimeout`] retroactively. See
     /// `SPEC-session-discovery-declarations-and-readiness`.
     pub(super) fn wait_for_session_init(&mut self) -> Result<(), HarnessError> {
-        if self.session_runtime.turn_state.is_idle() {
-            return Ok(());
-        }
         let deadline = SessionInitDeadline::new(Instant::now());
         self.wait_for_session_init_with_deadline(deadline)
     }
@@ -121,10 +119,11 @@ impl Harness {
         &mut self,
         deadline: SessionInitDeadline,
     ) -> Result<(), HarnessError> {
+        self.take_pending_publish_error()?;
         while !self.session_runtime.turn_state.is_idle() {
             let harness_evt = self
                 .recv_session_init_event_until(deadline.next_deadline())
-                .map_err(|_| HarnessError::SessionInitTimeout)?;
+                .map_err(|error| error.or_timeout(HarnessError::SessionInitTimeout))?;
             self.log_event(&harness_evt);
             match harness_evt {
                 HarnessEvent::FromConnection {
@@ -161,6 +160,9 @@ impl Harness {
                 }
                 HarnessEvent::Command(command) => self.handle_harness_command(command)?,
             }
+            // A disconnect can pass an intercepted final acknowledgement
+            // and fail synchronous role validation inside publication.
+            self.take_pending_publish_error()?;
             let providers_outstanding = !self.session_runtime.turn_state.is_idle();
             if !providers_outstanding {
                 return Ok(());
@@ -182,12 +184,14 @@ impl Harness {
     pub(super) fn recv_session_init_event_until(
         &mut self,
         deadline: Instant,
-    ) -> Result<HarnessEvent, mpsc::RecvTimeoutError> {
+    ) -> Result<HarnessEvent, StartupRecvError> {
         self.process_runtime_deadlines();
+        self.take_pending_publish_error()
+            .map_err(StartupRecvError::Fatal)?;
         match self.runtime_io.rx.try_recv() {
             Ok(event) => Ok(self.expand_component_ingress_wake(event)),
             Err(mpsc::TryRecvError::Empty) => self.recv_event_until(deadline),
-            Err(mpsc::TryRecvError::Disconnected) => Err(mpsc::RecvTimeoutError::Disconnected),
+            Err(mpsc::TryRecvError::Disconnected) => Err(StartupRecvError::Disconnected),
         }
     }
 
@@ -237,7 +241,9 @@ impl Harness {
         &mut self,
         wait_started_at: Instant,
     ) -> Result<(), HarnessError> {
+        self.take_pending_publish_error()?;
         self.maybe_finish_extension_activation(None)?;
+        self.take_pending_publish_error()?;
         if self.extensions.pending_connects == 0 && self.extensions_all_ready() {
             return Ok(());
         }
@@ -274,7 +280,7 @@ impl Harness {
             } else {
                 match self.recv_event_until(deadline) {
                     Ok(event) => event,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Err(StartupRecvError::Timeout) => {
                         let protected = self.protected_extension_startup_connections();
                         self.handle_expired_extension_startup_deadlines_except(
                             Instant::now(),
@@ -282,7 +288,8 @@ impl Harness {
                         )?;
                         continue;
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(StartupRecvError::Fatal(error)) => return Err(error),
+                    Err(StartupRecvError::Disconnected) => {
                         return self.handle_extensions_startup_timeout();
                     }
                 }
@@ -355,6 +362,7 @@ impl Harness {
                 }
                 HarnessEvent::Command(command) => self.handle_harness_command(command)?,
             }
+            self.take_pending_publish_error()?;
             if on_time_ready {
                 let protected = self.protected_extension_startup_connections();
                 self.handle_expired_extension_startup_deadlines_except(Instant::now(), &protected)?;
@@ -524,7 +532,7 @@ impl Harness {
             }
         }
         self.maybe_finish_extension_activation(None)?;
-        Ok(())
+        self.take_pending_publish_error()
     }
 
     pub(super) fn handle_extensions_startup_timeout(&mut self) -> Result<(), HarnessError> {
@@ -594,6 +602,7 @@ impl Harness {
             );
         }
         self.maybe_finish_extension_activation(None)?;
+        self.take_pending_publish_error()?;
 
         if self.extensions.pending_connects == 0 && self.extensions_all_ready() {
             Ok(())

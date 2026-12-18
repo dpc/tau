@@ -8,6 +8,25 @@ use super::*;
 use crate::debug_log::DebugEventSensitivity;
 use crate::event::StartupFrameKind;
 
+/// Startup deadline work can fail before the next transport receive.
+#[derive(Debug)]
+pub(super) enum StartupRecvError {
+    Timeout,
+    Disconnected,
+    Fatal(HarnessError),
+}
+
+impl StartupRecvError {
+    /// Preserve the waiter's existing timeout classification for transport
+    /// failures.
+    pub(super) fn or_timeout(self, timeout: HarnessError) -> HarnessError {
+        match self {
+            Self::Fatal(error) => error,
+            Self::Timeout | Self::Disconnected => timeout,
+        }
+    }
+}
+
 impl Harness {
     /// Return whether this harness accepts bare inter-session messages.
     pub(crate) fn has_peer_entrypoint(&self) -> bool {
@@ -159,9 +178,10 @@ impl Harness {
     ) -> Result<(), HarnessError> {
         let deadline = started_at + STARTUP_TIMEOUT;
         loop {
+            self.take_pending_publish_error()?;
             let harness_evt = self
                 .recv_startup_event(started_at)
-                .map_err(|_| HarnessError::StartupTimeout)?;
+                .map_err(|error| error.or_timeout(HarnessError::StartupTimeout))?;
             self.log_event(&harness_evt);
             match harness_evt {
                 HarnessEvent::FromConnection {
@@ -211,12 +231,12 @@ impl Harness {
     pub(super) fn recv_startup_event(
         &mut self,
         started_at: Instant,
-    ) -> Result<HarnessEvent, mpsc::RecvTimeoutError> {
+    ) -> Result<HarnessEvent, StartupRecvError> {
         let deadline = started_at + STARTUP_TIMEOUT;
         if deadline > Instant::now() {
             match self.recv_event_until(deadline) {
                 Ok(event) => return Ok(event),
-                Err(mpsc::RecvTimeoutError::Timeout)
+                Err(StartupRecvError::Timeout)
                     if self.has_observed_on_time_initial_subscribe(deadline) => {}
                 Err(error) => return Err(error),
             }
@@ -230,10 +250,10 @@ impl Harness {
                     .rx
                     .recv()
                     .map(|event| self.expand_component_ingress_wake(event))
-                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    .map_err(|_| StartupRecvError::Disconnected)
             }
             Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => {
-                Err(mpsc::RecvTimeoutError::Timeout)
+                Err(StartupRecvError::Timeout)
             }
         }
     }
@@ -286,12 +306,14 @@ impl Harness {
     pub(super) fn recv_event_until(
         &mut self,
         deadline: Instant,
-    ) -> Result<HarnessEvent, mpsc::RecvTimeoutError> {
+    ) -> Result<HarnessEvent, StartupRecvError> {
         loop {
             self.process_runtime_deadlines();
+            self.take_pending_publish_error()
+                .map_err(StartupRecvError::Fatal)?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(mpsc::RecvTimeoutError::Timeout);
+                return Err(StartupRecvError::Timeout);
             }
             let wait = self
                 .next_runtime_deadline()
@@ -308,7 +330,10 @@ impl Harness {
                 {
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(StartupRecvError::Timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(StartupRecvError::Disconnected);
+                }
             }
         }
     }
