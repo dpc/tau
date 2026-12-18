@@ -4091,8 +4091,33 @@ impl EventRenderer {
     }
 
     fn set_main_agent_turn_active(&mut self, active: bool) {
+        // The routed terminal may clear the fallback after prompt metadata
+        // has already rendered status. Activation publishes with its event.
+        let previous_activity = if !active
+            && self.transcript.status.main_agent_turn_active
+            && !self.resources.handle.is_detached()
+            && self.selection.displayed_agent_id == self.selection.current_agent_id
+        {
+            self.selection
+                .current_agent_id
+                .as_ref()
+                .map(|id| self.selected_agent_turn_activity(id))
+        } else {
+            None
+        };
+        let tools_were_visible = self.transcript.status.main_tools_visible;
         self.transcript.status.main_agent_turn_active = active;
         self.set_main_tools_visible(active && self.transcript.status.main_tools_total != 0);
+        if tools_were_visible == self.transcript.status.main_tools_visible
+            && let Some(previous_activity) = previous_activity
+            && self
+                .selection
+                .current_agent_id
+                .as_ref()
+                .is_some_and(|id| previous_activity != self.selected_agent_turn_activity(id))
+        {
+            self.render_model_status_if_present();
+        }
     }
 
     fn clear_main_agent_turn_active_everywhere(&mut self) {

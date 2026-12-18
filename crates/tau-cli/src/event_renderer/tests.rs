@@ -633,6 +633,53 @@ fn visible_block_count(renderer: &mut super::EventRenderer) -> usize {
     count
 }
 
+#[test]
+fn detached_prompt_terminal_does_not_rebuild_selected_status() {
+    let (_term, handle, vt) = crate::tests::setup(100, 24);
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    let worker = agent_id("worker");
+    let prompt = tau_proto::AgentPromptId::parse("ap-detached-status").expect("prompt id");
+    renderer.handle(&tau_proto::Event::AgentPromptStarted(
+        tau_proto::AgentPromptStarted {
+            compaction_recall_blob: None,
+            agent_prompt_id: prompt.clone(),
+            agent_id: worker.clone(),
+            session_id: tau_proto::SessionId::parse("s1").expect("session id"),
+            model: "test/model".parse().expect("model"),
+            model_params: Some(tau_proto::ModelParams::default()),
+            outer_turn_id: None,
+            operation: tau_proto::PromptOperation::Inference,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+    ));
+    renderer.switch_agent(worker.clone());
+    assert!(renderer.main_agent_turn_active_for_test());
+    handle.redraw_sync();
+    assert!(vt.screen_contains(100, "✨ @worker"));
+    renderer.switch_agent(agent_id("main"));
+    handle.redraw_sync();
+    let redraws = renderer.redraw_request_count_for_test();
+    let replacements = renderer.block_replacement_count_for_test();
+
+    // Isolate the detached fold: global cancellation metadata can refresh
+    // the visible side-agent count before routing the terminal.
+    let terminal = tau_proto::Event::AgentPromptTerminated(tau_proto::AgentPromptTerminated {
+        agent_id: worker.clone(),
+        agent_prompt_id: prompt,
+        reason: tau_proto::AgentPromptTerminationReason::Canceled,
+        originator: tau_proto::PromptOriginator::User,
+        automatic_compaction_decision: None,
+    });
+    renderer.handle_recorded_at_for_hidden_agent(
+        &super::PreparedRendererEvent::new(&terminal),
+        tau_proto::UnixMicros::new(1),
+        worker,
+    );
+    assert_eq!(renderer.redraw_request_count_for_test(), redraws);
+    assert_eq!(renderer.block_replacement_count_for_test(), replacements);
+}
+
 /// Status changes render once in their owner's transcript. Catch-up and
 /// unrelated stats refreshes only update current state.
 #[test]

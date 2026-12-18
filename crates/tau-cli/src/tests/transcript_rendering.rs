@@ -5903,15 +5903,6 @@ fn socket_lifecycle_terminals_publish_complete_frames() {
     let transaction_id =
         tau_proto::CompactionTransactionId::parse("ct-frame").expect("transaction");
     let prompt = "ap-frame";
-    let canceled = || {
-        Event::AgentPromptTerminated(AgentPromptTerminated {
-            automatic_compaction_decision: None,
-            agent_id: agent_id("main"),
-            agent_prompt_id: test_agent_prompt_id(prompt),
-            reason: AgentPromptTerminationReason::Canceled,
-            originator: tau_proto::PromptOriginator::User,
-        })
-    };
     for (terminal, standalone, expected) in [
         (
             Event::AgentCompacted(AgentCompacted {
@@ -5946,8 +5937,8 @@ fn socket_lifecycle_terminals_publish_complete_frames() {
             true,
             "Summary output-token limit reached.",
         ),
-        (canceled(), true, "compact err: stopped"),
-        (canceled(), false, "@main"),
+        (canceled_main_prompt(prompt), true, "compact err: stopped"),
+        (canceled_main_prompt(prompt), false, "@main"),
     ] {
         let (_term, handle, vt) = setup(120, 24);
         let mut renderer = marker_test_renderer(handle.clone());
@@ -5977,6 +5968,7 @@ fn socket_lifecycle_terminals_publish_complete_frames() {
         sync(&handle);
         let live = vt.screen_text(120);
         assert!(live.iter().any(|row| row.contains(marker)), "{live:?}");
+        assert!(live.iter().any(|row| row.contains("✨ @main")), "{live:?}");
         if !standalone {
             assert!(
                 live.iter().any(|row| row.contains("cancel reasoning")),
@@ -5998,9 +5990,18 @@ fn socket_lifecycle_terminals_publish_complete_frames() {
                 tau_cli_term::RendererDeliveryId::new(1),
             );
         });
+        assert!(!renderer.main_agent_turn_active_for_test());
         sync(&handle);
         assert!(midpoint.load(Ordering::Relaxed));
         let settled = vt.screen_text(120);
+        assert!(
+            settled.iter().any(|row| row.contains("💤 @main")),
+            "{settled:?}"
+        );
+        assert!(
+            !settled.iter().any(|row| row.contains("✨ @main")),
+            "{settled:?}"
+        );
         assert!(
             settled.iter().any(|row| row.contains(expected)),
             "{settled:?}"
@@ -6026,4 +6027,65 @@ fn socket_lifecycle_terminals_publish_complete_frames() {
             );
         }
     }
+}
+
+fn canceled_main_prompt(prompt: &str) -> Event {
+    Event::AgentPromptTerminated(AgentPromptTerminated {
+        automatic_compaction_decision: None,
+        agent_id: agent_id("main"),
+        agent_prompt_id: test_agent_prompt_id(prompt),
+        reason: AgentPromptTerminationReason::Canceled,
+        originator: tau_proto::PromptOriginator::User,
+    })
+}
+
+#[test]
+fn canceled_prompt_keeps_authoritative_turn_activity() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.switch_agent(agent_id("main"));
+    renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+        "ap-stats", "s1",
+    )));
+    renderer.handle(&Event::AgentStatsUpdated(tau_proto::AgentStatsUpdated {
+        session_id: test_session_id("s1"),
+        agent_id: agent_id("main"),
+        work_status: Default::default(),
+        navigation_mode: tau_proto::AgentNavigationMode::Active,
+        runtime_state: tau_proto::AgentRuntimeState::Running,
+        turn_activity: tau_proto::AgentTurnActivity::Responding,
+        tools: Default::default(),
+        context: Default::default(),
+        inner_turns_total: None,
+        queued_context_items: None,
+        estimated_api_cost: Default::default(),
+        creator_subtree_estimated_api_cost: Default::default(),
+    }));
+
+    renderer.handle(&canceled_main_prompt("ap-stats"));
+    assert!(!renderer.main_agent_turn_active_for_test());
+    sync(&handle);
+    assert!(vt.screen_contains(100, "✨ @main"));
+    assert!(!vt.screen_contains(100, "💤 @main"));
+}
+
+#[test]
+fn canceled_prompt_keeps_activity_until_other_prompt_terminates() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.switch_agent(agent_id("main"));
+    for prompt in ["ap-first", "ap-second"] {
+        renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+            prompt, "s1",
+        )));
+    }
+
+    renderer.handle(&canceled_main_prompt("ap-first"));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "✨ @main"));
+
+    renderer.handle(&canceled_main_prompt("ap-second"));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "💤 @main"));
+    assert!(!vt.screen_contains(100, "✨ @main"));
 }

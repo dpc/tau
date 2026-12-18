@@ -69,6 +69,11 @@ impl RendererHandle {
         self.detached = Some(Mutex::new(snapshot));
     }
 
+    /// Returns whether output mutations target a detached transcript.
+    pub(crate) fn is_detached(&self) -> bool {
+        self.detached.is_some()
+    }
+
     /// Takes the selected detached transcript and resumes visible mutations.
     pub(crate) fn take_detached(&mut self) -> tau_cli_term::OutputSnapshot {
         self.detached
