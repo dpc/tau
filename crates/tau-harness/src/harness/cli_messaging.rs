@@ -21,6 +21,8 @@ pub(super) struct CliReplyEndpoint {
     response: Option<CliMessageResult>,
     /// Schema compiled before recipient admission, for this socket only.
     validator: Option<ResponseValidator>,
+    /// Exact agent and outer turn that consumed this request at dispatch.
+    reminder_for: Option<(AgentId, tau_proto::AgentOuterTurnId)>,
     /// Invalid submissions so far.
     failures: u8,
 }
@@ -66,6 +68,40 @@ impl CliReplyEndpoint {
             });
         }
         Ok(CliMessageResult::Response { message })
+    }
+}
+
+impl super::peer_messaging::PeerMessagingState {
+    /// Only the dispatch that consumes the request can owe a reminder.
+    pub(super) fn arm_cli_reply_reminders(
+        &mut self,
+        cid: &AgentId,
+        agent: &Agent,
+        prompt: &AgentPromptId,
+        tree: &tau_core::AgentTree,
+        branch: &HashSet<tau_core::NodeId>,
+    ) {
+        if self.cli_replies.is_empty() {
+            return;
+        }
+        // A first checkpoint precedes ensure_outer_turn_started.
+        let turn = agent
+            .turn
+            .outer_turn
+            .active_id()
+            .cloned()
+            .unwrap_or_else(|| tau_proto::AgentOuterTurnId::for_prompt(prompt));
+        for wake in &agent.dispatch.pending_message_wakes {
+            if let Some(node) = wake.node_id.filter(|node| branch.contains(node))
+                && let Some(tau_core::AgentEntry::AgentMessage {
+                    cli_origin: Some(tau_proto::CliMessageOrigin::FinalResponse { recipient }),
+                    ..
+                }) = tree.node(node).map(|node| &node.entry)
+                && let Some(endpoint) = self.cli_replies.get_mut(recipient)
+            {
+                endpoint.reminder_for = Some((cid.clone(), turn.clone()));
+            }
+        }
     }
 }
 
@@ -171,6 +207,7 @@ impl Harness {
                     acknowledged: false,
                     response: None,
                     validator,
+                    reminder_for: None,
                     failures: 0,
                 },
             );
@@ -219,6 +256,72 @@ impl Harness {
         );
         self.publish_agent_receive_at(received, received_at);
         Ok(())
+    }
+
+    /// Capture only requests exposed to this turn, including earlier tool
+    /// rounds.
+    pub(super) fn pending_cli_replies(&self, cid: &AgentId) -> Vec<String> {
+        let Some(turn) = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .and_then(|agent| agent.turn.outer_turn.active_id())
+        else {
+            return Vec::new();
+        };
+        let mut addresses: Vec<_> = self
+            .peer_messaging
+            .cli_replies
+            .iter()
+            .filter(|(_, endpoint)| {
+                endpoint.response.is_none()
+                    && endpoint
+                        .reminder_for
+                        .as_ref()
+                        .is_some_and(|(owner, id)| owner == cid && id == turn)
+                    && self
+                        .peer_messaging
+                        .cli_connections
+                        .get(&endpoint.connection)
+                        == Some(&self.session_runtime.current_session_generation)
+            })
+            .map(|(address, _)| address.clone())
+            .collect();
+        addresses.sort_unstable();
+        addresses
+    }
+
+    /// Spend reminder authority only after commit. A socket may close while
+    /// interception holds the challenged response; it still needs a successor.
+    pub(super) fn cli_reply_reminder(
+        &mut self,
+        mut addresses: Vec<String>,
+        status: bool,
+    ) -> Option<PendingPrompt> {
+        addresses.retain(|address| {
+            self.peer_messaging
+                .cli_replies
+                .get_mut(address)
+                .is_some_and(|endpoint| {
+                    endpoint.response.is_none() && endpoint.reminder_for.take().is_some()
+                })
+        });
+        let text = if addresses.is_empty() {
+            if status {
+                return None;
+            }
+            "The CLI reply is no longer pending. Finish normally.".to_owned()
+        } else {
+            format!(
+                "A final answer here does not reach waiting CLI callers. Use the message tool to reply separately to each pending recipient_id: {}. Follow each original request's response format and reuse your work.",
+                addresses.join(", ")
+            )
+        };
+        Some(PendingPrompt::semantic(
+            text,
+            tau_proto::SemanticEnvelope::SessionNotice,
+        ))
     }
 
     /// Consume a local CLI reply address once, without a fictitious sent fact.

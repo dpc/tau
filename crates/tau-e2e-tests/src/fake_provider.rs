@@ -1718,6 +1718,7 @@ exact['name']
         handle: &tau_client::ClientHandle,
         action: ScenarioActionV2,
     ) -> ClientResult<()> {
+        let initial_cli_message = matches!(action, ScenarioActionV2::CliMessage { .. });
         match action {
             ScenarioActionV2::PeerTool {
                 call_id,
@@ -1751,12 +1752,13 @@ exact['name']
             }
             ScenarioActionV2::CliMessage {
                 response, call_id, ..
-            } => {
+            }
+            | ScenarioActionV2::CliReplyReminder { response, call_id } => {
                 let receipt = self
                     .cli_messages
                     .remove(&prompt.agent_id)
                     .ok_or_else(|| ClientError::handler("missing validated CLI receipt"))?;
-                match (response, receipt.cli_origin) {
+                match (response, receipt.cli_origin.clone()) {
                     (
                         Some(response),
                         Some(tau_proto::CliMessageOrigin::FinalResponse { recipient }),
@@ -1770,7 +1772,12 @@ exact['name']
                             ("message", CborValue::Text(response)),
                         ]),
                     ),
-                    (None, Some(_)) => {
+                    (None, Some(origin)) => {
+                        if matches!(origin, tau_proto::CliMessageOrigin::FinalResponse { .. })
+                            && initial_cli_message
+                        {
+                            self.cli_messages.insert(prompt.agent_id.clone(), receipt);
+                        }
                         handle.emit_transient(Event::ProviderResponseFinishedReported(finished(
                             prompt,
                             vec![assistant_message("one-way accepted".to_owned())],
@@ -2534,6 +2541,7 @@ finish('"' + result + '"')"#;
             | ScenarioActionV2::PeerReviewDelivered
             | ScenarioActionV2::MessageSenderResult { .. }
             | ScenarioActionV2::CliMessage { .. }
+            | ScenarioActionV2::CliReplyReminder { .. }
             | ScenarioActionV2::CliResponseResult { .. }
             | ScenarioActionV2::MessageInbound { .. }
             | ScenarioActionV2::MessageInboundAfterHeld { .. }
@@ -2858,6 +2866,27 @@ finish('"' + result + '"')"#;
                     )
                 }) {
                     return Err(self.mismatch(cursor, "CLI prompt provenance mismatch"));
+                }
+                Ok(())
+            }
+            ScenarioActionV2::CliReplyReminder { .. } => {
+                let Some(tau_proto::CliMessageOrigin::FinalResponse { recipient }) = self
+                    .cli_messages
+                    .get(&prompt.agent_id)
+                    .and_then(|message| message.cli_origin.as_ref())
+                else {
+                    return Err(self.mismatch(cursor, "CLI reminder lacks a live address"));
+                };
+                if !prompt.context.flatten_iter().any(|item| {
+                    let ContextItem::Message(message) = item else { return false; };
+                    message.role == tau_proto::ContextRole::System && message.content.iter().any(|part| {
+                        matches!(part, ContentPart::Text { text }
+                            if text.contains(recipient)
+                            && text.contains("message tool")
+                            && tau_proto::SemanticEnvelope::SessionNotice.family().matches_whole(text))
+                    })
+                }) {
+                    return Err(self.mismatch(cursor, "missing CLI reply reminder"));
                 }
                 Ok(())
             }
@@ -4435,6 +4464,7 @@ impl ScenarioActionV2 {
             | Self::PeerReviewRelease { user_text, .. } => Some(user_text),
             Self::OutputLengthContinuation { .. }
             | Self::CliMessage { .. }
+            | Self::CliReplyReminder { .. }
             | Self::CliResponseResult { .. }
             | Self::PeerToolResult { .. }
             | Self::PeerReviewReleaseResult { .. }

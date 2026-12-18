@@ -185,12 +185,14 @@ Rejected `status` calls emit human-readable diagnostics without
 values as current status. That event-payload behavior received explicit approval under
 [GATE-persistence-and-extension-interface-change-approval](GATE-persistence-and-extension-interface-change-approval.md).
 
-The harness challenges successful no-tool finals only when the agent's current
+The work-status guard is independent of the
+[CLI reply reminder](SPEC-agent-message-delivery.md#local-cli-messages).
+It challenges successful no-tool finals only when the agent's current
 phase is Working and the harness has accepted no Waiting, Done, or Blocked report
 in that outer turn. A report in any of those three phases exempts the final from
 challenge and leaves the current reported status unchanged.
 
-The harness accepts a successful no-tool final from an Unreported agent, including
+The status guard accepts a successful no-tool final from an Unreported agent, including
 after tool work or cold recovery. The agent stays Unreported.
 After the semantic append, the harness never projects a challenged candidate
 to watch, delegated results, or detach. Post-commit handling only queues

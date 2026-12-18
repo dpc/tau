@@ -546,3 +546,172 @@ fn cli_message_disconnect_before_commit_discards_pending_receive() {
     assert!(h.peer_messaging.pending_external_receive_acks.is_empty());
     h.shutdown().expect("shutdown");
 }
+
+/// A prose verdict after tool work cannot satisfy the caller. Give the
+/// agent one continuation, leaving the address and validation budget intact.
+#[test]
+fn cli_message_missing_reply_challenges_only_once() {
+    check_missing_reply(tau_proto::ProviderStopReason::EndTurn);
+}
+
+/// A ToolCalls stop without declarations is an effective final, not a
+/// continuation that could reply on its own.
+#[test]
+fn cli_message_missing_reply_with_empty_tool_stop() {
+    check_missing_reply(tau_proto::ProviderStopReason::ToolCalls);
+}
+
+fn check_missing_reply(stop: tau_proto::ProviderStopReason) {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let (connection, mut reader) = caller(&mut h);
+    deliver_with_schema(
+        &mut h,
+        &connection,
+        agent.clone(),
+        true,
+        Some(r#"{"type":"object"}"#.into()),
+    );
+    assert!(matches!(
+        reader.read_message().expect("ack"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Delivered { .. }
+        ))
+    ));
+    let address = h
+        .peer_messaging
+        .cli_replies
+        .keys()
+        .next()
+        .expect("address")
+        .clone();
+    let initial = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(dispatch::provider_tool_response(
+        &initial,
+        "lookup",
+        "self_info",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("tool");
+    let verdict = r#"{"decision":"approved"}"#;
+    for index in 1..=2 {
+        let prompt = read_nth_prompt_created(&h, index);
+        let mut response =
+            dispatch::provider_text_response(&prompt.agent_prompt_id, agent.clone(), verdict);
+        response.stop_reason = stop;
+        h.handle_provider_response_finished(response)
+            .expect("final");
+    }
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSteered(p) if p.text.contains(&address) && p.text.contains("message tool"))
+        ),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        3
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+        1
+    );
+    h.publish_cli_response(&address, verdict.into())
+        .expect("still open");
+    assert!(
+        matches!(reader.read_message().expect("reply"), Some(HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Response {message})) if message == verdict)
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn cli_message_no_reminder_without_a_live_waiter() {
+    for mode in ["one-way", "answered", "expired"] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        let (connection, _reader) = caller(&mut h);
+        deliver(&mut h, &connection, agent.clone(), mode != "one-way");
+        let prompt = read_nth_prompt_created(&h, 0);
+        if mode == "expired" {
+            h.handle_disconnect(&connection);
+        } else if mode == "answered" {
+            let address = h
+                .peer_messaging
+                .cli_replies
+                .keys()
+                .next()
+                .expect("address")
+                .clone();
+            h.publish_cli_response(&address, "reply".into())
+                .expect("reply");
+        }
+        h.handle_provider_response_finished(dispatch::provider_text_response(
+            &prompt.agent_prompt_id,
+            agent,
+            "done",
+        ))
+        .expect("final");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            1,
+            "{mode}"
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            1,
+            "{mode}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Receipt during inference must not challenge a final that has not seen the
+/// requests. The next dispatch can answer both in a single continuation.
+#[test]
+fn cli_message_reminder_follows_coalesced_dispatch() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("earlier task".into()))
+        .expect("dispatch");
+    let (first, _a) = caller(&mut h);
+    let (second, _b) = caller(&mut h);
+    deliver(&mut h, &first, agent.clone(), true);
+    deliver(&mut h, &second, agent.clone(), true);
+    let initial = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(dispatch::provider_text_response(
+        &initial.agent_prompt_id,
+        agent.clone(),
+        "earlier answer",
+    ))
+    .expect("initial final");
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ProviderResponseFinished(r) if r.final_status_disposition == tau_proto::FinalStatusDisposition::Accepted)
+        ),
+        1
+    );
+    let next = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(dispatch::provider_text_response(
+        &next.agent_prompt_id,
+        agent,
+        "answer",
+    ))
+    .expect("second final");
+    assert_eq!(h.peer_messaging.cli_replies.len(), 2);
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSteered(p) if h.peer_messaging.cli_replies.keys().all(|address| p.text.contains(address)))
+        ),
+        1
+    );
+    h.shutdown().expect("shutdown");
+}

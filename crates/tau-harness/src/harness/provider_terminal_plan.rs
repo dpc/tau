@@ -142,8 +142,8 @@ pub(crate) struct ReactiveContextRecoveryPlan {
 
 /// Exact final-status decision retained through eager terminal preparation.
 pub(crate) enum FinalStatusGatedPlan {
-    /// Queue the captured status reminder after the response commits.
-    Challenge,
+    /// Queue the captured reminders after the response commits.
+    Challenge(super::gated_final::FinalChallenge),
     /// Apply ordinary committed terminal projection after the response commits.
     Accept,
 }

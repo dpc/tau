@@ -27,10 +27,10 @@ on the receiving side so they can drive turns on demand. The first-contact wake
 test is the exception. Seeded pull-only peer input remains passive on receipt
 and cold replay. The PTY navigation cases use one-way local CLI receipts.
 
-The CLI-message fixture adds two closed fake-provider actions. They accept only
+The CLI-message fixture uses closed fake-provider actions. They accept only
 one exact live, harness-authored CLI receipt for an already seeded lane and reply
 through the production `message` tool to its typed final-response address.
-Prompt text does not mint reply authority. The CLI subprocesses receive only
+A reminder can reuse only the preceding unanswered receipt. Prompt text does not mint reply authority. The CLI subprocesses receive only
 fixture-owned paths and locale, plus the test runner's optional
 `LLVM_PROFILE_FILE` profiling sink; no sender agent, credential, real session, or
 production messaging endpoint participates.

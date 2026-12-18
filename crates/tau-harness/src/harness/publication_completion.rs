@@ -966,19 +966,23 @@ impl Harness {
                 .provider_terminal_timing
                 .start_stage(provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer);
             match disposition {
-                GatedFinalDisposition::Challenge => {
+                GatedFinalDisposition::Challenge(challenge) => {
                     for trailer in response_trailers {
                         trailer.apply(self, cid);
                     }
+                    let reminder = self.cli_reply_reminder(challenge.replies, challenge.status);
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-                        agent.turn.work_status.record_final_challenge();
-                        agent
-                            .dispatch
-                            .pending_prompts
-                            .push_back(PendingPrompt::semantic(
-                                WORKING_FINAL_STATUS_REMINDER.to_owned(),
-                                tau_proto::SemanticEnvelope::StatusReminder,
-                            ));
+                        agent.dispatch.pending_prompts.extend(reminder);
+                        if challenge.status {
+                            agent.turn.work_status.record_final_challenge();
+                            agent
+                                .dispatch
+                                .pending_prompts
+                                .push_back(PendingPrompt::semantic(
+                                    WORKING_FINAL_STATUS_REMINDER.to_owned(),
+                                    tau_proto::SemanticEnvelope::StatusReminder,
+                                ));
+                        }
                     }
                     self.continue_after_gated_final_challenge(cid);
                 }

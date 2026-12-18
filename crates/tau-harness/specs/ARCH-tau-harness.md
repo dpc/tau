@@ -387,15 +387,16 @@ The harness also owns the detailed transient turn-activity reducer. It combines
 provider activity, prompt-frozen static tool categories, and the union of
 configured Tool/Core ambient-indicator contributions without changing binary
 runtime or outer-turn semantics.
-The harness challenges successful no-tool responses only while the agent's
+The work-status guard challenges successful no-tool responses only while the agent's
 current phase is Working. A Waiting, Done, or Blocked report accepted in the
 current outer turn exempts the rest of the turn from final challenges, even if
 the agent returns to Working.
 The advisory for sustained tool work while non-working still applies.
-The harness accepts successful no-tool finals from Unreported agents, including
+This guard accepts successful no-tool finals from Unreported agents, including
 after tool work or cold recovery, and leaves their phase unchanged. It replays
 existing durable final-status dispositions unchanged.
-Challenged responses remain durable
+The independent [CLI reply reminder](../../../specs/SPEC-agent-message-delivery.md#local-cli-messages)
+shares the same challenge continuation. Challenged responses remain durable
 assistant transcript entries; the harness withholds their watch, worker-result,
 and detach projections.
 An unresolved Working phase allows at most two challenges. Entering Working

@@ -574,6 +574,22 @@ fn validate_v2_lane_header(
             super::peer_fixture::is_peer_action(a) || matches!(a, ScenarioActionV2::Text { .. })
         }) {
         20
+    } else if lane
+        .actions
+        .iter()
+        .any(|action| matches!(action, ScenarioActionV2::CliReplyReminder { .. }))
+        && lane.actions.iter().all(|action| {
+            matches!(
+                action,
+                ScenarioActionV2::Text { .. }
+                    | ScenarioActionV2::CliMessage { .. }
+                    | ScenarioActionV2::CliReplyReminder { .. }
+                    | ScenarioActionV2::CliResponseResult { .. }
+            )
+        })
+    {
+        // The CLI lane exercises three same-turn reminders.
+        MAX_TURNS + 3
     } else {
         MAX_TURNS
     };
@@ -605,7 +621,20 @@ fn validate_v2_action(
         }
         ScenarioActionV2::CliMessage {
             response, call_id, ..
-        } => {
+        }
+        | ScenarioActionV2::CliReplyReminder { response, call_id } => {
+            if matches!(action, ScenarioActionV2::CliReplyReminder { .. })
+                && !matches!(
+                    action_index
+                        .checked_sub(1)
+                        .and_then(|index| lane.actions.get(index)),
+                    Some(ScenarioActionV2::CliMessage { response: None, .. })
+                )
+            {
+                return Err(ClientError::handler(
+                    "CLI reminder lacks an unanswered request",
+                ));
+            }
             if response.is_some()
                 && !matches!(lane.actions.get(action_index + 1),
                 Some(ScenarioActionV2::CliResponseResult { call_id: next }) if next == call_id)
@@ -623,7 +652,7 @@ fn validate_v2_action(
                 .is_some_and(|action| {
                     matches!(action, ScenarioActionV2::CliMessage {
                     response: Some(_), call_id: prior, ..
-                } if prior == call_id)
+                } | ScenarioActionV2::CliReplyReminder { response: Some(_), call_id: prior } if prior == call_id)
                 })
             {
                 return Err(ClientError::handler("CLI reply result lacks its call"));

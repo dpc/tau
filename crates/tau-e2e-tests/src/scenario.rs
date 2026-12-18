@@ -126,6 +126,13 @@ pub enum ScenarioActionV2 {
         /// Fixed message-tool call identity when a response is requested.
         call_id: ToolCallId,
     },
+    /// Verify a reminder for the preceding unanswered CLI receipt.
+    CliReplyReminder {
+        /// Optional correction through the same production message tool.
+        response: Option<String>,
+        /// Fixed identity for the optional tool call.
+        call_id: ToolCallId,
+    },
     /// Consume the successful CLI reply tool continuation.
     CliResponseResult {
         /// Exact prior CLI response call identity.

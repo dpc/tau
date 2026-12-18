@@ -108,11 +108,28 @@ impl Harness {
             .iter()
             .rev()
             .find_map(response_trailer::ResponseTrailer::report);
+        let replies = if successful
+            && !requested_tool_calls
+            && !is_non_tool_prompt_surface
+            // ToolCalls without declarations also ends the turn.
+            && response.stop_reason != ProviderStopReason::Continue
+            && !projection.contains_compaction
+        {
+            self.pending_cli_replies(cid)
+        } else {
+            Vec::new()
+        };
         let (final_status_plan, status_was_available) = self
-            .prepare_final_status_provider_terminal(cid, response, requested_tool_calls, &trailers);
+            .prepare_final_status_provider_terminal(
+                cid,
+                response,
+                requested_tool_calls,
+                &trailers,
+                replies,
+            );
         let final_status_challenged = matches!(
             final_status_plan,
-            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge)
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge(_))
         );
         response.final_status_disposition = if final_status_challenged {
             tau_proto::FinalStatusDisposition::Challenged

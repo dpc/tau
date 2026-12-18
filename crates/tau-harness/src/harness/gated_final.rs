@@ -8,13 +8,22 @@ use tau_proto::{ConnectionId, ProviderResponseFinished};
 #[derive(Clone)]
 pub(crate) enum GatedFinalDisposition {
     /// Queue the next same-outer-turn reminder after the candidate commits.
-    Challenge,
+    Challenge(FinalChallenge),
     /// Perform ordinary or delegated terminal projection, invalidating Working
     /// when it remains current.
     Accept {
         /// Complete response-time state needed after the append boundary.
         terminal: Box<CommittedGatedFinal>,
     },
+}
+
+/// Independent obligations sharing a single challenged-final continuation.
+#[derive(Clone)]
+pub(crate) struct FinalChallenge {
+    /// Whether to spend one work-status challenge.
+    pub(super) status: bool,
+    /// Pending CLI reply addresses at terminal classification.
+    pub(super) replies: Vec<String>,
 }
 
 /// Response-time state retained until one gated final candidate commits.

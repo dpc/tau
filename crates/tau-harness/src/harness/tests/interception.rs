@@ -23,7 +23,7 @@ mod ui_liveness;
 
 use super::dispatch::{context_overflow_response, provider_text_response};
 use super::*;
-use crate::harness::gated_final::GatedFinalDisposition;
+use crate::harness::gated_final::{FinalChallenge, GatedFinalDisposition};
 use crate::harness::interception::{
     AgentPublishCompletion, OwnedPublication, OwnedPublicationBranch, OwnedPublicationRetryPolicy,
 };
@@ -704,7 +704,7 @@ fn challenged_working_final_append_failure_retains_retry_owner() {
         AgentPublishCompletion::GatedFinal {
             response_trailers,
             batch_parent,
-            disposition: GatedFinalDisposition::Challenge,
+            disposition: GatedFinalDisposition::Challenge(_),
             owned_publication: Some(publication),
         } if response_trailers.is_empty() && *batch_parent == owning_head
             && publication.semantic_parent
@@ -947,7 +947,10 @@ fn retained_working_final_rejects_root_and_descendant_head_drift() {
     let make_completion = |batch_parent, suffix: &str| AgentPublishCompletion::GatedFinal {
         response_trailers: Vec::new(),
         batch_parent,
-        disposition: GatedFinalDisposition::Challenge,
+        disposition: GatedFinalDisposition::Challenge(FinalChallenge {
+            status: true,
+            replies: Vec::new(),
+        }),
         owned_publication: Some(OwnedPublication {
             approved_event: Box::new(Event::ProviderResponseFinished(provider_text_response(
                 &tau_proto::AgentPromptId::parse(format!("retry-{suffix}"))

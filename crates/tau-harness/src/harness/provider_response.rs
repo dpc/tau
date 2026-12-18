@@ -931,7 +931,7 @@ impl Harness {
             .provider_terminal_timing
             .finish_stage_if_open(provider_terminal_timing::ProviderTerminalStage::Classification);
         let completion = match final_status_plan {
-            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge) => {
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge(challenge)) => {
                 Some(AgentPublishCompletion::GatedFinal {
                     response_trailers: Vec::new(),
                     batch_parent: self
@@ -941,7 +941,7 @@ impl Harness {
                         .get(&cid)
                         .and_then(|agent| agent.identity.head)
                         .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                    disposition: GatedFinalDisposition::Challenge,
+                    disposition: GatedFinalDisposition::Challenge(challenge),
                     owned_publication: None,
                 })
             }
@@ -4670,6 +4670,7 @@ impl Harness {
         response: &ProviderResponseFinished,
         requested_tool_calls: bool,
         trailers: &[response_trailer::ResponseTrailer],
+        replies: Vec<String>,
     ) -> (ProviderTerminalPlan, Option<bool>) {
         if requested_tool_calls || response.stop_reason == ProviderStopReason::Continue {
             return (ProviderTerminalPlan::Other, None);
@@ -4688,7 +4689,7 @@ impl Harness {
             .trailer_prompts
             .status
             .contains(&response.agent_prompt_id);
-        let plan = match self
+        let decision = self
             .agent_runtime
             .agent_registry
             .agents
@@ -4717,14 +4718,19 @@ impl Harness {
                     return None;
                 }
                 status.decide_final(successful)
-            }) {
-            Some(path_crate_agent::FinalStatusDecision::Challenge) => {
-                ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge)
-            }
-            Some(path_crate_agent::FinalStatusDecision::Accept) => {
-                ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept)
-            }
-            None => ProviderTerminalPlan::Other,
+            });
+        let status = matches!(
+            decision,
+            Some(path_crate_agent::FinalStatusDecision::Challenge)
+        );
+        let plan = if status || !replies.is_empty() {
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge(
+                gated_final::FinalChallenge { status, replies },
+            ))
+        } else if decision.is_some() {
+            ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept)
+        } else {
+            ProviderTerminalPlan::Other
         };
         (plan, Some(status_was_available))
     }

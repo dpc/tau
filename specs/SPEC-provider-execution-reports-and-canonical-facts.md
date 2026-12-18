@@ -83,7 +83,8 @@ or provider-side scheduler transfer owns that claim.
 
 The canonical response carries a required harness-authored final-status
 disposition, fixed before its semantic publication. `challenged` means the
-status guard withheld this durable candidate; it cannot prove delegated
+status guard or a [CLI reply reminder](SPEC-agent-message-delivery.md#local-cli-messages)
+withheld this durable candidate; it cannot prove delegated
 completion. `accepted` means only that the guard did not withhold the response,
 not that startup, recovery, tool, or outstanding-input checks may be skipped.
 A later eligible accepted response proves completion even when only its response

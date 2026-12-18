@@ -51,6 +51,10 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                 ScenarioActionV2::CliResponseResult { call_id },
                 ScenarioActionV2::CliMessage {
                     message: schema_message("count"),
+                    response: None,
+                    call_id: tau_proto::ToolCallId::new("missed-schema-reply"),
+                },
+                ScenarioActionV2::CliReplyReminder {
                     response: Some(" 42\n".to_owned()),
                     call_id: schema_call.clone(),
                 },
@@ -62,10 +66,18 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                     response: None,
                     call_id: tau_proto::ToolCallId::new("unused-timeout-call"),
                 },
+                ScenarioActionV2::CliReplyReminder {
+                    response: None,
+                    call_id: tau_proto::ToolCallId::new("ignored-timeout-reminder"),
+                },
                 ScenarioActionV2::CliMessage {
                     message: "no tool response".to_owned(),
                     response: None,
                     call_id: tau_proto::ToolCallId::new("unused-disconnect-call"),
+                },
+                ScenarioActionV2::CliReplyReminder {
+                    response: None,
+                    call_id: tau_proto::ToolCallId::new("ignored-disconnect-reminder"),
                 },
             ],
         }],
@@ -296,7 +308,9 @@ fn wait_for_idle(peer: &mut SocketPeer, agent: &str) -> Result<(), Box<dyn std::
         match recv_event(peer)? {
             Event::ProviderResponseFinished(event)
                 if event.agent_id.as_str() == agent
-                    && event.stop_reason == tau_proto::ProviderStopReason::EndTurn =>
+                    && event.stop_reason == tau_proto::ProviderStopReason::EndTurn
+                    && event.final_status_disposition
+                        == tau_proto::FinalStatusDisposition::Accepted =>
             {
                 finished = true
             }

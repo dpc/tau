@@ -621,6 +621,10 @@ impl Harness {
                 .as_deref()
                 .and_then(|id| self.session_runtime.agent_store.agent(id))
             {
+                if let Some(prompt) = checkpoint {
+                    self.peer_messaging
+                        .arm_cli_reply_reminders(cid, agent, prompt, tree, &branch);
+                }
                 agent.dispatch.prompt_triggers.acknowledge(
                     tree,
                     &branch,

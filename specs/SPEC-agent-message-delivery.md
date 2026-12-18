@@ -157,6 +157,13 @@ through the existing `message` tool. They exist only for the connection lifetime
 and are not restored from journal facts. A reply does not fabricate a sender fact
 targeting a nonexistent agent; the ordinary tool arguments and result record it.
 
+Once a dispatch checkpoint consumes a waiting request, its first successful
+ordinary no-tool final in that outer turn with the address still open triggers
+a same-turn reminder. The harness challenges that candidate and groups all
+such addresses into one reminder after commit. This neither spends a work-status
+challenge nor submits the candidate as a reply. Each live address gets at most
+one reminder, independent of schema corrections.
+
 A request that includes a JSON Schema must have a final-response address.
 Before recipient admission, the harness compiles the schema and includes its
 compact form and the reply instructions in the durable message body. Both
