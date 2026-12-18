@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::super::markdown_render::markdown_block;
 use super::*;
+use crate::event_renderer::selection_intent::UiTarget;
 
 /// Scheduler snapshots annotate incoming headers, not bodies, and retire
 /// markers in hidden transcripts without changing canonical input or compact
@@ -670,6 +671,90 @@ fn visible_provider_final_requests_one_settled_redraw() {
         .tool_placeholder_ids_for_test(&["atomic-placeholder", "atomic-placeholder-second"]);
     assert_eq!(placeholder_ids[1], placeholder_ids[0] + 1);
     assert!(vt.scrollback_contains(80, 40, "history 0"));
+}
+
+/// Unknown user streams can render on untouched startup even before any
+/// lifecycle event selects an agent. Their finals still publish in one frame.
+#[test]
+fn initial_overview_provider_final_publishes_complete_frames() {
+    let (_term, handle, vt) = setup(100, 16);
+    let mut renderer = marker_test_renderer(handle.clone());
+    let prompt = "unknown-overview";
+    renderer.handle(&Event::ProviderResponseUpdated(
+        provider_response_delta_update(
+            test_agent_prompt_id(prompt),
+            "overview live answer",
+            None,
+            tau_proto::PromptOriginator::User,
+        ),
+    ));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "overview live answer"));
+    let generation = vt.frame_generation();
+    let commit_handle = handle.clone();
+    renderer.set_finished_commit_hook(Arc::new(move || commit_handle.redraw_sync()));
+
+    renderer.handle(&Event::ProviderResponseFinished(finished_response(
+        prompt,
+        vec![
+            assistant_message_item("overview first settled"),
+            assistant_message_item("overview last settled"),
+        ],
+    )));
+    let settled_generation =
+        vt.wait_for_frame_containing_after(generation, "◆ overview last settled");
+    let frames = vt.frames.0.lock().expect("frames");
+    for frame in &frames[generation..settled_generation] {
+        let text = frame.join("\n");
+        let live = text.contains("overview live answer");
+        let first = text.contains("◆ overview first settled");
+        let last = text.contains("◆ overview last settled");
+        assert!(
+            (live && !first && !last) || (!live && first && last),
+            "partial startup final frame: {frame:?}"
+        );
+    }
+}
+
+/// An explicit target claim during staging keeps the final off-screen and
+/// makes the detached transcript settle from its own state.
+#[test]
+fn startup_final_discards_visible_projection_when_overview_is_claimed() {
+    let (_term, handle, vt) = setup(100, 16);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.apply_setting("show-thinking", "true");
+    let prompt = "racing-overview";
+    renderer.handle(&Event::ProviderResponseUpdated(
+        provider_response_delta_update(
+            test_agent_prompt_id(prompt),
+            "startup live answer",
+            Some("startup-only reasoning".to_owned()),
+            tau_proto::PromptOriginator::User,
+        ),
+    ));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "startup-only reasoning"));
+    let redraws = renderer.redraw_request_count_for_test();
+    let intent = renderer.current_agent_state();
+    renderer.set_finished_staging_hook(Arc::new(move || {
+        let mut intent = intent.lock().expect("selection intent");
+        if intent.target() == &UiTarget::InitialOverview {
+            intent.set_target(UiTarget::Overview);
+        }
+    }));
+
+    renderer.handle(&Event::ProviderResponseFinished(finished_response(
+        prompt,
+        vec![assistant_message_item("detached settled answer")],
+    )));
+    assert_eq!(renderer.redraw_request_count_for_test(), redraws);
+    assert!(vt.screen_contains(100, "startup live answer"));
+    assert!(!vt.screen_contains(100, "detached settled answer"));
+    renderer.switch_agent(agent_id("main"));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "◆ detached settled answer"));
+    assert!(!vt.screen_contains(100, "startup-only reasoning"));
+    assert!(!vt.screen_contains(100, "startup live answer"));
 }
 
 /// A final routed into a detached transcript must remain off-screen and must

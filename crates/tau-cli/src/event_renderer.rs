@@ -4944,31 +4944,36 @@ impl EventRenderer {
             let (_, calls) = prepared
                 .finished()
                 .expect("prepared provider terminal preserves projection");
-            let selected = self.selection.displayed_agent_id.as_ref() == Some(&finished.agent_id)
-                || self.selection.current_agent_id.as_ref() == Some(&finished.agent_id);
-            if selected {
-                self.staged_finished_response =
-                    Some(self.stage_finished_response(finished, calls, recorded_at));
-                let handle = self.resources.handle.terminal_handle();
-                self.final_publication_in_progress = true;
-                handle.with_redraw_suppressed(|| {
-                    self.handle_recorded_delivery_inner(
-                        prepared,
-                        recorded_at,
-                        observation,
-                        presentation,
-                    );
-                });
-                self.final_publication_in_progress = false;
-                // ast-grep-ignore: debug-assert-expression-must-not-mutate
-                debug_assert!(self.staged_finished_response.is_none());
-                return;
-            }
+            let agent_id = &finished.agent_id;
+            let selected = self.selection.current_agent_id.is_some()
+                && self.selection.displayed_agent_id.as_ref() == Some(agent_id);
+            let startup_fallback = self.selection.current_agent_id.is_none()
+                && !self.defers_initial_discovery(agent_id)
+                && self.may_show_on_initial_overview(event, agent_id);
+            let staged = (selected || startup_fallback)
+                .then(|| self.stage_finished_response(finished, calls, recorded_at));
+            let redraw_cut = staged
+                .as_ref()
+                .map(|_| self.resources.handle.terminal_handle().suppress_redraws());
+            // Input can claim a target during staging. Resolve the fallback
+            // at publication and never pass a visible projection to a snapshot.
+            self.staged_finished_response =
+                staged.filter(|_| selected || self.selection_is_initial_overview());
+            let visible = self.staged_finished_response.is_some();
+            let _redraw_cut = redraw_cut.filter(|_| visible);
             self.final_publication_in_progress = true;
-            self.hidden_finalization_in_progress = true;
-            self.handle_recorded_delivery_inner(prepared, recorded_at, observation, presentation);
+            self.hidden_finalization_in_progress = !visible;
+            self.handle_recorded_delivery_inner(
+                prepared,
+                recorded_at,
+                observation,
+                presentation,
+                Some(visible),
+            );
             self.hidden_finalization_in_progress = false;
             self.final_publication_in_progress = false;
+            // ast-grep-ignore: debug-assert-expression-must-not-mutate
+            debug_assert!(self.staged_finished_response.is_none());
             return;
         }
         let invalidates_pending = observation.is_some_and(|(_, class)| class.invalidates_pending());
@@ -4980,10 +4985,17 @@ impl EventRenderer {
                     recorded_at,
                     observation,
                     presentation,
+                    None,
                 );
             });
         } else {
-            self.handle_recorded_delivery_inner(prepared, recorded_at, observation, presentation);
+            self.handle_recorded_delivery_inner(
+                prepared,
+                recorded_at,
+                observation,
+                presentation,
+                None,
+            );
         }
     }
 
@@ -4995,6 +5007,7 @@ impl EventRenderer {
         recorded_at: UnixMicros,
         observation: Option<(RendererDeliveryId, PresentationFactClass)>,
         presentation: DeliveryPresentation,
+        provider_final_visible: Option<bool>,
     ) {
         self.resources
             .handle
@@ -5004,6 +5017,7 @@ impl EventRenderer {
             recorded_at,
             observation.map(|(delivery_id, _)| delivery_id),
             presentation,
+            provider_final_visible,
         );
         self.sync_provider_wait_timer();
         let Some((delivery_id, class)) = observation else {
@@ -5023,6 +5037,7 @@ impl EventRenderer {
         recorded_at: UnixMicros,
         delivery_id: Option<RendererDeliveryId>,
         presentation: DeliveryPresentation,
+        provider_final_visible: Option<bool>,
     ) {
         let event = prepared.event();
         let replay_selection_guard = matches!(presentation, DeliveryPresentation::Replay);
@@ -5078,15 +5093,7 @@ impl EventRenderer {
         let deferred_metadata_target = (!matches!(event, Event::HarnessAgentContextInitialized(_)))
             .then(|| self.agent_id_for_event(event))
             .flatten()
-            .filter(|target_agent_id| {
-                self.selection.current_agent_id.is_none()
-                    && self.selection.displayed_agent_id.is_none()
-                    && !self.selection.awaiting_new_agent_selection
-                    && self
-                        .discovery
-                        .pending_initial_discovery
-                        .contains_key(target_agent_id)
-            });
+            .filter(|target_agent_id| self.defers_initial_discovery(target_agent_id));
         if deferred_metadata_target.is_none() {
             self.learn_agent_metadata(&prepared);
         } else {
@@ -5157,6 +5164,15 @@ impl EventRenderer {
             events.push(prepared.deferred(recorded_at));
             return;
         }
+        if let Some(visible) = provider_final_visible {
+            if visible {
+                self.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
+            } else {
+                self.handle_recorded_at_for_hidden_agent(&prepared, recorded_at, target_agent_id);
+            }
+            self.update_agent_in_progress();
+            return;
+        }
         if self.selection.current_agent_id.is_none() {
             if self.selection_is_initial_overview()
                 && !suppress_auto_selection
@@ -5201,16 +5217,7 @@ impl EventRenderer {
                 self.update_agent_in_progress();
                 return;
             }
-            if !inter_agent_message
-                && self.selection_is_initial_overview()
-                && !Self::event_originator_is_extension(event)
-                && !Self::event_has_explicit_ui_target(event)
-                && !matches!(event, Event::HarnessAgentContextInitialized(_))
-                && !self
-                    .selection
-                    .agents_ui_state
-                    .contains_key(&target_agent_id)
-            {
+            if !inter_agent_message && self.may_show_on_initial_overview(event, &target_agent_id) {
                 self.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
                 self.update_agent_in_progress();
                 return;
@@ -5272,6 +5279,26 @@ impl EventRenderer {
             .current_agent_state
             .lock()
             .is_ok_and(|intent| intent.is_initial_overview())
+    }
+
+    /// Checks whether initial discovery must be replayed before this delivery.
+    fn defers_initial_discovery(&self, agent_id: &tau_proto::AgentId) -> bool {
+        self.selection.current_agent_id.is_none()
+            && self.selection.displayed_agent_id.is_none()
+            && !self.selection.awaiting_new_agent_selection
+            && self
+                .discovery
+                .pending_initial_discovery
+                .contains_key(agent_id)
+    }
+
+    /// Allows ordinary startup output to use the visible no-agent transcript.
+    fn may_show_on_initial_overview(&self, event: &Event, agent_id: &tau_proto::AgentId) -> bool {
+        !Self::event_originator_is_extension(event)
+            && !Self::event_has_explicit_ui_target(event)
+            && !matches!(event, Event::HarnessAgentContextInitialized(_))
+            && !self.selection.agents_ui_state.contains_key(agent_id)
+            && self.selection_is_initial_overview()
     }
 
     /// Returns whether one user-originated lifecycle can adopt the untouched
