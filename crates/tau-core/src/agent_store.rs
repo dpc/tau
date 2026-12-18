@@ -1907,6 +1907,9 @@ impl AgentStore {
         if self.persistence_owner.is_some() {
             let parsed = parse_agent_id_for_store(agent_id)?;
             if !self.managed_projections.contains_key(&parsed) {
+                if self.agent_is_memory_only(&parsed) {
+                    return Ok(self.agents.get(&parsed));
+                }
                 match self.prepare_existing_agent(agent_id) {
                     Ok(()) => {}
                     Err(AgentStoreError::Persistence(
@@ -1929,6 +1932,7 @@ impl AgentStore {
 
     /// Acquires the agent writer lock, repairs an incomplete EOF crash tail
     /// when present, and returns the folded tree.
+    /// Memory-only agents return their live tree without journal I/O.
     ///
     /// # Errors
     ///
@@ -1942,6 +1946,10 @@ impl AgentStore {
         self.require_mutation_authority()?;
         let parsed = parse_agent_id_for_store(agent_id)?;
         if self.persistence_owner.is_some() {
+            if self.agent_is_memory_only(&parsed) && !self.managed_projections.contains_key(&parsed)
+            {
+                return Ok(self.agents.get(&parsed));
+            }
             self.prepare_existing_agent(agent_id)?;
             return Ok(self
                 .managed_projections

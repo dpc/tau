@@ -1606,6 +1606,52 @@ fn restored_managed_snapshot_leaves_no_stale_loaded_tree() {
     assert!(!store.agents.contains_key(&agent_id));
 }
 
+/// Per-agent ephemeral loads never require durable preparation, even when
+/// the owning store has a persistence worker and admission is unavailable.
+#[test]
+fn managed_ephemeral_reads_bypass_worker_preparation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let mut store = AgentStore::open_managed(temp.path(), owner.clone()).expect("managed store");
+    let id = AgentId::parse("ephemeral").expect("id");
+    store.mark_agent_ephemeral(&id).expect("mark");
+    owner.fail_stop();
+
+    assert!(
+        store
+            .load_agent(&id)
+            .expect("load before creation")
+            .is_none()
+    );
+    assert!(
+        store
+            .lock_and_recover_agent(&id)
+            .expect("recover before creation")
+            .is_none()
+    );
+    store
+        .append_agent_event(&id, None, started_event(&id))
+        .expect("create in memory");
+    let next = store.agent(&id).expect("live tree").next_event_seq();
+    assert_eq!(
+        store
+            .load_agent(&id)
+            .expect("load")
+            .expect("tree")
+            .next_event_seq(),
+        next
+    );
+    assert_eq!(
+        store
+            .lock_and_recover_agent(&id)
+            .expect("recover")
+            .expect("tree")
+            .next_event_seq(),
+        next
+    );
+    assert!(!store.agent_dir(&id).exists());
+}
+
 /// Explicit release keeps exact warm reads without exposing the folded tree.
 /// The old capability cannot retire a newly prepared generation.
 #[test]
