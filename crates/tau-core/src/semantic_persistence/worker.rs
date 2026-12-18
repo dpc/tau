@@ -1056,6 +1056,18 @@ fn prepare_agent(
     }
     crate::AgentTree::try_from_events(agent_id.clone(), &events)
         .map_err(|error| io::Error::other(error.to_string()))?;
+    if repair.is_some() {
+        // Make invalidation durable before a shorter EOF can make a stale
+        // checkpoint look current, including after a crash during repair.
+        match shared.backend.remove_file(&directory.join("meta.json")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        shared
+            .backend
+            .sync_all(&shared.backend.open_directory(directory)?)?;
+    }
     repair_tail(shared, &journal, repair)?;
     let offset = shared.backend.seek_end(&journal)?;
     let mut stream = PreparedStream {

@@ -196,4 +196,38 @@ fn agent_repair_waits_for_complete_frame_validation() {
     fs::write(&journal, [valid.clone(), vec![1, 2, 3]].concat()).expect("valid torn");
     store.prepare_existing_agent(AGENT).expect("repair");
     assert_eq!(fs::read(&journal).expect("repaired"), valid);
+    assert!(!checkpoint.try_exists().expect("checkpoint invalidated"));
+}
+
+/// Recovery cannot shorten the journal until checkpoint removal is durable.
+#[test]
+fn agent_repair_waits_for_checkpoint_directory_sync() {
+    let root = tempfile::tempdir().expect("root");
+    seed(root.path(), true);
+    let agents = root.path().join("agents");
+    let journal = agents.join(AGENT).join("events.cbor");
+    let mut torn = fs::read(&journal).expect("prefix");
+    torn.extend([1, 2, 3]);
+    fs::write(&journal, &torn).expect("torn tail");
+    let backend = Arc::new(WriteFaultBackend::new());
+    let owner = Arc::new(
+        SemanticPersistenceOwner::with_test_backend(Default::default(), backend.clone())
+            .expect("owner"),
+    );
+    let mut store = AgentStore::open_managed(&agents, owner).expect("agents");
+    backend.fail_next_sync_all.store(true, Ordering::SeqCst);
+    store
+        .prepare_existing_agent(AGENT)
+        .expect_err("failed invalidation sync");
+    assert_eq!(fs::read(&journal).expect("unchanged journal"), torn);
+    assert!(
+        !agents
+            .join(AGENT)
+            .join("meta.json")
+            .try_exists()
+            .expect("removed")
+    );
+    store
+        .prepare_existing_agent(AGENT)
+        .expect("retry with absent checkpoint");
 }

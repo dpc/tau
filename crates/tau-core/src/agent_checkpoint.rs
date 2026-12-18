@@ -336,7 +336,7 @@ fn inspect_agent_dir(
     let meta_path = dir.join("meta.json");
     let journal_path = dir.join("events.cbor");
     let checkpoint_result = read_checkpoint(&meta_path);
-    let journal = match File::open(&journal_path) {
+    let mut journal = match File::open(&journal_path) {
         Ok(journal) => journal,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(_) => {
@@ -403,6 +403,8 @@ fn inspect_agent_dir(
     if device != checkpoint.journal.device
         || inode != checkpoint.journal.inode
         || metadata.len() < checkpoint.journal.covered_bytes
+        || (metadata.len() == checkpoint.journal.covered_bytes
+            && verify_boundary(&mut journal, &checkpoint.journal).is_err())
     {
         if retry_inconsistent_observation {
             return inspect_agent_dir(id, dir, remaining_repair_bytes, repair_deadline, false);

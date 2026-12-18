@@ -602,6 +602,59 @@ fn existing_agent_recovery_handoff_keeps_exact_ownership_and_history() {
     );
 }
 
+/// An empty prepared journal reserves its ID but needs an explicit creation
+/// fact, even when recovery had to discard a partial first frame.
+#[test]
+fn recovered_empty_agent_accepts_one_matching_creation() {
+    let id = AgentId::parse("empty-agent").expect("id");
+    let other = AgentId::parse("other-agent").expect("other");
+    for bytes in [&[][..], &[1, 2, 3]] {
+        let temp = tempfile::tempdir().expect("root");
+        let dir = temp.path().join(id.as_str());
+        fs::create_dir(&dir).expect("agent dir");
+        fs::write(dir.join("lock"), []).expect("lock");
+        let journal = dir.join("events.cbor");
+        fs::write(&journal, bytes).expect("journal");
+        let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+        let mut store = AgentStore::open_managed(temp.path(), owner).expect("store");
+        assert!(
+            store
+                .existing_agent_preparation(&id)
+                .expect("request")
+                .expect_creation(tau_proto::ObservationId::from_bytes([1; 16]))
+                .recover()
+                .is_err()
+        );
+        assert_eq!(fs::read(&journal).expect("unchanged"), bytes);
+        store.prepare_existing_agent(id.as_str()).expect("prepare");
+        assert!(store.agent_id_is_reserved(id.as_str()));
+        assert!(
+            store
+                .append_agent_event(id.as_str(), None, started_event(&other))
+                .is_err()
+        );
+        assert!(!store.agent_is_known_for_routing(id.as_str()));
+        let start = started_event(&id);
+        store
+            .append_agent_event(id.as_str(), None, start.clone())
+            .expect("creation");
+        assert!(store.agent_is_known_for_routing(id.as_str()));
+        assert!(
+            store
+                .append_agent_event(id.as_str(), None, start.clone())
+                .is_err()
+        );
+        store
+            .release_managed_agents(Duration::from_secs(2))
+            .expect("release");
+        let cold = AgentStore::read_only(temp.path())
+            .agent_events(id.as_str())
+            .expect("cold replay");
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].event, start);
+    }
+}
+
 /// A historical reopen must neither take a foreign writer's lock nor keep a
 /// replacement generation, even when its journal has a repairable tail.
 #[test]
@@ -722,6 +775,7 @@ fn managed_history_facts_do_not_depend_on_resident_records() {
     store.managed_projections.insert(
         agent_id.clone(),
         ManagedAgentProjection {
+            origin: AgentJournalOrigin::ExistingPrepared,
             tree: AgentTree::from_events(agent_id.clone(), &[]),
             summary: AgentSummary::default(),
             history,
@@ -2705,6 +2759,43 @@ fn journal_snapshot_uses_lock_held_checkpoint_without_disrupting_writer() {
             display_name_event(&agent_id, "still-live"),
         )
         .expect("later write survives trace");
+}
+
+/// An exact EOF match still needs a valid boundary witness before discovery
+/// can report a fresh summary without replay.
+#[test]
+fn agent_checkpoint_listing_checks_exact_eof_boundary() {
+    use std::time::Instant;
+
+    use crate::agent_checkpoint::list_agent_entries_until_for_test;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let id = AgentId::parse("checkpoint-boundary").expect("id");
+    let mut store = AgentStore::open_fixture(temp.path()).expect("store");
+    store
+        .append_agent_event(id.as_str(), None, started_event(&id))
+        .expect("creation");
+    store
+        .release_managed_agents(Duration::from_secs(2))
+        .expect("release");
+    let list = |deadline| {
+        list_agent_entries_until_for_test(temp.path(), deadline)
+            .expect("list")
+            .remove(0)
+    };
+    let fresh = list(Instant::now());
+    assert_eq!(fresh.status, crate::AgentListStatus::Fresh);
+    let path = temp.path().join(id.as_str()).join("meta.json");
+    let mut checkpoint = read_checkpoint(&path).expect("checkpoint");
+    checkpoint.journal.boundary_blake3_128 = "0".repeat(32);
+    checkpoint.summary.display_name = Some("stale".into());
+    fs::write(&path, serde_json::to_vec(&checkpoint).expect("encode")).expect("replace");
+    let stale = list(Instant::now());
+    assert_ne!(stale.status, crate::AgentListStatus::Fresh);
+    assert!(stale.summary.is_none());
+    let rebuilt = list(Instant::now() + Duration::from_secs(60));
+    assert_eq!(rebuilt.status, crate::AgentListStatus::Fresh);
+    assert_eq!(rebuilt.summary, fresh.summary);
 }
 
 /// Inactive strict capture derives EOF without trusting a stale checkpoint

@@ -435,10 +435,6 @@ pub struct AgentStore {
     /// Whether test fixture appends prepare missing managed streams on demand.
     #[cfg(any(test, feature = "test-persistence"))]
     fixture_auto_prepare: bool,
-    /// Fixture streams initialized as existing journals instead of new
-    /// reservations.
-    #[cfg(any(test, feature = "test-persistence"))]
-    fixture_existing_agents: HashSet<AgentId>,
     /// Trees for read-only inspection, memory-only agents, and not-yet-prepared
     /// fixtures. Prepared durable trees belong only to `managed_projections`.
     agents: HashMap<AgentId, AgentTree>,
@@ -463,9 +459,18 @@ pub struct AgentStore {
     retired_agents: HashMap<AgentId, RetiredAgentFacts>,
 }
 
+/// Only new reservations need a first-frame proof to create the journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AgentJournalOrigin {
+    ReservedNew,
+    ExistingPrepared,
+}
+
 /// Exclusive live projection advanced after admitting one managed agent frame.
 #[derive(Clone, Debug)]
 struct ManagedAgentProjection {
+    /// How this generation acquired its lease, independent of replay length.
+    origin: AgentJournalOrigin,
     /// Deterministic transcript fold.
     tree: AgentTree,
     /// Journal-derived list/checkpoint summary.
@@ -479,6 +484,7 @@ impl ManagedAgentProjection {
     /// Constructs an empty prepared projection with no retained charge.
     fn empty(agent_id: AgentId) -> Self {
         Self {
+            origin: AgentJournalOrigin::ReservedNew,
             tree: AgentTree::from_events(agent_id, &[]),
             summary: AgentSummary::default(),
             history: AgentHistory::default(),
@@ -493,6 +499,7 @@ impl ManagedAgentProjection {
         events: Vec<PersistedAgentEvent>,
     ) -> Self {
         Self {
+            origin: AgentJournalOrigin::ExistingPrepared,
             tree,
             summary,
             history: AgentHistory::from_records(events),
@@ -541,9 +548,7 @@ impl AgentStore {
                 .open(&path)
                 .map_err(|source| AgentStoreError::Open { path, source })?;
         }
-        self.prepare_existing_agent(agent_id.as_str())?;
-        self.fixture_existing_agents.insert(agent_id.clone());
-        Ok(())
+        self.prepare_existing_agent(agent_id.as_str())
     }
 
     /// Rebuilds the runtime-only index from the same tree set exposed by
@@ -632,8 +637,6 @@ impl AgentStore {
             default_persistence: AgentPersistenceMode::Durable,
             #[cfg(any(test, feature = "test-persistence"))]
             fixture_auto_prepare: false,
-            #[cfg(any(test, feature = "test-persistence"))]
-            fixture_existing_agents: HashSet::new(),
             agents: HashMap::new(),
             loaded_tool_call_ids: LoadedToolCallIds::default(),
             created_agents: HashSet::new(),
@@ -688,8 +691,6 @@ impl AgentStore {
             default_persistence: AgentPersistenceMode::Ephemeral,
             #[cfg(any(test, feature = "test-persistence"))]
             fixture_auto_prepare: false,
-            #[cfg(any(test, feature = "test-persistence"))]
-            fixture_existing_agents: HashSet::new(),
             agents: HashMap::new(),
             loaded_tool_call_ids: LoadedToolCallIds::default(),
             created_agents: HashSet::new(),
@@ -718,8 +719,6 @@ impl AgentStore {
             default_persistence: AgentPersistenceMode::Durable,
             #[cfg(any(test, feature = "test-persistence"))]
             fixture_auto_prepare: false,
-            #[cfg(any(test, feature = "test-persistence"))]
-            fixture_existing_agents: HashSet::new(),
             agents: HashMap::new(),
             loaded_tool_call_ids: LoadedToolCallIds::default(),
             created_agents: HashSet::new(),
@@ -1600,6 +1599,7 @@ impl AgentStore {
             .get_mut(&agent_id)
             .expect("managed projection remains installed");
         let ManagedAgentProjection {
+            origin,
             tree,
             summary,
             history,
@@ -1621,11 +1621,9 @@ impl AgentStore {
             summary: next_summary.clone(),
             next_seq: next_seq.next(),
         };
-        #[cfg(any(test, feature = "test-persistence"))]
-        let fixture_prepared = self.fixture_existing_agents.contains(&agent_id);
-        #[cfg(not(any(test, feature = "test-persistence")))]
-        let fixture_prepared = false;
-        let staged = if matches!(record.event, Event::AgentStarted(_)) && !fixture_prepared {
+        let staged = if *origin == AgentJournalOrigin::ReservedNew
+            && matches!(record.event, Event::AgentStarted(_))
+        {
             StagedFrame::first_agent(&lease, record, payload, Some(checkpoint))
                 .map_err(AgentStoreError::Persistence)?
         } else {
