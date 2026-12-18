@@ -1,6 +1,8 @@
 //! Directed canonical acceptance; no journal barrier or independent tombstone.
 
-use tau_proto::channel_route::{ChannelRouteOutcome, NativeBaseKind, NativeBaseWitness};
+use tau_proto::channel_route::{
+    ChannelRouteOutcome, NativeBaseKind, NativeBaseWitness, ReconciliationPin, RouteEndpoint,
+};
 use tau_proto::{
     MessageAcceptanceMode, MessageAcceptanceOutcome as Outcome, MessageAcceptanceRequest,
     MessageAcceptanceResult,
@@ -20,7 +22,7 @@ pub(crate) struct PendingMessageAcceptance {
     directed: Option<super::channel_route::DirectedBasis>,
     /// Opt-in exact endpoint fence, never part of message identity or authority
     /// on replay.
-    endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
+    endpoint: Option<RouteEndpoint>,
     /// Attempt policy, deliberately absent from the canonical fact and digest.
     mode: MessageAcceptanceMode,
     /// Exact requesting connection, never a publisher-wide broadcast address.
@@ -42,7 +44,7 @@ impl Harness {
         request: MessageAcceptanceRequest,
         admission: ExtensionFrameAdmission,
     ) {
-        self.accept_bridge_message(source, request, admission, None, None, None);
+        self.accept_bridge_message(source, request, admission, None);
     }
 
     /// Preserve the original selection through asynchronous publication.
@@ -51,84 +53,40 @@ impl Harness {
     pub(super) fn handle_pinned_acceptance(
         &mut self,
         source: &tau_proto::ConnectionId,
-        mut pinned: tau_proto::channel_route::PinnedMessageAcceptance,
+        pinned: tau_proto::channel_route::PinnedMessageAcceptance,
         admission: ExtensionFrameAdmission,
     ) {
-        if !self
+        let Some(version) = self
             .runtime_io
             .bus
             .protocol_version(source)
-            .is_some_and(|v| v.supports_channel_routes())
-        {
+            .filter(|v| v.supports_channel_routes())
+        else {
             return;
-        }
+        };
         if pinned.connection != *source
             || pinned.request.report.agent_id.as_str() != pinned.endpoint.member.agent.as_str()
             || pinned.request.report.source_locator.is_none()
+            || (pinned.reconciliation.is_some() && !version.supports_native_reconciliation())
+            || (matches!(
+                pinned.reconciliation,
+                Some(ReconciliationPin::Retained { .. })
+            ) && pinned.request.mode != MessageAcceptanceMode::ExistingOnly)
         {
             self.send_message_acceptance_result(
                 source,
                 pinned.request.request_id,
                 Outcome::Rejected {
-                    reason: "invalid pinned target, source or connection".into(),
+                    reason: "invalid pinned acceptance request".into(),
                 },
             );
             return;
         }
-        // Separate resource evidence from endpoint identity. Old bridges
-        // may omit it; ordinary delivery still follows the original pin.
-        let origin = pinned.endpoint.route_origin.take();
-        let binding = if let Some(pin) = &pinned.reconciliation {
-            let binding = self
-                .runtime_io
-                .bus
-                .protocol_version(source)
-                .filter(|v| v.supports_native_reconciliation())
-                .and_then(|_| self.extensions.entries.get(source))
-                .and_then(|entry| {
-                    self.pinned_native_binding(
-                        source,
-                        &(
-                            tau_proto::MessagePublisherId::from_extension_name(&entry.name),
-                            pinned.request.report.message_id.clone(),
-                        ),
-                        &pinned.endpoint,
-                        pin,
-                        pinned.request.mode,
-                    )
-                });
-            if binding.is_none() {
-                self.send_message_acceptance_result(
-                    source,
-                    pinned.request.request_id,
-                    Outcome::Unknown {
-                        reason: "native evidence no longer current".into(),
-                    },
-                );
-                return;
-            }
-            binding
-        } else {
-            None
-        };
-        let authority = pinned.reconciliation.as_ref().and_then(|pin| {
-            let entry = self.extensions.entries.get(source)?;
-            self.native_selection_authority(
-                &(
-                    tau_proto::MessagePublisherId::from_extension_name(&entry.name),
-                    pinned.request.report.message_id.clone(),
-                ),
-                pin,
-            )
-        });
-        pinned.endpoint.route_origin = origin;
         self.accept_bridge_message(
             source,
             pinned.request,
             admission,
-            Some(pinned.endpoint),
-            binding,
-            authority,
+            Some((pinned.endpoint, pinned.reconciliation)),
         );
     }
 
@@ -137,9 +95,7 @@ impl Harness {
         source: &tau_proto::ConnectionId,
         request: MessageAcceptanceRequest,
         admission: ExtensionFrameAdmission,
-        endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
-        binding: Option<tau_proto::channel_route::NativeAcceptanceBinding>,
-        authority: Option<super::channel_route::SelectionAuthority>,
+        pinned: Option<(RouteEndpoint, Option<ReconciliationPin>)>,
     ) {
         let refusal = |reason: &str| Outcome::Rejected {
             reason: reason.to_owned(),
@@ -152,9 +108,12 @@ impl Harness {
             );
             return;
         };
-        if !entry
-            .peer_capabilities
-            .contains(&tau_proto::PeerCapability::MessageBridge)
+        if !self.extension_frame_admission_is_current(&admission)
+            || self.session_runtime.shutdown_published
+            || entry.state == ExtensionState::Disconnected
+            || !entry
+                .peer_capabilities
+                .contains(&tau_proto::PeerCapability::MessageBridge)
             || request.request_id.is_empty()
             || request.request_id.len() > 128
             || request.session_id != self.session_runtime.current_session_id
@@ -166,16 +125,33 @@ impl Harness {
             );
             return;
         }
-        let mut message =
-            request
-                .report
-                .with_publisher(tau_proto::MessagePublisherId::from_extension_name(
-                    &entry.name,
-                ));
+        let publisher = tau_proto::MessagePublisherId::from_extension_name(&entry.name);
+        let (mut endpoint, pin) = pinned.unzip();
+        // Resource evidence is separate from the endpoint identity used by the
+        // pin.
+        let origin = endpoint.as_mut().and_then(|e| e.route_origin.take());
+        let (binding, authority) = if let (Some(endpoint), Some(pin)) = (&endpoint, pin.flatten()) {
+            let key = (publisher.clone(), request.report.message_id.clone());
+            let Some(binding) =
+                self.pinned_native_binding(source, &key, endpoint, &pin, request.mode)
+            else {
+                self.send_message_acceptance_result(
+                    source,
+                    request.request_id,
+                    Outcome::Unknown {
+                        reason: "native evidence no longer current".into(),
+                    },
+                );
+                return;
+            };
+            (Some(binding), self.native_selection_authority(&key, &pin))
+        } else {
+            (None, None)
+        };
+        let mut message = request.report.with_publisher(publisher);
         message.idempotent_acceptance = true;
         message.native_binding = binding;
-        let mut endpoint = endpoint;
-        message.route_origin = endpoint.as_mut().and_then(|e| e.route_origin.take());
+        message.route_origin = origin;
         let instance_id = entry.instance_id;
         message.message_options = self
             .message_option_names(source, &message)

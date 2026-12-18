@@ -281,3 +281,100 @@ fn disconnect_during_interception_fences_equal_and_different_replacements() {
         assert_eq!(deliveries, [lane.ordinary.as_str()]);
     }
 }
+
+/// Check authority, correlation, session, protocol and pin mode before nonce
+/// lookup.
+#[test]
+fn invalid_pinned_requests_are_rejected_before_nonce_lookup() {
+    let dir = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("load").expect("main");
+    let sink = connect(&mut h);
+    let lane = resource(&main, &["infra"], RouteLifetime::Stable);
+    let first = rpc(&mut h, &sink, admit(&lane));
+    let stale = pin(&h, &lane, first, "stale");
+    let source = stale.connection.clone();
+    h.extensions.channel_routes.disconnect(&source);
+    let next = rpc(&mut h, &sink, admit(&lane));
+    let current = pin(&h, &lane, next, "current");
+    let cid = h.agent_runtime.agent_registry.agent_routes[&main].clone();
+    let wakes = |h: &Harness| {
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .len()
+    };
+    let before = wakes(&h);
+    let submit = |h: &mut Harness, pinned: PinnedMessageAcceptance| {
+        let id = pinned.request.request_id.clone();
+        h.handle_extension_message(
+            &source,
+            HarnessInputMessage::PinnedMessageAcceptance(Box::new(pinned)),
+        )
+        .expect("dispatch");
+        sink.lock()
+            .expect("sink")
+            .drain(..)
+            .find_map(|f| match f.frame {
+                HarnessOutputMessage::MessageAcceptanceResult(r) => {
+                    assert_eq!(r.request_id, id);
+                    Some(r.outcome)
+                }
+                _ => None,
+            })
+    };
+    let reject = |h: &mut Harness, attempt| {
+        let result = submit(h, attempt);
+        assert!(
+            matches!(result, Some(Outcome::Rejected { .. })),
+            "{result:?}"
+        );
+    };
+    assert!(matches!(
+        submit(&mut h, stale.clone()),
+        Some(Outcome::Unknown { .. })
+    ));
+    for mut attempt in [current.clone(), stale.clone()] {
+        attempt.request.session_id = "other-session".parse().expect("session");
+        reject(&mut h, attempt);
+    }
+    for id in [String::new(), "a".repeat(129)] {
+        let mut attempt = stale.clone();
+        attempt.request.request_id = id;
+        reject(&mut h, attempt);
+    }
+    let mut retained = current.clone();
+    retained.reconciliation = Some(ReconciliationPin::Retained {
+        observation: tau_proto::ObservationId::random(),
+    });
+    reject(&mut h, retained);
+
+    h.extensions
+        .entries
+        .get_mut(&source)
+        .expect("bridge")
+        .peer_capabilities
+        .clear();
+    reject(&mut h, stale);
+    h.extensions
+        .entries
+        .get_mut(&source)
+        .expect("bridge")
+        .peer_capabilities
+        .insert(tau_proto::PeerCapability::MessageBridge);
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::ProtocolVersion::new(29, 41));
+    reject(&mut h, current.clone());
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::ProtocolVersion::new(29, 12));
+    assert!(submit(&mut h, current).is_none());
+    assert_eq!(wakes(&h), before);
+    assert!(
+        !event_log_events(&h)
+            .iter()
+            .any(|e| matches!(e, Event::MessageDelivered(_)))
+    );
+}
