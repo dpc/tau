@@ -107,6 +107,9 @@ impl crate::InternalToolHandler for PausedMessage {
 fn exercise(path: Scenario, reject: bool) {
     let td = TempDir::new().expect("state dir");
     let mut h = messaging::messaging(&td);
+    // Startup can warn about missing user configuration. Only assert on
+    // notices emitted by the scenario, not by the harness fixture.
+    let startup_events = event_log_events(&h).len();
     if matches!(path, Scenario::Outbound | Scenario::Predecessor) {
         h.install_internal_tool_handlers(vec![Arc::new(PausedMessage)]);
     }
@@ -169,6 +172,7 @@ fn exercise(path: Scenario, reject: bool) {
     let bus = event_log_events(&h);
     let notices: Vec<_> = bus
         .iter()
+        .skip(startup_events)
         .filter_map(|e| {
             if let Event::HarnessNotice(n) = e {
                 Some(n.message.as_str())
