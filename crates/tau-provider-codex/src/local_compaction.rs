@@ -266,7 +266,7 @@ fn finish_local_timing(
 /// Reject raw tool/unknown slots too, including incomplete calls that ordinary
 /// inference intentionally drops. Reasoning is bounded and discarded, never
 /// incorporated in the accepted narrative.
-fn validate_narrative(
+pub(crate) fn validate_narrative(
     state: StreamState,
 ) -> Result<tau_proto::LocalCompactionNarrativeItem, LlmError> {
     let limit = tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES;
@@ -448,7 +448,8 @@ pub(crate) fn ignore_event(event: &serde_json::Value, state: &mut StreamState) -
             .observe("codex.summary_item", event["item"]["type"].as_str());
         return true;
     }
-    false
+    event["type"] == "response.output_item.done"
+        && crate::responses::ignore_replay_only_summary_message(event, state)
 }
 
 /// Count the whole discarded reasoning item, including opaque/encrypted fields,

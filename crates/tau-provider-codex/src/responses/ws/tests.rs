@@ -94,6 +94,125 @@ fn hosted_web_loop_surfaces_terminal_error_without_repair() {
     );
 }
 
+const FUTURE_MESSAGE: &str = r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"future_part","payload":"private"}]}}"#;
+const SUMMARY: &str = r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}}"#;
+
+fn replay_messages(
+    mode: crate::ResponseMode,
+    events: &[&str],
+) -> Result<super::StreamState, LlmError> {
+    let mut stream = super::ProviderRawEventStream::default();
+    for raw in events
+        .iter()
+        .copied()
+        .chain([r#"{"type":"response.completed"}"#])
+    {
+        super::record_provider_raw_event_after(&mut stream, Duration::ZERO, raw).expect("fixture");
+    }
+    super::run_replay(&stream, mode, &mut |_| {})
+}
+
+#[test]
+fn local_summary_skips_replay_only_messages_even_after_phase_added() {
+    let added = r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","phase":"commentary","content":[]}}"#;
+    for events in [
+        &[FUTURE_MESSAGE, SUMMARY][..],
+        &[added, FUTURE_MESSAGE, SUMMARY],
+    ] {
+        let state =
+            replay_messages(crate::ResponseMode::LocalSummary, events).expect("replay messages");
+        assert!(matches!(state.output_items.as_slice(),
+            [OutputItemAccumulator::Empty, OutputItemAccumulator::Message(message)] if message.text == "summary"));
+        assert_eq!(
+            crate::local_compaction::validate_narrative(state)
+                .expect("single narrative")
+                .narrative,
+            "summary"
+        );
+    }
+    let state = replay_messages(crate::ResponseMode::LocalSummary, &[FUTURE_MESSAGE])
+        .expect("replay messages");
+    assert!(state.output_items.is_empty());
+    assert_eq!(
+        crate::local_compaction::validate_narrative(state)
+            .expect_err("no narrative")
+            .failure_kind(),
+        Some(tau_proto::ProviderFailureKind::LocalSummaryUnusable)
+    );
+
+    let ordinary = replay_messages(crate::ResponseMode::Ordinary, &[FUTURE_MESSAGE, SUMMARY])
+        .expect("replay messages");
+    let OutputItemAccumulator::UnknownProviderItem(item) = &ordinary.output_items[0] else {
+        panic!("ordinary inference must preserve the opaque message");
+    };
+    assert_eq!(
+        item.raw_json(),
+        r#"{"type":"message","role":"assistant","content":[{"type":"future_part","payload":"private"}]}"#
+    );
+}
+
+/// An empty completed message can still carry a raw sidecar charged by live
+/// admission. Replacing it must release that payload but keep the slot.
+#[test]
+fn local_summary_releases_discarded_empty_message_payload() {
+    let mut state = StreamState::new();
+    let raw = r#"{"type":"message","role":"assistant","content":[]}"#;
+    let event = serde_json::json!({
+        "type": "response.output_item.done", "output_index": 0,
+        "item": serde_json::from_str::<serde_json::Value>(raw).expect("message")
+    });
+    apply_ws_json_event(&mut state, &event, Some(raw), &mut |_| {}).expect("empty message");
+    let before = state.admitted_retained_state_bytes();
+    let future = serde_json::from_str(FUTURE_MESSAGE).expect("future message");
+    crate::local_compaction::validate_event(&future).expect("unknown part");
+    assert!(crate::local_compaction::ignore_event(&future, &mut state));
+    assert_eq!(
+        state.admitted_retained_state_bytes(),
+        before - raw.len() as u64
+    );
+    assert_eq!(
+        state.admitted_retained_state_bytes(),
+        state.logical_retained_bytes()
+    );
+}
+
+#[test]
+fn local_summary_preserves_known_text_and_rejects_two_messages() {
+    let delta = r#"{"type":"response.output_text.delta","output_index":0,"delta":"known"}"#;
+    let mixed = r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"future_part"},{"type":"output_text","text":"known"}]}}"#;
+    for events in [&[delta, FUTURE_MESSAGE][..], &[mixed]] {
+        let state =
+            replay_messages(crate::ResponseMode::LocalSummary, events).expect("replay messages");
+        assert_eq!(
+            crate::local_compaction::validate_narrative(state)
+                .expect("single narrative")
+                .narrative,
+            "known"
+        );
+    }
+    let state = replay_messages(crate::ResponseMode::LocalSummary, &[mixed, SUMMARY])
+        .expect("replay messages");
+    assert!(matches!(
+        crate::local_compaction::validate_narrative(state),
+        Err(LlmError::InvalidResponse(_))
+    ));
+}
+
+#[test]
+fn local_summary_unknown_parts_do_not_mask_invalid_events() {
+    let refusal = r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"future_part"},{"type":"refusal"}]}}"#;
+    for invalid in [
+        refusal.to_owned(),
+        FUTURE_MESSAGE.replace(":0", ":-1"),
+        FUTURE_MESSAGE.replace(":0", ":1024"),
+    ] {
+        assert!(
+            matches!(replay_messages(crate::ResponseMode::LocalSummary, &[&invalid, SUMMARY]),
+            Err(error) if matches!(error.root_error(), LlmError::InvalidResponse(_)))
+        );
+    }
+}
+
 /// The replay parser must skip unknown events/items exactly like live native
 /// compaction, including when the recognized compact item is not slot zero.
 #[test]

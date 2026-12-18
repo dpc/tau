@@ -1554,6 +1554,21 @@ impl StreamState {
         self.aggregate_assistant_text_copied_bytes.get()
     }
 
+    /// Discard an empty summary message without renumbering later slots.
+    pub(crate) fn clear_empty_message_at(&mut self, output_index: usize) {
+        if let Some(item @ OutputItemAccumulator::Message(message)) =
+            self.output_items.get(output_index)
+            && message.text.is_empty()
+        {
+            // The summary filter bypasses live admission. Release any raw
+            // sidecar charge here; replay keeps the cached total at zero.
+            self.retained_state_bytes = self
+                .retained_state_bytes
+                .saturating_sub(output_item_retained_payload_bytes(item));
+            self.replace_output_item(output_index, OutputItemAccumulator::Empty);
+        }
+    }
+
     fn replace_output_item(&mut self, output_index: usize, item: OutputItemAccumulator) {
         let old = slot_metrics(&self.output_items[output_index]);
         self.output_items[output_index] = item;

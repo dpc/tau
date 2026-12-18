@@ -2101,19 +2101,48 @@ fn apply_output_item_message(
     Ok(true)
 }
 
+/// Skip opaque-only messages after summary validation. Leave invalid indices
+/// to the ordinary parser so compatibility handling cannot mask rejection.
+pub(crate) fn ignore_replay_only_summary_message(
+    event: &serde_json::Value,
+    state: &mut StreamState,
+) -> bool {
+    let Ok(index) = parse_output_index(event) else {
+        return false;
+    };
+    let item = &event["item"];
+    if validate_output_growth(state, index).is_err()
+        || !replay_only_message(item, state.output_items.get(index))
+    {
+        return false;
+    }
+    for part in item["content"].as_array().into_iter().flatten() {
+        if let Some(kind) = unfamiliar_message_part(part) {
+            state.unknown.observe("codex.summary_part", Some(kind));
+        }
+    }
+    state.clear_empty_message_at(index);
+    true
+}
+
+fn unfamiliar_message_part(part: &serde_json::Value) -> Option<&str> {
+    part["type"]
+        .as_str()
+        .filter(|kind| !matches!(*kind, "output_text" | "text"))
+}
+
 /// Keep unfamiliar content in history without inventing assistant text or
 /// promoting an empty streaming stub to a completed output item.
 fn replay_only_message(item: &serde_json::Value, old: Option<&OutputItemAccumulator>) -> bool {
     is_responses_assistant_message(item)
         && !matches!(old, Some(OutputItemAccumulator::Message(message)) if !message.text.is_empty())
         && item["content"].as_array().is_some_and(|parts| {
-            parts.iter().any(|part| {
-                part["type"]
-                    .as_str()
-                    .is_some_and(|kind| !matches!(kind, "output_text" | "text"))
-            }) && !parts
+            parts
                 .iter()
-                .any(|part| is_responses_text_part(part) && part["text"] != "")
+                .any(|part| unfamiliar_message_part(part).is_some())
+                && !parts
+                    .iter()
+                    .any(|part| is_responses_text_part(part) && part["text"] != "")
         })
 }
 
