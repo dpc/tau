@@ -2,6 +2,7 @@ use std::time as path_std_time;
 
 use super::super::DiscoverySourcePolicy;
 use super::*;
+use crate::config::DirLockBackendConfig;
 
 mod response_order;
 mod workdir_discovery;
@@ -1163,7 +1164,7 @@ fn config_disable_cancels_queued_filesystem_shell_before_dispatch() {
     );
     let mut config = ExtConfig::default();
     config.dir_lock.enable = true;
-    config.dir_lock.backend = crate::config::DirLockBackendConfig::Filesystem;
+    config.dir_lock.backend = DirLockBackendConfig::Filesystem;
     config.dir_lock.state_dir = Some(root.join("locks"));
     runtime
         .apply_config(
