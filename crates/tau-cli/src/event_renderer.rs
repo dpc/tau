@@ -2505,13 +2505,13 @@ impl EventRenderer {
             self.show_interactive_shell_queue();
             self.show_attention();
         }
-        let mut transcript = state.transcript;
-        transcript.status.main_agent_turn_active = transcript.status.main_agent_turn_active
-            && transcript.status.agent_activity.is_in_progress();
-        transcript.status.main_tools_visible =
-            transcript.status.main_tools_visible && transcript.status.main_agent_turn_active;
-        self.transcript = transcript;
+        self.transcript = state.transcript;
         if matches!(mode, AgentUiRestoreMode::Visible) {
+            // Detached swaps must preserve a turn even between its last tool
+            // result and the start of its continuation prompt.
+            let status = &mut self.transcript.status;
+            status.main_agent_turn_active &= status.agent_activity.is_in_progress();
+            status.main_tools_visible &= status.main_agent_turn_active;
             self.sync_provider_wait_timer();
             self.publish_editor_conversation_context();
         }
@@ -4094,10 +4094,7 @@ impl EventRenderer {
                 self.transcript
                     .status
                     .agent_activity
-                    .finish_prompt_if_active_with_tool_call_ids(
-                        &finished.agent_prompt_id,
-                        calls.call_ids(),
-                    );
+                    .finish_prompt_with_tool_call_ids(&finished.agent_prompt_id, calls.call_ids());
             }
             Event::AgentCompacted(compacted) => {
                 self.transcript
@@ -4239,7 +4236,7 @@ impl EventRenderer {
                     .1
                     .is_empty()
                 {
-                    self.clear_main_agent_turn_active_everywhere();
+                    self.set_main_agent_turn_active(false);
                 }
             }
             Event::ProviderResponseFinished(finished)
@@ -5789,7 +5786,6 @@ impl EventRenderer {
             Event::ProviderResponseUpdated(update) => {
                 let agent_id = update.agent_id.clone();
                 if self.is_stale_terminal_stats_only_update(update) {
-                    self.clear_main_agent_turn_active_everywhere();
                     return true;
                 }
                 if provider_response_update_has_visible_content(update)
@@ -5839,13 +5835,6 @@ impl EventRenderer {
                 let (_, calls) = prepared
                     .finished()
                     .expect("provider terminal preserves projection");
-                self.transcript
-                    .status
-                    .agent_activity
-                    .finish_prompt_with_tool_call_ids(&finished.agent_prompt_id, calls.call_ids());
-                if finished.originator.is_user() && calls.is_empty() {
-                    self.clear_main_agent_turn_active_everywhere();
-                }
                 self.mark_agent_prompt_inactive(&finished.agent_prompt_id);
                 self.mark_agent_live(finished.agent_id.clone());
                 self.event_owners

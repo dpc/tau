@@ -342,10 +342,6 @@ impl EventRenderer {
         finished: &tau_proto::ProviderResponseFinished,
         mut projection: FinishedResponseProjection,
     ) {
-        let has_output_tool_calls = projection.declared_tool_calls != 0;
-        if finished.originator.is_user() && !has_output_tool_calls {
-            self.clear_main_agent_turn_active_everywhere();
-        }
         self.watches
             .finished_provider_prompts
             .insert(finished.agent_prompt_id.clone());

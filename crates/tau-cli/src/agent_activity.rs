@@ -91,16 +91,6 @@ impl AgentActivity {
         );
     }
 
-    /// Finishes a tracked provider prompt using an existing terminal
-    /// projection.
-    pub(crate) fn finish_prompt_if_active_with_tool_call_ids<'a>(
-        &mut self,
-        agent_prompt_id: &AgentPromptId,
-        call_ids: impl IntoIterator<Item = &'a ToolCallId>,
-    ) {
-        let _ = self.finish_active_prompt(agent_prompt_id, call_ids);
-    }
-
     fn finish_active_prompt<'a>(
         &mut self,
         agent_prompt_id: &AgentPromptId,

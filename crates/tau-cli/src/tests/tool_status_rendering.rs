@@ -5,6 +5,124 @@ use tau_cli_term::RendererDeliveryId;
 use super::super::event_renderer::{ToolTimerNotifier, UiIoStats, unix_time_millis};
 use super::*;
 
+#[test]
+fn other_agent_final_preserves_foreground_tools_and_continuation() {
+    for store_main in [false, true] {
+        let (_term, handle, _vt) = setup(100, 24);
+        let mut renderer = EventRenderer::new(
+            handle,
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        let busy = renderer.agent_in_progress_state();
+        renderer.switch_agent(agent_id("main"));
+        renderer.handle(&Event::AgentPromptStarted(agent_prompt_started("p1", "s1")));
+        let calls = ["one", "two"]
+            .into_iter()
+            .map(|id| {
+                ContextItem::ToolCall(ToolCallItem {
+                    call_id: id.into(),
+                    name: tau_proto::ToolName::new("read"),
+                    tool_type: tau_proto::ToolType::Function,
+                    arguments: CborValue::Map(Vec::new()),
+                    raw_arguments_json: None,
+                    responses_envelope: None,
+                })
+            })
+            .collect();
+        renderer.handle(&Event::ProviderResponseFinished(finished_response(
+            "p1", calls,
+        )));
+        if store_main {
+            renderer.switch_agent(agent_id("worker"));
+        }
+        renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+            agent_id: agent_id("worker"),
+            ..agent_prompt_started("p2", "s1")
+        }));
+        renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+            agent_id: agent_id("worker"),
+            ..finished_response("p2", vec![])
+        }));
+        if store_main {
+            renderer.switch_agent(agent_id("main"));
+        }
+        assert!(renderer.main_agent_turn_active_for_test());
+        let status = priority_header_text(&renderer.build_model_status_block(), 100);
+        assert!(status.contains("%0/2"), "{status:?}");
+        for id in ["one", "two"] {
+            assert!(busy.load(std::sync::atomic::Ordering::Relaxed));
+            renderer.handle(&Event::ToolResult(ToolResult {
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: id.into(),
+                tool_name: tau_proto::ToolName::new("read"),
+                tool_type: tau_proto::ToolType::Function,
+                result: CborValue::Text("ok".into()),
+                provider_content: Vec::new(),
+                kind: tau_proto::ToolResultKind::Final,
+                originator: tau_proto::PromptOriginator::User,
+                display: None,
+            }));
+        }
+        // Between the final tool and continuation, the turn outlives the busy
+        // guard.
+        assert!(!busy.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(renderer.main_agent_turn_active_for_test());
+        renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+            agent_id: agent_id("worker"),
+            ..agent_prompt_started("p3", "s1")
+        }));
+        assert!(renderer.main_agent_turn_active_for_test());
+    }
+}
+
+#[test]
+fn other_agent_final_consumes_only_its_own_optimistic_submission() {
+    for owner in ["main", "worker"] {
+        let (_term, handle, _vt) = setup(100, 24);
+        let mut renderer = EventRenderer::new(
+            handle,
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        let busy = renderer.agent_in_progress_state();
+        renderer.switch_agent(agent_id(owner));
+        renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            response_schema: None,
+            delivery_delay: None,
+            literal: false,
+            session_id: test_session_id("s1"),
+            text: "queued".into(),
+            agent_id: agent_id(owner),
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        }));
+        renderer.switch_agent(agent_id("main"));
+        assert!(busy.load(std::sync::atomic::Ordering::Relaxed));
+        renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
+            agent_id: agent_id("worker"),
+            ..finished_response("worker-p", vec![])
+        }));
+        assert_eq!(
+            busy.load(std::sync::atomic::Ordering::Relaxed),
+            owner == "main"
+        );
+        if owner == "main" {
+            renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+                "main-p", "s1",
+            )));
+            assert!(busy.load(std::sync::atomic::Ordering::Relaxed));
+            renderer.handle(&Event::ProviderResponseFinished(finished_response(
+                "main-p",
+                vec![],
+            )));
+            assert!(!busy.load(std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+}
+
 /// Codemode rows share the ordinary tool alignment and stay independent across
 /// exec calls, with a distinct name color.
 #[test]
