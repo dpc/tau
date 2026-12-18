@@ -2072,15 +2072,21 @@ fn late_retry_after_targeted_cancel_is_not_rescheduled() {
     let input = BlockingInput::default();
     input.push(encode_frames(&[]));
     let (started_tx, started_rx) = mpsc::sync_channel(1);
-    let (release_tx, release_rx) = mpsc::sync_channel(1);
-    let release_rx = Mutex::new(release_rx);
     let executor: PromptExecutor = Arc::new(move |execution| {
+        let (canceled_tx, canceled_rx) = mpsc::channel();
+        let _waker = execution.cancellation.register_abort_waker(
+            &execution.job.agent_prompt_id,
+            execution.job.cancel_generation,
+            Arc::new(move || {
+                let _ = canceled_tx.send(());
+            }),
+        );
         started_tx.send(()).expect("report worker start");
-        release_rx
-            .lock()
-            .expect("release receiver lock")
-            .recv()
-            .expect("release worker");
+        // Consuming the cancel frame does not mean the runtime has marked the
+        // prompt canceled.
+        canceled_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("cancellation wake");
         send_worker_message(
             &execution.output_tx,
             &execution.output_waker,
@@ -2132,9 +2138,6 @@ fn late_retry_after_targeted_cancel_is_not_rescheduled() {
             ),
         }),
     )]));
-    input.wait_for_reader_waiting(Duration::from_secs(1));
-    release_tx.send(()).expect("release retry outcome");
-
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
         let frames = try_decode_frames(&output.bytes()).unwrap_or_default();
