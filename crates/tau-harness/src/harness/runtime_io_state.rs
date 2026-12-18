@@ -33,6 +33,8 @@ pub(crate) struct RuntimeIoState {
     pub(crate) idle_session: IdleSession,
     /// Best-effort cache maintenance, independent of shutdown.
     pub(super) transcripts: idle_transcript::Sweep,
+    /// Independent inactivity authority for durable delegate retirement.
+    pub(super) delegates: idle_delegate::Schedule,
     /// Deterministic post-receive clock cut for scheduler tests.
     #[cfg(test)]
     pub(crate) runtime_event_receive_cut: Option<Instant>,

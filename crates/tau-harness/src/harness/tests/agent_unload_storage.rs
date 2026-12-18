@@ -232,7 +232,10 @@ pub(super) fn request_unload(h: &mut Harness, request: &UnloadSessionAgent) {
     .expect("operator unload request");
 }
 
-fn intercept(h: &mut Harness, selectors: Vec<EventSelector>) -> Arc<Mutex<Vec<RoutedFrame>>> {
+pub(super) fn intercept(
+    h: &mut Harness,
+    selectors: Vec<EventSelector>,
+) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let frames = connect_test_tool(h, "interceptor");
     h.handle_extension_event(
         "interceptor",
@@ -245,7 +248,7 @@ fn intercept(h: &mut Harness, selectors: Vec<EventSelector>) -> Arc<Mutex<Vec<Ro
     frames
 }
 
-fn reply(h: &mut Harness, replacement: Option<Event>) {
+pub(super) fn reply(h: &mut Harness, replacement: Option<Event>) {
     h.handle_extension_event(
         "interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {

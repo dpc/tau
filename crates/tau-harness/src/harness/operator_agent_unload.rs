@@ -1,14 +1,22 @@
-//! Non-destructive operator workflow for unloading one saved agent.
+//! Non-destructive shared workflow for unloading one saved agent.
 
 use super::*;
 
-/// Runtime-only correlation and rollback state for one admitted operator
-/// unload.
+/// Only operator requests have directed results.
+pub(super) enum Origin {
+    Operator {
+        requester: tau_proto::ConnectionId,
+        request_id: String,
+    },
+    Idle,
+}
+
+/// Runtime-only correlation and rollback state for one saved unload.
 pub(super) struct PendingOperatorUnload {
-    /// Attached socket UI that submitted the request.
-    pub(super) requester: tau_proto::ConnectionId,
-    /// Caller-generated request correlation.
-    pub(super) request_id: String,
+    /// Admission source, held through interception.
+    pub(super) origin: Origin,
+    /// Runtime identity, even across same-ID replacement.
+    pub(super) incarnation: u64,
     /// Exact loaded runtime selected at admission.
     pub(super) cid: AgentId,
     /// Exact durable writer selected before interceptors can park the
@@ -25,11 +33,32 @@ impl Harness {
         client_id: &tau_proto::ConnectionId,
         request: tau_proto::UnloadSessionAgent,
     ) {
+        let outcome = self.reserve_saved_unload(
+            request.session_id.clone(),
+            request.agent_id.clone(),
+            Origin::Operator {
+                requester: client_id.clone(),
+                request_id: request.request_id.clone(),
+            },
+        );
+        if let Some(outcome) = outcome {
+            self.send_unload_session_agent_result(client_id, request, outcome);
+        }
+    }
+
+    /// Select the exact runtime and writer and close admission before
+    /// publication.
+    pub(super) fn reserve_saved_unload(
+        &mut self,
+        session_id: tau_proto::SessionId,
+        agent_id: AgentId,
+        origin: Origin,
+    ) -> Option<tau_proto::UnloadSessionAgentOutcome> {
         use tau_proto::UnloadSessionAgentOutcome as Outcome;
 
-        let outcome = if request.session_id != self.session_runtime.current_session_id {
+        if session_id != self.session_runtime.current_session_id {
             Some(Outcome::StaleSession)
-        } else if self.is_main_agent_load(&request.agent_id) {
+        } else if self.is_main_agent_load(&agent_id) {
             Some(Outcome::MainAgent)
         } else if self.ui_runtime.shutdown_requested
             || self.session_runtime.shutdown_published
@@ -40,28 +69,28 @@ impl Harness {
             .agent_runtime
             .agent_registry
             .roster_ever_loaded
-            .contains(&request.agent_id)
+            .contains(&agent_id)
         {
             Some(Outcome::AgentNotFound)
         } else if !self
             .agent_runtime
             .agent_registry
             .roster_durable_ever_loaded
-            .contains(&request.agent_id)
+            .contains(&agent_id)
         {
             Some(Outcome::UnsupportedEphemeral)
         } else if !self
             .agent_runtime
             .agent_registry
             .roster_loaded
-            .contains(&request.agent_id)
+            .contains(&agent_id)
         {
             Some(Outcome::AlreadyUnloaded)
         } else if self
             .agent_runtime
             .agent_registry
             .pending_operator_unloads
-            .contains_key(&request.agent_id)
+            .contains_key(&agent_id)
         {
             Some(Outcome::AlreadyUnloading)
         } else {
@@ -69,7 +98,7 @@ impl Harness {
                 .agent_runtime
                 .agent_registry
                 .agent_routes
-                .get(&request.agent_id)
+                .get(&agent_id)
                 .cloned();
             let cid = route.filter(|cid| {
                 self.agent_runtime
@@ -77,15 +106,15 @@ impl Harness {
                     .agents
                     .get(cid)
                     .is_some_and(|agent| {
-                        agent.identity.agent_id.as_ref() == Some(&request.agent_id)
-                            && agent.identity.session_id == request.session_id
+                        agent.identity.agent_id.as_ref() == Some(&agent_id)
+                            && agent.identity.session_id == session_id
                             && !agent.identity.persistence.is_ephemeral()
                             && !agent.dispatch.terminating
                     })
             });
             match cid {
                 None => Some(Outcome::AgentUnavailable),
-                Some(cid) if self.agent_has_accepted_work(&cid, &request.agent_id) => {
+                Some(cid) if self.agent_has_accepted_work(&cid, &agent_id) => {
                     Some(Outcome::AgentBusy)
                 }
                 Some(cid) => {
@@ -93,7 +122,7 @@ impl Harness {
                         .agent_runtime
                         .agent_watch
                         .expected_unloads
-                        .insert(request.agent_id.to_string());
+                        .insert(agent_id.to_string());
                     self.agent_runtime
                         .agent_registry
                         .agents
@@ -105,14 +134,16 @@ impl Harness {
                         .agent_registry
                         .pending_operator_unloads
                         .insert(
-                            request.agent_id.clone(),
+                            agent_id.clone(),
                             PendingOperatorUnload {
                                 storage: self
                                     .session_runtime
                                     .agent_store
-                                    .managed_persistence_lease(&request.agent_id),
-                                requester: client_id.clone(),
-                                request_id: request.request_id.clone(),
+                                    .managed_persistence_lease(&agent_id),
+                                origin,
+                                incarnation: self.agent_runtime.agent_registry.agents[&cid]
+                                    .identity
+                                    .runtime_incarnation,
                                 cid,
                                 watch_was_expected,
                             },
@@ -120,16 +151,13 @@ impl Harness {
                     self.publish_event(
                         Some(crate::harness::harness_connection_id()),
                         Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
-                            session_id: request.session_id.clone(),
-                            agent_id: request.agent_id.clone(),
+                            session_id: session_id.clone(),
+                            agent_id: agent_id.clone(),
                         }),
                     );
                     None
                 }
             }
-        };
-        if let Some(outcome) = outcome {
-            self.send_unload_session_agent_result(client_id, request, outcome);
         }
     }
 
@@ -336,6 +364,7 @@ impl Harness {
             .agent_registry
             .agents
             .get_mut(&pending.cid)
+            .filter(|agent| agent.identity.runtime_incarnation == pending.incarnation)
         {
             agent.dispatch.terminating = false;
         }
@@ -345,10 +374,18 @@ impl Harness {
                 .expected_unloads
                 .remove(unloaded.agent_id.as_str());
         }
+        let Origin::Operator {
+            requester,
+            request_id,
+        } = pending.origin
+        else {
+            tracing::debug!(target: "tau_harness", "idle delegate unload rejected");
+            return;
+        };
         self.send_unload_session_agent_result(
-            &pending.requester,
+            &requester,
             tau_proto::UnloadSessionAgent {
-                request_id: pending.request_id,
+                request_id,
                 session_id: unloaded.session_id.clone(),
                 agent_id: unloaded.agent_id.clone(),
             },
@@ -388,10 +425,18 @@ impl Harness {
                     .agents
                     .contains_key(&pending.cid);
         }
+        let Origin::Operator {
+            requester,
+            request_id,
+        } = pending.origin
+        else {
+            tracing::debug!(target: "tau_harness", "idle delegate unload committed");
+            return;
+        };
         self.send_unload_session_agent_result(
-            &pending.requester,
+            &requester,
             tau_proto::UnloadSessionAgent {
-                request_id: pending.request_id,
+                request_id,
                 session_id: unloaded.session_id.clone(),
                 agent_id: unloaded.agent_id.clone(),
             },

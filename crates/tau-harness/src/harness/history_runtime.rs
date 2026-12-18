@@ -77,6 +77,8 @@ struct PendingHistory {
 /// Original request parameters, not a stale snapshot of membership or tree
 /// state.
 pub(super) enum HistoryOperation {
+    /// Validate a single expired worker, with no UI or lifecycle effects.
+    Delegate(idle_delegate::ProofRequest),
     /// Publish a load only after its history is resident under lifecycle pins.
     Load(super::history_lifecycle::HistoryLoad),
     /// Old subscriptions remain active while these new selectors await history.
@@ -101,6 +103,14 @@ impl Drop for HistoryRuntime {
 }
 
 impl Harness {
+    pub(super) fn delegate_history_pending(&self) -> bool {
+        self.session_runtime
+            .history
+            .pending
+            .values()
+            .any(|p| matches!(p.operation, HistoryOperation::Delegate(_)))
+    }
+
     /// A late configured extension cannot activate until its exact Subscribe
     /// continuation has handed off. Other history operations do not own Ready.
     pub(super) fn extension_subscription_is_pending(
@@ -533,6 +543,7 @@ impl Harness {
             }
         }
         match pending.operation {
+            HistoryOperation::Delegate(request) => self.verify_idle_delegate(request),
             HistoryOperation::Load(load) => self.publish_history_ready_load(load),
             HistoryOperation::Subscribe { historical, live } => {
                 let connection = pending
@@ -630,6 +641,9 @@ impl Harness {
             return;
         }
         match operation {
+            HistoryOperation::Delegate(_) => {
+                tracing::debug!(target:"tau_harness", "idle delegate history unavailable")
+            }
             HistoryOperation::Load(load) => self.fail_history_load(&load, message),
             HistoryOperation::Subscribe { .. } => {
                 let connection = connection.expect("Subscribe has a connection");

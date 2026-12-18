@@ -238,6 +238,10 @@ payload-free `ui_shutdown_request` with the same attached-socket-UI authority;
 it enters the same canonical lifecycle as signal or policy shutdown and does
 not itself become an event. UI tree inspection uses `ui_tree_request` and
 returns one requester-directed, non-published multiline notice.
+The deadline loop uses `agent_idle_unload` to schedule retirement for completed
+delegates. On cold restore, the harness starts a fresh grace period. Before it
+reserves the shared saved-agent unload, it uses the existing history reader to
+check whether the delegate qualifies for explicit reload.
 The independent `session_idle_shutdown` startup setting defaults to disabled. When
 enabled, the daemon shuts down through ordinary session teardown after the
 configured period without accepted activity, in-flight agent work, or generic

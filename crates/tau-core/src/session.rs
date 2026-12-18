@@ -3091,6 +3091,38 @@ impl AgentTree {
             .any(|e| matches!(e, AgentEntry::AgentMessage { message_id, direction: AgentMessageDirection::Inbound, .. } if message_id == id))
     }
 
+    /// Conservatively retain legacy review endpoints, even if the original
+    /// assignment was folded onto another branch or awaits materialization.
+    #[must_use]
+    pub fn has_worker_review(&self, id: &AgentId) -> bool {
+        self.has_legacy_peer_reviews()
+            && self
+                .all_entries()
+                .chain(
+                    self.pending_context_inputs
+                        .iter()
+                        .filter_map(|p| p.entry.context()),
+                )
+                .chain(
+                    self.pending_inference_inputs
+                        .iter()
+                        .map(|p| p.entry.as_ref()),
+                )
+                .any(|e| match e {
+                    AgentEntry::AgentMessage {
+                        peer_review:
+                            Some(tau_proto::PeerMessageReview::Pending { intended_recipient }),
+                        ..
+                    } => intended_recipient == id,
+                    AgentEntry::AgentMessage {
+                        sender_id,
+                        peer_review: Some(tau_proto::PeerMessageReview::Outbound { .. }),
+                        ..
+                    } => sender_id == id,
+                    _ => false,
+                })
+    }
+
     /// Whether to expose the legacy decision tools for this journal.
     #[must_use]
     pub fn has_legacy_peer_reviews(&self) -> bool {

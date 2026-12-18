@@ -16,6 +16,8 @@ custom_prompts:
 session_retention: 30d
 # Shut down a session process after 48 hours of inactivity.
 session_idle_shutdown: 48h
+# Completed delegates stop receiving messages on retirement. Set null to disable.
+agent_idle_unload: 4h
 agent_retention: 30d
 
 # Send ordinary remote worker messages to canonical main for review.

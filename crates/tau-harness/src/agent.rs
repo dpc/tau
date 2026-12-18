@@ -930,6 +930,7 @@ impl Agent {
                 persistence: AgentPersistenceMode::Durable,
                 peer_entrypoint_endpoint: false,
                 bridge_receiver_endpoint: false,
+                preserve_runtime: false,
             },
             dispatch: AgentDispatchState {
                 provider_switch_warning: Default::default(),

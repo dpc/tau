@@ -5,6 +5,8 @@ codemode: false
 session_retention: null
 # Disable automatic shutdown until a positive idle duration is configured.
 session_idle_shutdown: null
+# Retire idle, completed delegates. Set null to keep them reachable.
+agent_idle_unload: 4h
 blob_retention: null
 use_forwarded_blobs: false
 blob_limits:

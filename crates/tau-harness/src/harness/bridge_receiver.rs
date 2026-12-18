@@ -44,6 +44,10 @@ impl Harness {
         admission: ExtensionFrameAdmission,
     ) {
         let outcome = self.resolve_bridge_receiver(source, &request, &admission);
+        // The adapter owns designation. Once selected, preserve this runtime.
+        if let Outcome::Selected { agent_id } = &outcome {
+            self.preserve_delegate(agent_id);
+        }
         let _ = self.runtime_io.bus.send_to(
             source,
             None,

@@ -440,6 +440,7 @@ impl Harness {
                 pending_runtime_event: None,
                 turn_floor_release: None,
                 transcripts: idle_transcript::Sweep::new(),
+                delegates: Default::default(),
                 idle_session: IdleSession::new(harness_settings.session_idle_shutdown()),
                 #[cfg(test)]
                 runtime_event_receive_cut: None,
@@ -1238,6 +1239,7 @@ impl Harness {
                 pending_runtime_event: None,
                 turn_floor_release: None,
                 transcripts: idle_transcript::Sweep::new(),
+                delegates: Default::default(),
                 idle_session: IdleSession::new(parts.harness_settings.session_idle_shutdown()),
                 #[cfg(test)]
                 runtime_event_receive_cut: None,

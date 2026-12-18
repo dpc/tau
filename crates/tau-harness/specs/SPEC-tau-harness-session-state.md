@@ -29,8 +29,27 @@ focused rejection coverage.
 After an operator unload commits, the harness lets prior exact-generation
 history reads finish and drains accepted writes and scoped I/O before releasing
 the worker's journal and lock. The unload reply confirms that the worker has
-left membership; lock release can follow. Idle and completed workers retain
-their routes and storage.
+left membership; lock release can follow. Workers retain their routes and storage
+until an explicit unload or eligible idle retirement.
+
+`agent_idle_unload` defaults to `4h`; `null` disables automatic retirement.
+Only detached, durable delegates in `active_auto` that completed normally
+qualify. The harness excludes main, human adoption, service endpoints,
+active dependencies, outgoing watches, known timers, unread VM results, and
+pending compaction, review, activation, or recovery work. Unscoped extension
+activity holds defer all retirement.
+
+The harness requires Done when terminal status was available. On restore, it
+uses pinned history to prove completion and starts a fresh grace period without
+reconstructing lost status. Before retirement, it rechecks whether the delegate
+qualifies for explicit load.
+
+The harness measures quiescence with a monotonic clock. Accepted work, timer
+removal, and navigation reset the grace period; selection, attachment, and
+polling do not. A parked UI can keep its transcript and draft, but new
+attachments omit unloaded histories. Messages never implicitly reload a retired
+worker. Disable automatic retirement if extensions depend on opaque per-agent
+state or undeclared timers.
 
 A later canonical fact addressed to that retired journal retains its source,
 timestamp, and per-target order. The harness makes one attempt to acquire the

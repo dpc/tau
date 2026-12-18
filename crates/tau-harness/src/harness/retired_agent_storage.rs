@@ -107,6 +107,18 @@ struct Reload {
 }
 
 impl Harness {
+    /// Serialize automatic retirements behind release and explicit reloads.
+    pub(super) fn retirement_pending(&self) -> bool {
+        let storage = &self.session_runtime.retired_storage;
+        storage.active.is_some()
+            || !storage.scheduled.is_empty()
+            || !self
+                .agent_runtime
+                .agent_registry
+                .pending_operator_unloads
+                .is_empty()
+    }
+
     /// A committed reload may still owe publications ordered behind it.
     pub(super) fn has_queued_retired_work(&self, id: &AgentId) -> bool {
         self.session_runtime

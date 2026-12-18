@@ -28,6 +28,12 @@ Interactive sessions normally stop when the last UI quits. `:detach` keeps the
 daemon alive; `:quit-session` requests shutdown. SIGINT/SIGTERM normally shut
 down in order; a second signal can interrupt cleanup.
 
+By default (`agent_idle_unload: 4h`), the harness retires eligible `active_auto`
+delegates after four hours of inactivity. Main and adopted workers do not
+qualify. Set `agent_idle_unload` to `null` to disable automatic retirement.
+Use `:agent load <id>` to restore a settled worker. Reloading does not restore
+watches or VM state.
+
 Opt-in `session_idle_shutdown: 48h` in `harness.yaml` stops an idle daemon;
 default `null` disables it. Accepted prompts, in-flight inference/tools, and
 input waits keep it active; passive probes, attached UIs, and scheduled timers

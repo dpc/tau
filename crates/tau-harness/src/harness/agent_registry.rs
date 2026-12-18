@@ -1198,6 +1198,7 @@ impl Harness {
             conv.identity.restored_tool_backed_start = false;
             conv.identity.task_name = None;
             conv.identity.delegate_input_stats = Default::default();
+            self.track_delegate(cid, false);
         }
     }
 
@@ -1421,6 +1422,7 @@ impl Harness {
                 .get(declaration.agent_id.as_str())
                 .cloned()
         {
+            self.runtime_io.delegates.reset(&cid);
             self.emit_agent_stats_updated(&cid);
         }
     }
@@ -1447,6 +1449,7 @@ impl Harness {
                 .get(agent_id.as_str())
                 .cloned()
             {
+                self.runtime_io.delegates.reset(&cid);
                 self.emit_agent_stats_updated(&cid);
             }
         }
@@ -1531,6 +1534,7 @@ impl Harness {
             .get(agent_id.as_str())
             .cloned()
         {
+            self.runtime_io.delegates.reset(&cid);
             self.emit_agent_stats_updated(&cid);
         }
         Ok(())
@@ -1799,6 +1803,7 @@ impl Harness {
 
     /// Tear down runtime state only after any marked prompt closure committed.
     pub(super) fn remove_agent_after_prompt_closure(&mut self, cid: &AgentId) {
+        self.runtime_io.delegates.remove(cid);
         self.runtime_io.codemode.retire_agent(cid);
         self.release_provider_attempt_for_agent(cid);
         if let Some(retry) = self

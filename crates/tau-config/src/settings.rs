@@ -1240,6 +1240,8 @@ pub struct HarnessSettings {
     pub session_retention: Option<RetentionDuration>,
     /// Optional inactivity period before the running session shuts down.
     pub session_idle_shutdown: Option<RetentionDuration>,
+    /// How long completed delegates stay reachable while idle.
+    pub agent_idle_unload: Option<RetentionDuration>,
     /// Optional lifetime of unreferenced durable agent transcripts.
     pub agent_retention: Option<RetentionDuration>,
     /// Optional lifetime of non-authoritative session diagnostic files.
@@ -1365,6 +1367,8 @@ struct HarnessSettingsWire {
     session_retention: Option<RetentionDuration>,
     /// Optional runtime inactivity period before session shutdown.
     session_idle_shutdown: Option<RetentionDuration>,
+    /// How long completed delegates stay reachable while idle.
+    agent_idle_unload: Option<RetentionDuration>,
     /// Optional unreferenced durable-agent retention.
     agent_retention: Option<RetentionDuration>,
     /// Optional non-authoritative session diagnostic retention.
@@ -1516,6 +1520,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             },
             session_retention: wire.session_retention,
             session_idle_shutdown: wire.session_idle_shutdown,
+            agent_idle_unload: wire.agent_idle_unload,
             agent_retention: wire.agent_retention,
             diagnostic_retention: wire.diagnostic_retention,
             blob_retention: wire.blob_retention,
@@ -2851,6 +2856,12 @@ impl HarnessSettings {
     #[must_use]
     pub fn session_idle_shutdown(&self) -> Option<Duration> {
         self.session_idle_shutdown.map(RetentionDuration::duration)
+    }
+
+    /// Returns the idle grace period for completed delegates.
+    #[must_use]
+    pub fn agent_idle_unload(&self) -> Option<Duration> {
+        self.agent_idle_unload.map(RetentionDuration::duration)
     }
 
     /// Returns the configured unreferenced-agent retention duration.
@@ -5118,6 +5129,7 @@ fn validate_retention_config_values(
     for key in [
         "session_retention",
         "session_idle_shutdown",
+        "agent_idle_unload",
         "agent_retention",
         "diagnostic_retention",
         "blob_retention",

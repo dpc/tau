@@ -765,7 +765,11 @@ impl Harness {
         .flatten()
         .min();
         let sweep = self.runtime_io.transcripts.next;
-        let deadline = next_work.map_or(sweep, |work| work.min(sweep));
+        let retirement = self.runtime_io.delegates.next();
+        let deadline = next_work
+            .into_iter()
+            .chain(retirement)
+            .fold(sweep, Instant::min);
         let timeout = deadline.saturating_duration_since(Instant::now());
         match self.runtime_io.rx.recv_timeout(timeout) {
             Ok(event) => {
@@ -798,8 +802,12 @@ impl Harness {
                 // Only maintain between publications, after an empty receive
                 // and when neither runtime deadlines nor shutdown are due.
                 let now = Instant::now();
-                if sweep <= now && next_work.is_none_or(|work| work > now) {
-                    self.maintain_idle_transcripts(now);
+                if next_work.is_none_or(|work| work > now) {
+                    if sweep <= now {
+                        self.maintain_idle_transcripts(now);
+                    } else if retirement.is_some_and(|due| due <= now) {
+                        self.maintain_idle_delegates(now);
+                    }
                 }
                 self.process_runtime_deadlines();
                 RuntimeEventWait::DeadlineElapsed

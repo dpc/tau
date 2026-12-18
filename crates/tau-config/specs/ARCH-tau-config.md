@@ -130,6 +130,10 @@ Harness configuration files and dotted `--harness-config` overrides use the
 documented snake_case schema. Unknown spellings fail validation rather than
 being normalized across source layers.
 
+`agent_idle_unload` controls when the running daemon retires completed delegates.
+It defaults to `4h` and follows the same rules for positive durations,
+inheritance, and `null` as the cleanup settings below.
+
 `session_retention`, `agent_retention`, and `diagnostic_retention` are
 independent nullable startup-cleanup policies. Values use a positive ASCII
 decimal followed by exactly one `s`, `m`, `h`, `d`, or `w`; `null` disables one

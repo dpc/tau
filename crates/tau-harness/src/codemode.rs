@@ -425,6 +425,14 @@ impl Runtime {
         }
     }
 
+    /// Preserve unread results and active VM operations through idle
+    /// retirement.
+    pub(crate) fn has_vm_work(&self, cid: &AgentId) -> bool {
+        self.vms
+            .iter()
+            .any(|((owner, ..), vm)| owner == cid && !vm.reclaimable())
+    }
+
     /// Require the original VM and a quiescent owner, including unread results.
     pub(crate) fn ready_to_finish(&self, cid: &AgentId, source: &Arc<AtomicBool>) -> bool {
         let mut current = false;

@@ -1433,6 +1433,38 @@ fn session_idle_shutdown_is_optional_layered_and_positive() {
     }
 }
 
+#[test]
+fn agent_idle_unload_is_optional_layered_and_positive() {
+    assert_eq!(
+        HarnessSettings::built_in().agent_idle_unload(),
+        Some(Duration::from_secs(14400))
+    );
+    let td = TempDir::new().expect("tempdir");
+    let path = td.path().join("harness.yaml");
+    std::fs::write(&path, "agent_idle_unload: 48h\n").expect("write settings");
+    assert_eq!(
+        load_harness_settings_in(&dirs_with_config(td.path()))
+            .expect("load delegate idle unload")
+            .agent_idle_unload(),
+        Some(Duration::from_secs(48 * 60 * 60))
+    );
+    std::fs::write(&path, "agent_idle_unload: null\n").expect("disable settings");
+    assert_eq!(
+        load_harness_settings_in(&dirs_with_config(td.path()))
+            .expect("load disabled delegate idle unload")
+            .agent_idle_unload(),
+        None
+    );
+    for invalid in ["0s", "1.5h", "48", "-1h"] {
+        std::fs::write(&path, format!("agent_idle_unload: {invalid}\n"))
+            .expect("write invalid settings");
+        assert!(
+            load_harness_settings_in(&dirs_with_config(td.path())).is_err(),
+            "{invalid} must fail"
+        );
+    }
+}
+
 /// Ensures non-authoritative diagnostic cleanup defaults to thirty days and
 /// can be disabled independently from whole-session retention.
 #[test]

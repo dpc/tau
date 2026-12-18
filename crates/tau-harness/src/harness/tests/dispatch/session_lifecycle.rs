@@ -1196,6 +1196,10 @@ fn cold_restored_completed_worker_is_ordinary_and_remains_loaded() {
         },
     )
     .expect("submit fresh worker turn");
+    assert!(
+        h.runtime_io.delegates.next().is_none(),
+        "human adoption retires automatic unload authority"
+    );
     assert_eq!(
         h.agent_runtime
             .agent_registry
@@ -2079,6 +2083,10 @@ fn configured_input_wait_bounds_drive_wait_registration() {
     h.shutdown().expect("shutdown");
 }
 fn completed_delegate(h: &mut Harness) -> AgentId {
+    finish_delegate(h, false)
+}
+
+fn finish_delegate(h: &mut Harness, steered: bool) -> AgentId {
     h.config.selected_model = Some("test/model".into());
     let _delegate_events = connect_test_tool(h, "conn-cold-delegate");
     let parent_cid = ensure_test_user_agent(h);
@@ -2101,6 +2109,24 @@ fn completed_delegate(h: &mut Harness) -> AgentId {
         .iter()
         .find_map(|(prompt_id, cid)| (cid == &worker_cid).then_some(prompt_id.clone()))
         .expect("worker prompt");
+    if steered {
+        h.publish_for_agent(
+            &worker_cid,
+            Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                internal_content: None,
+                delayed: false,
+                self_compaction_terminal: None,
+                inference_activation: false,
+                submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+                agent_id: worker_agent_id.clone(),
+                text: "human steer".into(),
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::User,
+                internal_kind: None,
+                ctx_id: None,
+            }),
+        );
+    }
     let mut completed = provider_text_response(
         &worker_prompt_id,
         worker_agent_id.clone(),
@@ -2257,8 +2283,19 @@ fn operator_reload_refuses_locked_missing_and_rejected_membership() {
         Some(Loaded::JournalMissing)
     );
     std::fs::rename(&backup, &journal).expect("restore");
-    reject_next_semantic_admission(&h);
+    use super::super::agent_unload_storage::{intercept, reply};
+    let _interceptor = intercept(
+        &mut h,
+        vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )],
+    );
     request_load(&mut h, &id, "rejected");
+    drive_storage_until(&mut h, |h| {
+        h.runtime_io.publication.pending_intercept.is_some()
+    });
+    reject_next_semantic_admission(&h);
+    reply(&mut h, None);
     await_cold_storage(&mut h, &id);
     assert_eq!(
         load_result(&frames, "rejected"),
@@ -2296,15 +2333,26 @@ fn operator_reload_failed_discovery_reports_runtime_unavailable_after_commit() {
         .as_ref()
         .expect("owner")
         .clone();
-    owner.reject_admissions_after_for_test(1, 1);
+    // Park the exact discovery append so unrelated metadata cannot consume
+    // the injected failure during asynchronous reload.
+    use super::super::agent_unload_storage::{intercept, reply};
+    let _interceptor = intercept(
+        &mut h,
+        vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_INITIALIZATION_CONTEXT_SET,
+        )],
+    );
     request_load(&mut h, &id, "load");
     drive_storage_until(&mut h, |h| {
-        h.prompt_coordination
-            .context_discovery
-            .pending_agents
-            .get(&id)
-            .is_some_and(|pending| pending.retained_install.is_some())
+        h.runtime_io.publication.pending_intercept.is_some()
     });
+    reject_next_semantic_admission(&h);
+    reply(&mut h, None);
+    assert!(
+        h.prompt_coordination.context_discovery.pending_agents[&id]
+            .retained_install
+            .is_some()
+    );
     assert_eq!(load_result(&frames, "load"), None);
     let lease = h
         .session_runtime
@@ -2347,4 +2395,251 @@ fn operator_reload_failed_discovery_reports_runtime_unavailable_after_commit() {
         })
         .collect::<Vec<_>>();
     assert_eq!(seen, ["started", "unavailable", "result"]);
+}
+
+/// Exercise the actual journal reader, durable membership and explicit
+/// load path; no sleeping through an artificial grace interval.
+#[test]
+fn idle_delegate_warm_and_restored_retire_only_after_fresh_grace() {
+    for restart in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let sp = td.path().join("state");
+        let mut h = echo_harness(&sp).expect("start");
+        let id = completed_delegate(&mut h);
+        if restart {
+            h.shutdown().expect("shutdown");
+            drop(h);
+            h = echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+                .expect("resume");
+        }
+        let frames = connect_operator(&mut h);
+        let now = path_std_time::Instant::now();
+        let grace = h
+            .config
+            .accepted_harness_settings
+            .agent_idle_unload()
+            .expect("enabled");
+        h.maintain_idle_delegates(now);
+        h.maintain_idle_delegates(now + grace - path_std_time::Duration::from_millis(1));
+        assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+        assert_eq!(
+            h.runtime_io.delegates.next(),
+            Some(now + grace),
+            "restart={restart}"
+        );
+        h.maintain_idle_delegates(now + grace);
+        drive_harness_until_history_complete(&mut h);
+        assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+        h.maintain_idle_delegates(now + grace + path_std_time::Duration::from_secs(1));
+        assert!(
+            !h.agent_runtime.agent_registry.roster_loaded.contains(&id),
+            "restart={restart}"
+        );
+        assert!(h.runtime_io.delegates.next().is_none());
+        assert!(
+            !h.agent_runtime
+                .agent_watch
+                .reverse
+                .contains_key(id.as_str())
+        );
+        assert!(
+            !frames
+                .lock()
+                .expect("frames")
+                .iter()
+                .any(|f| matches!(f.frame, HarnessOutputMessage::UnloadSessionAgentResult(_)))
+        );
+        request_load(&mut h, &id, "after-auto");
+        drive_storage_until(&mut h, |_| load_result(&frames, "after-auto").is_some());
+        assert_eq!(load_result(&frames, "after-auto"), Some(Loaded::Loaded));
+        assert!(h.runtime_io.delegates.next().is_none());
+        assert!(!h.agent_has_accepted_work(&id, &id));
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn idle_delegate_disabled_never_schedules() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    h.config.accepted_harness_settings.agent_idle_unload = None;
+    let _id = completed_delegate(&mut h);
+    assert!(h.runtime_io.delegates.next().is_none());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn idle_delegate_ignores_stale_expiry_and_respects_live_obligations() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let id = completed_delegate(&mut h);
+    let cid = h.agent_runtime.agent_registry.agent_routes[&id].clone();
+    let mut now = path_std_time::Instant::now();
+    let grace = h
+        .config
+        .accepted_harness_settings
+        .agent_idle_unload()
+        .expect("enabled");
+    h.maintain_idle_delegates(now);
+    now += grace;
+    h.maintain_idle_delegates(now);
+    drive_harness_until_history_complete(&mut h);
+    let source = crate::test_connection_id("timer");
+    h.agent_runtime
+        .agent_runtime_indicators
+        .entry(source.clone())
+        .or_default()
+        .insert(
+            id.clone(),
+            [tau_proto::AgentRuntimeIndicator::TimerScheduled]
+                .into_iter()
+                .collect(),
+        );
+    now += path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(now);
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    h.clear_agent_runtime_indicators_for_source(&source);
+    h.maintain_idle_delegates(now);
+    now += grace - path_std_time::Duration::from_millis(1);
+    h.maintain_idle_delegates(now);
+    assert_eq!(
+        h.runtime_io.delegates.next(),
+        Some(now + path_std_time::Duration::from_millis(1))
+    );
+    for mode in [
+        tau_proto::AgentNavigationMode::Active,
+        tau_proto::AgentNavigationMode::Suspended,
+    ] {
+        h.write_loaded_agent_navigation_mode(&id, mode)
+            .expect("navigation");
+        now += grace;
+        h.maintain_idle_delegates(now);
+        assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    }
+    h.write_loaded_agent_navigation_mode(&id, tau_proto::AgentNavigationMode::ActiveAuto)
+        .expect("auto");
+    h.maintain_idle_delegates(now);
+    h.agent_runtime
+        .agent_watch
+        .forward
+        .entry(id.to_string())
+        .or_default()
+        .insert("main".to_string());
+    now += grace;
+    h.maintain_idle_delegates(now);
+    assert!(!h.delegate_history_pending());
+    h.agent_runtime.agent_watch.forward.remove(id.as_str());
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("delegate")
+        .dispatch
+        .pending_replay_activation = true;
+    now += grace;
+    h.maintain_idle_delegates(now);
+    assert!(!h.delegate_history_pending());
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("delegate")
+        .dispatch
+        .pending_replay_activation = false;
+    now += grace;
+    h.maintain_idle_delegates(now);
+    now += grace;
+    h.maintain_idle_delegates(now);
+    drive_harness_until_history_complete(&mut h);
+    reject_next_semantic_admission(&h);
+    now += path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(now);
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    assert!(
+        !h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .terminating
+    );
+    assert!(
+        !h.agent_runtime
+            .agent_watch
+            .expected_unloads
+            .contains(id.as_str())
+    );
+    assert_eq!(h.runtime_io.delegates.next(), Some(now + grace));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn idle_delegate_reservation_blocks_racing_operator() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let id = completed_delegate(&mut h);
+    let frames = connect_operator(&mut h);
+    connect_test_tool(&mut h, "interceptor");
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::SESSION_AGENT_UNLOADED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interceptor");
+    let now = path_std_time::Instant::now();
+    let grace = h
+        .config
+        .accepted_harness_settings
+        .agent_idle_unload()
+        .expect("enabled");
+    h.maintain_idle_delegates(now);
+    h.maintain_idle_delegates(now + grace);
+    drive_harness_until_history_complete(&mut h);
+    h.maintain_idle_delegates(now + grace + path_std_time::Duration::from_secs(1));
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    let unload = request(id.clone());
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&frames, &unload),
+        Some(tau_proto::UnloadSessionAgentOutcome::AlreadyUnloading)
+    );
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release unload");
+    assert!(!h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn idle_delegate_human_steering_before_detachment_protects_across_restart() {
+    let td = TempDir::new().expect("tempdir");
+    let sp = td.path().join("state");
+    let mut h = echo_harness(&sp).expect("start");
+    let id = finish_delegate(&mut h, true);
+    assert!(
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("journal")
+            .iter()
+            .any(|r| matches!(r.event, Event::AgentPromptSteered(_)))
+    );
+    assert!(h.runtime_io.delegates.next().is_none());
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h = echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+        .expect("resume");
+    assert!(
+        h.agent_runtime
+            .agent_registry
+            .agent_routes
+            .contains_key(&id)
+    );
+    assert!(h.runtime_io.delegates.next().is_none());
+    h.shutdown().expect("shutdown");
 }

@@ -3478,6 +3478,9 @@ impl Harness {
         completion: Option<&AgentPublishCompletion>,
     ) {
         self.observe_live_ui_alert(event);
+        if append_outcome.is_some() {
+            self.observe_delegate_work(event);
+        }
         if let Event::ProviderResponseFinished(response) = event {
             // Completion reducers may synchronously prepare a continuation
             // before the terminal publisher returns to its normal cleanup.
@@ -3674,6 +3677,7 @@ impl Harness {
             && agent.turn.outer_turn.owned_id() == Some(&finished.outer_turn_id)
         {
             agent.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::None;
+
             agent.turn.finished_normally = agent.turn.terminal_notice_eligible
                 && agent.turn.terminal_outer_turn_id.as_ref() == Some(&finished.outer_turn_id);
             agent.turn.automatic_compaction.clear_decision();
@@ -5057,6 +5061,7 @@ impl Harness {
                 .tool_runtime
                 .output_residencies
                 .retain(|_, owner| owner != &cid);
+            self.runtime_io.delegates.remove(&cid);
             self.runtime_io.codemode.retire_agent(&cid);
             self.agent_runtime.agent_registry.agents.remove(&cid);
             self.cancel_agent_synchronized_publications(&cid);

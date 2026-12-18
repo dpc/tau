@@ -16,7 +16,14 @@ For changes to event persistence, sequencing authority, replay, or logging
 behavior, follow the approval requirements in
 [GATE-persistence-and-extension-interface-change-approval](../../../specs/GATE-persistence-and-extension-interface-change-approval.md).
 
-## Operator saved-agent unload
+## Saved-agent unload
+
+For idle retirement, the harness uses the operator unload reservation and
+rollback path without a requester or RPC reply. After processing due work, it
+checks one candidate at an empty receive cut. If it defers history validation,
+it rechecks the exact incarnation, append cut, and inactivity once validation
+finishes. Each reservation waits for the prior writer to release. A rejected
+candidate must complete a fresh grace period.
 
 Saved-agent unload preflight atomically installs a runtime-only reservation and
 terminating barrier. The existing immutable `session.agent_unloaded` then

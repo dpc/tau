@@ -119,6 +119,36 @@ impl Harness {
     }
 
     pub(super) fn prepare_operator_runtime(&mut self, id: &AgentId) -> Result<Agent, LoadOutcome> {
+        let role = self.validate_saved_delegate(id)?;
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(id.as_str())
+            .expect("validated");
+        let head = tree.head();
+        let display_name = tree.display_name().map(str::to_owned);
+        let incarnation = self.mint_agent_runtime_incarnation();
+        let mut agent = Agent::new(
+            id.clone(),
+            incarnation,
+            self.session_runtime.current_session_id.clone(),
+            tau_proto::PromptOriginator::User,
+            head,
+            None,
+        );
+        agent.identity.agent_id = Some(id.clone());
+        agent.identity.role = Some(role);
+        agent.identity.display_name = display_name;
+        agent.turn.finished_normally = true;
+        Ok(agent)
+    }
+
+    /// Shared with idle retirement: never deliberately strand a delegate
+    /// whose current journal could not be explicitly loaded.
+    pub(in crate::harness) fn validate_saved_delegate(
+        &self,
+        id: &AgentId,
+    ) -> Result<String, LoadOutcome> {
         let store = &self.session_runtime.agent_store;
         let tree = store
             .agent(id.as_str())
@@ -164,22 +194,7 @@ impl Harness {
         {
             return Err(LoadOutcome::Unsettled);
         }
-        let head = tree.head();
-        let display_name = tree.display_name().map(str::to_owned);
-        let incarnation = self.mint_agent_runtime_incarnation();
-        let mut agent = Agent::new(
-            id.clone(),
-            incarnation,
-            self.session_runtime.current_session_id.clone(),
-            restored.originator,
-            head,
-            None,
-        );
-        agent.identity.agent_id = Some(id.clone());
-        agent.identity.role = Some(role);
-        agent.identity.display_name = display_name;
-        agent.turn.finished_normally = true;
-        Ok(agent)
+        Ok(role)
     }
 
     /// Startup's ordinary-worker classification also covers user adoption and

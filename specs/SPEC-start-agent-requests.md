@@ -106,7 +106,9 @@ run-local request owner and result route, and does not emit
 occurred after durable terminal evidence but before warm detachment. A fresh
 user turn is ordinary agent work: its terminal response neither emits another
 `agent.start_result` nor unloads the worker. The immutable `agent.started`
-parent supplies the restored delegated navigation default.
+parent supplies the restored delegated navigation default. Separate from request
+completion, `agent_idle_unload` can retire a settled delegate later. See
+[session state](../crates/tau-harness/specs/SPEC-tau-harness-session-state.md).
 
 Only an eligible accepted canonical response proves response-based completion;
 a status-challenged candidate cannot do so, even if its reminder or continuation

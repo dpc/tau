@@ -155,6 +155,22 @@ impl Harness {
         })
     }
 
+    /// Service roles survive quiet conversations, even on a live-only route.
+    pub(super) fn owns_channel_route(&self, id: &AgentId) -> bool {
+        let assigned = |a: &RouteAssignment| &a.target.agent == id || &a.issuer.agent == id;
+        let routes = &self.extensions.channel_routes;
+        self.stable_routes()
+            .iter()
+            .filter_map(|r| r.assignment.as_ref())
+            .any(assigned)
+            || routes.catalogs.values().any(|cat| {
+                cat.live.values().any(|(_, a)| assigned(a))
+                    || cat.handoffs.values().any(|slot| slot.involves(id))
+                    || cat.resources.values().any(|r| &r.ordinary == id)
+            })
+            || self.has_pending_handoff(id)
+    }
+
     fn stable_routes(&self) -> &[SessionChannelRouteChanged] {
         self.session_runtime
             .store

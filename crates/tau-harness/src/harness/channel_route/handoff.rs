@@ -493,6 +493,13 @@ impl Harness {
         self.abandon_handoffs(|p| p.deadline <= deadline);
     }
 
+    pub(super) fn has_pending_handoff(&self, id: &AgentId) -> bool {
+        self.extensions.channel_routes.transfers.values().any(|p| {
+            &p.invoke.binding.issuer.member.agent == id
+                || &p.invoke.binding.target.member.agent == id
+        })
+    }
+
     pub(in crate::harness) fn retire_agent_routes(&mut self, id: &AgentId) {
         self.abandon_handoffs(|p| {
             &p.invoke.binding.issuer.member.agent == id

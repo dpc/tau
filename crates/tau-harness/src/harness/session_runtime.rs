@@ -1868,6 +1868,7 @@ impl Harness {
         self.try_publish_ready_uncertain_supersessions();
         self.try_advance_queue();
         self.finish_history_startup();
+        self.runtime_io.delegates.startup_complete();
         Ok(())
     }
 
@@ -2787,6 +2788,22 @@ impl Harness {
                     .agent_registry
                     .agents
                     .insert(cid.clone(), conv);
+            }
+            // Capture detached completion while startup history is pinned.
+            // Never synthesize a restored Done work-status report.
+            if navigation_mode == tau_proto::AgentNavigationMode::ActiveAuto
+                && self
+                    .config
+                    .accepted_harness_settings
+                    .agent_idle_unload()
+                    .is_some()
+                && self.agent_runtime.agent_registry.agents[&cid]
+                    .identity
+                    .originator
+                    .is_user()
+                && self.restored_delegate_finished(&agent_id)
+            {
+                self.track_delegate(&cid, true);
             }
             // Restoration can synchronously publish successor starts and watch
             // projections. Put the runtime behind discovery before either can
