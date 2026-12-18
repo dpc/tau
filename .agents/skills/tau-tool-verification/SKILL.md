@@ -89,7 +89,9 @@ through the shared renderer, not a second local text formatter.
 For directory-lock contention, check that the one-time waiting message identifies
 a blocking agent, the lock kind (or earlier queued request), and the overlapping
 path. Use this best-effort snapshot as a contact hint; it may become stale and
-does not establish current lock ownership.
+does not establish current lock ownership. Check that a blocked patch shows
+its byte size in the UI and requested paths in the diagnostic. Cancellation
+must release its queue position even if it races waiter registration.
 
 Your goal is to verify if basic Tau harness tools still work as expected,
 and conform to our standards and guidelines.

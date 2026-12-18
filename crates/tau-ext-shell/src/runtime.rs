@@ -228,8 +228,10 @@ impl ShellRuntime {
         self.shutdown_generation_counter.advance();
         // Dir-lock waiters must be woken before the scheduler is dropped,
         // because scheduler drop joins workers that may be blocked on locks.
-        self.lock_manager.shutdown();
         self.cancellation.lifecycles.prepare_shutdown();
+        #[cfg(test)]
+        self.cancellation.lifecycles.test_before_lock_sweep();
+        self.lock_manager.shutdown();
         if let Some(scheduler) = &self.scheduler {
             scheduler.cancel_all_queued();
         }
@@ -534,14 +536,11 @@ impl ShellRuntime {
         self.cancellation.sockets.retire(&unloaded.agent_id);
         self.orders.unload(&unloaded.agent_id);
         self.cancel_user_commands_for_agent(&unloaded.agent_id);
-        self.lock_manager.release_agent(&unloaded.agent_id);
+        self.retire_locks(&unloaded.agent_id);
         self.lock_receipts.unload(&unloaded.agent_id);
         if let Some(scheduler) = &self.scheduler {
             scheduler.cancel_agent(&unloaded.agent_id);
         }
-        self.cancellation
-            .lifecycles
-            .remove_agent(&unloaded.agent_id);
         self.cwd_state.unset(&unloaded.agent_id);
         self.cwd_state.take_pending_ready(&unloaded.agent_id);
         self.cwd_state.remove_initialization(&unloaded.agent_id);
@@ -1146,16 +1145,24 @@ impl ShellRuntime {
         self.discovery_sources.clear();
     }
 
+    /// Retire admissions before sweeping: a worker missed by the sweep
+    /// must already see retirement when it registers its waiter.
+    fn retire_locks(&self, agent_id: &tau_proto::AgentId) {
+        self.cancellation.lifecycles.remove_agent(agent_id);
+        #[cfg(test)]
+        self.cancellation.lifecycles.test_before_lock_sweep();
+        self.lock_manager.release_agent(agent_id);
+    }
+
     fn handle_start_agent_result(&mut self, result: tau_proto::StartAgentResult) {
         if let Some(agent_id) = self.start_agent_owners.remove(&result.query_id) {
             #[cfg(unix)]
             self.cancellation.sockets.retire(&agent_id);
             self.orders.unload(&agent_id);
-            self.lock_manager.release_agent(&agent_id);
+            self.retire_locks(&agent_id);
             if let Some(scheduler) = &self.scheduler {
                 scheduler.cancel_agent(&agent_id);
             }
-            self.cancellation.lifecycles.remove_agent(&agent_id);
         }
     }
 

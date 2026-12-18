@@ -239,7 +239,10 @@ Scheduler tests cover bounded admission, queued cancellation, drop, worker wakeu
 running-work joins, and cancellation after search work starts. Deterministic
 handoff barriers also cancel after scheduler dequeue and after automatic-lock
 acquisition but before effect start; both regressions require no mutation and
-exactly one cancelled terminal.
+exactly one cancelled terminal. The response-order tests also pause before
+automatic waiter registration and progress submission to verify FIFO and
+barrier release on both backends. Retirement tests cover late automatic
+waiters and unphased manual grants on unload, delegate exit and shutdown.
 Large-argument ownership regressions use 1–8 MiB shell and edit calls to require
 one queued payload allocation, argument-free error/workdir correlation, bounded
 lock-wait snapshots, and unchanged local-to-wire terminal names.

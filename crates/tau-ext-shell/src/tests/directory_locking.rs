@@ -2863,7 +2863,7 @@ fn dir_lock_waiting_progress_preserves_shell_mode() {
         panic!("expected tool started");
     };
     ownership_probe::start("blocked-shell");
-    let progress = crate::dir_lock::waiting_progress(
+    let (progress, _) = crate::dir_lock::waiting_progress(
         &invoke,
         &[tempdir.path().to_path_buf()],
         Some(path_crate_tools_shell::ShellCommandMode::visible(

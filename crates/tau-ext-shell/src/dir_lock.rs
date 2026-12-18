@@ -396,7 +396,7 @@ impl Drop for AutoDirLockGuard {
 
 impl DirLockManager {
     /// Add one best-effort blocker snapshot without changing lock admission.
-    pub(crate) fn annotate_wait_progress(&self, progress: &mut ToolProgress) {
+    pub(crate) fn annotate_wait_progress(&self, progress: &mut ToolProgress, requested: &str) {
         let blocker = if let Some(backend) = self.fs_backend() {
             backend.wait_blocker(&progress.call_id)
         } else {
@@ -407,25 +407,27 @@ impl DirLockManager {
                 .position(|waiter| waiter.call_id == progress.call_id)
                 .and_then(|pos| state.wait_blocker(pos))
         };
-        Self::annotate_blocker(progress, blocker.as_ref());
+        Self::annotate_blocker(progress, requested, blocker.as_ref());
     }
 
     /// Reuse the captured admission snapshot for UI-only diagnostics.
-    fn annotate_blocker(progress: &mut ToolProgress, blocker: Option<&WaitBlocker>) {
+    fn annotate_blocker(
+        progress: &mut ToolProgress,
+        requested: &str,
+        blocker: Option<&WaitBlocker>,
+    ) {
         if let Some(blocker) = blocker {
             // Reserve space for the contactable owner before requested paths.
             let message =
                 format!("waiting for directory lock; blocker snapshot: {blocker}; requested: ");
             let remaining = 4096_usize.saturating_sub(message.len());
-            let requested = progress
-                .display
-                .as_ref()
-                .map_or("", |display| display.args.as_str());
             let mut end = remaining.min(requested.len());
             while !requested.is_char_boundary(end) {
                 end -= 1;
             }
             progress.message = Some(format!("{message}{}", &requested[..end]));
+        } else {
+            progress.message = Some(format!("waiting for directory lock: {requested}"));
         }
     }
     /// Reconfigure the directory-lock storage backend.
@@ -779,14 +781,17 @@ impl DirLockManager {
         dir: PathBuf,
         on_wait: F,
         policy: LockWaitPolicy,
-        dispatch: Option<&Dispatch>,
+        lifecycle: Option<&ToolLifecycle>,
     ) -> Result<tau_proto::ObservationId, ManualLockAcquireError>
     where
         F: FnOnce(Option<WaitBlocker>),
     {
         let admission_guard = self.backend_admission_gate();
         // Disable/unload can win even after dequeue and before registration.
-        if dispatch.is_some_and(Dispatch::revoked) {
+        let dispatch = lifecycle.and_then(ToolLifecycle::response_dispatch);
+        if lifecycle.is_some_and(ToolLifecycle::owner_retired)
+            || dispatch.as_deref().is_some_and(Dispatch::revoked)
+        {
             return Err(ManualLockAcquireError::Cancelled);
         }
         if let Some(backend) = self.fs_backend() {
@@ -1526,7 +1531,8 @@ fn dispatch_dir_lock_update(
     request: DirLockToolRequest,
     lifecycle: ToolLifecycle,
 ) {
-    let wait_progress = waiting_progress(&invoke, std::slice::from_ref(&request.dir), None);
+    let (wait_progress, requested) =
+        waiting_progress(&invoke, std::slice::from_ref(&request.dir), None);
     let wait_tx = tx.clone();
     let wait_manager = manager.clone();
     let wait_call_id = invoke.call_id.clone();
@@ -1552,7 +1558,7 @@ fn dispatch_dir_lock_update(
             request.dir.clone(),
             move |blocker| {
                 let mut wait_progress = wait_progress;
-                DirLockManager::annotate_blocker(&mut wait_progress, blocker.as_ref());
+                DirLockManager::annotate_blocker(&mut wait_progress, &requested, blocker.as_ref());
                 let text = blocker.as_ref().map_or_else(
                     || "status: waiting\nblocker_snapshot: unavailable".to_owned(),
                     WaitBlocker::render,
@@ -1575,7 +1581,7 @@ fn dispatch_dir_lock_update(
                 }
             },
             LockWaitPolicy::default(),
-            tx.dispatch.as_deref(),
+            Some(&lifecycle),
         )
     });
 
@@ -1788,13 +1794,13 @@ pub(crate) fn automatic_lock_dirs_for_tool_in_dir(
     }
 }
 
-/// Build a progress payload that replaces the live tool block while waiting for
-/// a directory update lock.
+/// Build a [replacement status line](ToolUseState#tool-status-line-guidelines)
+/// and separate bounded directory text for the blocker diagnostic.
 pub(crate) fn waiting_progress(
     invoke: &ToolStarted,
     dirs: &[PathBuf],
     shell_command_mode: Option<path_crate_tools::shell::ShellCommandMode>,
-) -> ToolProgress {
+) -> (ToolProgress, String) {
     const MAX_WAIT_DISPLAY_BYTES: usize = 4096;
     let dirs_display = bounded_dirs_display(dirs, MAX_WAIT_DISPLAY_BYTES);
     let mut display = match shell_command_mode {
@@ -1815,13 +1821,16 @@ pub(crate) fn waiting_progress(
     let progress = ToolProgress {
         call_id: invoke.call_id.clone(),
         tool_name: invoke.tool_name.clone(),
-        message: Some(format!("waiting for directory lock: {dirs_display}")),
+        message: None,
         progress: None,
         display: Some(display),
     };
     #[cfg(test)]
-    ownership_probe::record_wait_snapshot(&invoke.call_id, retained_wait_text_bytes(&progress));
-    progress
+    ownership_probe::record_wait_snapshot(
+        &invoke.call_id,
+        retained_wait_text_bytes(&progress) + dirs_display.len(),
+    );
+    (progress, dirs_display)
 }
 
 /// Format directory paths directly into one bounded UTF-8 wait label.

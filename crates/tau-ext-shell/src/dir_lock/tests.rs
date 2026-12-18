@@ -284,10 +284,10 @@ fn wait_diagnostics_identify_holders_and_preserve_cancellation() {
                     agent_id: agent_id("waiter"),
                     originator: tau_proto::PromptOriginator::User,
                 };
-                let mut progress =
+                let (mut progress, dirs) =
                     waiting_progress(&invoke, std::slice::from_ref(&requested), None);
                 let on_wait = || {
-                    manager.annotate_wait_progress(&mut progress);
+                    manager.annotate_wait_progress(&mut progress, &dirs);
                     let message = progress.message.as_deref().expect("message");
                     assert!(message.contains("agent holder"));
                     assert!(message.contains(if automatic {
@@ -378,7 +378,8 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
             originator: tau_proto::PromptOriginator::User,
         };
         let requested = path("/diagnostic/parent/other");
-        let mut progress = waiting_progress(&invoke, std::slice::from_ref(&requested), None);
+        let (mut progress, dirs) =
+            waiting_progress(&invoke, std::slice::from_ref(&requested), None);
         let result = manager.acquire_manual_snapshot(
             invoke.call_id.clone(),
             invoke.agent_id.clone(),
@@ -389,7 +390,7 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
                 assert!(text.contains("blocker_kind: earlier_queued_request"));
                 assert!(text.contains("blocker_agent: earlier"));
                 assert!(text.ends_with("blocker_directory: /diagnostic/parent"));
-                DirLockManager::annotate_blocker(&mut progress, Some(&blocker));
+                DirLockManager::annotate_blocker(&mut progress, &dirs, Some(&blocker));
                 assert!(manager.cancel_waiting_call(&invoke.call_id));
             },
             LockWaitPolicy::default(),
@@ -426,16 +427,16 @@ fn wait_diagnostics_bound_unicode_and_tolerate_disappearing_waiter() {
         agent_id: agent_id("waiter"),
         originator: tau_proto::PromptOriginator::User,
     };
-    let mut progress = waiting_progress(&invoke, std::slice::from_ref(&requested), None);
+    let (mut progress, dirs) = waiting_progress(&invoke, std::slice::from_ref(&requested), None);
     let mut fallback = progress.clone();
     let result = manager.acquire_manual(
         invoke.call_id.clone(),
         invoke.agent_id.clone(),
         requested,
         || {
-            manager.annotate_wait_progress(&mut progress);
+            manager.annotate_wait_progress(&mut progress, &dirs);
             assert!(manager.cancel_waiting_call(&invoke.call_id));
-            manager.annotate_wait_progress(&mut fallback);
+            manager.annotate_wait_progress(&mut fallback, &dirs);
         },
     );
     assert!(matches!(result, Err(ManualLockAcquireError::Cancelled)));

@@ -2248,21 +2248,22 @@ fn dispatch_locked_tool_invoke(
         .then_some(ShellCommandMode::visible(ShellAccessMode::ReadWrite));
 
     let lock_wait_started = Instant::now();
-    let wait_progress = crate::dir_lock::waiting_progress(&invoke, &dirs, shell_command_mode);
-    let wait_tx = tx.clone();
-    let diagnostic_manager = lock_manager.clone();
-    let on_wait = move || {
-        let mut wait_progress = wait_progress;
-        diagnostic_manager.annotate_wait_progress(&mut wait_progress);
-        // Keep requested directories in the semantic blocker diagnostic.
-        // Only the patch's UI row should show size in place of targets.
-        if wait_progress.tool_name == APPLY_PATCH_TOOL_NAME
-            && let Some(display) = &mut wait_progress.display
-        {
-            display.args = wait_tx.request_label.as_deref().unwrap_or_default().into();
+    let (mut wait_progress, requested) =
+        crate::dir_lock::waiting_progress(&invoke, &dirs, shell_command_mode);
+    if wait_progress.tool_name == APPLY_PATCH_TOOL_NAME
+        && let Some(display) = &mut wait_progress.display
+    {
+        display.args = tx.request_label.as_deref().unwrap_or_default().into();
+    }
+    let on_wait = || {
+        lock_manager.annotate_wait_progress(&mut wait_progress, &requested);
+        if !lifecycle.report_automatic_wait(wait_progress) {
+            // Cancellation may have swept the queue before we registered.
+            lock_manager.cancel_waiting_call(&invoke.call_id);
         }
-        let _ = wait_tx.report_tool_progress(wait_progress);
     };
+    #[cfg(test)]
+    lifecycle.test_pause_before_lock_waiter_registration();
     let guard = match if shell_command_mode.is_some() {
         lock_manager.acquire_auto_if_manual_covers(
             invoke.call_id.clone(),

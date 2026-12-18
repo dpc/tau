@@ -4,6 +4,7 @@
 mod tests;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 
 use tau_proto::{AgentId, Event, ToolCallId, ToolCancelled, ToolName, ToolType};
@@ -67,6 +68,8 @@ struct Entry {
     registry: Weak<Mutex<HashMap<ToolCallId, Arc<Entry>>>>,
     /// Atomic lifecycle winner protected by one short critical section.
     state: Mutex<State>,
+    /// Retirement revokes pending manual admission even after effect start.
+    owner_retired: AtomicBool,
     #[cfg(test)]
     /// Registry-scoped deterministic handoff barriers.
     hooks: Arc<Mutex<TestHooks>>,
@@ -94,7 +97,11 @@ struct TestHooks {
     after_lock: Option<TestHandoff>,
     /// Barrier after effect start and before active sender registration.
     before_active_registration: Option<TestHandoff>,
-    /// Barrier after effect start and before direct lock-waiter registration.
+    /// Barrier between blocker diagnostics and progress submission.
+    before_wait_progress: Option<TestHandoff>,
+    /// Test coordination between lifecycle retirement and lock cleanup.
+    before_lock_sweep: Option<Box<dyn FnOnce() + Send>>,
+    /// Barrier before manual or automatic lock registration.
     before_lock_waiter_registration: Option<TestHandoff>,
 }
 
@@ -123,6 +130,7 @@ impl ToolLifecycleRegistry {
             tx,
             registry: Arc::downgrade(&self.inner),
             state: Mutex::new(State::BeforeEffect),
+            owner_retired: AtomicBool::new(false),
             #[cfg(test)]
             hooks: Arc::clone(&self.hooks),
         });
@@ -172,7 +180,7 @@ impl ToolLifecycleRegistry {
             .before_active_registration = Some(TestHandoff { reached, resume });
     }
 
-    /// Install a deterministic direct lock-waiter registration barrier.
+    /// Install a deterministic lock-waiter registration barrier.
     #[cfg(test)]
     pub(crate) fn pause_before_lock_waiter_registration(
         &self,
@@ -183,6 +191,39 @@ impl ToolLifecycleRegistry {
             .lock()
             .expect("tool lifecycle test hooks poisoned")
             .before_lock_waiter_registration = Some(TestHandoff { reached, resume });
+    }
+
+    /// Pause before admitting automatic wait progress.
+    #[cfg(test)]
+    pub(crate) fn pause_before_wait_progress(
+        &self,
+        reached: mpsc::SyncSender<()>,
+        resume: mpsc::Receiver<()>,
+    ) {
+        self.hooks.lock().expect("hooks").before_wait_progress =
+            Some(TestHandoff { reached, resume });
+    }
+
+    /// Observe whether the worker has dropped its lifecycle before lock
+    /// cleanup.
+    #[cfg(test)]
+    pub(crate) fn before_lock_sweep(
+        &self,
+        call: &ToolCallId,
+        check: impl FnOnce(&dyn Fn() -> bool) + Send + 'static,
+    ) {
+        let entry = Arc::downgrade(&self.inner.lock().expect("registry")[call]);
+        self.hooks.lock().expect("hooks").before_lock_sweep =
+            Some(Box::new(move || check(&|| entry.strong_count() == 0)));
+    }
+
+    /// Run the installed teardown check outside registry locks.
+    #[cfg(test)]
+    pub(crate) fn test_before_lock_sweep(&self) {
+        let check = self.hooks.lock().expect("hooks").before_lock_sweep.take();
+        if let Some(check) = check {
+            check();
+        }
     }
 
     /// Process cancellation against the call's single lifecycle authority.
@@ -244,6 +285,7 @@ impl ToolLifecycleRegistry {
         };
         let mut removed = Vec::new();
         for entry in entries {
+            entry.owner_retired.store(true, Ordering::Release);
             let mut state = entry.state.lock().expect("tool lifecycle state poisoned");
             if matches!(*state, State::BeforeEffect) {
                 *state = State::Terminal;
@@ -269,6 +311,7 @@ impl ToolLifecycleRegistry {
                 .collect::<Vec<_>>()
         };
         for entry in entries {
+            entry.owner_retired.store(true, Ordering::Release);
             let remove = {
                 let mut state = entry.state.lock().expect("tool lifecycle state poisoned");
                 match *state {
@@ -293,6 +336,29 @@ impl ToolLifecycleRegistry {
 }
 
 impl ToolLifecycle {
+    /// Checked inside manual admission, serialized with owner lock cleanup.
+    pub(crate) fn owner_retired(&self) -> bool {
+        self.entry.owner_retired.load(Ordering::Acquire)
+    }
+
+    /// Order detached progress submission against local cancellation, not
+    /// wire delivery. Keep diagnostics and waiter cleanup outside this lock.
+    pub(crate) fn report_automatic_wait(&self, progress: tau_proto::ToolProgress) -> bool {
+        #[cfg(test)]
+        self.entry
+            .pause_test_handoff(TestHandoffPoint::BeforeWaitProgress);
+        let state = self
+            .entry
+            .state
+            .lock()
+            .expect("tool lifecycle state poisoned");
+        if !matches!(*state, State::BeforeEffect) {
+            return false;
+        }
+        let _ = self.entry.tx.report_tool_progress(progress);
+        true
+    }
+
     /// Extend response settlement through asynchronous cleanup after
     /// cancellation.
     pub(crate) fn response_dispatch(&self) -> Option<Arc<crate::response_order::Dispatch>> {
@@ -383,7 +449,7 @@ impl ToolLifecycle {
             .pause_test_handoff(TestHandoffPoint::BeforeActiveRegistration);
     }
 
-    /// Pause before direct lock-waiter registration when a focused test
+    /// Pause before lock-waiter registration when a focused test
     /// installed a barrier.
     #[cfg(test)]
     pub(crate) fn test_pause_before_lock_waiter_registration(&self) {
@@ -447,6 +513,7 @@ impl Entry {
                 .expect("tool lifecycle test hooks poisoned");
             match point {
                 TestHandoffPoint::AfterDequeue => hooks.after_dequeue.take(),
+                TestHandoffPoint::BeforeWaitProgress => hooks.before_wait_progress.take(),
                 TestHandoffPoint::AfterLock => hooks.after_lock.take(),
                 TestHandoffPoint::BeforeActiveRegistration => {
                     hooks.before_active_registration.take()
@@ -487,6 +554,8 @@ enum TestHandoffPoint {
     AfterLock,
     /// Effect start won but the active cancellation sender is not registered.
     BeforeActiveRegistration,
-    /// Effect start won but a direct directory-lock waiter is not registered.
+    /// Diagnostics ready, before the final progress admission check.
+    BeforeWaitProgress,
+    /// Lock acquisition has not registered a waiter.
     BeforeLockWaiterRegistration,
 }

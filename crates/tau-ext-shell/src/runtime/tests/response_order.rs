@@ -38,6 +38,15 @@ impl Batch {
         }
     }
 
+    fn use_filesystem(&mut self) {
+        let mut cfg = self.runtime.config.clone();
+        cfg.dir_lock.backend = DirLockBackendConfig::Filesystem;
+        cfg.dir_lock.state_dir = Some(self.dir.path().join("locks"));
+        self.runtime
+            .apply_config("core-shell".parse().expect("instance"), None, cfg)
+            .expect("configure filesystem locking");
+    }
+
     fn start(&mut self, id: &str, name: &str, args: serde_json::Value) {
         let local = ToolName::new(name);
         self.runtime
@@ -91,6 +100,9 @@ impl Batch {
                 continue;
             };
             let actual = match emit.event.as_ref() {
+                Event::ToolProgressReported(e) if e.call_id.as_str() == "patch" => {
+                    panic!("unexpected patch progress: {e:?}")
+                }
                 Event::ToolResultReported(e) => (e.call_id.as_str(), "ok"),
                 Event::ToolErrorReported(e) => (e.call_id.as_str(), "error"),
                 Event::ToolCancelledReported(e) => (e.call_id.as_str(), "cancel"),
@@ -221,12 +233,7 @@ fn response_barriers_never_consume_a_replacement_grant() {
     for filesystem in [false, true] {
         let mut b = Batch::new();
         if filesystem {
-            let mut cfg = b.runtime.config.clone();
-            cfg.dir_lock.backend = DirLockBackendConfig::Filesystem;
-            cfg.dir_lock.state_dir = Some(b.dir.path().join("locks"));
-            b.runtime
-                .apply_config("core-shell".parse().expect("instance"), None, cfg)
-                .expect("configure filesystem locking");
+            b.use_filesystem();
         }
         let (hit, paused) = mpsc::sync_channel(1);
         let (resume, go) = mpsc::channel();
@@ -283,4 +290,211 @@ fn response_barriers_disable_before_waiter_registration() {
     b.expect("update", "cancel");
     b.expect("edit", "error");
     assert_eq!(b.runtime.lock_manager.release_agent(&b.owner), 0);
+}
+
+impl Batch {
+    fn pause_registration(&mut self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (hit, paused) = mpsc::sync_channel(1);
+        let (resume, go) = mpsc::channel();
+        self.runtime
+            .cancellation
+            .lifecycles
+            .pause_before_lock_waiter_registration(hit, go);
+        (paused, resume)
+    }
+
+    fn retire(&mut self, reason: Retirement) {
+        match reason {
+            Retirement::Unload => {
+                self.runtime
+                    .handle_session_agent_unloaded(tau_proto::SessionAgentUnloaded {
+                        session_id: tau_proto::SessionId::parse("session").expect("session"),
+                        agent_id: self.owner.clone(),
+                    })
+            }
+            Retirement::Delegate => {
+                self.runtime
+                    .start_agent_owners
+                    .insert("delegate".into(), self.owner.clone());
+                self.runtime
+                    .handle_start_agent_result(tau_proto::StartAgentResult {
+                        query_id: "delegate".into(),
+                        text: "done".into(),
+                        error: None,
+                    });
+            }
+            Retirement::Shutdown => self.runtime.shutdown(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Retirement {
+    Unload,
+    Delegate,
+    Shutdown,
+}
+
+/// Keep the conflicting manual lock through the barrier assertion but always
+/// release it before joining workers, including on timeout.
+struct Holder(DirLockManager, AgentId);
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.0.release_agent(&self.1);
+    }
+}
+
+#[test]
+fn automatic_wait_cancel_releases_fifo_and_response_barrier() {
+    for filesystem in [false, true] {
+        for registered in [false, true] {
+            let mut b = Batch::new();
+            if filesystem {
+                b.use_filesystem();
+            }
+            let root = b.dir.path().canonicalize().expect("root");
+            for sub in ["x", "y", "z"] {
+                std::fs::create_dir(root.join(sub)).expect("subdir");
+            }
+            let holder = Holder(
+                b.runtime.lock_manager.clone(),
+                AgentId::parse("holder").expect("holder"),
+            );
+            holder
+                .0
+                .acquire_manual("hold".into(), holder.1.clone(), root.join("x"), || {})
+                .expect("block x");
+
+            let (paused, resume) = if registered {
+                let (hit, paused) = mpsc::sync_channel(1);
+                let (resume, go) = mpsc::channel();
+                b.runtime
+                    .cancellation
+                    .lifecycles
+                    .pause_before_wait_progress(hit, go);
+                (paused, resume)
+            } else {
+                b.pause_registration()
+            };
+            b.start("patch", "apply_patch", serde_json::json!("*** Begin Patch\n*** Add File: x/new\n+x\n*** Add File: y/new\n+y\n*** End Patch"));
+            b.start(
+                "barrier",
+                "dir_lock",
+                serde_json::json!({"command":"update","directory":"z"}),
+            );
+            paused
+                .recv_timeout(Duration::from_secs(4))
+                .expect("automatic handoff");
+            b.runtime
+                .handle_tool_cancel_request(tau_proto::ToolCancelRequest {
+                    target_call_id: "patch".into(),
+                });
+            b.expect("patch", "cancel");
+            resume.send(()).expect("resume patch");
+            b.expect("barrier", "ok");
+            assert!(!b.runtime.lock_manager.cancel_waiting_call(&"patch".into()));
+            assert!(!root.join("x/new").exists() && !root.join("y/new").exists());
+            b.owner = AgentId::parse("other").expect("other");
+            b.start(
+                "independent",
+                "dir_lock",
+                serde_json::json!({"command":"update","directory":"y"}),
+            );
+            b.expect("independent", "ok");
+        }
+    }
+}
+
+#[test]
+fn automatic_wait_worker_exits_before_retirement_sweeps_locks() {
+    for_each_retirement(|mut b, reason, filesystem| {
+        // An independent grant makes a prematurely executed sweep observable.
+        let sentinel = tempfile::tempdir().expect("sentinel");
+        let path = sentinel.path().canonicalize().expect("sentinel path");
+        let locks = b.runtime.lock_manager.clone();
+        let owner = b.owner.clone();
+        locks
+            .acquire_manual("sentinel".into(), owner.clone(), path.clone(), || {})
+            .expect("sentinel grant");
+        let other = if filesystem {
+            let foreign = DirLockManager::default();
+            foreign
+                .configure(&b.runtime.config.dir_lock)
+                .expect("second filesystem instance");
+            foreign
+        } else {
+            locks.clone()
+        };
+        let blocker = other
+            .acquire_auto(
+                "hold".into(),
+                AgentId::parse("other").expect("other"),
+                vec![b.dir.path().canonicalize().expect("root")],
+                || {},
+            )
+            .expect("hold");
+        let (paused, resume) = b.pause_registration();
+        b.edit();
+        paused
+            .recv_timeout(Duration::from_secs(4))
+            .expect("before registration");
+        b.runtime
+            .cancellation
+            .lifecycles
+            .before_lock_sweep(&"edit".into(), move |done| {
+                resume.send(()).expect("resume");
+                let until = Instant::now() + Duration::from_secs(4);
+                while !done() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let settled = done();
+                drop(blocker);
+                assert!(settled, "worker stranded before sweep");
+                locks
+                    .unlock_manual(&owner, &path)
+                    .expect("sweep ran before retirement");
+            });
+        b.retire(reason);
+        assert_eq!(
+            std::fs::read_to_string(b.dir.path().join("fixture")).expect("read"),
+            "old"
+        );
+    });
+}
+
+#[test]
+fn unphased_manual_admission_cannot_restore_retired_ownership() {
+    for_each_retirement(|mut b, reason, _| {
+        let (paused, resume) = b.pause_registration();
+        schedule_runtime_tool(
+            &mut b.runtime,
+            "manual".into(),
+            "dir_lock",
+            tau_proto::json_to_cbor(&serde_json::json!({"command":"update","directory":"."})),
+            b.owner.clone(),
+        );
+        paused
+            .recv_timeout(Duration::from_secs(4))
+            .expect("before registration");
+        b.retire(reason);
+        resume.send(()).expect("resume");
+        b.expect("manual", "cancel");
+        assert_eq!(b.runtime.lock_manager.release_agent(&b.owner), 0);
+    });
+}
+
+fn for_each_retirement(mut check: impl FnMut(Batch, Retirement, bool)) {
+    for filesystem in [false, true] {
+        for reason in [
+            Retirement::Unload,
+            Retirement::Delegate,
+            Retirement::Shutdown,
+        ] {
+            let mut b = Batch::new();
+            if filesystem {
+                b.use_filesystem();
+            }
+            check(b, reason, filesystem);
+        }
+    }
 }

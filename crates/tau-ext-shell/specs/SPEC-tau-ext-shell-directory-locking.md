@@ -109,7 +109,10 @@ behavior, which does not roll back effects.
 The extension releases manual locks when a tracked delegate or side agent's
 start operation finishes, whether it succeeds or fails. It also releases them
 when the owner unloads or the session ends through shutdown, disconnect, or EOF.
-During session cleanup, the extension also cancels queued waiters.
+Cleanup cancels queued waiters and revokes pending manual acquisitions,
+including those outside response ordering. An automatic waiter that registers
+after cancellation or retirement removes itself without submitting wait
+progress. This orders local submissions, not wire delivery across lanes.
 
 On cold resume or owner reload, the shell uses outstanding receipts from this
 session and configured shell to advise the owner before ordinary continuation.

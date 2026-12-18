@@ -302,7 +302,8 @@ is cooperative; it cannot interrupt a blocked filesystem call or executing match
 At every session or process shutdown path, including explicit
 `session_shutdown`, `disconnect`, EOF, reader decode errors, and output
 shutdown errors, ext-shell must shut down `DirLockManager` and cancel queued or
-running work. This releases manual locks and cancels queued lock waiters so
+running work. Retire tool lifecycles before sweeping locks so even workers
+that register late see retirement. Cleanup releases manual locks and cancels queued lock waiters so
 worker jobs blocked in lock acquisition can exit. On process termination paths,
 only after this cleanup should `WorkScheduler` be dropped and the tau-client
 manual runtime be finished so the protocol writer can flush and join.
