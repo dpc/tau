@@ -8,6 +8,7 @@
 #[cfg(test)]
 use std::cell::Cell;
 
+use super::role_completion::RoleCompletionDetails;
 use super::*;
 use crate::turn_stats_projection::TurnStatsPredecessor;
 
