@@ -5,14 +5,17 @@ use std::sync::Arc;
 
 use tau_client::{ClientHandle, ClientResult};
 use tau_proto::{
-    ProviderName, StandaloneSearch, ToolCallId, ToolName, ToolOutput, ToolRegistrationDeclared,
-    ToolStarted, ToolType,
+    PROGRESS_INDICATOR_TEXT, ProviderName, StandaloneSearch, ToolCallId, ToolName, ToolOutput,
+    ToolRegistrationDeclared, ToolStarted, ToolType, ToolUseStats, ToolUseStatus,
 };
 use tau_provider_codex::ResolvedCredentials;
 use tau_provider_codex::image_generation::GenerationCancellation;
 use tau_provider_codex::search::Request;
 
 use crate::{BuiltinProviderProfile, BuiltinProviderProfiles, ProviderRuntime, WorkerMessage};
+
+mod display;
+use display::SearchDisplay;
 
 /// Both inspection and live configuration publish only direct Lite accounts.
 pub(super) fn declarations(profiles: &BuiltinProviderProfiles) -> Vec<ToolRegistrationDeclared> {
@@ -95,7 +98,16 @@ pub(super) struct Searches {
     #[cfg(test)]
     executor: Option<TestExecutor>,
     /// Canceled slots remain until their worker exits.
-    calls: HashMap<ToolCallId, (ToolStarted, Arc<GenerationCancellation>)>,
+    calls: HashMap<ToolCallId, SearchCall>,
+}
+
+struct SearchCall {
+    /// Routed invocation identity.
+    started: ToolStarted,
+    /// Compact identity shared by pending and terminal reports.
+    display: SearchDisplay,
+    /// Cancellation shared with the worker.
+    cancel: Arc<GenerationCancellation>,
 }
 
 impl Drop for Searches {
@@ -126,8 +138,8 @@ impl Searches {
     }
 
     pub(super) fn abandon(&self) {
-        for (_, cancel) in self.calls.values() {
-            cancel.cancel();
+        for call in self.calls.values() {
+            call.cancel.cancel();
         }
     }
 
@@ -139,21 +151,21 @@ impl Searches {
     }
 
     pub(super) fn cancel(&self, id: &ToolCallId, handle: &ClientHandle) -> ClientResult<()> {
-        let Some((call, cancel)) = self.calls.get(id) else {
+        let Some(call) = self.calls.get(id) else {
             return Ok(());
         };
-        if cancel.is_cancelled() {
+        if call.cancel.is_cancelled() {
             return Ok(());
         }
-        cancel.cancel();
+        call.cancel.cancel();
         handle.report_tool_cancelled(tau_proto::ToolCancelled {
             call_id: id.clone(),
-            tool_name: call.tool_name.clone(),
+            tool_name: call.started.tool_name.clone(),
             tool_type: ToolType::Function,
             output: None,
             captured_output: None,
             presentation: Default::default(),
-            display: None,
+            display: Some(call.display.state(ToolUseStatus::Warning, "cancelled")),
         })
     }
 
@@ -163,19 +175,21 @@ impl Searches {
         result: Result<String, &'static str>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        let Some((call, cancel)) = self.calls.remove(&id) else {
+        let Some(call) = self.calls.remove(&id) else {
             return Ok(());
         };
-        if cancel.is_cancelled() {
+        if call.cancel.is_cancelled() {
             return Ok(());
         }
         let body = match result {
             Ok(text) => text,
-            Err(message) => return error(call, message, handle),
+            Err(message) => return error(call.started, Some(&call.display), message, handle),
         };
+        let mut display = call.display.state(ToolUseStatus::Success, "ok");
+        display.stats = ToolUseStats::for_text(&body);
         handle.report_tool_result(tau_proto::ToolResult {
             call_id: id,
-            tool_name: call.tool_name,
+            tool_name: call.started.tool_name,
             tool_type: ToolType::Function,
             result: ToolOutput::new()
                 .custom_header("adapter", "native")
@@ -187,13 +201,18 @@ impl Searches {
             presentation: Default::default(),
             provider_content: vec![],
             kind: Default::default(),
-            display: None,
-            originator: call.originator,
+            display: Some(display),
+            originator: call.started.originator,
         })
     }
 }
 
-fn error(call: ToolStarted, message: &str, handle: &ClientHandle) -> ClientResult<()> {
+fn error(
+    call: ToolStarted,
+    display: Option<&SearchDisplay>,
+    message: &str,
+    handle: &ClientHandle,
+) -> ClientResult<()> {
     handle.report_tool_error(tau_proto::ToolError {
         captured_output: None,
         call_id: call.call_id,
@@ -202,7 +221,7 @@ fn error(call: ToolStarted, message: &str, handle: &ClientHandle) -> ClientResul
         message: message.into(),
         details: None,
         presentation: Default::default(),
-        display: None,
+        display: display.map(|display| display.state(ToolUseStatus::Error, "")),
         originator: call.originator,
     })
 }
@@ -221,18 +240,19 @@ where
             return Ok(());
         }
         if self.searches.calls.len() >= 4 {
-            return error(call, "native search busy", handle);
+            return error(call, None, "native search busy", handle);
         }
         let Some(binding) = call.invocation_policy.standalone_search.as_ref() else {
             return error(
                 call,
+                None,
                 "native search requires a selected prompt route",
                 handle,
             );
         };
         let provider = &binding.model.provider;
         if self.searches.declarations.get(&call.tool_name) != Some(provider) {
-            return error(call, "native search route mismatch", handle);
+            return error(call, None, "native search route mismatch", handle);
         }
         let Some(request) = self
             .images
@@ -243,31 +263,60 @@ where
         else {
             return error(
                 call,
+                None,
                 "supply query or open with at most one of lineno, find or click; domain restrictions permit query only",
                 handle,
             );
         };
+        let display = SearchDisplay::new(request.command());
         let profiles = self.load_selected_profile(provider, handle)?;
         let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(provider)
         else {
-            return error(call, "native search account unavailable", handle);
+            return error(
+                call,
+                Some(&display),
+                "native search account unavailable",
+                handle,
+            );
         };
         if !profile
             .catalog(provider)
             .iter()
             .any(|m| m.id == binding.model && supports_search(m))
         {
-            return error(call, "native search unavailable on this model", handle);
+            return error(
+                call,
+                Some(&display),
+                "native search unavailable on this model",
+                handle,
+            );
         }
         if profile.auth.access_token.trim().is_empty()
             || (profile.auth.expires_at_ms != 0
                 && crate::oauth_token_is_expired(profile.auth.expires_at_ms))
         {
-            return error(call, "native search requires authentication", handle);
+            return error(
+                call,
+                Some(&display),
+                "native search requires authentication",
+                handle,
+            );
         }
         let Some(waker) = self.worker_waker.clone() else {
-            return error(call, "native search worker unavailable", handle);
+            return error(
+                call,
+                Some(&display),
+                "native search worker unavailable",
+                handle,
+            );
         };
+        handle.report_tool_progress(tau_proto::ToolProgress {
+            call_id: id.clone(),
+            tool_name: call.tool_name.clone(),
+            message: None,
+            progress: None,
+            display: Some(display.state(ToolUseStatus::InProgress, PROGRESS_INDICATOR_TEXT)),
+        })?;
         let credentials = ResolvedCredentials::new(
             profile.auth.access_token.clone(),
             profile.auth.account_id.clone(),
@@ -275,9 +324,14 @@ where
         let network = self.codex_runtime.network_arc();
         let tx = self.worker_tx.clone();
         let cancel = Arc::new(GenerationCancellation::default());
-        self.searches
-            .calls
-            .insert(id.clone(), (call, Arc::clone(&cancel)));
+        self.searches.calls.insert(
+            id.clone(),
+            SearchCall {
+                started: call,
+                display,
+                cancel: Arc::clone(&cancel),
+            },
+        );
         #[cfg(test)]
         let executor = self.searches.executor;
         std::thread::spawn(move || {

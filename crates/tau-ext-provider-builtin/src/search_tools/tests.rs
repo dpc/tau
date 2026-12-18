@@ -41,7 +41,15 @@ fn standalone_search_live_owner_and_cancellation() {
             call.tool_name.clone(),
             registration.tool.provider_scope.expect("scope"),
         );
-        runtime.searches.executor = Some(|_, _| Ok("result turn0search0".into()));
+        runtime.searches.executor = Some(|request, _| {
+            if matches!(
+                request.command(),
+                tau_provider_codex::search::Command::Find { .. }
+            ) {
+                return Err("native search timed out");
+            }
+            Ok("résult\nturn0search0".into())
+        });
         runtime.load_prompt_profiles = |_| panic!("no credentials for unbound calls");
         runtime
             .handle_event(Event::ToolStarted(call.clone()), handle)
@@ -64,8 +72,35 @@ fn standalone_search_live_owner_and_cancellation() {
             assert_eq!(provider, Some(&ProviderName::new("personal")));
             self::profiles()
         };
-        for phase in ["success", "cancel", "disconnect"] {
+        call.call_id = "invalid".into();
+        call.arguments = tau_proto::json_to_cbor(&serde_json::json!({
+            "open":"turn0search0", "lineno":2, "click":3,
+        }));
+        runtime
+            .handle_event(Event::ToolStarted(call.clone()), handle)
+            .expect("ambiguous command rejected");
+
+        for (phase, args) in [
+            (
+                "query",
+                serde_json::json!({"query": format!("π\n\u{202e}{}", "é".repeat(80))}),
+            ),
+            (
+                "open",
+                serde_json::json!({"open": "https://user:password@example.org/private?token=secret", "lineno": 42}),
+            ),
+            (
+                "find",
+                serde_json::json!({"open": "turn0search0", "find": "a needle"}),
+            ),
+            (
+                "click",
+                serde_json::json!({"open": "turn0search0", "click": 7}),
+            ),
+            ("disconnect", serde_json::json!({"open": "turn0search0"})),
+        ] {
             call.call_id = phase.into();
+            call.arguments = tau_proto::json_to_cbor(&args);
             for _ in 0..2 {
                 runtime
                     .handle_event(Event::ToolStarted(call.clone()), handle)
@@ -78,8 +113,10 @@ fn standalone_search_live_owner_and_cancellation() {
             else {
                 panic!("unexpected worker")
             };
-            if phase == "cancel" {
-                runtime.searches.cancel(&call_id, handle).expect("cancel");
+            if phase == "click" {
+                for _ in 0..2 {
+                    runtime.searches.cancel(&call_id, handle).expect("cancel");
+                }
             }
             if phase == "disconnect" {
                 runtime.begin_input_shutdown();
@@ -100,23 +137,120 @@ fn standalone_search_live_owner_and_cancellation() {
         })
         .collect::<Vec<_>>();
     let [
-        Event::ToolErrorReported(_),
-        Event::ToolErrorReported(_),
-        Event::ToolResultReported(result),
-        Event::ToolCancelledReported(_),
+        Event::ToolErrorReported(unbound),
+        Event::ToolErrorReported(wrong_account),
+        Event::ToolErrorReported(invalid),
+        Event::ToolProgressReported(query_progress),
+        Event::ToolResultReported(query),
+        Event::ToolProgressReported(open_progress),
+        Event::ToolResultReported(open),
+        Event::ToolProgressReported(find_progress),
+        Event::ToolErrorReported(find),
+        Event::ToolProgressReported(click_progress),
+        Event::ToolCancelledReported(click),
+        Event::ToolProgressReported(disconnect_progress),
     ] = events.as_slice()
     else {
         panic!("unexpected frames {events:?}")
     };
+    for error in [unbound, wrong_account, invalid] {
+        assert!(error.display.is_none());
+    }
+    for (progress, mode) in [
+        (query_progress, "query"),
+        (open_progress, "open"),
+        (find_progress, "find"),
+        (click_progress, "click"),
+        (disconnect_progress, "open"),
+    ] {
+        assert!(progress.message.is_none() && progress.progress.is_none());
+        let display = progress.display.as_ref().expect("pending row");
+        assert_eq!(display.mode, mode);
+        assert_eq!(display.status, ToolUseStatus::InProgress);
+        assert!(display.stats.is_empty());
+    }
+
+    let query_args = &query_progress.display.as_ref().expect("pending row").args;
+    assert!(query_args.starts_with("π\\u{000A}\\u{202E}é"));
+    assert!(query_args.ends_with('…'));
+    assert!(query_args.len() <= 64);
+    assert_eq!(
+        open_progress.display.as_ref().expect("pending row").args,
+        "example.org line 42"
+    );
+    assert_eq!(
+        find_progress.display.as_ref().expect("pending row").args,
+        "a needle in turn0search0"
+    );
+    assert_eq!(
+        click_progress.display.as_ref().expect("pending row").args,
+        "turn0search0 link 7"
+    );
+    assert_eq!(
+        disconnect_progress
+            .display
+            .as_ref()
+            .expect("pending row")
+            .args,
+        "turn0search0"
+    );
+
+    for (progress, id, terminal, status, text) in [
+        (
+            query_progress,
+            &query.call_id,
+            &query.display,
+            ToolUseStatus::Success,
+            "ok",
+        ),
+        (
+            open_progress,
+            &open.call_id,
+            &open.display,
+            ToolUseStatus::Success,
+            "ok",
+        ),
+        (
+            find_progress,
+            &find.call_id,
+            &find.display,
+            ToolUseStatus::Error,
+            "",
+        ),
+        (
+            click_progress,
+            &click.call_id,
+            &click.display,
+            ToolUseStatus::Warning,
+            "cancelled",
+        ),
+    ] {
+        assert_eq!(&progress.call_id, id);
+        let start = progress.display.as_ref().expect("pending row");
+        let end = terminal.as_ref().expect("terminal row");
+        assert_eq!(
+            (end.mode.as_str(), end.args.as_str()),
+            (start.mode.as_str(), start.args.as_str())
+        );
+        assert_eq!((end.status, end.status_text.as_str()), (status, text));
+        assert!(end.payload.is_none());
+        if status == ToolUseStatus::Success {
+            assert_eq!(end.stats.lines, Some(2));
+            assert_eq!(end.stats.bytes, Some(20));
+        } else {
+            assert!(end.stats.is_empty());
+        }
+    }
+    assert_eq!(find.message, "native search timed out");
     let mut text = String::new();
     tau_proto::write_provider_tool_result_text(
-        &result.result,
+        &query.result,
         tau_proto::ProviderToolResultStatus::Success,
         &mut text,
     )
     .expect("render");
     assert_eq!(
         text,
-        "adapter: native\noperation: search\n\nresult turn0search0"
+        "adapter: native\noperation: search\n\nrésult\nturn0search0"
     );
 }

@@ -30,7 +30,7 @@ struct Arguments {
 }
 
 impl Arguments {
-    fn commands(self, restricted: bool) -> Option<Value> {
+    fn command(self, restricted: bool) -> Option<Command> {
         for text in [&self.query, &self.open, &self.find].into_iter().flatten() {
             if text.trim().is_empty() || text.len() > 4096 {
                 return None;
@@ -39,40 +39,84 @@ impl Arguments {
         // Filters constrain search results. Do not assume they also
         // constrain opaque references or page navigation.
         match (self.query, self.open, self.lineno, self.find, self.click) {
-            (Some(q), None, None, None, None) => Some(json!({"search_query":[{"q":q}]})),
+            (Some(query), None, None, None, None) => Some(Command::Query(query)),
             _ if restricted => None,
-            (None, Some(page), None, Some(pattern), None) => {
-                Some(json!({"find":[{"ref_id":page,"pattern":pattern}]}))
-            }
-            (None, Some(page), None, None, Some(id)) => {
-                Some(json!({"click":[{"ref_id":page,"id":id}]}))
-            }
-            (None, Some(page), line, None, None) => {
-                let mut op = json!({"ref_id":page});
-                if let Some(line) = line {
-                    op["lineno"] = json!(line);
-                }
-                Some(json!({"open":[op]}))
-            }
+            (None, Some(page), None, Some(pattern), None) => Some(Command::Find { page, pattern }),
+            (None, Some(page), None, None, Some(link)) => Some(Command::Click { page, link }),
+            (None, Some(page), line, None, None) => Some(Command::Open { page, line }),
             _ => None,
         }
     }
 }
 
-/// Bound, opaque request body; no provider secrets or transcript.
-pub struct Request(Value);
+/// Validated standalone search command, shared by presentation and transport.
+pub enum Command {
+    /// Search for the given query.
+    Query(String),
+    /// Open a page, optionally at a specific line.
+    Open {
+        /// Page URL or result reference.
+        page: String,
+        /// Requested line, if any.
+        line: Option<u64>,
+    },
+    /// Find text in a page.
+    Find {
+        /// Page URL or result reference.
+        page: String,
+        /// Text to find.
+        pattern: String,
+    },
+    /// Follow a numbered link.
+    Click {
+        /// Page URL or result reference.
+        page: String,
+        /// Requested link number.
+        link: u64,
+    },
+}
+
+impl Command {
+    fn to_wire(&self) -> Value {
+        match self {
+            Self::Query(query) => json!({"search_query":[{"q":query}]}),
+            Self::Open { page, line } => {
+                let mut op = json!({"ref_id":page});
+                if let Some(line) = line {
+                    op["lineno"] = json!(line);
+                }
+                json!({"open":[op]})
+            }
+            Self::Find { page, pattern } => json!({"find":[{"ref_id":page,"pattern":pattern}]}),
+            Self::Click { page, link } => json!({"click":[{"ref_id":page,"id":link}]}),
+        }
+    }
+}
+
+/// Bound request; no provider secrets or transcript.
+pub struct Request {
+    /// Request envelope without the command.
+    envelope: Value,
+    /// Validated command that will be serialized on submission.
+    command: Command,
+}
 
 impl Request {
+    /// Return the command accepted by request validation.
+    pub fn command(&self) -> &Command {
+        &self.command
+    }
+
     /// Bind settings and a stable per-agent thread id, hiding local session
     /// names.
     pub fn prepare(session: &tau_proto::SessionId, call: &ToolStarted) -> Option<Self> {
         let policy = &call.invocation_policy;
         let binding = policy.standalone_search.as_ref()?;
-        let commands = call
+        let command = call
             .arguments
             .deserialized::<Arguments>()
             .ok()?
-            .commands(policy.allowed_web_domains.is_some())?;
+            .command(policy.allowed_web_domains.is_some())?;
         let mut settings =
             json!({"external_web_access":binding.access == ProviderWebSearchAccess::Live});
         if let Some(size) = binding.context_size {
@@ -86,9 +130,10 @@ impl Request {
         }
         let thread = serde_json::to_vec(&(session, &call.agent_id)).ok()?;
         let id = blake3::hash(&thread).to_hex();
-        Some(Self(
-            json!({"id": &id[..32],"model":binding.model.model,"commands":commands,"settings":settings,"max_output_tokens":8192}),
-        ))
+        Some(Self {
+            envelope: json!({"id": &id[..32],"model":binding.model.model,"settings":settings,"max_output_tokens":8192}),
+            command,
+        })
     }
 
     /// Submit exactly once under the selected account and immutable network
@@ -110,6 +155,8 @@ impl Request {
         base: &str,
     ) -> Result<String, &'static str> {
         let url = format!("{base}/codex/alpha/search");
+        let mut body = self.envelope;
+        body["commands"] = self.command.to_wire();
         let runtime = RuntimeBuilder::new_current_thread()
             .enable_all()
             .build()
@@ -120,7 +167,7 @@ impl Request {
         runtime.block_on(async {
             let mut post = client.post(url).bearer_auth(credentials.access_token)
                 .header("originator","tau").header("accept","application/json")
-                .header("content-type","application/json").body(self.0.to_string());
+                .header("content-type","application/json").body(body.to_string());
             if let Some(account) = credentials.account_id {
                 post = post.header("chatgpt-account-id", account);
             }
