@@ -2,7 +2,10 @@
 
 ## SDK 0.71.0 / skills 0.28.0 (source only)
 
-This SDK covers protocol 29.61 and 29.62. Protocol 29.61 adds optional
+Protocol 29.63 adds optional `EventDelivery.agent_observation`. Set it to
+`None` in synthetic deliveries or use the existing constructors.
+
+This SDK also covers protocol 29.61 and 29.62. Protocol 29.61 adds optional
 schema validation for local CLI replies. Set `CliMessageRequest.response_schema`
 to `None` for ordinary messages. If you request validation, handle a terminal
 `CliMessageResult::ResponseFailed` after delivery. With protocol 29.62 or newer

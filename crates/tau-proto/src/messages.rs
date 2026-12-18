@@ -336,6 +336,10 @@ pub enum EventPublisher {
 /// harness-generated catch-up timestamp.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventDelivery {
+    /// Original agent journal occurrence, when available. Presentation
+    /// correlation only; neither publisher authentication nor a write receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_observation: Option<crate::ObservationId>,
     /// On a live `agent.prompt_started`, true only when all triggering
     /// occurrences belong to the current harness run. Missing is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +365,7 @@ impl EventDelivery {
     #[must_use]
     pub fn direct(event: Event) -> Self {
         Self {
+            agent_observation: None,
             prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),
@@ -373,6 +378,7 @@ impl EventDelivery {
     #[must_use]
     pub fn live(recorded_at: UnixMicros, event: Event) -> Self {
         Self {
+            agent_observation: None,
             prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),
@@ -386,6 +392,7 @@ impl EventDelivery {
     #[must_use]
     pub fn replay(recorded_at: UnixMicros, event: Event) -> Self {
         Self {
+            agent_observation: None,
             prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),

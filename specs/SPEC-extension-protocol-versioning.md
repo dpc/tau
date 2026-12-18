@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.63 adds optional `EventDelivery.agent_observation` to correlate
+live and replayed agent journal occurrences. Older peers can omit or ignore
+it. This identifier grants no authority.
+
 Protocol 29.61 adds the optional `CliMessageRequest.response_schema` field.
 Send it only with `wait_response` and only to an admitted harness running
 protocol 29.61 or newer. After delivery, only requests that include the schema

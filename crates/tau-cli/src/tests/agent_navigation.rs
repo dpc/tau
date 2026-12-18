@@ -2531,3 +2531,67 @@ fn watched_agent_indirect_attribution_respects_width_priorities() {
     }
     assert_eq!(priority_header_text(&block, 24), "🚀💤 @reviewer");
 }
+
+/// A message that arrived while unloaded belongs to the overview until
+/// replay can also place it in the worker's transcript, exactly once.
+#[test]
+fn reload_replays_late_global_fact_into_worker_history() {
+    let (_term, handle, vt) = setup(100, 30);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    let mut seen = crate::chat::replay_occurrences::ReplayOccurrences::default();
+    let agent = agent_id("unavailable-agent");
+    let start = tau_proto::EventDelivery::direct(Event::AgentStarted(tau_proto::AgentStarted {
+        creator: Some(tau_proto::AgentCreator::default()),
+        parent_agent: None,
+        agent_id: agent.clone(),
+        role: "engineer".to_owned(),
+        display_name: None,
+        metadata: Vec::new(),
+        ephemeral: false,
+    }));
+    let unload = tau_proto::EventDelivery::direct(Event::SessionAgentUnloaded(
+        tau_proto::SessionAgentUnloaded {
+            session_id: test_session_id("s1"),
+            agent_id: agent.clone(),
+        },
+    ));
+    for delivery in [&start, &unload] {
+        assert!(seen.admit(delivery));
+        renderer.handle(&delivery.event);
+    }
+    renderer.clear_selected_agent();
+    let fact = Event::MessageDelivered(tau_proto::MessageDelivered::new(
+        tau_proto::MessagePublisherId::parse("bridge-main")
+            .expect("canonical publisher id must satisfy the identifier grammar"),
+        tau_proto::MessageAgentTarget::new("unavailable-agent"),
+        tau_proto::MessageFactId::new("replayed-message"),
+        tau_proto::MessageParty {
+            stable_id: "sender-1".to_owned(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "initial replay body",
+    ));
+
+    let mut delivery = tau_proto::EventDelivery::live(tau_proto::UnixMicros::new(1), fact);
+    delivery.agent_observation = Some(tau_proto::ObservationId::from_bytes([7; 16]));
+    assert!(seen.admit(&delivery));
+    renderer.handle(&delivery.event);
+    sync(&handle);
+    assert!(vt.screen_contains(100, "initial replay body"));
+    assert!(seen.admit(&start));
+    renderer.handle(&start.event);
+    delivery.replay = true;
+    assert!(seen.admit(&delivery));
+    renderer.handle(&delivery.event);
+    assert!(!seen.admit(&delivery));
+    renderer.switch_agent(agent);
+    sync(&handle);
+    assert!(vt.screen_contains(100, "initial replay body"));
+}

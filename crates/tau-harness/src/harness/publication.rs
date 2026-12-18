@@ -1767,8 +1767,10 @@ impl Harness {
         );
         #[cfg(not(test))]
         let _ = seq;
-        let frame = HarnessOutputMessage::deliver_live(recorded_at, event.clone());
         let observation = persisted_agent.as_ref().map(|(_, outcome)| outcome.clone());
+        let mut delivery = tau_proto::EventDelivery::live(recorded_at, event.clone());
+        delivery.agent_observation = observation.as_ref().map(|o| o.observation_id);
+        let frame = HarnessOutputMessage::Deliver(delivery);
         self.runtime_io
             .bus
             .publish_from_excluding_kinds_without_report(source, frame, &[]);
@@ -3506,6 +3508,9 @@ impl Harness {
         } else {
             let mut observer_frame =
                 peer_context.live_delivery(recorded_at, event_without_provider_image_bytes(&event));
+            if let HarnessOutputMessage::Deliver(delivery) = &mut observer_frame {
+                delivery.agent_observation = append_outcome.as_ref().map(|o| o.observation_id);
+            }
             if let Event::AgentPromptStarted(started) = &event
                 && let Some(sync) = sync_head_for.as_ref()
                 && let Some(agent) = self.agent_runtime.agent_registry.agents.get(&sync.cid)

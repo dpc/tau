@@ -381,7 +381,9 @@ impl Harness {
                 if !selector_matches_event(selectors, &event) {
                     continue;
                 }
-                let frame = HarnessOutputMessage::deliver_replay(entry.recorded_at, event);
+                let mut delivery = tau_proto::EventDelivery::replay(entry.recorded_at, event);
+                delivery.agent_observation = Some(entry.observation_id);
+                let frame = HarnessOutputMessage::Deliver(delivery);
                 let source = entry
                     .source
                     .as_ref()
@@ -587,7 +589,10 @@ impl Harness {
                         if !selector_matches_event(&selectors, &event) {
                             continue;
                         }
-                        let frame = HarnessOutputMessage::deliver_replay(entry.recorded_at, event);
+                        let mut delivery =
+                            tau_proto::EventDelivery::replay(entry.recorded_at, event);
+                        delivery.agent_observation = Some(entry.observation_id);
+                        let frame = HarnessOutputMessage::Deliver(delivery);
                         let source = entry
                             .source
                             .as_ref()

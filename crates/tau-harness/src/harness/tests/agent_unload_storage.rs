@@ -881,3 +881,68 @@ fn pending_agent_unload_makes_progress_before_hot_writer_reopens() {
     await_cold_storage(&mut h, &hot);
     assert!(live_facts(&observer).contains(&fact));
 }
+
+/// A subscriber can reconcile live rows with both attach and load replay
+/// without comparing timestamps or projected payloads.
+#[test]
+fn reload_replays_original_agent_observation() {
+    let temp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(temp.path()).expect("managed harness");
+    let agent = create_saved_agent(&mut h);
+    let frames = connect_operator(&mut h);
+    let selectors = vec![
+        EventSelector::Exact(tau_proto::EventName::AGENT_DISPLAY_NAME_SET),
+        EventSelector::Exact(tau_proto::EventName::MESSAGE_DELIVERED),
+    ];
+    let subscribe = |h: &mut Harness| {
+        h.complete_subscription(
+            &crate::test_connection_id("operator"),
+            selectors.clone(),
+            selectors.clone(),
+        )
+        .expect("subscribe operator");
+        drive_harness_until_history_complete(h);
+    };
+    subscribe(&mut h);
+    h.publish_event(
+        Some(crate::harness::harness_connection_id()),
+        Event::AgentDisplayNameSet(tau_proto::AgentDisplayNameSet {
+            agent_id: agent.clone(),
+            display_name: "Helper".to_owned(),
+        }),
+    );
+    subscribe(&mut h);
+    request_unload(&mut h, &request(agent.clone()));
+    await_cold_storage(&mut h, &agent);
+    let late = message_facts(&agent)[0].clone();
+    h.publish_event(Some(crate::harness::harness_connection_id()), late.clone());
+    await_cold_storage(&mut h, &agent);
+    reload_runtime_with_incarnation(&mut h, &agent, 1000);
+    drive_storage_until(&mut h, |h| !h.has_retired_agent(&agent));
+    let occurrences = |name| {
+        frames
+            .lock()
+            .expect("operator frames")
+            .iter()
+            .filter_map(|frame| {
+                let HarnessOutputMessage::Deliver(delivery) = &frame.frame else {
+                    return None;
+                };
+                (delivery.event.name() == name).then(|| {
+                    (
+                        delivery.replay,
+                        delivery.agent_observation.expect("journal occurrence"),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let seen = occurrences(tau_proto::EventName::AGENT_DISPLAY_NAME_SET);
+    let occurrence = seen[0].1;
+    assert_eq!(
+        seen,
+        [(false, occurrence), (true, occurrence), (true, occurrence)]
+    );
+    let seen = occurrences(tau_proto::EventName::MESSAGE_DELIVERED);
+    assert_eq!(seen, [(false, seen[0].1), (true, seen[0].1)]);
+}

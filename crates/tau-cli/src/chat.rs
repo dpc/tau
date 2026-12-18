@@ -26,6 +26,7 @@ mod paste_upload;
 #[cfg(test)]
 mod recorded_line_routing_tests;
 mod renderer_scheduler;
+pub(crate) mod replay_occurrences;
 mod session_completion;
 mod shell_completion;
 
@@ -2330,6 +2331,7 @@ fn spawn_socket_reader(
             true
         };
         let mut reader = socket_reader_input;
+        let mut occurrences = replay_occurrences::ReplayOccurrences::default();
         loop {
             let delivery_id = allocate_delivery_id();
             let read_started = Instant::now();
@@ -2374,8 +2376,12 @@ fn spawn_socket_reader(
                             continue;
                         }
                         HarnessOutputMessage::Deliver(delivery) => {
-                            let Some(delivery) =
-                                renderer_event_from_delivery(delivery, queue_bytes, delivery_id)
+                            let Some(delivery) = occurrences
+                                .admit(&delivery)
+                                .then(|| {
+                                    renderer_event_from_delivery(delivery, queue_bytes, delivery_id)
+                                })
+                                .flatten()
                             else {
                                 if let Some(memory) = &socket_delivery_memory {
                                     memory.release(delivery_id);

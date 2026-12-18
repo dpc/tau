@@ -499,6 +499,11 @@ presentation and kernel bytes unobservable. The requested-capacity value is a
 diagnostic projection estimate rather than allocator or RSS truth. See
 [`decoded-delivery-memory-measurement`](../../../docs/decoded-delivery-memory-measurement.md).
 
+An attachment retains journal occurrence IDs across unload. Agent replay
+adds missing occurrences without recreating prior rows or replacing local
+history. Tool display projections correlate by reserved call ID and phase.
+Current snapshots always pass through.
+
 During initial cold attach, the UI retains the replay marker through socket
 decoding and stages visible replayed prompt/response transcript rows until the
 non-replay `session.replay_complete` boundary. Replay-marked current-state rows
