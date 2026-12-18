@@ -1792,18 +1792,24 @@ where
     let canceled = Arc::new(Notify::new());
     let wake_canceled = Arc::clone(&canceled);
     let _abort_waker = abort.register_waker(Arc::new(move || wake_canceled.notify_one()));
-    if abort.is_aborted() {
-        return Err(ConnectWaitError::Canceled);
-    }
     let result = runtime.block_on(async {
-        tokio::select! {
-            biased;
-            () = canceled.notified() => Err(ConnectWaitError::Canceled),
-            result = tokio::time::timeout(timeout, connect) => match result {
-                Ok(Ok(value)) => Ok(value),
-                Ok(Err(error)) => Err(ConnectWaitError::Connect(error)),
-                Err(_) => Err(ConnectWaitError::Timeout),
-            },
+        // A wake only asks us to recheck the source. Keep the same upgrade
+        // and deadline, polling them first so stale hints cannot starve either.
+        let timed_connect = tokio::time::timeout(timeout, connect);
+        tokio::pin!(timed_connect);
+        loop {
+            if abort.is_aborted() {
+                break Err(ConnectWaitError::Canceled);
+            }
+            tokio::select! {
+                biased;
+                result = &mut timed_connect => break match result {
+                    Ok(Ok(value)) => Ok(value),
+                    Ok(Err(error)) => Err(ConnectWaitError::Connect(error)),
+                    Err(_) => Err(ConnectWaitError::Timeout),
+                },
+                () = canceled.notified() => continue,
+            }
         }
     });
     if abort.is_aborted() {

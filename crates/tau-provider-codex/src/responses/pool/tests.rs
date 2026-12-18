@@ -460,8 +460,12 @@ fn canceled_fresh_connect_releases_pool_reservation_at_every_boundary() {
 
         fn register_waker(
             &mut self,
-            _waker: Arc<dyn Fn() + Send + Sync + 'static>,
+            waker: Arc<dyn Fn() + Send + Sync + 'static>,
         ) -> Box<dyn TurnAbortWaker> {
+            // Coalesced hints during registration must not lose the
+            // reservation.
+            waker();
+            waker();
             Box::new(TestAbortWaker)
         }
     }
@@ -521,13 +525,18 @@ fn canceled_fresh_connect_releases_pool_reservation_at_every_boundary() {
         &live_config,
         &mut abort,
         |config, thread, abort| {
-            let mut never = NeverAbort;
-            let conn = WsConn::connect(config, thread, &crate::test_network_policy(), &mut never)?;
+            let conn = WsConn::connect(config, thread, &crate::test_network_policy(), abort)?;
+            assert!(matches!(
+                pool.try_checkout(&live_key, &config.api_key)
+                    .expect("reservation"),
+                TryCheckout::Busy
+            ));
             abort.0 = true;
             Ok(conn)
         },
     );
     assert!(matches!(result, Err(WsTurnError::Canceled)));
+    assert!(abort.0, "upgrade must survive unconfirmed wake hints");
     assert_reusable(&pool, &live_key, &live_config);
 }
 

@@ -1913,6 +1913,92 @@ fn ws_connect_wait_is_bounded() {
     );
 }
 
+/// Coalesced registration wakes must preserve a pending upgrade. After the
+/// first hint is consumed, a subsequent confirmed wake must still cancel it.
+#[test]
+fn ws_connect_rechecks_hints_without_restarting_the_upgrade() {
+    for (cancel, ready) in [(false, true), (true, false), (true, true)] {
+        let aborted = AtomicBool::new(false);
+        let wake = std::cell::OnceCell::new();
+        let mut abort = HintingAbort {
+            aborted: &aborted,
+            wake: &wake,
+        };
+        let mut pending = true;
+        let connect = std::future::poll_fn(|_| {
+            if std::mem::take(&mut pending) {
+                return Poll::Pending;
+            }
+            if cancel {
+                aborted.store(true, Ordering::SeqCst);
+                wake.get().expect("registered")();
+            }
+            if ready {
+                Poll::Ready(Ok::<_, ()>(()))
+            } else {
+                Poll::Pending
+            }
+        });
+        let result = wait_for_connect(
+            &ws_runtime::handle(),
+            &mut abort,
+            Duration::from_secs(1),
+            connect,
+        );
+        if cancel {
+            assert!(aborted.load(Ordering::SeqCst));
+            assert!(matches!(result, Err(ConnectWaitError::Canceled)));
+        } else {
+            assert!(matches!(result, Ok(())));
+        }
+    }
+}
+
+/// A stream of stale hints cannot renew the connection deadline.
+#[test]
+fn ws_connect_repeated_hints_do_not_extend_timeout() {
+    let aborted = AtomicBool::new(false);
+    let wake = std::cell::OnceCell::new();
+    let mut abort = HintingAbort {
+        aborted: &aborted,
+        wake: &wake,
+    };
+    let started = Instant::now();
+    let connect = std::future::poll_fn(|_| {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "deadline starved"
+        );
+        wake.get().expect("registered")();
+        Poll::Pending::<Result<(), ()>>
+    });
+    let result = wait_for_connect(
+        &ws_runtime::handle(),
+        &mut abort,
+        Duration::from_millis(20),
+        connect,
+    );
+    assert!(matches!(result, Err(ConnectWaitError::Timeout)));
+}
+
+struct HintingAbort<'a> {
+    aborted: &'a AtomicBool,
+    wake: &'a std::cell::OnceCell<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl TurnAbort for HintingAbort<'_> {
+    fn is_aborted(&mut self) -> bool {
+        self.aborted.load(Ordering::SeqCst)
+    }
+
+    fn register_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) -> Box<dyn TurnAbortWaker> {
+        self.wake.get_or_init(|| waker.clone());
+        waker();
+        waker();
+        Box::new(TestAbortWaker)
+    }
+}
+
 /// Cancellation must wake a fresh WebSocket upgrade before its connection
 /// deadline, matching the cooperative wake contract used by active turns.
 #[test]
