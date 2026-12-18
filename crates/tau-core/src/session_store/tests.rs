@@ -587,3 +587,227 @@ fn append_partial_frame_and_valid_suffix(path: &Path, record: &PersistedSessionE
         .write_all(&suffix)
         .expect("append malformed suffix");
 }
+
+const SESSION: &str = "window";
+
+fn load(id: &str, main: bool, ephemeral: bool) -> Event {
+    let Event::SessionAgentLoaded(mut loaded) = loaded_event(SESSION, id) else {
+        unreachable!()
+    };
+    loaded.main = main;
+    loaded.ephemeral = ephemeral;
+    Event::SessionAgentLoaded(loaded)
+}
+
+fn unload(id: &str) -> Event {
+    Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
+        session_id: SESSION.parse().expect("identifier"),
+        agent_id: AgentId::parse(id).expect("identifier"),
+    })
+}
+
+fn overlay(store: &mut SessionStore, event: Event) -> Result<u64, SessionStoreError> {
+    store
+        .append_session_event_at_with_persistence(
+            SESSION,
+            None,
+            event,
+            UnixMicros::now(),
+            SessionPersistenceMode::Ephemeral,
+        )
+        .map(|outcome| outcome.seq.get())
+}
+
+fn managed(root: &Path) -> SessionStore {
+    SessionStore::open_managed(
+        root,
+        Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner")),
+    )
+    .expect("store")
+}
+
+/// New hides valid predecessors from the runtime, not from append validation.
+#[test]
+fn new_window_preserves_hidden_main_and_consent_across_resume() -> Result<(), Box<dyn Error>> {
+    use tau_proto::ObservationId;
+    use tau_proto::channel_route::RouteMember;
+    use tau_proto::peer_consent::{
+        PeerDecision, PeerEndpoint, PeerOffer, SessionPeerConsentChanged,
+    };
+    let endpoint = |session: &str| PeerEndpoint {
+        session: session.parse().expect("session id"),
+        main: RouteMember {
+            agent: AgentId::parse("main").expect("main id"),
+            creation: ObservationId::random(),
+        },
+    };
+    let offer = Event::SessionPeerConsentChanged(Box::new(SessionPeerConsentChanged {
+        offer: PeerOffer {
+            owner: endpoint(SESSION),
+            peer: endpoint("remote"),
+            generation: ObservationId::random(),
+        },
+        decision: PeerDecision::Offer,
+    }));
+    let temp = tempfile::tempdir()?;
+    let mut store = managed(temp.path());
+    store.prepare_session(SESSION, SessionPreparationMode::New)?;
+    for event in [
+        load("main", true, false),
+        load("hidden", false, false),
+        offer.clone(),
+    ] {
+        store.append_session_event(SESSION, None, event)?;
+    }
+    store.release_session(SESSION, Duration::from_secs(2))?;
+    store.prepare_session(SESSION, SessionPreparationMode::New)?;
+    assert!(
+        store
+            .session(SESSION)
+            .expect("prepared")
+            .loaded_agents()
+            .is_empty()
+    );
+    for event in [load("other", true, false), unload("main")] {
+        assert!(matches!(
+            store.append_session_event(SESSION, None, event),
+            Err(SessionStoreError::InvalidEvent { .. })
+        ));
+    }
+    assert!(overlay(&mut store, load("hidden", false, true)).is_err());
+    assert_eq!(
+        store
+            .append_session_event(SESSION, None, load("visible", false, false))?
+            .seq
+            .get(),
+        3
+    );
+    store.append_session_event(SESSION, None, load("main", true, false))?;
+    assert!(matches!(
+        store.append_session_event(SESSION, None, offer),
+        Err(SessionStoreError::InvalidEvent { .. })
+    ));
+    let suffix = store.session_events(SESSION)?;
+    assert_eq!(suffix.len(), 2);
+    assert_eq!(
+        store.session(SESSION).expect("prepared"),
+        &SessionMembership::from_events(SESSION.parse()?, &suffix)
+    );
+    let history = store.durable_session_history(SESSION)?;
+    assert_eq!(history.len(), 5);
+    store.release_session(SESSION, Duration::from_secs(2))?;
+    store.prepare_session(SESSION, SessionPreparationMode::Resume)?;
+    assert_eq!(
+        store.session(SESSION).expect("prepared"),
+        &SessionMembership::from_events(SESSION.parse()?, &history)
+    );
+    Ok(())
+}
+
+/// Live and late subscribers see the same members; restart sees durable only.
+#[test]
+fn managed_membership_overlay_interleaves_without_aliasing_or_cursor_drift()
+-> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let mut store = managed(temp.path());
+    store.prepare_session(SESSION, SessionPreparationMode::New)?;
+    store.append_session_event(SESSION, None, load("a", false, false))?;
+    assert!(overlay(&mut store, load("a", false, true)).is_err());
+    assert!(overlay(&mut store, unload("a")).is_err());
+    assert_eq!(overlay(&mut store, load("e", false, true))?, 0);
+    assert!(
+        store
+            .append_session_event(SESSION, None, unload("e"))
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .append_session_event(SESSION, None, load("b", false, false))?
+            .seq
+            .get(),
+        1
+    );
+    assert_eq!(overlay(&mut store, unload("e"))?, 1);
+    assert!(
+        !store
+            .session(SESSION)
+            .expect("prepared")
+            .contains_agent(&AgentId::parse("e")?)
+    );
+    assert!(
+        store
+            .append_session_event(SESSION, None, load("e", true, false))
+            .is_err()
+    );
+    assert_eq!(overlay(&mut store, load("e", false, true))?, 2);
+    let durable = SessionMembership::from_events(SESSION.parse()?, &store.session_events(SESSION)?);
+    let mut live = durable.clone();
+    live.apply_ephemeral_membership_overlay(&store.ephemeral_membership_events(SESSION)?)?;
+    assert_eq!(store.session(SESSION), Some(&live));
+    assert_eq!(store.load_session(SESSION)?, Some(&live));
+    assert_eq!(store.lock_and_load_session(SESSION)?, Some(&live));
+    assert_eq!(store.lock_and_load_existing_session(SESSION)?, Some(&live));
+    assert_eq!(store.sessions(), [&live]);
+    store.release_session(SESSION, Duration::from_secs(2))?;
+    assert!(store.session(SESSION).is_none());
+    assert!(store.ephemeral_membership_events(SESSION)?.is_empty());
+    store.prepare_session(SESSION, SessionPreparationMode::Resume)?;
+    assert_eq!(store.session(SESSION), Some(&durable));
+    store.append_session_event(SESSION, None, load("e", true, false))?;
+    Ok(())
+}
+
+/// An overlay can predate preparation; a conflict discovered under the
+/// lock must leave both streams free, and the original overlay intact.
+#[test]
+fn overlay_first_conflict_releases_both_streams() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let mut store = managed(temp.path());
+    overlay(&mut store, load("e", false, true))?;
+    overlay(&mut store, unload("e"))?;
+    assert!(!temp.path().join(SESSION).exists());
+    let mut other = managed(temp.path());
+    other.prepare_session(SESSION, SessionPreparationMode::Create)?;
+    other.append_session_event(SESSION, None, load("e", false, false))?;
+    other.release_session(SESSION, Duration::from_secs(2))?;
+    store
+        .prepare_session(SESSION, SessionPreparationMode::New)
+        .expect_err("overlay conflict");
+    assert!(store.managed_persistence_leases(SESSION).is_empty());
+    assert_eq!(store.ephemeral_membership_events(SESSION)?.len(), 2);
+    other.prepare_session(SESSION, SessionPreparationMode::Resume)?;
+    other.append_session_event(SESSION, None, unload("e"))?;
+    other.release_session(SESSION, Duration::from_secs(2))?;
+    store.prepare_session(SESSION, SessionPreparationMode::Resume)?;
+    overlay(&mut store, load("e", false, true))?;
+    let before = store.session(SESSION).cloned();
+    store
+        .release_session(SESSION, Duration::ZERO)
+        .expect_err("expired deadline");
+    assert_eq!(store.session(SESSION), before.as_ref());
+    assert_eq!(store.ephemeral_membership_events(SESSION)?.len(), 3);
+    Ok(())
+}
+
+/// An overlay added before preparation must compose with the existing
+/// durable snapshot rather than masking its members or aliasing its main.
+#[test]
+fn overlay_first_respects_existing_durable_snapshot() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let mut writer = managed(temp.path());
+    writer.prepare_session(SESSION, SessionPreparationMode::Create)?;
+    writer.append_session_event(SESSION, None, load("main", true, false))?;
+    writer.release_session(SESSION, Duration::from_secs(2))?;
+
+    let mut store = managed(temp.path());
+    assert_eq!(overlay(&mut store, load("e", false, true))?, 0);
+    assert!(overlay(&mut store, load("main", false, true)).is_err());
+    assert!(overlay(&mut store, unload("main")).is_err());
+    let mut expected =
+        SessionMembership::from_events(SESSION.parse()?, &store.session_events(SESSION)?);
+    expected.apply_ephemeral_membership_overlay(&store.ephemeral_membership_events(SESSION)?)?;
+    assert_eq!(store.load_session(SESSION)?, Some(&expected));
+    store.prepare_session(SESSION, SessionPreparationMode::Resume)?;
+    assert_eq!(store.sessions(), [&expected]);
+    Ok(())
+}

@@ -579,7 +579,7 @@ pub struct SessionStore {
     ///
     /// These records use an independent process-local sequence so they cannot
     /// introduce gaps into the durable session journal.
-    ephemeral_membership_overlay: HashMap<SessionId, Vec<PersistedSessionEvent>>,
+    ephemeral_membership_overlay: HashMap<SessionId, MembershipOverlay>,
     restore_events: HashMap<SessionId, Vec<PersistedSessionEvent>>,
     mode: SessionPersistenceMode,
     /// Unique Harness-lifecycle persistence owner for managed durable streams.
@@ -592,13 +592,25 @@ pub struct SessionStore {
     restore_leases: HashMap<SessionId, PersistenceLease>,
 }
 
+/// Process-local membership in a durable session.
+#[derive(Debug, Default)]
+struct MembershipOverlay {
+    /// Independently sequenced loads and unloads.
+    events: Vec<PersistedSessionEvent>,
+    /// Even unloaded IDs must stay disjoint: replay applies this entire
+    /// overlay after all durable records, not in original interleaving order.
+    touched: HashSet<AgentId>,
+}
+
 /// Complete accepted ordinary/restore projection for one managed session.
 #[derive(Clone, Debug)]
 struct ManagedSessionProjection {
     /// Optional timer cut from preparation, never from activity timestamps.
     previous_timer_stop: Option<UnixMicros>,
-    /// Folded ordinary membership.
+    /// Visible ordinary membership including process-local agents.
     membership: SessionMembership,
+    /// Full durable fold only when a fresh runtime hides a predecessor.
+    cumulative_membership: Option<SessionMembership>,
     /// Same-daemon ordinary replay, including asynchronous suffix.
     events: Vec<PersistedSessionEvent>,
     /// Predecessor prefix hidden only from a fresh runtime's ordinary replay.
@@ -808,12 +820,16 @@ impl SessionStore {
                 SessionStoreError::Persistence(PersistenceAdmissionError::Unavailable)
             })?;
         let directory = self.session_dir(&session_id);
+        let overlay = self.ephemeral_membership_overlay.get(&session_id);
         let prepared = match owner.prepare_session_for_startup(
             session_id.clone(),
             directory.join("events.cbor"),
             directory.join("restore-events.cbor"),
             mode,
             startup,
+            overlay
+                .map(|o| o.touched.iter().cloned().collect())
+                .unwrap_or_default(),
         ) {
             Ok(prepared) => prepared,
             Err(PersistenceAdmissionError::StreamNotFound)
@@ -829,32 +845,28 @@ impl SessionStore {
                 SessionPreparationMode::New | SessionPreparationMode::Create
             ) || !matches!(prepared.status, crate::SessionPreparationStatus::Resumed);
         let status = prepared.status;
-        let membership = if fresh_runtime {
-            SessionMembership {
-                main_agent_id: None,
-                session_id: session_id.clone(),
-                loaded_agents: HashSet::new(),
-                channel_routes: Vec::new(),
-                peer_consents: Vec::new(),
-                peer_lanes: Vec::new(),
-                next_event_seq: PersistedSessionEventSeq::new(prepared.events.len() as u64),
+        let (mut membership, cumulative_membership, events, hidden_predecessor_events) =
+            if fresh_runtime && !prepared.events.is_empty() {
+                let mut visible = SessionMembership::from_events(session_id.clone(), &[]);
+                visible.next_event_seq = prepared.membership.next_event_seq();
+                (
+                    visible,
+                    Some(prepared.membership),
+                    Vec::new(),
+                    prepared.events,
+                )
+            } else {
+                (prepared.membership, None, prepared.events, Vec::new())
+            };
+        // Overlay events were validated on admission and the worker checked
+        // disjointness under the session lock before publishing either lease.
+        if let Some(overlay) = overlay {
+            for record in &overlay.events {
+                membership.apply_event(&record.event);
             }
-        } else {
-            SessionMembership::try_from_events(session_id.clone(), &prepared.events)?
-        };
-        let visible_events = if !fresh_runtime {
-            prepared.events.clone()
-        } else {
-            Default::default()
-        };
-        let visible_restore_events = if !fresh_runtime {
-            prepared.restore_events.clone()
-        } else {
-            Default::default()
-        };
-        self.sessions.insert(session_id.clone(), membership.clone());
-        self.restore_events
-            .insert(session_id.clone(), visible_restore_events.clone());
+        }
+        let restore_next_seq = PersistedSessionEventSeq::new(prepared.restore_events.len() as u64);
+        self.sessions.remove(&session_id);
         self.session_leases
             .insert(session_id.clone(), prepared.session_lease);
         self.restore_leases
@@ -864,16 +876,15 @@ impl SessionStore {
             ManagedSessionProjection {
                 previous_timer_stop: prepared.previous_timer_stop,
                 membership,
-                events: visible_events,
-                hidden_predecessor_events: if fresh_runtime {
-                    prepared.events
-                } else {
+                cumulative_membership,
+                events,
+                hidden_predecessor_events,
+                restore_events: if fresh_runtime {
                     Vec::new()
+                } else {
+                    prepared.restore_events
                 },
-                restore_events: visible_restore_events,
-                restore_next_seq: PersistedSessionEventSeq::new(
-                    prepared.restore_events.len() as u64
-                ),
+                restore_next_seq,
                 meta: prepared.meta,
             },
         );
@@ -907,9 +918,7 @@ impl SessionStore {
         owner
             .release(&leases, timeout)
             .map_err(SessionStoreError::Persistence)?;
-        self.session_leases.remove(&session_id);
-        self.restore_leases.remove(&session_id);
-        self.managed.remove(&session_id);
+        self.finish_managed_release(session_id.as_str());
         Ok(())
     }
 
@@ -932,9 +941,14 @@ impl SessionStore {
         let Ok(session_id) = validate_session_id(session_id) else {
             return;
         };
+        if self.managed.remove(&session_id).is_none() {
+            return;
+        }
         self.session_leases.remove(&session_id);
         self.restore_leases.remove(&session_id);
-        self.managed.remove(&session_id);
+        self.sessions.remove(&session_id);
+        self.restore_events.remove(&session_id);
+        self.ephemeral_membership_overlay.remove(&session_id);
     }
 
     fn session_dir(&self, session_id: &SessionId) -> PathBuf {
@@ -1006,7 +1020,9 @@ impl SessionStore {
     /// `SessionAgentLoaded { ephemeral: true, .. }` and a matched unload
     /// lifecycle.
     /// Such records enter a separately sequenced process-local overlay and
-    /// never consume a durable journal sequence.
+    /// never consume a durable journal sequence. Before preparation, loading
+    /// an existing session for its first overlay can read the journal; live
+    /// publication uses the prepared projection.
     ///
     /// # Errors
     ///
@@ -1029,10 +1045,8 @@ impl SessionStore {
         let sid = validate_session_id(session_id)?;
         validate_session_event(session_id, &event)?;
         let write_to_disk = self.mode.is_durable() && event_persistence.is_durable();
-        let retain_in_memory = self.mode.is_ephemeral();
-        let retain_membership_overlay = self.mode.is_durable() && event_persistence.is_ephemeral();
-        if retain_membership_overlay {
-            validate_ephemeral_membership_overlay_event(session_id, &event)?;
+        if self.mode.is_durable() && event_persistence.is_ephemeral() {
+            return self.append_membership_overlay(sid, source, event, recorded_at);
         }
         #[cfg(any(test, feature = "test-persistence"))]
         if write_to_disk && self.fixture_auto_prepare && !self.session_leases.contains_key(&sid) {
@@ -1045,51 +1059,80 @@ impl SessionStore {
             self.wait_for_fixture_durability()?;
             return Ok(outcome);
         }
-        self.load_session_if_needed(session_id)?;
         let tree = self
             .sessions
             .entry(sid.clone())
             .or_insert_with(|| SessionMembership::from_events(sid.clone(), &[]));
         tree.validate_transition(&event)?;
-        let seq = if retain_membership_overlay {
-            PersistedSessionEventSeq::new(
-                self.ephemeral_membership_overlay
+        let seq = tree.next_event_seq();
+        tree.apply_event(&event);
+        tree.advance_next_event_seq();
+        self.ephemeral_events
+            .entry(sid)
+            .or_default()
+            .push(PersistedSessionEvent {
+                seq,
+                source,
+                event,
+                recorded_at,
+            });
+        Ok(AppendOutcome {
+            seq,
+            folded_node_id: None,
+        })
+    }
+
+    /// Update the visible fold only. A load cannot bind main and unload
+    /// requires a still-loaded overlay ID, so neither can change durable state.
+    fn append_membership_overlay(
+        &mut self,
+        sid: SessionId,
+        source: Option<PersistedEventSource>,
+        event: Event,
+        recorded_at: UnixMicros,
+    ) -> Result<AppendOutcome, SessionStoreError> {
+        validate_ephemeral_membership_overlay_event(sid.as_str(), &event)?;
+        if !self.managed.contains_key(&sid) {
+            self.load_session_if_needed(sid.as_str())?;
+        }
+        let id = membership_agent(&event).expect("validated membership overlay");
+        let touched = self
+            .ephemeral_membership_overlay
+            .get(&sid)
+            .is_some_and(|o| o.touched.contains(id));
+        let loaded = self
+            .session(sid.as_str())
+            .is_some_and(|tree| tree.contains_agent(id));
+        if matches!(event, Event::SessionAgentUnloaded(_)) && !(touched && loaded) {
+            return Err(unmatched_overlay_unload());
+        }
+        if !touched
+            && (loaded
+                || self
+                    .managed
                     .get(&sid)
-                    .map_or(0, Vec::len) as u64,
-            )
+                    .and_then(|p| p.cumulative_membership.as_ref())
+                    .is_some_and(|full| full.contains_agent(id)))
+        {
+            return Err(membership_conflict());
+        }
+        let tree = if let Some(projection) = self.managed.get_mut(&sid) {
+            &mut projection.membership
         } else {
-            tree.next_event_seq()
+            self.sessions
+                .entry(sid.clone())
+                .or_insert_with(|| SessionMembership::from_events(sid.clone(), &[]))
         };
-        let record = PersistedSessionEvent {
+        let overlay = self.ephemeral_membership_overlay.entry(sid).or_default();
+        let seq = PersistedSessionEventSeq::new(overlay.events.len() as u64);
+        overlay.touched.insert(id.clone());
+        tree.apply_event(&event);
+        overlay.events.push(PersistedSessionEvent {
             seq,
             source,
-            event: event.clone(),
+            event,
             recorded_at,
-        };
-        if retain_membership_overlay {
-            let mut candidate = self
-                .ephemeral_membership_overlay
-                .get(&sid)
-                .cloned()
-                .unwrap_or_default();
-            candidate.push(record.clone());
-            validate_ephemeral_membership_overlay(session_id, &candidate)?;
-        }
-        if retain_in_memory {
-            self.ephemeral_events
-                .entry(sid.clone())
-                .or_default()
-                .push(record);
-        } else if retain_membership_overlay {
-            self.ephemeral_membership_overlay
-                .entry(sid.clone())
-                .or_default()
-                .push(record);
-        }
-        tree.apply_event(&event);
-        if retain_in_memory {
-            tree.advance_next_event_seq();
-        }
+        });
         Ok(AppendOutcome {
             seq,
             folded_node_id: None,
@@ -1117,7 +1160,18 @@ impl SessionStore {
                 PersistenceAdmissionError::NotPrepared,
             ))?;
         let seq = projection.membership.next_event_seq();
+        if let Some(id) = membership_agent(&event)
+            && self
+                .ephemeral_membership_overlay
+                .get(&session_id)
+                .is_some_and(|o| o.touched.contains(id))
+        {
+            return Err(membership_conflict());
+        }
         projection.membership.validate_transition(&event)?;
+        if let Some(full) = &projection.cumulative_membership {
+            full.validate_transition(&event)?;
+        }
         let record = PersistedSessionEvent {
             seq,
             source,
@@ -1162,6 +1216,10 @@ impl SessionStore {
             .commit_fold(StagedFrame::ordinary(payload, None), || {
                 target.membership.apply_event(&record.event);
                 target.membership.advance_next_event_seq();
+                if let Some(full) = &mut target.cumulative_membership {
+                    full.apply_event(&record.event);
+                    full.advance_next_event_seq();
+                }
                 target.events.push(record);
             })
             .map_err(SessionStoreError::Persistence)?;
@@ -1238,7 +1296,7 @@ impl SessionStore {
         let events = self
             .ephemeral_membership_overlay
             .get(&session_id)
-            .cloned()
+            .map(|o| o.events.clone())
             .unwrap_or_default();
         validate_ephemeral_membership_overlay(session_id.as_str(), &events)?;
         Ok(events)
@@ -1509,25 +1567,11 @@ impl SessionStore {
     /// Returns all loaded session membership views.
     #[must_use]
     pub fn sessions(&self) -> Vec<&SessionMembership> {
-        #[cfg(any(test, feature = "test-persistence"))]
-        if self.fixture_auto_prepare {
-            return self
-                .managed
-                .values()
-                .map(|projection| &projection.membership)
-                .chain(self.sessions.iter().filter_map(|(session_id, membership)| {
-                    (!self.managed.contains_key(session_id)).then_some(membership)
-                }))
-                .collect();
-        }
-        if self.persistence_owner.is_some() {
-            self.managed
-                .values()
-                .map(|projection| &projection.membership)
-                .collect()
-        } else {
-            self.sessions.values().collect()
-        }
+        self.managed
+            .values()
+            .map(|p| &p.membership)
+            .chain(self.sessions.values())
+            .collect()
     }
 
     /// Creates or refreshes the canonical durable-session manifest.
@@ -1642,6 +1686,26 @@ fn validate_session_event(session_id: &str, event: &Event) -> Result<(), Session
     }
 }
 
+fn membership_agent(event: &Event) -> Option<&AgentId> {
+    match event {
+        Event::SessionAgentLoaded(e) => Some(&e.agent_id),
+        Event::SessionAgentUnloaded(e) => Some(&e.agent_id),
+        _ => None,
+    }
+}
+
+fn membership_conflict() -> SessionStoreError {
+    SessionStoreError::InvalidEvent {
+        message: "ephemeral and durable membership must use distinct agent IDs".into(),
+    }
+}
+
+fn unmatched_overlay_unload() -> SessionStoreError {
+    SessionStoreError::InvalidEvent {
+        message: "ephemeral membership overlay unload has no process-local loaded agent".into(),
+    }
+}
+
 /// Restrict a durable session's process-local overlay to ephemeral membership.
 fn validate_ephemeral_membership_overlay_event(
     session_id: &str,
@@ -1678,13 +1742,7 @@ fn validate_ephemeral_membership_overlay(
                 loaded.insert(event.agent_id.clone());
             }
             Event::SessionAgentUnloaded(event) if loaded.remove(&event.agent_id) => {}
-            Event::SessionAgentUnloaded(_) => {
-                return Err(SessionStoreError::InvalidEvent {
-                    message:
-                        "ephemeral membership overlay unload has no process-local loaded agent"
-                            .to_owned(),
-                });
-            }
+            Event::SessionAgentUnloaded(_) => return Err(unmatched_overlay_unload()),
             _ => unreachable!("overlay validation accepts only membership events"),
         }
     }
@@ -1986,13 +2044,25 @@ fn managed_session_append_charge(
     record: &PersistedSessionEvent,
     restore: bool,
 ) -> usize {
-    use tau_proto::peer_consent::PeerDecision;
-
-    use crate::semantic_persistence::fold_memory::{hash_growth, vec_growth};
+    use crate::semantic_persistence::fold_memory::vec_growth;
     if restore {
         return vec_growth(&projection.restore_events, 1);
     }
-    let membership = match &record.event {
+    let charge = vec_growth(&projection.events, 1).saturating_add(membership_append_charge(
+        &projection.membership,
+        &record.event,
+    ));
+    match &projection.cumulative_membership {
+        Some(full) => charge.saturating_add(membership_append_charge(full, &record.event)),
+        None => charge,
+    }
+}
+
+fn membership_append_charge(membership: &SessionMembership, event: &Event) -> usize {
+    use tau_proto::peer_consent::PeerDecision;
+
+    use crate::semantic_persistence::fold_memory::{hash_growth, vec_growth};
+    match event {
         Event::SessionPeerLaneChanged(c) => {
             use tau_proto::peer_lane::PeerLaneAuthority;
             let l = c.lane();
@@ -2014,7 +2084,7 @@ fn managed_session_append_charge(
                     }
                     _ => 0,
                 }
-                + vec_growth(&projection.membership.peer_lanes, 1)
+                + vec_growth(&membership.peer_lanes, 1)
         }
         Event::SessionPeerConsentChanged(c) if c.decision != PeerDecision::Revoke => {
             let o = &c.offer;
@@ -2022,7 +2092,7 @@ fn managed_session_append_charge(
                 + o.owner.main.agent.as_str().len()
                 + o.peer.session.as_str().len()
                 + o.peer.main.agent.as_str().len()
-                + vec_growth(&projection.membership.peer_consents, 1)
+                + vec_growth(&membership.peer_consents, 1)
         }
         Event::SessionChannelRouteChanged(c) if c.assignment.is_some() => {
             let native_strings = c
@@ -2041,23 +2111,21 @@ fn managed_session_append_charge(
                 + a.issuer.agent.as_str().len()
                 + a.target.agent.as_str().len()
                 + a.purpose.as_ref().map_or(0, |p| p.as_str().len())
-                + vec_growth(&projection.membership.channel_routes, 1)
+                + vec_growth(&membership.channel_routes, 1)
         }
 
-        Event::SessionAgentLoaded(loaded) => {
-            loaded
-                .agent_id
-                .as_str()
-                .len()
-                .saturating_add(hash_growth::<AgentId>(
-                    projection.membership.loaded_agents.len(),
-                    projection.membership.loaded_agents.capacity(),
-                    1,
-                ))
-        }
+        Event::SessionAgentLoaded(loaded) => loaded
+            .agent_id
+            .as_str()
+            .len()
+            .saturating_mul(if loaded.main { 2 } else { 1 })
+            .saturating_add(hash_growth::<AgentId>(
+                membership.loaded_agents.len(),
+                membership.loaded_agents.capacity(),
+                1,
+            )),
         _ => 0,
-    };
-    vec_growth(&projection.events, 1).saturating_add(membership)
+    }
 }
 
 fn read_cbor_records_from_file<T, F>(

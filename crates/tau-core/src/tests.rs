@@ -2743,6 +2743,9 @@ fn session_store_memory_only_fact_does_not_skip_later_durable_sequence() {
         .expect("append durable membership");
 
     assert_eq!(durable.seq.get(), 0);
+    let live = store.session("session-1").expect("live after preparation");
+    assert!(live.contains_agent(&AgentId::parse("agent-ephemeral").expect("id")));
+    assert!(live.contains_agent(&AgentId::parse("agent-durable").expect("id")));
     let reopened = SessionStore::open(&sessions_dir).expect("reopen session store");
     let events = reopened.session_events("session-1").expect("events");
     assert_eq!(events.len(), 1);

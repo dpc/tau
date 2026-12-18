@@ -33,7 +33,8 @@ use super::owner::{
     Shared, StagedFrame, invalidate_worker, report_failure, report_rollback_failure_and_poison,
 };
 use super::preparation::{
-    PreparationResult, SessionPreparationMode, SessionPreparationStatus, WorkerCommand,
+    PreparationResult, RecoveredSession, SessionPreparationMode, SessionPreparationStatus,
+    WorkerCommand,
 };
 
 const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(25);
@@ -805,23 +806,26 @@ fn process_command(
             restore,
             mode,
             startup,
+            overlay_ids,
             reply,
         } => {
-            let result =
-                prepare_session(shared, streams, &session, &restore, mode, startup.as_ref())
-                    .map(
-                        |(events, restore_events, meta, status)| PreparationResult::Session {
-                            previous_timer_stop: (startup.is_some()
-                                && matches!(status, SessionPreparationStatus::Resumed))
-                            .then(|| timer_clock::consume(shared, &session))
-                            .flatten(),
-                            events,
-                            restore_events,
-                            meta,
-                            status,
-                        },
-                    )
-                    .map_err(preparation_error);
+            let result = prepare_session(
+                shared,
+                streams,
+                &session,
+                &restore,
+                mode,
+                startup.as_ref(),
+                &overlay_ids,
+            )
+            .map(|recovered| PreparationResult::Session {
+                previous_timer_stop: (startup.is_some()
+                    && matches!(recovered.status, SessionPreparationStatus::Resumed))
+                .then(|| timer_clock::consume(shared, &session))
+                .flatten(),
+                recovered: Box::new(recovered),
+            })
+            .map_err(preparation_error);
             if result.is_ok() {
                 set_lifecycle(
                     shared,
@@ -1082,12 +1086,8 @@ fn prepare_session(
     restore_identity: &super::identity::LeaseIdentity,
     mode: SessionPreparationMode,
     startup: Option<&super::preparation::SessionStartupAdmission>,
-) -> io::Result<(
-    Vec<crate::PersistedSessionEvent>,
-    Vec<crate::PersistedSessionEvent>,
-    crate::SessionMeta,
-    super::preparation::SessionPreparationStatus,
-)> {
+    overlay_ids: &[tau_proto::AgentId],
+) -> io::Result<RecoveredSession> {
     let StreamIdentity::Session(session_id) = &session_identity.stream else {
         return Err(io::Error::other("ordinary preparation used wrong stream"));
     };
@@ -1253,6 +1253,12 @@ fn prepare_session(
             provenance,
         );
     }
+    if overlay_ids.iter().any(|id| membership.contains_agent(id)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ephemeral membership conflicts with a durable session member",
+        ));
+    }
     // Acquire both handles before repairing or publishing either stream.
     // Only the ordinary stream holds the exclusive lock; both release together.
     let restore_lock = open_existing_session_artifact(shared, &lock_path, mode)?;
@@ -1291,7 +1297,13 @@ fn prepare_session(
     } else {
         SessionPreparationStatus::Resumed
     };
-    Ok((events, restore_events, meta, status))
+    Ok(RecoveredSession {
+        membership,
+        events,
+        restore_events,
+        meta,
+        status,
+    })
 }
 
 /// Locks only the selected session's members and keeps admission coherent with
@@ -1383,12 +1395,7 @@ fn reset_prepared_session(
     directory: &Path,
     lock: &File,
     provenance: JournalProvenance,
-) -> io::Result<(
-    Vec<crate::PersistedSessionEvent>,
-    Vec<crate::PersistedSessionEvent>,
-    crate::SessionMeta,
-    SessionPreparationStatus,
-)> {
+) -> io::Result<RecoveredSession> {
     let StreamIdentity::Session(session_id) = &session.stream else {
         return Err(io::Error::other("reset requires session ownership"));
     };
@@ -1417,22 +1424,19 @@ fn reset_prepared_session(
     durability?;
     // Detached cleanup is restartable and shared with normal retention. It is
     // not part of fresh-session readiness and never removes shared agent roots.
-    let (events, restore_events, meta, _) = prepare_session(
+    let mut recovered = prepare_session(
         shared,
         streams,
         session,
         restore,
         SessionPreparationMode::Create,
         None,
+        &[],
     )?;
-    Ok((
-        events,
-        restore_events,
-        meta,
-        SessionPreparationStatus::Reset {
-            previous_protocol: provenance.version(),
-        },
-    ))
+    recovered.status = SessionPreparationStatus::Reset {
+        previous_protocol: provenance.version(),
+    };
+    Ok(recovered)
 }
 
 /// Compares the held lock with the canonical name without following symlinks.

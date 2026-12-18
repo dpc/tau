@@ -1594,7 +1594,14 @@ impl SemanticPersistenceOwner {
         restore_path: PathBuf,
         mode: SessionPreparationMode,
     ) -> Result<PreparedSessionStreams, PersistenceAdmissionError> {
-        self.prepare_session_for_startup(session_id, ordinary_path, restore_path, mode, None)
+        self.prepare_session_for_startup(
+            session_id,
+            ordinary_path,
+            restore_path,
+            mode,
+            None,
+            Vec::new(),
+        )
     }
 
     /// Prepares canonical session streams with optional startup admission.
@@ -1605,6 +1612,7 @@ impl SemanticPersistenceOwner {
         restore_path: PathBuf,
         mode: SessionPreparationMode,
         startup: Option<super::preparation::SessionStartupAdmission>,
+        overlay_ids: Vec<tau_proto::AgentId>,
     ) -> Result<PreparedSessionStreams, PersistenceAdmissionError> {
         let session_lease = self.register(
             StreamIdentity::Session(session_id.clone()),
@@ -1638,6 +1646,7 @@ impl SemanticPersistenceOwner {
                     restore: Arc::clone(&restore_lease.identity),
                     mode,
                     startup,
+                    overlay_ids,
                     reply,
                 });
                 true
@@ -1654,18 +1663,16 @@ impl SemanticPersistenceOwner {
         match receive.recv() {
             Ok(Ok(PreparationResult::Session {
                 previous_timer_stop,
-                events,
-                restore_events,
-                meta,
-                status,
+                recovered,
             })) => Ok(PreparedSessionStreams {
                 previous_timer_stop,
                 session_lease,
                 restore_lease,
-                events,
-                restore_events,
-                meta,
-                status,
+                membership: recovered.membership,
+                events: recovered.events,
+                restore_events: recovered.restore_events,
+                meta: recovered.meta,
+                status: recovered.status,
             }),
             Ok(Ok(PreparationResult::Agent(_))) => {
                 unreachable!("session preparation returns session records")

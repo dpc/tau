@@ -9,7 +9,7 @@ use super::owner::{FrameAdmissionToken, PersistenceAdmissionError};
 /// Canonical session launch authority used during preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionPreparationMode {
-    /// Establish a new canonical manifest and empty streams.
+    /// Start a fresh runtime, continuing any valid same-ID journal.
     New,
     /// Establish a new canonical session only when its directory is absent.
     Create,
@@ -58,6 +58,8 @@ pub struct PreparedSessionStreams {
     pub session_lease: PersistenceLease,
     /// Restore-journal generation-bound admission authority.
     pub restore_lease: PersistenceLease,
+    /// Full durable membership validated before publishing either stream.
+    pub(crate) membership: crate::SessionMembership,
     /// Strictly recovered ordinary-session prefix.
     pub events: Vec<crate::PersistedSessionEvent>,
     /// Strictly recovered restore prefix.
@@ -76,15 +78,23 @@ pub(crate) enum PreparationResult {
     Session {
         /// Last recorded clean stop for the timer scheduler.
         previous_timer_stop: Option<tau_proto::UnixMicros>,
-        /// Ordinary-session records.
-        events: Vec<crate::PersistedSessionEvent>,
-        /// Restore-journal records.
-        restore_events: Vec<crate::PersistedSessionEvent>,
-        /// Canonical manifest authority.
-        meta: crate::SessionMeta,
-        /// Durable lifecycle selected by preparation.
-        status: SessionPreparationStatus,
+        /// Validated durable state, including any hidden predecessor.
+        recovered: Box<RecoveredSession>,
     },
+}
+
+/// Session recovery result before installing generation-bound leases.
+pub(crate) struct RecoveredSession {
+    /// Validated durable fold.
+    pub membership: crate::SessionMembership,
+    /// Ordinary-session records.
+    pub events: Vec<crate::PersistedSessionEvent>,
+    /// Restore-journal records.
+    pub restore_events: Vec<crate::PersistedSessionEvent>,
+    /// Canonical manifest authority.
+    pub meta: crate::SessionMeta,
+    /// Durable lifecycle selected by preparation.
+    pub status: SessionPreparationStatus,
 }
 
 /// Typed synchronous lifecycle work executed only by the filesystem worker.
@@ -115,6 +125,8 @@ pub(crate) enum WorkerCommand {
         restore: Arc<LeaseIdentity>,
         /// New-versus-resume manifest authority.
         mode: SessionPreparationMode,
+        /// Process-local IDs that must not alias recovered members.
+        overlay_ids: Vec<tau_proto::AgentId>,
         /// Optional selected-session preflight and reset authority.
         startup: Option<SessionStartupAdmission>,
         /// Bounded reply channel.
