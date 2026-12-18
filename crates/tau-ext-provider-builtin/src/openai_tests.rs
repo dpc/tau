@@ -326,7 +326,7 @@ fn replay_event(recorded_at: u64, event: Event) -> HarnessOutputMessage {
     HarnessOutputMessage::deliver_replay(tau_proto::UnixMicros::new(recorded_at), event)
 }
 
-fn input_event(message: &HarnessInputMessage) -> Option<&Event> {
+pub(super) fn input_event(message: &HarnessInputMessage) -> Option<&Event> {
     match message {
         HarnessInputMessage::Emit(emit) => Some(emit.event.as_ref()),
         _ => None,

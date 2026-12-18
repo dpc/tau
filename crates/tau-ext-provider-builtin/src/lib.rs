@@ -3875,8 +3875,10 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         match &admission.kind {
-            PendingPromptAdmissionKind::Preparation(_) | PendingPromptAdmissionKind::Forward(_) => {
+            PendingPromptAdmissionKind::Preparation(request) => {
+                self.provider_admission.remove_pin(&request.episode_id);
             }
+            PendingPromptAdmissionKind::Forward(_) => {}
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh, deadline, ..
             } => {
@@ -4703,8 +4705,7 @@ where
             }
             return Ok(());
         };
-        self.cancellation.cancel(apid.clone());
-        self.provider_admission.cancel(&apid);
+        let mut retired = self.provider_admission.cancel(&apid);
         if let Some(index) = self
             .credential_admission
             .admissions
@@ -4719,12 +4720,19 @@ where
             ) {
                 deadlines.cancel(request_id.clone());
             }
-            self.cancellation.take_canceled(&apid);
+            retired = true;
             finish_receipt_canceled(&mut admission.receipt_observation);
             self.finish_canceled_admission(&admission, handle)?;
             if let Some(key) = oauth_refresh {
                 self.prune_unreferenced_prompt_oauth(&key);
             }
+        }
+        // Workers need the wake and commit marker. An unmatched cancel may
+        // precede Prepare, but retired admissions have no future consumer.
+        if self.provider_admission.is_executing(&apid) || !retired {
+            self.cancellation.cancel(apid);
+        } else {
+            self.cancellation.take_canceled(&apid);
         }
         Ok(())
     }

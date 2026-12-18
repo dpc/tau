@@ -56,8 +56,20 @@ impl ProviderAdmissionState {
         self.pins.clear();
     }
 
-    /// Drops content-free ownership for one canceled prompt.
-    pub(super) fn cancel(&mut self, prompt: &tau_proto::AgentPromptId) {
+    /// Returns whether a finite worker still owns cancellation arbitration.
+    pub(super) fn is_executing(&self, prompt: &tau_proto::AgentPromptId) -> bool {
+        self.executing.contains_key(prompt)
+    }
+
+    /// Drops the account anchor when credential admission ends in cancellation.
+    pub(super) fn remove_pin(&mut self, episode_id: &tau_proto::AgentPromptId) {
+        self.pins.remove(episode_id);
+    }
+
+    /// Reports whether cancellation retired a grant, queued request or retry
+    /// pin.
+    pub(super) fn cancel(&mut self, prompt: &tau_proto::AgentPromptId) -> bool {
+        let pins_before = self.pins.len();
         let episodes: BTreeSet<_> = self
             .queued
             .iter()
@@ -82,6 +94,7 @@ impl ProviderAdmissionState {
             }
             keep
         });
+        !episodes.is_empty() || self.pins.len() < pins_before
     }
 
     /// Allocates epochs without exposing credential-derived identity values.
