@@ -702,11 +702,13 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
         let text = batch_output.as_text().expect("printed outcome");
         assert!(
             text.lines()
-                .any(|line| line.starts_with("echo ok (0,") && line.contains("out ok")),
+                .any(|line| line
+                    == "echo ok exit: 0 truncated: False valid UTF-8: True preview: out ok"),
             "{text}"
         );
         assert!(
-            text.lines().any(|line| line.starts_with("exit 7 (7,")),
+            text.lines().any(|line| line.trim_end()
+                == "exit 7 exit: 7 truncated: False valid UTF-8: True preview:"),
             "{text}"
         );
         h.shutdown().expect("shutdown");

@@ -213,14 +213,23 @@ Globals, futures, and queued snippets exist only in live runtime state.
 Replay reconstructs neither VMs nor side effects. If a worker fails hard, Tau
 retires its VM and fails its queued snippets. A later call can create a fresh VM.
 
-Call a tool by its exact catalog name and await the result:
+Call tools by their exact catalog names. Run independent commands concurrently
+and label each result with its command. Check the exit code, truncation, and
+UTF-8 validity for each shell result:
 
 ```python
-r = await tools.exec_command(cmd='echo hello; exit 7', stream=False)
-if isinstance(r, ToolError):
-    print(r.message)
-else:
-    print(r['stdout'], r['shell_process_facts']['exit_code'])
+import asyncio
+cmds = ["echo hello", "exit 7"]
+results = await asyncio.gather(*[
+    tools.exec_command(cmd=cmd, stream=False) for cmd in cmds
+])
+for cmd, r in zip(cmds, results):
+    if isinstance(r, ToolError):
+        print(cmd, r.message)
+    else:
+        print(cmd, "exit:", r["shell_process_facts"]["exit_code"],
+              "truncated:", r["truncated"], "valid UTF-8:", r["valid_utf8"],
+              "preview:", r["body"][:1000])
 ```
 
 Calling the tool starts it immediately and returns a tool future. Bare names such as
@@ -246,6 +255,13 @@ The Python catalog in the `exec` prompt pairs each tool's visible name with its 
 For a bound tool, `signature(lookup)` returns its catalog line, including any alias. The harness checks the current grant against the original prompt when you bind, inspect, or call a tool. The old binding stops working if the grant is revoked or the backing provider changes.
 
 The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `cancel`, `skill`, `message`, `channel_action`, `route`, `session_connect`, `agent_list`, `agent_watch`, `agent_start`, `session_list`, `status`, `request_attention`, `self_info`, `agent_trace_summary`, and `agent_trace_export` tools, subject to your grants.
+
+To send an agent a text message, pass its `@agent` address as `recipient_id`:
+
+```python
+receipt = await tools.message(recipient_id="@engineer-abcd", message="The focused checks passed.")
+print(receipt.message if isinstance(receipt, ToolError) else receipt)
+```
 
 In both hybrid and exclusive code mode, Tau exposes `status` and `request_attention` in Python and Scheme according to each tool's role grant. In Python, use `await tools.request_attention(reason="Approve the release?")` in place of the trailer.
 

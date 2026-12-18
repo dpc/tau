@@ -426,6 +426,7 @@ fn exec_only_loads_and_searches_owned_project_skills() -> Result<(), Box<dyn std
     role["required_tools"] = serde_json::json!(["skill"]);
     std::fs::write(path, serde_json::to_vec(&config)?)?;
     for (name, filter, size) in [
+        ("project-guide-extra", "", 1),
         ("quasaralpha", "disable-model-invocation: true", 1),
         ("quasarbeta", "only-roles: []", 1),
         ("vastguide", "", 65536),

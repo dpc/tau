@@ -10,6 +10,7 @@ Call the native `wait` tool directly to join outer background calls or wait for 
 Start independent calls together. For multi-step work, gather by item, not by stage: put the chain of dependent awaits inside one `async def work(x)` so fast items advance immediately. With `import asyncio`, use `results = await asyncio.gather(*[work(x) for x in items])` or `results = await asyncio.gather(tools.A(...), tools.B(...))`. Results follow input order. To act on the first completion, create tasks with `asyncio.create_task(...)` and use `done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Use a shared task if multiple coroutines need to await the same tool call concurrently.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
 
 Print selected fields or leave a final expression (16 KiB display including errors; 1 MiB per tool).
+If \`Print truncated\` says the output was saved in \`_tau_last_print\`, inspect a slice in the same VM, e.g. \`print(_tau_last_print[-1000:])\`. The notice tells you if only a prefix was saved (up to 1 MiB). The next successful overflow save replaces it.
 `print_user(text)` sends intermediate Markdown; use `print` for your own output, then continue to a final reply.
 If Python computes the full answer, verify nested results (shell exit and truncation too), then put `finish(text)` last in its own foreground round to reply literally without inference. Reply normally if status or attention is due.
 Use either once per foreground snippet, no media, nonblank text ≤16 KiB. Both return None and publish only on success. `print_user` gives no receipt or echo. Save answers in VM globals for follow-up; restart before delivery preserves only receipt and ordinary output. Persist irreplaceable evidence; never repeat side effects for recovery.
@@ -51,7 +52,12 @@ results = await asyncio.gather(*[
     for cmd in cmds
 ])
 for cmd, r in zip(cmds, results):
-    print(cmd, r.message if isinstance(r, ToolError) else (r["shell_process_facts"]["exit_code"], r["body"]))
+    if isinstance(r, ToolError):
+        print(cmd, r.message)
+    else:
+        print(cmd, "exit:", r["shell_process_facts"]["exit_code"],
+              "truncated:", r["truncated"], "valid UTF-8:", r["valid_utf8"],
+              "preview:", r["body"][:1000])
 ```
 {{/if}}
 

@@ -354,6 +354,16 @@ impl Harness {
             Interpreter::Python => format!("{visible}{suffix}"),
             Interpreter::Scheme => format!("{visible}: {suffix}"),
         };
+        if interpreter == Interpreter::Python
+            && spec.name.as_str() == SKILL_TOOL_NAME
+            && visible.as_str() == SKILL_TOOL_NAME
+        {
+            signature.push_str(concat!(
+                " Print content or search guidance: ",
+                "s = await tools.skill(query=\"…\"); ",
+                "print(s.get(\"loaded_skill\", s).get(\"content\", s) if isinstance(s, dict) else s)"
+            ));
+        }
         self.append_search_guidance(visible, spec, &mut signature);
         self.append_delegate_roles(&spec.name, &mut signature);
         signature
