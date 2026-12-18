@@ -142,6 +142,13 @@ impl Harness {
     ) -> bool {
         self.agent_has_idle_preventing_work(cid, agent_id)
             || self.retained_wait_completion_call_ids(cid).next().is_some()
+            // On resume, an otherwise idle target can be waiting for model discovery.
+            || self
+                .prompt_coordination
+                .compaction_runtime
+                .accepted_manual_tools
+                .keys()
+                .any(|key| key.belongs_to(agent_id))
     }
 
     /// Preserve active work and nonrecoverable output, but allow ordinary

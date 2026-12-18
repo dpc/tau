@@ -160,6 +160,73 @@ fn queued_ui_compaction_waits_for_interrupted_inference_on_restart() {
     h.shutdown().expect("shutdown");
 }
 
+/// An idle agent can own an accepted UI request without any ordinary turn
+/// or tool work. The initial UI may request unload before provider discovery.
+#[test]
+fn operator_unload_preserves_restored_idle_ui_compaction() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let open = |reason, hook| {
+        quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            &state,
+            reason,
+            crate::HarnessStorageMode::Durable,
+            hook,
+        )
+        .expect("open")
+    };
+    let mut h = open(tau_proto::SessionStartReason::Initial, None);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(id.as_str()),
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let accepted = records
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentManualCompactionRequested(_)))
+        .expect("accepted UI request");
+    h.shutdown().expect("shutdown");
+    drop(h);
+    install_agent_crash_cut(&state, id.as_str(), &records[..=accepted]);
+
+    let mut resumed = open(
+        tau_proto::SessionStartReason::Resume,
+        Some(Box::new(move |h| {
+            let frames = connect_test_client_with_origin(
+                h,
+                "operator",
+                tau_proto::ClientKind::Ui,
+                ConnectionOrigin::Socket,
+            );
+            let request = agent_unload::request(id);
+            agent_unload_storage::request_unload(h, &request);
+            assert_eq!(
+                agent_unload::directed_outcome(&frames, &request),
+                Some(tau_proto::UnloadSessionAgentOutcome::AgentBusy)
+            );
+        })),
+    );
+    let prompt = read_nth_prompt_created(&resumed, 0);
+    resumed
+        .handle_provider_response_finished(
+            strict_fake_compact_response(&prompt).expect("compact request"),
+        )
+        .expect("compact success");
+    assert_eq!(
+        event_log_count(&resumed, |event| matches!(event, Event::AgentCompacted(_))),
+        1
+    );
+    resumed.shutdown().expect("shutdown");
+}
+
 /// Cold restore must not adjudicate model drift until startup has discovered
 /// the provider models, even when no role requires startup tools.
 #[test]
