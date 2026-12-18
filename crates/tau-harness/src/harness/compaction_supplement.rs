@@ -54,10 +54,21 @@ fn is_reserved_whole_provenance_envelope(narrative: &str) -> bool {
         .iter()
         .any(|family| match family.opening {
             tau_proto::PayloadEnvelopeOpening::Fixed(open) => {
-                canonical_fixed_envelope(narrative, open, family.exact_close)
+                canonical_fixed_envelope(&family.without_time(narrative), open, family.exact_close)
             }
             tau_proto::PayloadEnvelopeOpening::Attributed(open) => {
                 canonical_attributed_envelope(narrative, open, family.exact_close)
+                    || narrative
+                        .strip_prefix(open)
+                        .and_then(|rest| rest.strip_suffix("/>"))
+                        .is_some_and(|attrs| {
+                            // Validate the original attributes: time can be the
+                            // only one. The registry strips it only for a
+                            // recognized timestamp shape.
+                            canonical_attributes(attrs)
+                                && (!attrs.starts_with("time=\"")
+                                    || family.without_time(narrative) != narrative)
+                        })
             }
         })
         || [

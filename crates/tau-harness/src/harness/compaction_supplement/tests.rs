@@ -36,7 +36,22 @@ fn final_text_becomes_exact_typed_user_checkpoint() {
 /// compaction window rather than becoming an untyped provenance claim.
 #[test]
 fn reserved_whole_envelope_fails() {
+    use tau_proto::{PayloadEnvelopeOpening, SemanticEnvelope, UnixMicros};
+
+    let time = UnixMicros::new(1_000_000);
+    for family in tau_proto::registered_payload_envelopes() {
+        if let PayloadEnvelopeOpening::Fixed(_) = family.opening {
+            let text = family.with_time(family.render("body"), time);
+            assert!(compose(&narrative(&text)).is_err(), "{text}");
+        }
+    }
+    let fields = [("agent", "w".to_owned())];
     for text in [
+        &SemanticEnvelope::CompactionRecall.render_at(time, "body"),
+        &SemanticEnvelope::AgentUpdate.render_fields_at(time, &fields, ""),
+        &SemanticEnvelope::AgentUpdate.render_fields_at(UnixMicros::new(0), &fields, ""),
+        "<skills time=\"2026-12-17T00:00:00Z\"/>",
+        "<summary_continuation time=\"12:34:56Z\">\nbody\n</summary_continuation>",
         "<user>summary</user>",
         "<message sender=\"model\">summary</message>",
         "<tau_peer_message sender_session=\"s\" sender_agent=\"a\">summary</tau_peer_message>",
@@ -55,6 +70,15 @@ fn reserved_whole_envelope_fails() {
 #[test]
 fn reserved_envelope_near_matches_remain_exact() {
     for text in [
+        r#"<tau_internal time="bad">body</tau_internal>"#,
+        r#"<tau_internal foo="bar">body</tau_internal>"#,
+        r#"<agent_update time="bad" agent="w"/>"#,
+        r#"<agent_update agent="w" />"#,
+        r#"<agent_update agent="a&bogus;"/>"#,
+        r#"prefix <agent_update agent="w"/>"#,
+        r#"<agent_update agent="w"/> suffix"#,
+        r#"<agent_update agent="w"/><agent_update agent="w"/>"#,
+        r#"<tau_peer_message sender_agent="w"/>"#,
         "prefix <user>summary</user>",
         "<user>summary</user> suffix",
         "<user>summary</user >",

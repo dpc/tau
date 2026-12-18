@@ -253,6 +253,35 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
             tau_proto::StandaloneCompactionFailureReason::InvalidWindow,
         ),
         (
+            "timed compaction recall",
+            None,
+            None,
+            tau_proto::ProviderStopReason::EndTurn,
+            vec![ContextItem::LocalCompactionNarrative(
+                tau_proto::LocalCompactionNarrativeItem {
+                    narrative: tau_proto::SemanticEnvelope::CompactionRecall
+                        .render_at(tau_proto::UnixMicros::new(1_000_000), "body"),
+                },
+            )],
+            tau_proto::StandaloneCompactionFailureReason::InvalidWindow,
+        ),
+        (
+            "self-closing agent update",
+            None,
+            None,
+            tau_proto::ProviderStopReason::EndTurn,
+            vec![ContextItem::LocalCompactionNarrative(
+                tau_proto::LocalCompactionNarrativeItem {
+                    narrative: tau_proto::SemanticEnvelope::AgentUpdate.render_fields_at(
+                        tau_proto::UnixMicros::new(1_000_000),
+                        &[("agent", "w".to_owned())],
+                        "",
+                    ),
+                },
+            )],
+            tau_proto::StandaloneCompactionFailureReason::InvalidWindow,
+        ),
+        (
             "multi-item private local narrative",
             None,
             None,
