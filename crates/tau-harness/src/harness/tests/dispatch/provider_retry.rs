@@ -1480,3 +1480,65 @@ fn cancellation_settles_working_after_standalone_backoff() {
     assert_cancelled_status(&h, &cid);
     h.shutdown().expect("shutdown");
 }
+
+/// A crash on either side of the finish cannot resurrect the output-length
+/// plan. The attempt failed; cancellation retires debt without another
+/// response.
+#[test]
+fn output_length_retry_cancellation_cuts_never_redispatch() {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, cid, prompt) = parked_retry_fixture_for(temp.path(), FailureSite::OutputLength);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    assert!(h.cancel_provider_retry(&cid, Some(&prompt)));
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("records")
+        .to_vec();
+    let at = records.iter().position(|r| {
+        matches!(&r.event, Event::AgentPromptTerminated(term) if term.agent_prompt_id == prompt)
+    }).expect("cancellation");
+    assert!(!records.iter().any(|r| {
+        matches!(&r.event, Event::ProviderResponseFinished(response) if response.agent_prompt_id == prompt)
+    }));
+    let finish = records
+        .iter()
+        .position(|r| matches!(&r.event, Event::AgentOuterTurnFinished(_)))
+        .expect("finish");
+    assert!(finish > at);
+    h.shutdown().expect("shutdown");
+    for last in [at, finish] {
+        super::interrupted_inference::install_agent_crash_cut(
+            temp.path(),
+            id.as_str(),
+            &records[..=last],
+        );
+        let mut restored = super::interrupted_inference::resume_with_changed_model(temp.path());
+        restored.process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
+        let tree = restored
+            .session_runtime
+            .agent_store
+            .agent(id.as_str())
+            .expect("tree");
+        assert!(tree.pending_inference_retry().is_none());
+        assert!(tree.output_length_continuation_recovery().is_none());
+        // No decision or explicit finish-owed bit authorizes a synthetic
+        // finish.
+        let turn = tree
+            .prompt_started(&prompt)
+            .expect("start")
+            .outer_turn_id
+            .as_ref()
+            .expect("turn");
+        assert_eq!(tree.outer_turn_is_open(turn), last == at);
+        assert_eq!(
+            event_log_count(&restored, |e| matches!(
+                e,
+                Event::AgentPromptCreated(_) | Event::ProviderResponseFinished(_)
+            )),
+            0
+        );
+        restored.shutdown().expect("shutdown");
+    }
+}

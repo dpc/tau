@@ -10,7 +10,7 @@ use super::super::lifecycle::connect_socket_ui;
 use super::*;
 use crate::agent::PendingMessageWakeSource;
 
-fn idle_policy(seconds: u64, threshold: u64) -> CompactionPolicy {
+pub(super) fn idle_policy(seconds: u64, threshold: u64) -> CompactionPolicy {
     CompactionPolicy {
         enable: true,
         threshold: CompactionPolicyThreshold::Tokens(threshold),

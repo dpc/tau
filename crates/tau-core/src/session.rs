@@ -3882,6 +3882,14 @@ impl AgentTree {
             ));
         };
         let retry = self.provider_retry_is_unclaimed(prompt);
+        if retry
+            && terminated.automatic_compaction_decision.is_some()
+            && parent != AgentEventParent::from_head(dispatch.checkpoint.through)
+        {
+            return Err(AgentEventValidationError::new(
+                "retry cancellation decision requires the exact checkpoint parent",
+            ));
+        }
         let cancels_compaction_retry = terminated.automatic_compaction_decision.is_none()
             && retry
             && dispatch.checkpoint.transaction_id.is_some()
@@ -8554,7 +8562,7 @@ impl AgentTree {
 
     fn validate_prompt_terminated(
         &self,
-        _head: Option<NodeId>,
+        head: Option<NodeId>,
         terminated: &tau_proto::AgentPromptTerminated,
     ) -> Result<(), AgentEventValidationError> {
         let Some(decision) = &terminated.automatic_compaction_decision else {
@@ -8583,7 +8591,16 @@ impl AgentTree {
                 .inference_dispatches
                 .get(&terminated.agent_prompt_id)
                 .is_some_and(|dispatch| {
-                    !dispatch.finished
+                    // A failure closes the attempt, not its logical turn. Only
+                    // the selected unclaimed retry may still own cancellation.
+                    let retry = dispatch.finished
+                        && dispatch.checkpoint.transaction_id.is_none()
+                        && dispatch.checkpoint.through.as_option() == head
+                        && self.provider_retry_is_unclaimed(&terminated.agent_prompt_id)
+                        && self.pending_inference_retry().is_some_and(|failed| {
+                            failed.agent_prompt_id == terminated.agent_prompt_id
+                        });
+                    (!dispatch.finished || retry)
                         && dispatch.checkpoint.operation == tau_proto::PromptOperation::Inference
                         && dispatch.checkpoint.model == decision.model
                 });

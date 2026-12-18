@@ -221,6 +221,7 @@ impl Harness {
             .and_then(|tree| tree.prompt_started(&retry.failed.agent_prompt_id))
             .map(|started| started.originator.clone())
             .unwrap_or_default();
+        let automatic_compaction_decision = self.retry_cancellation_decision(cid, &retry);
         let prompt = retry.failed.agent_prompt_id;
         self.publish_event_for_agent_with_completion(
             cid,
@@ -230,7 +231,7 @@ impl Harness {
                 agent_prompt_id: prompt.clone(),
                 reason: tau_proto::AgentPromptTerminationReason::Canceled,
                 originator,
-                automatic_compaction_decision: None,
+                automatic_compaction_decision,
             }),
             Some(AgentPublishCompletion::LocalDispatchFailure {
                 agent_prompt_id: prompt,
@@ -239,6 +240,53 @@ impl Harness {
             false,
         );
         true
+    }
+
+    /// Only an ordinary selected cancellation ends the captured turn. Unload,
+    /// branch abandonment and post-compaction checkpoint cleanup cannot start
+    /// maintenance.
+    fn retry_cancellation_decision(
+        &mut self,
+        cid: &AgentId,
+        retry: &provider_retry_work::ProviderRetryWork,
+    ) -> Option<tau_proto::AutomaticCompactionDecision> {
+        let checkpoint = retry.checkpoint.as_ref()?;
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(retry.failed.agent_id.as_str())?;
+        let turn = tree
+            .prompt_started(&retry.failed.agent_prompt_id)?
+            .outer_turn_id
+            .as_ref()?;
+        let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
+        if checkpoint.transaction_id.is_some()
+            || retry.finish_policies.is_empty()
+            || agent.dispatch.terminating
+            || agent.turn.outer_turn.owned_id() != Some(turn)
+            || !tree.outer_turn_is_open(turn)
+            || tree.pending_inference_retry()?.agent_prompt_id != retry.failed.agent_prompt_id
+        {
+            return None;
+        }
+        // Project status without installing a live terminal. The cancellation
+        // may still park or lose its branch, and must not arm idle maintenance.
+        let reported_input =
+            self.automatic_compaction_reported_input_tokens(cid, &checkpoint.model);
+        let prepared = self.prepare_automatic_compaction_decision_after_terminal(
+            cid,
+            checkpoint.model.clone(),
+            reported_input,
+            None,
+            &retry.finish_policies,
+            terminal_policy_projection::TerminalPolicyProjection {
+                status_was_available: Some(retry.status_was_available),
+                ..Default::default()
+            },
+        );
+        let decision = prepared.decision.clone();
+        self.apply_automatic_compaction_preparation(cid, prepared);
+        decision
     }
 
     /// Atomically transfers one parked obligation to a user probe without
@@ -337,6 +385,12 @@ impl Harness {
             .provider_admission
             .pending
             .remove(cid);
+        let runtime = &mut self.prompt_coordination.prompt_runtime;
+        let finish_policies = runtime
+            .compaction_policies
+            .remove(prompt)
+            .unwrap_or_default();
+        let status_was_available = runtime.trailer_prompts.status.contains(prompt);
         self.discard_finished_response_prompt_tracking(prompt);
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.in_flight_prompt = None;
@@ -368,6 +422,8 @@ impl Harness {
                 checkpoint,
                 due,
                 manual_probe: false,
+                finish_policies,
+                status_was_available,
                 restore_profile: false,
             },
         );
@@ -448,6 +504,11 @@ impl Harness {
                 checkpoint: Some(checkpoint),
                 due,
                 manual_probe: false,
+                // AgentPromptStarted does not persist policies or trailer
+                // availability. Never infer a paid obligation from new settings
+                // during recovery.
+                finish_policies: BTreeMap::new(),
+                status_was_available: false,
                 restore_profile: true,
             },
         );

@@ -43,6 +43,10 @@ pub(crate) struct ProviderRetryWork {
     /// Original ordinary checkpoint; standalone transactions keep their own
     /// cut.
     pub(super) checkpoint: Option<tau_proto::AgentInferenceDispatchStarted>,
+    /// Prompt-time policy inputs survive live backoff, not process restart.
+    pub(super) finish_policies: BTreeMap<String, tau_config::settings::CompactionPolicy>,
+    /// Whether the failed prompt permitted a status trailer.
+    pub(super) status_was_available: bool,
     /// Independent monotonic delay, excluding mutable profile cooldowns.
     pub(super) due: Instant,
     /// One explicit user claim bypassing delay without resetting episode

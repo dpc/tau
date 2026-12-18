@@ -460,6 +460,24 @@ impl Harness {
         event: &mut Event,
         sync: &mut Option<ConversationHeadSync>,
     ) {
+        // A retry termination may be approved but still awaiting admission.
+        // Navigation can abandon that branch in the meantime. Retire the debt
+        // without minting a decision on a now-unselected owner.
+        if let Event::AgentPromptTerminated(terminal) = event
+            && terminal.automatic_compaction_decision.is_some()
+            && let Some(tree) = self
+                .session_runtime
+                .agent_store
+                .agent(terminal.agent_id.as_str())
+            && tree
+                .provider_retry_checkpoint(&terminal.agent_prompt_id)
+                .is_some()
+            && tree
+                .pending_inference_retry()
+                .is_none_or(|failed| failed.agent_prompt_id != terminal.agent_prompt_id)
+        {
+            terminal.automatic_compaction_decision = None;
+        }
         if let Event::AgentStandaloneCompactionFailed(failed) = event {
             let cancellation_owns_failure = self
                 .runtime_agent_id_for_target_agent(Some(failed.agent_id.as_str()))
