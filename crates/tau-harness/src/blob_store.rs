@@ -346,6 +346,8 @@ impl BlobStore {
         let key = &descriptor.key;
         let objects = self.root.join("blake3");
         let object = objects.join(digest.as_hex());
+        let protected = self.root.join("transcript-objects").join(digest.as_hex());
+        let protected_metadata = Self::preflight_transcript_object(&protected, descriptor)?;
         if object.exists() {
             let old = self.metadata_at_digest(digest)?;
             if old.descriptor(key.clone())? != *descriptor {
@@ -370,16 +372,14 @@ impl BlobStore {
                 .map_err(io_error)?;
             fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))
                 .map_err(io_error)?;
-            let protected = self.root.join("transcript-objects").join(digest.as_hex());
-            let last_put_at = if transcript_roots::path_present(&protected)? {
-                transcript_roots::require_directory(&protected)?;
+            let last_put_at = if let Some(metadata) = &protected_metadata {
                 if transcript_roots::read_regular(&protected.join("data"), BLOB_MAX_BYTES)? != data
                 {
                     return Err(BlobError::Integrity);
                 }
                 fs::hard_link(protected.join("data"), staging.path().join("data"))
                     .map_err(io_error)?;
-                self.metadata_at_digest(digest)?.last_put_at.max(now)
+                metadata.last_put_at.max(now)
             } else {
                 write_synced(&staging.path().join("data"), data)?;
                 now
@@ -402,7 +402,10 @@ impl BlobStore {
             fs::rename(staging.path(), &object).map_err(io_error)?;
             sync_dir(&objects)?;
         }
-        self.renew_transcript_object(digest, descriptor, now)?;
+        if let Some(mut metadata) = protected_metadata {
+            metadata.last_put_at = metadata.last_put_at.max(now);
+            replace_json(&protected.join("meta.json"), &metadata)?;
+        }
         // Also repairs an earlier object rename whose parent sync failed before
         // this fresh put took the existing-object branch.
         sync_dir(&objects)

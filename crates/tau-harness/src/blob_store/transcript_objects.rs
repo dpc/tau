@@ -11,24 +11,21 @@ use super::*;
 mod tests;
 
 impl BlobStore {
-    /// Mirrors a new explicit put's age into any private alias, never on reads.
-    pub(super) fn renew_transcript_object(
-        &self,
-        digest: &StorageDigest,
+    /// Validate any protected alias under the publication lock before a put
+    /// can change ordinary discovery or retention.
+    pub(super) fn preflight_transcript_object(
+        directory: &Path,
         descriptor: &BlobDescriptor,
-        put_at: u64,
-    ) -> Result<(), BlobError> {
-        let directory = self.root.join("transcript-objects").join(digest.as_hex());
-        if !path_present(&directory)? {
-            return Ok(());
+    ) -> Result<Option<Metadata>, BlobError> {
+        if !path_present(directory)? {
+            return Ok(None);
         }
-        require_directory(&directory)?;
-        let mut metadata: Metadata = read_json(&directory.join("meta.json"))?;
+        require_directory(directory)?;
+        let metadata: Metadata = read_json(&directory.join("meta.json"))?;
         if metadata.descriptor(descriptor.key.clone())? != *descriptor {
             return Err(BlobError::Integrity);
         }
-        metadata.last_put_at = metadata.last_put_at.max(put_at);
-        replace_json(&directory.join("meta.json"), &metadata)
+        Ok(Some(metadata))
     }
 
     /// Selects the ordinary object first, using its protected alias only if

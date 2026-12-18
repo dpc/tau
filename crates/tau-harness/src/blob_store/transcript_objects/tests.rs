@@ -1,7 +1,7 @@
 use std::os::unix::fs::{MetadataExt, symlink};
 
 use super::*;
-use crate::blob_store::tests::put;
+use crate::blob_store::tests::{put, stage_upload};
 
 /// Reproduces the audited 4325782/f9bb9dda ordinary-object cleanup path.
 ///
@@ -174,6 +174,60 @@ fn duplicate_puts_never_mutate_protected_backing() {
         store.metadata(&descriptor.key).expect("age").last_put_at,
         110
     );
+}
+
+/// Damage only the protected descriptor, then retry the original explicit put.
+fn reject_mismatched_alias(store: &mut BlobStore, digest: &StorageDigest) {
+    let path = store
+        .root
+        .join("transcript-objects")
+        .join(digest.as_hex())
+        .join("meta.json");
+    let mut metadata: Metadata = read_json(&path).expect("protected metadata");
+    metadata.size = 1;
+    replace_json(&path, &metadata).expect("damage protected size");
+    let before = fs::read(&path).expect("damaged metadata");
+    let upload = stage_upload(store, "tool", "connection", b"prepared pixels", 20);
+    assert_eq!(
+        store.execute("tool", "connection", BlobOp::Finalize { upload }, 20),
+        Err(BlobError::Integrity)
+    );
+    assert_eq!(fs::read(&path).expect("protected metadata"), before);
+}
+
+#[test]
+fn mismatched_alias_prevents_republication() {
+    let (_temp, mut store, descriptor) = rooted_fixture();
+    let digest = store
+        .storage_digest(&descriptor.key)
+        .expect("storage digest");
+    let ordinary = store.root.join("blake3").join(digest.as_hex());
+    {
+        let _lock = store.lock(true).expect("lock for detachment");
+        store.detach(&ordinary).expect("detach ordinary object");
+    }
+    reject_mismatched_alias(&mut store, &digest);
+    assert!(!ordinary.try_exists().expect("check ordinary object"));
+    assert_eq!(
+        store.open("provider", descriptor.key),
+        Err(BlobError::Integrity)
+    );
+}
+
+#[test]
+fn mismatched_alias_prevents_ordinary_age_renewal() {
+    let (_temp, mut store, descriptor) = rooted_fixture();
+    let digest = store
+        .storage_digest(&descriptor.key)
+        .expect("storage digest");
+    reject_mismatched_alias(&mut store, &digest);
+    let path = store
+        .root
+        .join("blake3")
+        .join(digest.as_hex())
+        .join("meta.json");
+    let metadata: Metadata = read_json(&path).expect("ordinary metadata");
+    assert_eq!(metadata.last_put_at, 1);
 }
 
 /// An independent old-style reupload can make a new inode without harming

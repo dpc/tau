@@ -296,13 +296,14 @@ fn discovery_cancellation_and_metadata_only_listing_are_bounded() {
     assert!(entries.is_empty());
 }
 
-pub(crate) fn put(
+/// Begin and write a fixture upload so tests can inspect Finalize failures.
+pub(super) fn stage_upload(
     store: &mut BlobStore,
     owner: &str,
     connection: &str,
     bytes: &[u8],
     now: u64,
-) -> (BlobUploadId, BlobDescriptor) {
+) -> BlobUploadId {
     let BlobValue::Upload { upload } = store
         .execute(
             owner,
@@ -331,6 +332,17 @@ pub(crate) fn put(
             )
             .expect("write fixture chunk");
     }
+    upload
+}
+
+pub(crate) fn put(
+    store: &mut BlobStore,
+    owner: &str,
+    connection: &str,
+    bytes: &[u8],
+    now: u64,
+) -> (BlobUploadId, BlobDescriptor) {
+    let upload = stage_upload(store, owner, connection, bytes, now);
     let BlobValue::Descriptor(descriptor) = store
         .execute(
             owner,
