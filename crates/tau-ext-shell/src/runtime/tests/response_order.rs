@@ -197,6 +197,7 @@ fn response_barriers_cancel_only_the_parked_suffix() {
                 Event::ToolResultReported(e) => terminals.push((e.call_id.to_string(), "ok")),
                 Event::ToolErrorReported(e) => terminals.push((e.call_id.to_string(), "error")),
                 Event::ToolCancelledReported(e) => {
+                    assert_eq!(e.display.expect("parked barrier").args, "update .");
                     terminals.push((e.call_id.to_string(), "cancel"))
                 }
                 _ => {}

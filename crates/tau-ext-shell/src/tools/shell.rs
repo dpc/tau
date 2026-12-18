@@ -89,7 +89,7 @@ impl ShellCommandMode {
         }
     }
 
-    fn display_label(self) -> Option<&'static str> {
+    pub(crate) fn display_label(self) -> Option<&'static str> {
         match self {
             Self::HiddenReadWrite => None,
             Self::Visible(access) => Some(access.display_label()),
@@ -154,7 +154,7 @@ pub(crate) fn bounded_lock_wait_display(
     }
 }
 
-fn borrowed_text_field<'a>(arguments: &'a CborValue, field: &str) -> Option<&'a str> {
+pub(super) fn borrowed_text_field<'a>(arguments: &'a CborValue, field: &str) -> Option<&'a str> {
     let CborValue::Map(entries) = arguments else {
         return None;
     };
@@ -2962,27 +2962,32 @@ fn format_output_line(prefix: &str, marker: Option<&str>, content: &str) -> Stri
 fn command_display(command: &str) -> (String, Option<ToolUsePayload>) {
     let mut lines = command.lines();
     let first_line = lines.next().unwrap_or_default();
-    let args = shorten_command_line(first_line);
+    let args = command_label(command);
     let payload = (lines.next().is_some() || args != first_line).then(|| ToolUsePayload::Text {
         text: command.to_owned(),
     });
     (args, payload)
 }
 
-fn shorten_command_line(line: &str) -> String {
+/// Short command identity without retaining a full payload.
+pub(super) fn command_label(command: &str) -> String {
+    let line = command.trim_start().lines().next().unwrap_or_default();
     const EDGE_CHARS: usize = 20;
-    let chars: Vec<char> = line.chars().collect();
+    let chars: Vec<char> = line.chars().take(EDGE_CHARS * 2 + 1).collect();
     if chars.len() <= EDGE_CHARS * 2 {
-        return line.to_owned();
+        return super::compact_label(line);
     }
 
     let head: String = chars.iter().take(EDGE_CHARS).copied().collect();
-    let tail: String = chars
-        .iter()
-        .skip(chars.len() - EDGE_CHARS)
-        .copied()
+    let tail: String = line
+        .chars()
+        .rev()
+        .take(EDGE_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
         .collect();
-    format!("{head}┄{tail}")
+    super::compact_label(&format!("{head}┄{tail}"))
 }
 
 pub(crate) struct CommandDetails {

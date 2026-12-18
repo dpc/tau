@@ -50,6 +50,10 @@ examples with `tau_proto::validate_tool_examples`; custom/freeform examples rece
 separate semantic coverage. Runtime tests lock startup subscriptions and
 publications before `Ready`. UI tests assert `ToolUseState` progress and terminal
 projection, including inferred directory-lock modes.
+`registered_shell_tools_keep_safe_identity_when_cancelled` queues each registered
+shell tool (including aliases and optional sockets) and checks the standalone
+cancellation label. Wire tests check pending blob transfers, exact replacements
+and patch byte sizes before effects, plus command and socket cancellation.
 `disabled_updates_retain_final_output_past_publication_deadlines` checks that
 disabled publication preserves terminal diagnostics from both pipes.
 `disabled_streaming_retains_terminal_output_and_replay` covers both shell

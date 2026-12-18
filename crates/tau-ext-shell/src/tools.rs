@@ -4,7 +4,7 @@ use std::sync::mpsc;
 
 use tau_proto::{
     CborValue, Event, ToolError, ToolResult, ToolResultKind, ToolUseState, ToolUseStatus,
-    cbor_array_field, cbor_text_field,
+    cbor_array_field,
 };
 
 use crate::display::{ToolFailure, ToolOutput};
@@ -263,59 +263,95 @@ fn push_failure(events: &mut Vec<Event>, invoke: tau_proto::ToolStarted, failure
     }));
 }
 
-pub(crate) fn initial_display(invoke: &tau_proto::ToolStarted) -> Option<ToolUseState> {
-    if let Some(surface) = ShellSurface::for_tool_name(invoke.tool_name.as_str()) {
-        return Some(shell::initial_display(
-            surface,
-            &invoke.arguments,
-            shell::ShellCommandMode::READ_WRITE_HIDDEN,
-        ));
+/// Compact invocation identity shared by queued and active lifecycle reports.
+/// Follow [`ToolUseState`]'s status line guidelines: retain neither argument
+/// trees nor potentially large edit/command bodies with a queued call.
+pub(crate) fn request_label(name: &str, arguments: &CborValue) -> String {
+    let text = |key| shell::borrowed_text_field(arguments, key);
+    let field = |key| compact_label(text(key).unwrap_or_default());
+    let path = || field("path");
+    let search_path = || compact_label(text("path").unwrap_or("."));
+    if let Some(surface) = ShellSurface::for_tool_name(name) {
+        return shell::command_label(text(surface.command_argument()).unwrap_or_default());
     }
-
-    let mode = String::new();
-    let args = match invoke.tool_name.as_str() {
+    match name {
         READ_TOOL_NAME => {
-            let path = cbor_text_field(&invoke.arguments, "path").unwrap_or_default();
-            let ranges = cbor_array_field(&invoke.arguments, "ranges")
+            let ranges = cbor_array_field(arguments, "ranges")
                 .map(format_requested_read_line_ranges)
-                .unwrap_or_else(|| format_requested_read_line_range(&invoke.arguments));
-            format!("{path} {ranges}")
+                .unwrap_or_else(|| format_requested_read_line_range(arguments));
+            format!("{} {ranges}", path())
         }
-        EXPORT_TOOL_NAME => cbor_text_field(&invoke.arguments, "path").unwrap_or_default(),
-        IMPORT_TOOL_NAME => cbor_text_field(&invoke.arguments, "key").unwrap_or_default(),
-        EDIT_TOOL_NAME | REPLACE_TOOL_NAME | APPLY_PATCH_TOOL_NAME => {
-            let path = cbor_text_field(&invoke.arguments, "path").unwrap_or_default();
-            let ranges = cbor_array_field(&invoke.arguments, "edits")
-                .map(format_requested_edit_line_ranges)
-                .unwrap_or_default();
-            if ranges.is_empty() {
-                path
-            } else {
-                format!("{path} {ranges}")
-            }
-        }
-        FIND_TOOL_NAME => {
-            let pattern = cbor_text_field(&invoke.arguments, "pattern").unwrap_or_default();
-            let path = cbor_text_field(&invoke.arguments, "path").unwrap_or_else(|| ".".to_owned());
-            format!("{pattern} in {path}")
-        }
+        EXPORT_TOOL_NAME | REPLACE_TOOL_NAME => path(),
+        WORKDIR_TOOL_NAME => text("path")
+            .map(compact_label)
+            .unwrap_or_else(|| "get".into()),
+        IMPORT_TOOL_NAME => field("key"),
+        EDIT_TOOL_NAME => match cbor_array_field(arguments, "edits") {
+            Some(edits) => format!("{} {}", path(), format_requested_edit_line_ranges(edits)),
+            None => path(),
+        },
+        APPLY_PATCH_TOOL_NAME => match arguments {
+            CborValue::Text(patch) => format!("{} B", patch.len()),
+            _ => String::new(),
+        },
+        FIND_TOOL_NAME => format!("{} in {}", field("pattern"), search_path()),
         GREP_TOOL_NAME => {
-            let pattern = cbor_text_field(&invoke.arguments, "pattern").unwrap_or_default();
-            let path = cbor_text_field(&invoke.arguments, "path").unwrap_or_else(|| ".".to_owned());
-            let mut args = format!("{pattern:?} in {path}");
-            if let Some(glob) = cbor_text_field(&invoke.arguments, "glob") {
-                args.push_str(&format!(" [{glob}]"));
+            let pattern = field("pattern");
+            let mut args = format!("\"{pattern}\" in {}", search_path());
+            if let Some(glob) = text("glob") {
+                args.push_str(&format!(" [{}]", compact_label(glob)));
             }
             args
         }
-        LS_TOOL_NAME => {
-            cbor_text_field(&invoke.arguments, "path").unwrap_or_else(|| ".".to_owned())
+        LS_TOOL_NAME => search_path(),
+        crate::dir_lock::DIR_LOCK_TOOL_NAME => {
+            format!("{} {}", field("command"), field("directory"))
         }
-        _ => return None,
-    };
-    Some(ToolUseState {
+        // Socket references are bearers. Only show endpoint classes and
+        // prefixes of well-formed local handles, even on validation errors.
+        "socket_expose" => match text("target") {
+            Some(target) if target.starts_with('/') => "Unix".into(),
+            Some(_) => "TCP".into(),
+            None => String::new(),
+        },
+        "socket_forward" => "local Unix".into(),
+        "socket_close" => socket_handle_label(text("handle")),
+        _ => String::new(),
+    }
+}
+
+/// Summarize a local socket control without echoing an arbitrary argument.
+pub(crate) fn socket_handle_label(handle: Option<&str>) -> String {
+    match handle {
+        Some(h) if h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            format!("{}…", &h[..8])
+        }
+        _ => "local handle".into(),
+    }
+}
+
+/// Bound and escape untrusted text before retaining it with a call.
+pub(crate) fn compact_label(text: &str) -> String {
+    let mut label = String::new();
+    for c in text.chars() {
+        if label.len() >= 192 {
+            label.push('…');
+            break;
+        }
+        if c.is_control() {
+            label.extend(c.escape_default());
+        } else {
+            label.push(c);
+        }
+    }
+    label
+}
+
+/// Describe a pending request without implying that effects have occurred.
+pub(crate) fn initial_display(invoke: &tau_proto::ToolStarted) -> Option<ToolUseState> {
+    let args = request_label(invoke.tool_name.as_str(), &invoke.arguments);
+    (!args.is_empty()).then(|| ToolUseState {
         args,
-        mode,
         status: ToolUseStatus::InProgress,
         status_text: tau_proto::PROGRESS_INDICATOR_TEXT.to_owned(),
         ..Default::default()
@@ -333,13 +369,18 @@ fn format_requested_edit_line_ranges(values: &[CborValue]) -> String {
 fn format_requested_ranges(values: &[CborValue], format_range: fn(&CborValue) -> String) -> String {
     let ranges: Vec<String> = values
         .iter()
+        .take(8)
         .map(format_range)
         .filter(|range| !range.is_empty())
         .collect();
     if ranges.is_empty() {
         "..".to_owned()
     } else {
-        ranges.join(",")
+        let mut label = ranges.join(",");
+        if values.len() > 8 {
+            label.push_str(",…");
+        }
+        label
     }
 }
 

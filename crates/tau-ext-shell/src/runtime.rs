@@ -635,7 +635,7 @@ impl ShellRuntime {
                     call_id: pending_workdir.identity.call_id,
                     tool_name: pending_workdir.identity.wire_tool_name,
                     tool_type: tau_proto::ToolType::Function,
-                    display: None,
+                    display: Some(crate::display::cancelled(&pending_workdir.identity.label)),
                 })
             } else if pending_workdir.matched_request {
                 let output =
@@ -664,7 +664,7 @@ impl ShellRuntime {
                             "committed cwd metadata did not match requested cwd; cwd changed to {}",
                             cwd.display()
                         )).into_cbor().expect("valid workdir commit diagnostic")),
-                    display: None,
+                    display: Some(crate::display::workdir_error(&pending_workdir.identity.label)),
                     originator: pending_workdir.identity.originator,
                 })
             };
@@ -754,7 +754,7 @@ impl ShellRuntime {
                 call_id: pending.identity.call_id,
                 tool_name: pending.identity.wire_tool_name,
                 tool_type: tau_proto::ToolType::Function,
-                display: None,
+                display: Some(crate::display::cancelled(&pending.identity.label)),
             })
         } else {
             Event::ToolError(tau_proto::ToolError {
@@ -770,7 +770,7 @@ impl ShellRuntime {
                         .into_cbor()
                         .expect("valid workdir commit diagnostic"),
                 ),
-                display: None,
+                display: Some(crate::display::workdir_error(&pending.identity.label)),
                 originator: pending.identity.originator,
             })
         };

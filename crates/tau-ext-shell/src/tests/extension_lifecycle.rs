@@ -215,6 +215,7 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         .expect("export");
     writer.flush().expect("flush export");
 
+    assert_pending(&mut reader, "export-call", &source_text);
     let begin = next_blob_request(&mut reader);
     assert!(matches!(begin.op, tau_proto::BlobOp::Begin { .. }));
     send_blob_result(
@@ -287,6 +288,7 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         ))
         .expect("import");
     writer.flush().expect("flush import");
+    assert_pending(&mut reader, "import-call", reference.as_str());
     let open = next_blob_request(&mut reader);
     assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
     send_blob_result(
@@ -669,6 +671,11 @@ fn extension_replace_dispatches_to_a_terminal_result() {
         ))
         .expect("replace");
     writer.flush().expect("flush replace");
+    assert_pending(
+        &mut reader,
+        "replace-terminal",
+        path.to_str().expect("path"),
+    );
 
     loop {
         match reader.read_event().expect("read").expect("event") {
@@ -683,6 +690,19 @@ fn extension_replace_dispatches_to_a_terminal_result() {
         }
     }
     assert_eq!(fs::read_to_string(&path).expect("read result"), "after\n");
+    writer
+        .write_event(&tool_started(
+            "replace-again",
+            REPLACE_TOOL_NAME,
+            replace_arguments(&path, "before", "after"),
+            "agent-replace",
+        ))
+        .expect("replace");
+    writer.flush().expect("flush");
+    let Event::ToolError(error) = reader.read_event().expect("read").expect("event") else {
+        panic!("expected failure")
+    };
+    assert_eq!(error.display.expect("error").args, path.to_string_lossy());
     writer
         .write_frame(&disconnect_frame(None))
         .expect("disconnect");
@@ -966,6 +986,7 @@ fn extension_apply_patch_reports_context_mismatch_without_writing() {
         "*** Begin Patch\n*** Update File: {}\n@@\n-missing\n+after\n*** End Patch",
         file_path.display()
     );
+    let size = format!("{} B", patch.len());
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
             model_visible_name: None,
@@ -980,6 +1001,7 @@ fn extension_apply_patch_reports_context_mismatch_without_writing() {
         .expect("invoke");
     writer.flush().expect("flush");
 
+    assert_pending(&mut reader, "call-patch-2", &size);
     let error = reader.read_event().expect("read").expect("error");
     let Event::ToolError(error) = error else {
         panic!("expected tool error");
@@ -2391,4 +2413,115 @@ fn mandatory_output_failure_remains_sticky_after_loop_observation() {
         .take_mandatory_failure()
         .expect_err("manual loop observes first failure");
     assert!(output.mandatory_output_failed());
+}
+
+/// Exercise the registered local names (including opt-ins) through queue
+/// admission and cancellation without starting an effect or socket broker.
+#[test]
+fn registered_shell_tools_keep_safe_identity_when_cancelled() {
+    let scheduler = WorkScheduler::new(crate::scheduler::SchedulerConfig {
+        control_workers: 0,
+        user_workers: 0,
+        cheap_workers: 0,
+        general_workers: 0,
+        ..Default::default()
+    });
+    let (tx, rx) = mpsc::channel();
+    let output = Output::channel(tx);
+    let specs = registered_tool_specs(true);
+    for spec in specs {
+        let local = spec.name;
+        let name = local.as_str();
+        let one = |key, value| cbor_text_map(vec![(key, value)]);
+        let (arguments, expected) = match name {
+            ECHO_TOOL_NAME => continue,
+            READ_TOOL_NAME => (one("path", "src"), "src .."),
+            EXPORT_TOOL_NAME | LS_TOOL_NAME => (one("path", "src"), "src"),
+            IMPORT_TOOL_NAME => (
+                one("key", "0123456789abcdef01234567"),
+                "0123456789abcdef01234567",
+            ),
+            EDIT_TOOL_NAME => (
+                edit_arguments(Path::new("src"), vec![line_edit(1, 2, "secret")]),
+                "src 1..<3",
+            ),
+            REPLACE_TOOL_NAME => (
+                replace_arguments(Path::new("src"), "before", "secret"),
+                "src",
+            ),
+            APPLY_PATCH_TOOL_NAME => (CborValue::Text("秘密".into()), "6 B"),
+            SHELL_TOOL_NAME => (one("command", "echo ok\nsecret"), "echo ok"),
+            GPT_SHELL_TOOL_NAME => (one("cmd", "echo ok\nsecret"), "echo ok"),
+            WORKDIR_TOOL_NAME => (CborValue::Map(vec![]), "get"),
+            GREP_TOOL_NAME => (one("pattern", "needle"), "\"needle\" in ."),
+            FIND_TOOL_NAME => (one("pattern", "*.rs"), "*.rs in ."),
+            DIR_LOCK_TOOL_NAME => (
+                cbor_text_map(vec![("command", "update"), ("directory", "src")]),
+                "update src",
+            ),
+            "socket_expose" => (one("target", "/secret"), "Unix"),
+            "socket_forward" => (one("socket", "tau-socket:secret"), "local Unix"),
+            "socket_close" => (
+                one("handle", "0123456789abcdef0123456789abcdef"),
+                "01234567…",
+            ),
+            _ => panic!("missing display case for {name}"),
+        };
+        let Event::ToolStarted(mut invoke) = tool_started(name, name, arguments, "agent") else {
+            unreachable!()
+        };
+        invoke.model_visible_name = spec.model_visible_name;
+        invoke.parent_call_id = Some("exec".into());
+        let call_id = invoke.call_id.clone();
+        let cancellation = ToolCancellationState::default();
+        schedule_tool_started(
+            (invoke, &local, None),
+            &scheduler,
+            &output,
+            ExtConfig::default(),
+            DirLockManager::default(),
+            cancellation.clone(),
+            CwdState::new(),
+            BlobTransferManager::unavailable().control(),
+        )
+        .expect("queue");
+        assert!(cancellation.lifecycles.cancel(&call_id).is_some());
+        assert!(scheduler.cancel_queued_call(&call_id));
+        let HarnessInputMessage::Emit(emit) = rx.recv().expect("terminal") else {
+            panic!("missing emit")
+        };
+        let Event::ToolCancelledReported(cancel) = *emit.event else {
+            panic!("missing cancellation")
+        };
+        assert_eq!(cancel.call_id, call_id);
+        let display = cancel.display.expect("standalone cancellation identity");
+        assert_eq!(display.args, expected, "{name}");
+        assert_eq!(display.status, ToolUseStatus::Warning);
+        assert!(display.payload.is_none());
+    }
+}
+
+/// Read the real UI-only report before a terminal or a blob RPC.
+fn assert_pending(reader: &mut TestExtensionReader, call_id: &str, expected: &str) {
+    loop {
+        match reader.read_raw_message().expect("read").expect("frame") {
+            HarnessInputMessage::Emit(m) => match *m.event {
+                Event::ToolProgressReported(p) => {
+                    assert_eq!(p.call_id.as_str(), call_id);
+                    assert!(p.message.is_none());
+                    let display = p.display.expect("progress");
+                    assert_eq!(display.status, ToolUseStatus::InProgress);
+                    assert_eq!(display.args, expected);
+                    assert!(display.payload.is_none());
+                    return;
+                }
+                Event::ToolErrorReported(_) | Event::ToolResultReported(_) => {
+                    panic!("terminal before progress")
+                }
+                _ => {}
+            },
+            HarnessInputMessage::BlobRequest(_) => panic!("transfer before progress"),
+            _ => {}
+        }
+    }
 }

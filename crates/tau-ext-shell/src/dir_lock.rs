@@ -2099,11 +2099,12 @@ fn tool_error_with_args(
     if let Some(details) = details {
         failure = failure.with_details(details);
     }
-    classified_tool_error_with_args(
+    lock_failure_event(
         invoke,
         failure.message,
         failure.details.map(|details| *details),
         args,
+        crate::tools::compact_label(&failure.display.status_text),
     )
 }
 
@@ -2113,6 +2114,17 @@ fn classified_tool_error_with_args(
     message: String,
     details: Option<CborValue>,
     args: Option<String>,
+) -> Event {
+    // A canonical lock error identifier is more useful than "dir_lock failed".
+    lock_failure_event(invoke, message, details, args, String::new())
+}
+
+fn lock_failure_event(
+    invoke: &ToolStarted,
+    message: String,
+    details: Option<CborValue>,
+    args: Option<String>,
+    status_text: String,
 ) -> Event {
     Event::ToolError(ToolError {
         captured_output: None,
@@ -2125,7 +2137,7 @@ fn classified_tool_error_with_args(
         display: Some(ToolUseState {
             args: args.unwrap_or_default(),
             status: ToolUseStatus::Error,
-            status_text: "dir_lock failed".to_owned(),
+            status_text,
             ..Default::default()
         }),
         originator: invoke.originator.clone(),

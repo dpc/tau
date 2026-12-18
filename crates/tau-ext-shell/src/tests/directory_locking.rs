@@ -2078,9 +2078,16 @@ fn locked_apply_patch_uses_workdir_frozen_at_admission() {
             Some(Event::ToolProgressReported(progress))
                 if progress.call_id.as_str() == "blocked-patch" =>
             {
-                assert!(progress.message.as_deref().is_some_and(|message| {
-                    message.contains(cwd_a.to_str().expect("cwd a path is UTF-8"))
-                }));
+                let message = progress.message.expect("blocker diagnostic");
+                let requested = cwd_a.canonicalize().expect("canonical cwd");
+                assert!(
+                    message.ends_with(&format!("requested: {}", requested.display())),
+                    "{message}"
+                );
+                let display = progress.display.expect("pending patch");
+                assert_eq!(display.args, format!("{} B", patch.len()));
+                assert!(display.info_chips.iter().any(|chip| chip == "dir lock"));
+                assert!(display.payload.is_none());
                 break;
             }
             Some(Event::ToolResult(result)) if result.call_id.as_str() == "blocked-patch" => {
@@ -2689,7 +2696,7 @@ fn dir_lock_update_errors_when_same_agent_already_holds_overlapping_lock() {
                 );
                 let display = error.display.as_ref().expect("error display");
                 assert_eq!(display.args, format!("update {}", child_dir.display()));
-                assert_eq!(display.status_text, "dir_lock failed");
+                assert!(display.status_text.is_empty());
                 break;
             }
             Some(Event::ToolResult(result)) if result.call_id.as_str() == "lock-child-again" => {

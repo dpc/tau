@@ -318,3 +318,22 @@ pub(crate) fn describe_output_limits(display: &mut ToolUseState, result: &CborVa
 
 #[cfg(test)]
 mod tests;
+
+/// Finish a cancelled call from its request, independent of prior progress.
+pub(crate) fn cancelled(args: &str) -> ToolUseState {
+    ToolUseState {
+        args: args.into(),
+        status: ToolUseStatus::Warning,
+        status_text: "cancelled".into(),
+        ..Default::default()
+    }
+}
+
+/// Describe an asynchronous workdir failure using the canonical diagnostic.
+pub(crate) fn workdir_error(args: &str) -> ToolUseState {
+    ToolUseState {
+        args: args.into(),
+        status: ToolUseStatus::Error,
+        ..Default::default()
+    }
+}

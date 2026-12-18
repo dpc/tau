@@ -108,6 +108,9 @@ pub(crate) struct Output {
     user_shell: Option<user_shell_output::UserShellOutput>,
     /// Production client or test channel receiving output frames.
     inner: OutputInner,
+    /// Bounded invocation identity for terminal reports after scheduler
+    /// handoffs.
+    request_label: Option<Arc<str>>,
     /// Optional local-to-wire tool-name mapping for one scoped invocation.
     tool_name_scope: Option<(tau_proto::ToolName, tau_proto::ToolName)>,
     /// First mandatory-output failure shared with the manual policy loop.
@@ -143,6 +146,7 @@ impl Output {
             grant_writer: None,
             user_shell: None,
             inner: OutputInner::Client(handle),
+            request_label: None,
             tool_name_scope: None,
             failure: Arc::default(),
         }
@@ -156,6 +160,7 @@ impl Output {
             grant_writer: None,
             user_shell: None,
             inner: OutputInner::Channel(tx),
+            request_label: None,
             tool_name_scope: None,
             failure: Arc::default(),
         }
@@ -168,6 +173,7 @@ impl Output {
             grant_writer: self.grant_writer.clone(),
             user_shell: None,
             inner: self.inner.clone(),
+            request_label: None,
             tool_name_scope: Some((local, wire)),
             failure: Arc::clone(&self.failure),
         }
@@ -305,8 +311,36 @@ impl Output {
         ))
     }
 
+    /// Publish UI-only progress without producing a model stream update.
+    fn report_initial(&self, invoke: &tau_proto::ToolStarted) {
+        if let Some(display) = crate::tools::initial_display(invoke) {
+            let _ = self.report_tool_progress(tau_proto::ToolProgress {
+                call_id: invoke.call_id.clone(),
+                tool_name: invoke.tool_name.clone(),
+                message: None,
+                progress: None,
+                display: Some(display),
+            });
+        }
+    }
+
     /// Submit one terminal tool outcome through the typed client report helper.
-    fn report_tool_terminal(&self, event: Event) -> tau_client::ClientResult<()> {
+    fn report_tool_terminal(&self, mut event: Event) -> tau_client::ClientResult<()> {
+        if let Some(label) = &self.request_label {
+            match &mut event {
+                Event::ToolCancelled(cancelled) if cancelled.display.is_none() => {
+                    cancelled.display = Some(display::cancelled(label))
+                }
+                Event::ToolError(error) if error.tool_name != APPLY_PATCH_TOOL_NAME => {
+                    if let Some(state) = &mut error.display
+                        && state.args.is_empty()
+                    {
+                        state.args = label.to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
         let result = (|| {
             let mut outcome =
                 tau_client::ToolTerminalOutcome::try_from(event).map_err(|event| {
@@ -1799,10 +1833,11 @@ fn schedule_tool_started(
 > {
     let (identity, arguments) =
         tool_started_identity::ToolStartedIdentity::split(invoke, local_tool_name.clone());
-    let tx = tx.scoped_tool(
+    let mut tx = tx.scoped_tool(
         identity.local_tool_name.clone(),
         identity.wire_tool_name.clone(),
     );
+    tx.request_label = Some(identity.label.clone());
     let workdir_snapshot = admitted_workdir(
         local_tool_name.as_str(),
         &arguments,
@@ -1853,6 +1888,7 @@ fn schedule_tool_started(
                     ),
                 ))
             })?;
+        tx.report_initial(&invoke);
         cwd_state.mark_pending_workdir_awaiting_echo(&invoke.agent_id, &identity.call_id);
         let path = cwd_state
             .pending_workdir_target(&invoke.agent_id, &identity.call_id)
@@ -1919,6 +1955,7 @@ fn schedule_tool_started(
             } else if is_socket_tool(invoke.tool_name.as_str()) {
                 #[cfg(unix)]
                 if lifecycle.start_effect() {
+                    tx_for_job.report_initial(&invoke);
                     sockets.expect("socket caller").dispatch(
                         invoke,
                         &config,
@@ -1959,8 +1996,9 @@ fn schedule_tool_started(
                     },
                 );
             } else if invoke.tool_name == EXPORT_TOOL_NAME || invoke.tool_name == IMPORT_TOOL_NAME {
-                if lifecycle.start_effect()
-                    && blob_control.prepare(
+                if lifecycle.start_effect() {
+                    tx_for_job.report_initial(&invoke);
+                    if blob_control.prepare(
                         invoke,
                         lifecycle.clone(),
                         match &workdir_snapshot {
@@ -1970,9 +2008,9 @@ fn schedule_tool_started(
                             }
                         },
                         &tx_for_job,
-                    )
-                {
-                    return;
+                    ) {
+                        return;
+                    }
                 }
             } else {
                 if lifecycle.start_effect() {
@@ -2216,6 +2254,13 @@ fn dispatch_locked_tool_invoke(
     let on_wait = move || {
         let mut wait_progress = wait_progress;
         diagnostic_manager.annotate_wait_progress(&mut wait_progress);
+        // Keep requested directories in the semantic blocker diagnostic.
+        // Only the patch's UI row should show size in place of targets.
+        if wait_progress.tool_name == APPLY_PATCH_TOOL_NAME
+            && let Some(display) = &mut wait_progress.display
+        {
+            display.args = wait_tx.request_label.as_deref().unwrap_or_default().into();
+        }
         let _ = wait_tx.report_tool_progress(wait_progress);
     };
     let guard = match if shell_command_mode.is_some() {
@@ -2355,6 +2400,10 @@ fn send_identity_failure(
         details,
         display,
     } = failure;
+    let mut display = display;
+    if identity.local_tool_name != APPLY_PATCH_TOOL_NAME && display.args.is_empty() {
+        display.args = identity.label.to_string();
+    }
     tx.report_tool_terminal(Event::ToolError(tau_proto::ToolError {
         captured_output: None,
         presentation: Default::default(),
@@ -2535,6 +2584,14 @@ fn dispatch_tool_invoke(
             details,
             display,
         }) => {
+            // Authorization failures must not echo denied command text.
+            let mut display = display;
+            if let Some(surface) = tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
+                && let Some(CborValue::Text(command)) =
+                    tau_proto::cbor_field(&invoke.arguments, surface.command_argument())
+            {
+                display.args = format!("{} B", command.len());
+            }
             let event = Event::ToolError(tau_proto::ToolError {
                 captured_output: None,
                 presentation: Default::default(),
@@ -2580,15 +2637,7 @@ fn dispatch_tool_invoke(
         return;
     }
 
-    if let Some(display) = crate::tools::initial_display(&invoke) {
-        let _ = tx.report_tool_progress(tau_proto::ToolProgress {
-            call_id: invoke.call_id.clone(),
-            tool_name: invoke.tool_name.clone(),
-            message: None,
-            progress: None,
-            display: Some(display),
-        });
-    }
+    tx.report_initial(&invoke);
 
     let events = execute_tool(invoke, world);
     for event in events {
@@ -2652,15 +2701,7 @@ fn dispatch_cancellable_non_shell_tool(
         let _ = cancel_tx.send(());
     }
 
-    if let Some(display) = crate::tools::initial_display(&invoke) {
-        let _ = tx.report_tool_progress(tau_proto::ToolProgress {
-            call_id: invoke.call_id.clone(),
-            tool_name: invoke.tool_name.clone(),
-            message: None,
-            progress: None,
-            display: Some(display),
-        });
-    }
+    tx.report_initial(&invoke);
 
     let call_id = invoke.call_id.clone();
     let tool_name = invoke.tool_name.clone();
@@ -2808,6 +2849,11 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
         }
         Ok(path_crate_tools_shell::CommandOutcome::Cancelled { output }) => {
             debug!(call_id = %invoke.call_id, tool_name = %invoke.tool_name, "cancellable shell call cancelled");
+            let mut display = display::cancelled(tx.request_label.as_deref().unwrap_or_default());
+            display.mode = shell_command_mode
+                .display_label()
+                .unwrap_or_default()
+                .into();
             Event::ToolCancelled(ToolCancelled {
                 output,
                 captured_output: None,
@@ -2815,7 +2861,7 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
                 call_id: invoke.call_id.clone(),
                 tool_name: invoke.tool_name.clone(),
                 tool_type: tau_proto::ToolType::Function,
-                display: None,
+                display: Some(display),
             })
         }
         Err(crate::display::ToolFailure {

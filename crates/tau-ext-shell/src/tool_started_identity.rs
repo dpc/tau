@@ -8,6 +8,8 @@ use tau_proto::{
 /// value.
 #[derive(Debug)]
 pub(crate) struct ToolStartedIdentity {
+    /// Bounded UI identity, shared across queue and completion.
+    pub(crate) label: std::sync::Arc<str>,
     /// Stable accepted call id.
     pub(crate) call_id: ToolCallId,
     /// Harness-visible tool name used for terminal correlation.
@@ -31,6 +33,7 @@ impl Clone for ToolStartedIdentity {
         #[cfg(test)]
         ownership_probe::record_identity_clone(&self.call_id);
         Self {
+            label: self.label.clone(),
             call_id: self.call_id.clone(),
             wire_tool_name: self.wire_tool_name.clone(),
             local_tool_name: self.local_tool_name.clone(),
@@ -68,6 +71,7 @@ impl ToolStartedIdentity {
         (
             Self {
                 call_id,
+                label: crate::tools::request_label(local_tool_name.as_str(), &arguments).into(),
                 wire_tool_name: tool_name,
                 local_tool_name,
                 agent_id,

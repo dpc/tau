@@ -593,10 +593,12 @@ fn shared_socket_cancel_and_reload_reject_late_publications() {
                     Event::ToolResultReported(_) => panic!("late success"),
                     Event::ToolCancelledReported(r) if id == "cancel" => {
                         assert_eq!(r.call_id.as_str(), id);
+                        assert_eq!(r.display.expect("socket class").args, "TCP");
                         terminal = true;
                     }
                     Event::ToolErrorReported(r) if id == "reload" => {
                         assert_eq!(r.call_id.as_str(), id);
+                        assert_eq!(r.display.expect("socket class").args, "TCP");
                         terminal = true;
                     }
                     _ => {}

@@ -355,5 +355,8 @@ fn schedule_tool_started_cancel_before_start_prevents_mutation() {
         panic!("expected ToolCancelledReported");
     };
     assert_eq!(cancelled.call_id, call_id);
+    let display = cancelled.display.expect("queued edit identity");
+    assert_eq!(display.status, ToolUseStatus::Warning);
+    assert_eq!(display.args, format!("{} 1..<3", edit_path.display()));
     assert_eq!(fs::read_to_string(&edit_path).expect("file"), "old\n");
 }

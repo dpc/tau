@@ -2232,7 +2232,12 @@ fn shell_tool_cancel_request_stops_running_command_quickly() {
             }
             panic!("read shell cancellation: {error}");
         }) {
-            Some(Event::ToolCancelled(cancelled)) if cancelled.call_id == call_id => break,
+            Some(Event::ToolCancelled(cancelled)) if cancelled.call_id == call_id => {
+                let display = cancelled.display.expect("command identity");
+                assert_eq!(display.status, ToolUseStatus::Warning);
+                assert_eq!(display.args, "sleep 30");
+                break;
+            }
             Some(_) => continue,
             None => panic!("extension closed before cancellation"),
         }

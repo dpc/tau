@@ -11,7 +11,7 @@ use crate::cwd_state::{CwdState, WorkdirSnapshot};
 use crate::dir_lock::{DIR_LOCK_TOOL_NAME, DirLockManager};
 use crate::display::ToolFailure;
 use crate::scheduler::SchedulerConfig;
-use crate::{Output, approximate_tool_bytes, send_tool_failure};
+use crate::{Output, approximate_tool_bytes, send_identity_failure};
 
 /// Exact manual grants established and not yet released by this response.
 pub(crate) type Grants = HashMap<PathBuf, ObservationId>;
@@ -99,7 +99,9 @@ impl Start {
     }
 
     fn reject(self, tx: &Output, reason: &str) {
-        let _ = send_tool_failure(self.invoke, ToolFailure::new(reason), tx);
+        let (identity, _) =
+            crate::tool_started_identity::ToolStartedIdentity::split(self.invoke, self.local);
+        let _ = send_identity_failure(identity, ToolFailure::new(reason), tx);
     }
 }
 
@@ -272,6 +274,8 @@ impl Orders {
                 if start.barrier() {
                     scope.close_from(index, tx);
                 }
+                let label =
+                    crate::tools::request_label(start.local.as_str(), &start.invoke.arguments);
                 let _ = tx.report_tool_terminal(tau_proto::Event::ToolCancelled(
                     tau_proto::ToolCancelled {
                         call_id: start.invoke.call_id,
@@ -280,7 +284,7 @@ impl Orders {
                         output: None,
                         captured_output: None,
                         presentation: Default::default(),
-                        display: None,
+                        display: Some(crate::display::cancelled(&label)),
                     },
                 ));
                 return true;

@@ -103,18 +103,29 @@ impl Caller {
         lifecycle: &ToolLifecycle,
     ) {
         let event = match self.run(&invoke, cfg, tx, lifecycle) {
-            Ok(result) => Event::ToolResult(ToolResult {
-                captured_output: None,
-                presentation: Default::default(),
-                call_id: invoke.call_id,
-                tool_name: invoke.tool_name,
-                tool_type: tau_proto::ToolType::Function,
-                result,
-                provider_content: vec![],
-                kind: ToolResultKind::Final,
-                display: None,
-                originator: invoke.originator,
-            }),
+            Ok(result) => {
+                let mut display = crate::display::ok_display(crate::tools::request_label(
+                    invoke.tool_name.as_str(),
+                    &invoke.arguments,
+                ));
+                if let Some(handle) = tau_proto::cbor_text_field(&result, "handle") {
+                    display
+                        .info_chips
+                        .push(crate::tools::socket_handle_label(Some(&handle)));
+                }
+                Event::ToolResult(ToolResult {
+                    captured_output: None,
+                    presentation: Default::default(),
+                    call_id: invoke.call_id,
+                    tool_name: invoke.tool_name,
+                    tool_type: tau_proto::ToolType::Function,
+                    result,
+                    provider_content: vec![],
+                    kind: ToolResultKind::Final,
+                    display: Some(display),
+                    originator: invoke.originator,
+                })
+            }
             Err(_) if lifecycle.effect_cancel_requested() => Event::ToolCancelled(ToolCancelled {
                 output: None,
                 captured_output: None,

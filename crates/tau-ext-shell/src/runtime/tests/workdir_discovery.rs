@@ -191,7 +191,7 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
             invocation_policy: Default::default(),
             call_id: tau_proto::ToolCallId::new("ack-setter"),
             tool_name: tau_proto::ToolName::new(crate::tools::WORKDIR_TOOL_NAME),
-            arguments: CborValue::Map(Vec::new()),
+            arguments: tau_proto::json_to_cbor(&serde_json::json!({"path":"/tmp"})),
             agent_id: agent_id.clone(),
             originator: tau_proto::PromptOriginator::User,
         };
@@ -238,10 +238,30 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
                 .is_some()
         );
         let terminal_count = |frames: Vec<HarnessInputMessage>| {
-            frames.into_iter().filter(|message| matches!(
-            message, HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(),
-                Event::ToolResultReported(_) | Event::ToolErrorReported(_) | Event::ToolCancelledReported(_))
-        )).count()
+            frames
+                .into_iter()
+                .filter(|message| {
+                    let HarnessInputMessage::Emit(emit) = message else {
+                        return false;
+                    };
+                    match emit.event.as_ref() {
+                        Event::ToolCancelledReported(cancelled) => {
+                            assert!(cancel);
+                            assert_eq!(
+                                cancelled.display.as_ref().expect("requested path").args,
+                                "/tmp"
+                            );
+                            true
+                        }
+                        Event::ToolResultReported(_) => {
+                            assert!(!cancel);
+                            true
+                        }
+                        Event::ToolErrorReported(_) => panic!("unexpected workdir error"),
+                        _ => false,
+                    }
+                })
+                .count()
         };
         assert_eq!(
             terminal_count(std::iter::from_fn(|| rx.try_recv().ok()).collect()),

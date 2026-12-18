@@ -597,7 +597,10 @@ fn dir_lock_request_retains_only_valid_commands_after_existing_directory_checks(
         let display = error.display.expect("error display");
         assert_eq!(display.args, expected_args.unwrap_or_default());
         assert_eq!(display.status, ToolUseStatus::Error);
-        assert_eq!(display.status_text, "dir_lock failed");
+        assert_eq!(
+            display.status_text,
+            crate::tools::compact_label(&expected_message)
+        );
     }
 }
 
