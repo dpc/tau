@@ -4,6 +4,8 @@ use std::io::BufReader;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 
+use tau_proto::{CliMessageResult, ConnectionId};
+
 use super::dispatch::event_log_count;
 use super::*;
 use crate::harness::AgentMessageRecipientStatus;
@@ -304,17 +306,7 @@ fn check_buffered_reply(exhaust: bool) {
     let mut h = echo_harness(temp.path()).expect("harness");
     let agent = ensure_test_user_agent(&mut h);
     let (connection, mut reader) = caller(&mut h);
-    let _interceptor = connect_test_tool(&mut h, "cli-receive-interceptor");
-    h.handle_extension_event(
-        "cli-receive-interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
-            )],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("interceptor");
+    let _interceptor = intercept_cli_receive(&mut h);
     deliver_with_schema(
         &mut h,
         &connection,
@@ -345,13 +337,7 @@ fn check_buffered_reply(exhaust: bool) {
         h.publish_cli_response(&address, "duplicate".to_owned())
             .is_err()
     );
-    h.handle_extension_event(
-        "cli-receive-interceptor",
-        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-            action: InterceptAction::Pass(None),
-        })),
-    )
-    .expect("release commit");
+    pass_cli_receive(&mut h);
     assert!(matches!(
         reader.read_message().expect("ACK first"),
         Some(HarnessOutputMessage::CliMessageResult(
@@ -458,6 +444,233 @@ fn check_schema_retries(progress: bool) {
     assert!(h.publish_cli_response(&address, "{}".into()).is_err());
     h.handle_disconnect(&connection);
     h.shutdown().expect("shutdown");
+}
+
+/// A dead downlink must not report success or ask the agent to correct a
+/// reply on an address that can no longer reach the caller.
+#[test]
+fn cli_message_retired_writer_expires_acknowledged_reply() {
+    for schema in [None, Some("false".to_owned())] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = echo_harness(temp.path()).expect("harness");
+        let agent = ensure_test_user_agent(&mut h);
+        let (connection, mut reader) = caller(&mut h);
+        deliver_with_schema(&mut h, &connection, agent, true, schema);
+        assert!(matches!(
+            reader.read_message().expect("ACK"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                CliMessageResult::Delivered { .. }
+            ))
+        ));
+        let address = pending_reply_address(&h);
+        retire_caller_writer(&h, &connection);
+
+        assert_eq!(
+            h.publish_cli_response(&address, "42".into())
+                .expect_err("failed enqueue"),
+            "CLI caller disconnected; response was not delivered",
+        );
+        assert!(h.peer_messaging.cli_replies.is_empty());
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Failing to enqueue Delivered retires the endpoint, not the committed
+/// receive.
+#[test]
+fn cli_message_retired_writer_cannot_acknowledge_parked_receive() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = echo_harness(temp.path()).expect("harness");
+    let agent = ensure_test_user_agent(&mut h);
+    let (connection, _reader) = caller(&mut h);
+    let _interceptor = intercept_cli_receive(&mut h);
+    deliver(&mut h, &connection, agent, true);
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    let address = pending_reply_address(&h);
+    retire_caller_writer(&h, &connection);
+    pass_cli_receive(&mut h);
+
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentMessageReceived(_))),
+        1
+    );
+    assert!(h.peer_messaging.cli_replies.is_empty());
+    let error = h
+        .publish_cli_response(&address, "too late".into())
+        .expect_err("expired reply");
+    assert!(error.contains("address expired"), "{error}");
+    h.shutdown().expect("shutdown");
+}
+
+/// A writer can accept Delivered and then reject the first buffered correction.
+/// In that case the later correction and terminal must not be attempted.
+#[test]
+fn cli_message_failed_buffered_correction_stops_reply_replay() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = echo_harness(temp.path()).expect("harness");
+    let agent = ensure_test_user_agent(&mut h);
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let connection = h.runtime_io.bus.connect(Connection::new(
+        PendingConnectionMetadata {
+            id: None,
+            name: crate::test_extension_name("cli-failing-writer"),
+            kind: tau_proto::ClientKind::Ui,
+            origin: ConnectionOrigin::Socket,
+        },
+        Box::new(FailingCorrectionSink(Arc::clone(&attempts))),
+    ));
+    admit_test_socket_ui(&mut h, &connection);
+    let _interceptor = intercept_cli_receive(&mut h);
+    deliver_with_schema(&mut h, &connection, agent, true, Some("false".into()));
+    let address = pending_reply_address(&h);
+    for expected in ["correction 1/2", "correction 2/2", "after 3 attempts"] {
+        let error = h
+            .publish_cli_response(&address, "42".into())
+            .expect_err("invalid reply");
+        assert!(error.contains(expected), "{error}");
+    }
+    pass_cli_receive(&mut h);
+
+    assert!(matches!(
+        attempts.lock().expect("attempts").as_slice(),
+        [
+            CliMessageResult::Delivered { .. },
+            CliMessageResult::CorrectionRequested { correction: 1 }
+        ]
+    ));
+    assert!(h.peer_messaging.cli_replies.is_empty());
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentMessageReceived(_))),
+        1
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Records every attempted CLI result and rejects the first correction.
+struct FailingCorrectionSink(Arc<Mutex<Vec<CliMessageResult>>>);
+
+impl ConnectionSink for FailingCorrectionSink {
+    fn send(&mut self, frame: RoutedFrame) -> Result<(), ConnectionSendError> {
+        if let HarnessOutputMessage::CliMessageResult(result) = frame.frame {
+            let fail = matches!(
+                result,
+                CliMessageResult::CorrectionRequested { correction: 1 }
+            );
+            self.0.lock().expect("attempts").push(result);
+            if fail {
+                return Err(ConnectionSendError::new("test writer retired"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A duplicate request can neither revoke a delivered reply address nor
+/// take ownership of a receive that is still parked before commit.
+#[test]
+fn cli_message_duplicate_preserves_first_reply_address() {
+    for parked in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = echo_harness(temp.path()).expect("harness");
+        let agent = ensure_test_user_agent(&mut h);
+        let (connection, mut reader) = caller(&mut h);
+        let _interceptor = parked.then(|| intercept_cli_receive(&mut h));
+        deliver(&mut h, &connection, agent.clone(), true);
+        let address = pending_reply_address(&h);
+        if parked {
+            assert!(h.runtime_io.publication.pending_intercept.is_some());
+        } else {
+            assert!(matches!(
+                reader.read_message().expect("ACK"),
+                Some(HarnessOutputMessage::CliMessageResult(
+                    CliMessageResult::Delivered { .. }
+                ))
+            ));
+        }
+
+        deliver(&mut h, &connection, agent, true);
+        assert_eq!(
+            reader.read_message().expect("duplicate rejection"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                CliMessageResult::Rejected {
+                    reason: "only one CLI message is allowed per connection".into(),
+                }
+            )),
+        );
+        h.publish_cli_response(&address, "first reply".into())
+            .expect("original address still works");
+        if parked {
+            pass_cli_receive(&mut h);
+            assert!(matches!(
+                reader.read_message().expect("ACK before buffered response"),
+                Some(HarnessOutputMessage::CliMessageResult(
+                    CliMessageResult::Delivered { .. }
+                ))
+            ));
+        }
+        assert_eq!(
+            reader.read_message().expect("response"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                CliMessageResult::Response {
+                    message: "first reply".into(),
+                }
+            )),
+        );
+        assert!(
+            h.publish_cli_response(&address, "second reply".into())
+                .is_err()
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentMessageReceived(_))),
+            1
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+fn pending_reply_address(h: &Harness) -> String {
+    h.peer_messaging
+        .cli_replies
+        .keys()
+        .next()
+        .expect("reply address")
+        .clone()
+}
+
+fn retire_caller_writer(h: &Harness, connection: &ConnectionId) {
+    let writer = h
+        .ui_runtime
+        .client_writers
+        .get(connection)
+        .expect("writer owner");
+    assert!(writer.retire_writer_for_test(Duration::from_secs(2)));
+    assert!(h.runtime_io.bus.protocol_version(connection).is_some());
+    assert!(h.peer_messaging.cli_connections.contains_key(connection));
+}
+
+fn intercept_cli_receive(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let interceptor = connect_test_tool(h, "cli-receive-interceptor");
+    h.handle_extension_event(
+        "cli-receive-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("interceptor");
+    interceptor
+}
+
+fn pass_cli_receive(h: &mut Harness) {
+    h.handle_extension_event(
+        "cli-receive-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release commit");
 }
 
 /// Disconnect after commit retires only the response capability, never the

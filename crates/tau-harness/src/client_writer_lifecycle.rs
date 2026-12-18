@@ -25,6 +25,14 @@ pub(crate) struct ClientWriterLifecycle {
 }
 
 impl ClientWriterLifecycle {
+    /// Retires the writer without closing the client read half or unregistering
+    /// it.
+    #[cfg(test)]
+    pub(crate) fn retire_writer_for_test(&self, timeout: Duration) -> bool {
+        self.consumer.close_after_current();
+        self.consumer.wait_for_retirement(timeout)
+    }
+
     /// Creates lifecycle ownership for a Unix-socket client.
     pub(crate) fn socket(consumer: LiveConsumerHandle, socket_shutdown: UnixStream) -> Self {
         Self {

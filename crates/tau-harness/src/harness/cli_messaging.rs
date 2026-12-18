@@ -10,6 +10,8 @@ use tau_proto::CliMessageResult;
 use super::*;
 use crate::response_schema::{MAX_CORRECTIONS, ResponseValidator};
 
+const CALLER_DISCONNECTED: &str = "CLI caller disconnected; response was not delivered";
+
 /// Socket-owned single response, buffered if submission races delivery ACK.
 pub(super) struct CliReplyEndpoint {
     /// Live local socket owning this endpoint.
@@ -27,47 +29,49 @@ pub(super) struct CliReplyEndpoint {
     failures: u8,
 }
 
+enum ReplySubmission {
+    Rejected(String),
+    Correction { correction: u8, error: String },
+    Terminal(CliMessageResult),
+}
+
 impl CliReplyEndpoint {
-    /// Return an error without consuming the address while corrections remain.
-    fn submit(
-        &mut self,
-        message: String,
-        on_correction: impl FnOnce(u8),
-    ) -> Result<CliMessageResult, String> {
+    /// Validate the reply and record any correction attempt before routing it.
+    fn submit(&mut self, message: String) -> ReplySubmission {
         if self.response.is_some() {
-            return Err("CLI response address already used".to_owned());
+            return ReplySubmission::Rejected("CLI response address already used".to_owned());
         }
         let validation = if message.len() > 64 * 1024 {
             Err("CLI response exceeds the 64 KiB limit".to_owned())
         } else if let Some(validator) = &self.validator {
             validator.validate(&message)
         } else if message.trim().is_empty() {
-            return Err("text or attachments required".into());
+            return ReplySubmission::Rejected("text or attachments required".into());
         } else {
             Ok(())
         };
         if let Err(reason) = validation {
             if self.validator.is_none() {
-                return Err(reason);
+                return ReplySubmission::Rejected(reason);
             }
             self.failures += 1;
             if self.failures <= MAX_CORRECTIONS {
-                if self.acknowledged {
-                    on_correction(self.failures);
-                }
-                return Err(format!(
-                    "CLI response correction {}/{MAX_CORRECTIONS}: {reason}. Send corrected JSON to the same address using prior work. Do not repeat the task.",
-                    self.failures
-                ));
+                return ReplySubmission::Correction {
+                    correction: self.failures,
+                    error: format!(
+                        "CLI response correction {}/{MAX_CORRECTIONS}: {reason}. Send corrected JSON to the same address using prior work. Do not repeat the task.",
+                        self.failures
+                    ),
+                };
             }
-            return Ok(CliMessageResult::ResponseFailed {
+            return ReplySubmission::Terminal(CliMessageResult::ResponseFailed {
                 reason: format!(
                     "CLI response failed schema validation after {} attempts: {reason}",
                     self.failures
                 ),
             });
         }
-        Ok(CliMessageResult::Response { message })
+        ReplySubmission::Terminal(CliMessageResult::Response { message })
     }
 }
 
@@ -113,8 +117,14 @@ impl Harness {
         request: tau_proto::CliMessageRequest,
         received_at: Instant,
     ) {
-        if let Err(error) = self.queue_cli_message(client_id, request, received_at) {
-            self.fail_cli_message(client_id, error);
+        if let Err(reason) = self.queue_cli_message(client_id, request, received_at) {
+            // Admission did not create an endpoint. A duplicate request may
+            // share this connection with the endpoint of an earlier request.
+            let _ = enqueue_cli_result(
+                &mut self.runtime_io.bus,
+                client_id,
+                CliMessageResult::Rejected { reason },
+            );
         }
     }
 
@@ -123,12 +133,10 @@ impl Harness {
         self.peer_messaging
             .cli_replies
             .retain(|_, endpoint| &endpoint.connection != client_id);
-        let _ = self.runtime_io.bus.send_to(
+        let _ = enqueue_cli_result(
+            &mut self.runtime_io.bus,
             client_id,
-            None,
-            HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Rejected {
-                reason,
-            }),
+            CliMessageResult::Rejected { reason },
         );
     }
 
@@ -344,9 +352,19 @@ impl Harness {
         {
             return Err("CLI response address expired".to_owned());
         }
-        let response = endpoint.submit(message, |correction| {
-            send_correction(&mut self.runtime_io.bus, &client_id, correction);
-        })?;
+        let response = match endpoint.submit(message) {
+            ReplySubmission::Rejected(reason) => return Err(reason),
+            ReplySubmission::Correction { correction, error } => {
+                if endpoint.acknowledged
+                    && !send_correction(&mut self.runtime_io.bus, &client_id, correction)
+                {
+                    self.peer_messaging.cli_replies.remove(recipient);
+                    return Err(CALLER_DISCONNECTED.to_owned());
+                }
+                return Err(error);
+            }
+            ReplySubmission::Terminal(response) => response,
+        };
         let result = match &response {
             CliMessageResult::ResponseFailed { reason } => Err(reason.clone()),
             _ => Ok(()),
@@ -355,14 +373,9 @@ impl Harness {
             endpoint.response = Some(response);
         } else {
             self.peer_messaging.cli_replies.remove(recipient);
-            self.runtime_io
-                .bus
-                .send_to(
-                    &client_id,
-                    None,
-                    HarnessOutputMessage::CliMessageResult(response),
-                )
-                .map_err(|_| "CLI caller disconnected; response was not delivered".to_owned())?;
+            if !enqueue_cli_result(&mut self.runtime_io.bus, &client_id, response) {
+                return Err(CALLER_DISCONNECTED.to_owned());
+            }
         }
         result
     }
@@ -374,64 +387,73 @@ impl Harness {
         message_id: tau_proto::AgentMessageId,
         recipient_id: AgentId,
     ) {
-        if self
-            .runtime_io
-            .bus
-            .send_to(
-                connection,
-                None,
-                HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Delivered {
-                    message_id,
-                    recipient_id,
-                }),
-            )
-            .is_err()
-        {
+        if !enqueue_cli_result(
+            &mut self.runtime_io.bus,
+            connection,
+            CliMessageResult::Delivered {
+                message_id,
+                recipient_id,
+            },
+        ) {
             self.peer_messaging
                 .cli_replies
                 .retain(|_, endpoint| &endpoint.connection != connection);
             return;
         }
-        let reply = self
+        let Some((address, endpoint)) = self
             .peer_messaging
             .cli_replies
             .iter_mut()
             .find(|(_, endpoint)| &endpoint.connection == connection)
-            .and_then(|(address, endpoint)| {
-                endpoint.acknowledged = true;
-                // A correction carries only its ordinal. Replay the bounded
-                // prefix after delivery, even if a terminal reply raced us.
-                for correction in 1..=endpoint.failures.min(MAX_CORRECTIONS) {
-                    send_correction(&mut self.runtime_io.bus, connection, correction);
-                }
-                endpoint
-                    .response
-                    .take()
-                    .map(|message| (address.clone(), message))
-            });
-        if let Some((address, message)) = reply {
+        else {
+            return;
+        };
+        // Replay the bounded correction prefix before any buffered terminal.
+        if (1..=endpoint.failures.min(MAX_CORRECTIONS))
+            .any(|correction| !send_correction(&mut self.runtime_io.bus, connection, correction))
+        {
+            let address = address.clone();
             self.peer_messaging.cli_replies.remove(&address);
-            let _ = self.runtime_io.bus.send_to(
-                connection,
-                None,
-                HarnessOutputMessage::CliMessageResult(message),
-            );
+            return;
+        }
+        endpoint.acknowledged = true;
+        if let Some(message) = endpoint.response.take() {
+            let address = address.clone();
+            self.peer_messaging.cli_replies.remove(&address);
+            let _ = enqueue_cli_result(&mut self.runtime_io.bus, connection, message);
         }
     }
 }
 
-/// Protocol 29.61 callers can request validation but cannot decode progress.
-fn send_correction(bus: &mut EventBus, connection: &tau_proto::ConnectionId, correction: u8) {
+/// A successful route lookup does not mean the writer accepted the frame.
+fn enqueue_cli_result(
+    bus: &mut EventBus,
+    connection: &tau_proto::ConnectionId,
+    result: CliMessageResult,
+) -> bool {
+    bus.send_to(
+        connection,
+        None,
+        HarnessOutputMessage::CliMessageResult(result),
+    )
+    .is_ok_and(|report| !report.delivered_to.is_empty())
+}
+
+/// Protocol 29.61 callers intentionally skip progress without losing the reply.
+fn send_correction(
+    bus: &mut EventBus,
+    connection: &tau_proto::ConnectionId,
+    correction: u8,
+) -> bool {
     if bus
         .protocol_version(connection)
-        .is_some_and(|version| version >= tau_proto::ProtocolVersion::new(29, 62))
+        .is_some_and(|version| version < tau_proto::ProtocolVersion::new(29, 62))
     {
-        let _ = bus.send_to(
-            connection,
-            None,
-            HarnessOutputMessage::CliMessageResult(CliMessageResult::CorrectionRequested {
-                correction,
-            }),
-        );
+        return true;
     }
+    enqueue_cli_result(
+        bus,
+        connection,
+        CliMessageResult::CorrectionRequested { correction },
+    )
 }
