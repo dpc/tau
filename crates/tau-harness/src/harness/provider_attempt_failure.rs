@@ -668,7 +668,7 @@ impl Harness {
             shared_delay = shared_delay.max(Duration::from_millis(hint));
             delay = delay.max(Duration::from_millis(hint.saturating_add(jitter)));
         }
-        if self.install_attempt_cooldown(&cid, class, shared_delay) {
+        if self.handle_profile_cooldown(&cid, class, shared_delay) {
             delay = policy_delay;
         }
         // Exhausting this operation does not revoke throttling evidence for

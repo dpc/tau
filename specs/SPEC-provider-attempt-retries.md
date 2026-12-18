@@ -57,8 +57,9 @@ event as execution authority.
 Providers report opaque process-local profile epochs, not credentials or
 credential-derived identifiers. Automatic successors retain private
 credential-identity anchors within the episode; the harness never persists or
-interprets those anchors. An ordinary retry restored in a new provider process
-uses initial preparation to establish new private anchors. Profile epochs and
+interprets those anchors. On cold restore, an automatic ordinary retry uses
+initial preparation to establish new private anchors. An explicit `:retry`
+uses manual preparation even on cold restore. Profile epochs and
 connection incarnations prevent old observations from governing a replacement
 provider process.
 

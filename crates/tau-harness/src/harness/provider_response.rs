@@ -689,7 +689,7 @@ impl Harness {
                 true,
             );
         }
-        if refresh_success {
+        if refresh_success && (!standalone_compaction || standalone_success) {
             self.complete_provider_probe(&cid, &response.agent_prompt_id);
         }
         if response.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge) {

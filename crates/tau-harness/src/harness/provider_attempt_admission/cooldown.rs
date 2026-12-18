@@ -358,8 +358,9 @@ impl Harness {
         );
     }
 
-    /// Installs failure evidence only for the exact profile that executed it.
-    pub(in crate::harness) fn install_attempt_cooldown(
+    /// Returns true for profile-scoped delays, whether installed or already
+    /// superseded. Only unscoped hints belong in the independent retry delay.
+    pub(in crate::harness) fn handle_profile_cooldown(
         &mut self,
         cid: &AgentId,
         class: RetryClass,
@@ -380,7 +381,7 @@ impl Harness {
             return false;
         };
         if state.cooldowns.epochs.get(&scope) != Some(&epoch) {
-            return false;
+            return true;
         }
         state.cooldowns.next_generation = state
             .cooldowns

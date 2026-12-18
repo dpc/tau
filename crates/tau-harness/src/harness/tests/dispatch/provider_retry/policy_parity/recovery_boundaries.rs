@@ -84,6 +84,91 @@ fn cold_retry_requires_fresh_admission_for_reserved_successor() {
     restored.h.shutdown().expect("shutdown");
 }
 
+/// An explicit claim overrides cold preparation both before the automatic
+/// wake and after that wake has parked behind the new profile's cooldown.
+#[test]
+fn cold_manual_probe_bypasses_restarted_profile_cooldown() {
+    for park_first in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut f = PolicyHarness::new(temp.path());
+        let owner = f.ordinary();
+        let first = f.request(&owner);
+        f.admit(&first);
+        f.fail(
+            &first,
+            tau_proto::ProviderRetryCategory::Transport,
+            Some(600_000),
+        );
+        let retry = f.h.prompt_coordination.provider_admission.retries[&owner]
+            .failed
+            .retry
+            .clone();
+        let records = snapshot(&f, &first.agent_id);
+        f.h.shutdown().expect("shutdown");
+        interrupted_inference::install_agent_crash_cut(
+            temp.path(),
+            first.agent_id.as_str(),
+            &records,
+        );
+        let mut f = resume_provider(temp.path(), false);
+        let owner =
+            f.h.runtime_agent_id_for_target_agent(Some(first.agent_id.as_str()))
+                .expect("agent");
+        let other = f.ordinary();
+        let throttle = f.request(&other);
+        assert_eq!(throttle.model, first.model);
+        f.admit(&throttle);
+        f.fail(
+            &throttle,
+            tau_proto::ProviderRetryCategory::Throttle,
+            Some(600_000),
+        );
+        let peer = f.ordinary();
+        f.admit(&f.request(&peer));
+        let due = f.deadline(&peer);
+
+        if park_first {
+            make_retry_due(&mut f.h, &owner);
+            let automatic = f.request(&owner);
+            assert_eq!(
+                automatic.mode,
+                tau_proto::ProviderAttemptPreparationMode::Initial
+            );
+            f.admit(&automatic);
+            assert!(f.released(&automatic));
+            assert!(f.executions(&owner).is_empty());
+        } else {
+            assert!(preparations(&f, &owner).is_empty());
+        }
+        assert!(f.h.retry_provider_attempt_now(&owner, Some(&first.agent_prompt_id)));
+        assert!(!f.h.retry_provider_attempt_now(&owner, Some(&first.agent_prompt_id)));
+        let probe = f.request(&owner);
+        assert_eq!(
+            probe.mode,
+            tau_proto::ProviderAttemptPreparationMode::Manual {
+                previous_agent_prompt_id: first.agent_prompt_id
+            }
+        );
+        assert_eq!(probe.agent_prompt_id, retry.successor_agent_prompt_id);
+        assert_eq!(probe.episode_id, retry.episode_id);
+        assert_eq!(probe.attempt.get(), 2);
+        assert_eq!(probe.model, throttle.model);
+        f.admit(&probe);
+        for cid in [&owner, &peer] {
+            let pending = &f.h.prompt_coordination.provider_admission.pending[cid];
+            assert_eq!(pending.source, f.source);
+            assert_eq!(pending.profile_epoch, Some(2));
+            assert_eq!(pending.request.model, probe.model);
+        }
+        assert_execution(&f, &owner, &probe, 1);
+        assert!(f.cooling());
+        f.succeed(&owner);
+        assert!(!f.cooling());
+        assert!(f.deadline(&peer) < due);
+        f.h.shutdown().expect("shutdown");
+    }
+}
+
 /// A successful standalone retry must not resume inference until its retained
 /// boundary commits. Retrying publication and restoring that committed cut must
 /// preserve one transaction and require fresh ordinary admission.
@@ -464,6 +549,10 @@ fn snapshot(
 /// Connect admission during startup, so recovered work cannot escape over a
 /// legacy route before this test observes its first preparation.
 fn resume_with_fresh_provider(root: &std::path::Path) -> PolicyHarness {
+    resume_provider(root, true)
+}
+
+fn resume_provider(root: &std::path::Path, switch_model: bool) -> PolicyHarness {
     let captured = Arc::new(Mutex::new(None));
     let output = captured.clone();
     let h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
@@ -472,10 +561,12 @@ fn resume_with_fresh_provider(root: &std::path::Path) -> PolicyHarness {
         tau_proto::SessionStartReason::Resume,
         crate::HarnessStorageMode::Durable,
         Some(Box::new(move |h| {
-            provider_responses::add_routed_test_model(h, "other/model");
-            h.config.selected_model = Some("other/model".into());
-            for agent in h.agent_runtime.agent_registry.agents.values_mut() {
-                agent.identity.model_override = Some("other/model".into());
+            if switch_model {
+                provider_responses::add_routed_test_model(h, "other/model");
+                h.config.selected_model = Some("other/model".into());
+                for agent in h.agent_runtime.agent_registry.agents.values_mut() {
+                    agent.identity.model_override = Some("other/model".into());
+                }
             }
             let frames = PolicyHarness::configure_provider(h, "restarted-provider", 2);
             *output.lock().expect("capture") = Some(frames);

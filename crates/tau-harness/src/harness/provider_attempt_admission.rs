@@ -364,12 +364,12 @@ impl Harness {
                 u32::try_from(plan.failed_attempts.saturating_add(1)).unwrap_or(u32::MAX),
             )
             .expect("retry attempt is nonzero");
-            request.mode = if restore_profile {
-                tau_proto::ProviderAttemptPreparationMode::Initial
-            } else if manual_probe {
+            request.mode = if manual_probe {
                 tau_proto::ProviderAttemptPreparationMode::Manual {
                     previous_agent_prompt_id,
                 }
+            } else if restore_profile {
+                tau_proto::ProviderAttemptPreparationMode::Initial
             } else {
                 tau_proto::ProviderAttemptPreparationMode::Automatic {
                     previous_agent_prompt_id,

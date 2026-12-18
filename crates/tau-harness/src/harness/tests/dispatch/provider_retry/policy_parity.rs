@@ -1,5 +1,6 @@
 //! Real harness scheduling boundaries formerly owned by the provider runtime.
 
+mod cooldown;
 mod model_selection;
 mod recovery_boundaries;
 mod terminal_continuations;
@@ -451,6 +452,28 @@ impl PolicyHarness {
         frames
     }
 
+    /// Starts a manual standalone compaction awaiting its first grant.
+    fn compact(&mut self) -> AgentId {
+        enable_remote_compaction_for_test_model(&mut self.h);
+        let model = self
+            .h
+            .provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model");
+        model.supports_compaction = false;
+        model.supports_standalone_compaction = true;
+        model.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(900));
+        let compact = ensure_test_user_agent(&mut self.h);
+        let agent_id = durable_agent_id_for_conversation(&self.h, &compact);
+        self.h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(&agent_id),
+        );
+        compact
+    }
+
     /// Creates a distinct ordinary owner, initially waiting for preparation.
     fn ordinary(&mut self) -> AgentId {
         let cid = self.h.create_durable_user_agent(
@@ -464,6 +487,7 @@ impl PolicyHarness {
     }
 
     /// Returns the current content-free ownership token, not a prompt payload.
+    #[track_caller]
     fn request(&self, cid: &AgentId) -> tau_proto::ProviderAttemptPreparation {
         self.h.prompt_coordination.provider_admission.pending[cid]
             .request
@@ -492,13 +516,24 @@ impl PolicyHarness {
         category: tau_proto::ProviderRetryCategory,
         hint: Option<u64>,
     ) {
+        self.fail_prompt(&request.agent_prompt_id, &request.agent_id, category, hint);
+    }
+
+    /// Reports failures for either legacy or admission-capable prompts.
+    fn fail_prompt(
+        &mut self,
+        prompt: &AgentPromptId,
+        agent: &tau_proto::AgentId,
+        category: tau_proto::ProviderRetryCategory,
+        hint: Option<u64>,
+    ) {
         self.h
             .handle_extension_event_inner(
                 &self.source,
                 Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
                     dispatch_to_first_semantic_us: None,
-                    agent_prompt_id: request.agent_prompt_id.clone(),
-                    agent_id: request.agent_id.clone(),
+                    agent_prompt_id: prompt.clone(),
+                    agent_id: agent.clone(),
                     category,
                     retry_after_millis: hint,
                     error: None,
@@ -579,22 +614,7 @@ impl PolicyHarness {
 fn exhausted_fifth_standalone_failure_still_blocks_a_prepared_peer() {
     let temp = TempDir::new().expect("temp");
     let mut f = PolicyHarness::new(temp.path());
-    enable_remote_compaction_for_test_model(&mut f.h);
-    let model =
-        f.h.provider_runtime
-            .model_info
-            .get_mut(&"test/model".into())
-            .expect("model");
-    model.supports_compaction = false;
-    model.supports_standalone_compaction = true;
-    model.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(900));
-    let compact = ensure_test_user_agent(&mut f.h);
-    let agent_id = durable_agent_id_for_conversation(&f.h, &compact);
-    f.h.handle_compact_request(
-        crate::harness::harness_connection_id(),
-        test_session_id("s1"),
-        Some(&agent_id),
-    );
+    let compact = f.compact();
     let peer = f.ordinary();
     let peer_request = f.request(&peer);
     f.stage(
