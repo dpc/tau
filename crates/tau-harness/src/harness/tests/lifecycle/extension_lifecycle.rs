@@ -4927,6 +4927,87 @@ fn optional_pre_ready_disconnect_is_mandatory_warning_replayed_and_nonfatal() {
     )));
 }
 
+/// A supervised replacement gets its full configured budget even after
+/// the general startup window has elapsed while waiting for a slower peer.
+#[test]
+fn startup_respawn_gets_its_own_deadline() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    h.extensions.initial_tool_preflight_complete = false;
+    let _slow = connect_handshaking_tool(&mut h, "slow-peer");
+    let _old = connect_handshaking_tool(&mut h, "retry-tool");
+    let config = supervised_test_config("retry-tool", "exec cat >/dev/null");
+    let timeout = config.startup_timeout;
+    let entry = h.extensions.entries.get_mut("retry-tool").expect("entry");
+    entry.state = ExtensionState::Disconnected;
+    entry.supervised_config = Some(config);
+    let now = Instant::now();
+    let wait_deadline = now - Duration::from_secs(3);
+    h.extensions.startup_wait_deadline = Some(wait_deadline);
+    h.extensions.startup_deadlines.insert(
+        crate::test_connection_id("slow-peer"),
+        StartupDeadline {
+            deadline: now + Duration::from_secs(60),
+            name: crate::test_extension_name("slow-peer"),
+            require: true,
+        },
+    );
+    h.extensions
+        .restart_deadlines
+        .insert(crate::test_connection_id("retry-tool"), now);
+
+    let before = Instant::now();
+    h.process_runtime_deadlines_at(now);
+    let after = Instant::now();
+    h.ensure_extension_startup_deadlines(wait_deadline - STARTUP_TIMEOUT);
+    assert!(!h.extensions.entries.contains_key("retry-tool"));
+    let replacement = h
+        .extension_connection_id("retry-tool")
+        .expect("replacement");
+    let deadline = h.extensions.startup_deadlines[replacement].deadline;
+    assert!((before + timeout..=after + timeout).contains(&deadline));
+    h.handle_expired_extension_startup_deadlines(now)
+        .expect("still starting");
+    assert!(matches!(
+        h.handle_expired_extension_startup_deadlines(deadline),
+        Err(HarnessError::StartupTimeout)
+    ));
+    assert!(event_log_contains_source_event(
+        &h,
+        HARNESS_CONNECTION_ID,
+        |event| matches!(
+            event, Event::HarnessNotice(info) if info.message.contains("startup timed out")
+                && info.message.contains("retry-tool") && !info.message.contains("slow-peer")
+        )
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+/// A silent peer's earlier deadline must wake a receive already targeting
+/// the original, longer startup window.
+#[test]
+fn startup_receive_honors_earlier_extension_deadline() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let now = Instant::now();
+    let caller = now + Duration::from_secs(10);
+    h.extensions.startup_wait_deadline = Some(caller);
+    h.extensions.startup_deadlines.insert(
+        crate::test_connection_id("silent"),
+        StartupDeadline {
+            deadline: now,
+            name: crate::test_extension_name("silent"),
+            require: true,
+        },
+    );
+    assert!(matches!(
+        h.recv_event_until(caller),
+        Err(crate::harness::connection_startup::StartupRecvError::Timeout)
+    ));
+    assert!(Instant::now() < caller);
+    h.shutdown().expect("shutdown");
+}
+
 /// Ensures a required extension's configured deadline fails only that expired
 /// peer, leaving a concurrently initializing peer with a later deadline out of
 /// the startup diagnostic.
@@ -9722,6 +9803,12 @@ fn nonreading_child_is_reaped_before_delayed_replacement() {
         .expect("replacement connection")
         .to_owned();
     assert_ne!(replacement_id, connection_id.as_str());
+    assert!(h.extensions.startup_wait_deadline.is_none());
+    assert!(
+        !h.extensions
+            .startup_deadlines
+            .contains_key(replacement_id.as_str())
+    );
     assert_eq!(
         h.extensions.entries[replacement_id.as_str()].restart_attempt,
         1

@@ -1164,6 +1164,16 @@ impl Harness {
             self.extensions.stderr_mirror.as_ref(),
             attempt,
         )?;
+        // A restart can run while another extension is still starting.
+        // Anchor this child's budget at spawn, not at the original wait.
+        let startup = self
+            .extensions
+            .startup_wait_deadline
+            .map(|_| StartupDeadline {
+                deadline: Instant::now() + config.startup_timeout,
+                name: name.clone(),
+                require: config.require,
+            });
         let new_connection_id = spawned.connection_id.clone();
         tracing::info!(
             target: "tau_harness::startup",
@@ -1178,7 +1188,7 @@ impl Harness {
             entry: ExtensionEntry {
                 name,
                 instance_id,
-                connection_id: new_connection_id,
+                connection_id: new_connection_id.clone(),
                 kind,
                 peer_capabilities: Default::default(),
                 build_identity: None,
@@ -1200,6 +1210,11 @@ impl Harness {
             supervised_writer: Some(spawned.writer),
             replaces: Some(old_key),
         })?;
+        if let Some(startup) = startup {
+            self.extensions
+                .startup_deadlines
+                .insert(new_connection_id, startup);
+        }
         Ok(())
     }
 

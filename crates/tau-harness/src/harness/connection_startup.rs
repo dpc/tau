@@ -311,6 +311,14 @@ impl Harness {
             self.process_runtime_deadlines();
             self.take_pending_publish_error()
                 .map_err(StartupRecvError::Fatal)?;
+            // Runtime processing may have spawned a replacement with an
+            // earlier deadline. Let the readiness loop classify decoded Ready
+            // frames before expiring it.
+            let deadline = self
+                .extensions
+                .startup_wait_deadline
+                .and_then(|_| self.next_extension_startup_deadline())
+                .map_or(deadline, |next| deadline.min(next));
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(StartupRecvError::Timeout);
