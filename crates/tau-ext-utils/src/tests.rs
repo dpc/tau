@@ -1,4 +1,5 @@
 mod timer_fire_replay;
+mod timer_lifecycle;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Cursor, Read, Write};
@@ -1401,35 +1402,6 @@ fn session_lifecycle_clears_session_scoped_timers() {
     assert!(rt.collect_due(UnixMicros::new(20_000_000)).is_empty());
     assert!(rt.timers.is_empty());
     assert!(rt.replay_complete_agents.is_empty());
-}
-
-/// Unloaded agents are not fireable again until a later successful replay
-/// boundary.
-#[test]
-fn unloaded_agent_timers_are_dormant_until_replay_complete() {
-    let mut rt = runtime();
-    let agent = AgentId::parse("agent-one").expect("agent id");
-    rt.replay_complete_agents.insert(agent.clone());
-    schedule_timer(
-        &mut rt,
-        &agent,
-        ScheduleArgs {
-            timer_id: "dormant".to_owned(),
-            timing: ScheduleTiming::Relative {
-                delay_seconds: 10,
-                interval_seconds: None,
-            },
-            message: "wake".to_owned(),
-        },
-        UnixMicros::new(0),
-    )
-    .expect("schedule");
-
-    rt.unload_agent(&agent);
-
-    assert!(rt.collect_due(UnixMicros::new(20_000_000)).is_empty());
-    rt.replay_complete_agents.insert(agent.clone());
-    assert_eq!(rt.collect_due(UnixMicros::new(20_000_000)).len(), 1);
 }
 
 /// Errored replay boundaries discard restored timers so later live calls do

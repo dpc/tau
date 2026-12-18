@@ -853,17 +853,21 @@ impl TimerRuntime {
         Ok(())
     }
 
-    /// Return agents that currently own at least one retained timer.
+    /// Return agents ready to fire at least one scheduled timer once due.
     fn timer_agents(&self) -> HashSet<AgentId> {
-        self.timers.keys().map(|key| key.agent_id.clone()).collect()
+        self.timers
+            .keys()
+            .filter(|key| self.replay_complete_agents.contains(&key.agent_id))
+            .map(|key| key.agent_id.clone())
+            .collect()
     }
 
     /// Publish complete indicator sets for every agent whose timer presence
     /// changed.
     fn sync_timer_indicators_for(&mut self, mut candidates: HashSet<AgentId>) -> ClientResult<()> {
-        candidates.extend(self.timer_agents());
-        candidates.extend(self.reported_timer_agents.iter().cloned());
         let current = self.timer_agents();
+        candidates.extend(current.iter().cloned());
+        candidates.extend(self.reported_timer_agents.iter().cloned());
         let mut candidates = candidates.into_iter().collect::<Vec<_>>();
         candidates.sort();
         for agent_id in candidates {
@@ -1077,7 +1081,12 @@ impl TimerRuntime {
         let Some(pending) = self.pending_invocations.remove(&result.call_id) else {
             return;
         };
-        let _ = self.apply_successful_invocation(&pending, ScheduleMutationSource::Replay);
+        if self
+            .apply_successful_invocation(&pending, ScheduleMutationSource::Replay)
+            .is_err()
+        {
+            tracing::warn!("timer tool result could not be applied during replay");
+        }
     }
 
     fn handle_error_replay(&mut self, call_id: &ToolCallId) {
@@ -1275,9 +1284,9 @@ impl TimerRuntime {
         self.replay_complete_agents.remove(agent_id);
         self.pending_invocations
             .retain(|_, pending| &pending.agent_id != agent_id);
-        // The harness clears the source contribution at unload. Forget the
-        // delivery cache so successful replay for a later reload republishes
-        // presence from the retained dormant timer map.
+        self.timers.retain(|key, _| &key.agent_id != agent_id);
+        // The harness clears the contribution at unload. A later reload
+        // rebuilds timers from replay and publishes a fresh indicator.
         self.reported_timer_agents.remove(agent_id);
     }
 

@@ -172,16 +172,22 @@ progress floor, retained unresolved state after transient discovery failure, and
 Jiff's approximately five-minute system-discovery cache. This satisfies
 [GATE-persistence-and-extension-interface-change-approval](../../../specs/GATE-persistence-and-extension-interface-change-approval.md).
 
-After live timer mutations and successful timer replay, the extension declares
-`timer_scheduled` exactly when an agent's reconstructed timer map is nonempty.
-One-shot fire removes presence; periodic fire retains it. The extension emits
-replacement declarations after map mutations, while the harness clears source,
-agent-unload, and final-shutdown contributions. Scheduled timers are not
-modeled as active tool calls.
+Once replay succeeds for an agent and any pending preset installation finishes,
+the extension declares `timer_scheduled` exactly when the agent's reconstructed
+timer map is nonempty. A one-shot firing removes that timer from the map; a
+periodic firing leaves it in place. The extension emits replacement declarations
+after map mutations, and the harness clears source, agent-unload, and
+final-shutdown contributions. The extension tracks scheduled timers separately
+from active tool calls.
 
-Session lifecycle is explicit: live `session.started` and `session.shutdown`
-clear all active timer state, and `session.agent_unloaded` makes that agent's
-timers dormant until a later successful replay boundary. Schedule requests
+On live `session.started` and `session.shutdown` events, the extension clears all
+active timer state. On `session.agent_unloaded`, it evicts only that agent's
+in-memory timers and releases their quota. On reload, the extension reconstructs
+the agent's timers from durable replay facts within the existing per-agent and
+per-session caps. Timers in memory take priority: if a replayed timer-tool
+schedule would exceed either cap, the extension rejects it, logs a content-free
+warning, and leaves the loaded timers intact.
+Schedule requests
 reject duplicate active ids instead of acting as implicit updates. The default
 safety floor is 10 seconds for one-shot delays and 60 seconds for fixed recurring
 intervals. Existing per-agent and per-session bounds also cover wall-clock timers.
