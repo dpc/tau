@@ -3,12 +3,12 @@
 use super::*;
 use crate::SessionStartupAdmission;
 
-const SESSION: &str = "managed-session";
+pub(super) const SESSION: &str = "managed-session";
 const MARKER: &str = "journal-wire-protocol";
 
 /// Creates canonical state through production writers rather than hand-built
 /// logs.
-fn seed(root: &Path, with_agent: bool) {
+pub(super) fn seed(root: &Path, with_agent: bool) {
     let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
     let mut sessions =
         SessionStore::open_managed(root.join("sessions"), owner.clone()).expect("sessions");
@@ -46,7 +46,7 @@ fn seed(root: &Path, with_agent: bool) {
 
 /// Selects only this session's agents; no global agent enumeration is
 /// permitted.
-fn policy(root: &Path, reset: bool) -> Option<SessionStartupAdmission> {
+pub(super) fn policy(root: &Path, reset: bool) -> Option<SessionStartupAdmission> {
     Some(SessionStartupAdmission {
         agents_dir: root.join("agents"),
         reset_incompatible: reset,

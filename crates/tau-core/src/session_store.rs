@@ -303,21 +303,34 @@ pub struct SessionMembership {
 }
 
 impl SessionMembership {
-    /// Builds a session membership view from durable session facts.
+    /// Builds membership from a contiguous window of durable session facts.
+    /// A `New` binding exposes only its runtime suffix, so the first sequence
+    /// number may be nonzero.
     ///
     /// # Panics
     ///
-    /// Panics if `events` contains a record that is not a valid membership or
-    /// fallback fact for `session_id`. [`SessionStore`] uses the fallible
+    /// Panics on gaps, duplicate sequences, or invalid membership or
+    /// fallback facts for `session_id`. [`SessionStore`] uses the fallible
     /// replay path when loading durable state from disk.
     #[must_use]
     pub fn from_events(session_id: SessionId, events: &[PersistedSessionEvent]) -> Self {
-        Self::try_from_events(session_id, events).expect("validated session events")
+        let start = events
+            .first()
+            .map_or_else(Default::default, |record| record.seq);
+        Self::try_from_window(session_id, events, start).expect("validated session events")
     }
 
     pub(crate) fn try_from_events(
         session_id: SessionId,
         events: &[PersistedSessionEvent],
+    ) -> Result<Self, SessionStoreError> {
+        Self::try_from_window(session_id, events, PersistedSessionEventSeq::new(0))
+    }
+
+    fn try_from_window(
+        session_id: SessionId,
+        events: &[PersistedSessionEvent],
+        start: PersistedSessionEventSeq,
     ) -> Result<Self, SessionStoreError> {
         let mut tree = Self {
             main_agent_id: None,
@@ -326,9 +339,17 @@ impl SessionMembership {
             channel_routes: Vec::new(),
             peer_consents: Vec::new(),
             peer_lanes: Vec::new(),
-            next_event_seq: PersistedSessionEventSeq::new(0),
+            next_event_seq: start,
         };
         for record in events {
+            if record.seq != tree.next_event_seq {
+                return Err(SessionStoreError::InvalidEvent {
+                    message: format!(
+                        "expected session sequence {}, got {}",
+                        tree.next_event_seq, record.seq
+                    ),
+                });
+            }
             validate_session_event(session_id.as_str(), &record.event)?;
             tree.validate_transition(&record.event)?;
             tree.apply_event(&record.event);

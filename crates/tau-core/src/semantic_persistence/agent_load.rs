@@ -98,7 +98,7 @@ impl AgentLoadAdmission {
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
                 Err(error) => return Err(error),
             }
-            let stamp: Stamp = ciborium::from_reader(bytes.as_slice())
+            let stamp: Stamp = tau_proto::decode_message_from_slice(&bytes)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             self.check_origin(agent, stamp.trace_origin.as_ref())?;
         }

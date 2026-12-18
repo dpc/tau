@@ -2,6 +2,7 @@
 
 mod agent_io_guard;
 mod io_budget;
+mod recovery;
 mod startup_reset;
 mod timer_clock;
 mod worker_shutdown;

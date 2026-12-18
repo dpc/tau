@@ -1032,31 +1032,27 @@ fn prepare_agent(
     };
     JournalProvenance::read(shared.backend.as_ref(), directory)?.admit_reader()?;
     let journal = shared.backend.open_existing_file(&journal_path)?;
-    let events =
-        recover_records_checked::<crate::PersistedAgentEvent>(
-            shared,
-            &journal,
-            TornTailPolicy::Repair,
-            |events| {
-                shared.agent_load.check_records(agent_id, events)?;
-                if let Some(expected) = expected_creation && !events.first().is_some_and(|record| {
-                    record.seq == crate::PersistedAgentEventSeq::new(0)
-                        && record.observation_id == expected
-                        && matches!(
-                            &record.event,
-                            tau_proto::Event::AgentStarted(started) if &started.agent_id == agent_id
-                        )
-                }) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "agent journal creation observation changed",
-                    ));
-                }
-                Ok(())
-            },
-        )?;
+    let (events, repair) =
+        parse_records::<crate::PersistedAgentEvent>(shared, &journal, TornTailPolicy::Repair)?;
+    shared.agent_load.check_records(agent_id, &events)?;
+    if let Some(expected) = expected_creation
+        && !events.first().is_some_and(|record| {
+            record.seq == crate::PersistedAgentEventSeq::new(0)
+                && record.observation_id == expected
+                && matches!(
+                    &record.event,
+                    tau_proto::Event::AgentStarted(started) if &started.agent_id == agent_id
+                )
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "agent journal creation observation changed",
+        ));
+    }
     crate::AgentTree::try_from_events(agent_id.clone(), &events)
         .map_err(|error| io::Error::other(error.to_string()))?;
+    repair_tail(shared, &journal, repair)?;
     let offset = shared.backend.seek_end(&journal)?;
     let mut stream = PreparedStream {
         generation: identity.generation,
@@ -1230,12 +1226,17 @@ fn prepare_session(
     } else {
         TornTailPolicy::Repair
     };
-    let events =
-        recover_records::<crate::PersistedSessionEvent>(shared, &ordinary, torn_tail_policy)?;
+    let (events, ordinary_repair) =
+        parse_records::<crate::PersistedSessionEvent>(shared, &ordinary, torn_tail_policy)?;
     let membership = crate::SessionMembership::try_from_events(session_id.clone(), &events)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let restore_events =
-        recover_records::<crate::PersistedSessionEvent>(shared, &restore, torn_tail_policy)?;
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {error}", ordinary_path.display()),
+            )
+        })?;
+    let (restore_events, restore_repair) =
+        parse_records::<crate::PersistedSessionEvent>(shared, &restore, torn_tail_policy)?;
     validate_restore_records(&restore_events)?;
     let (startup_agent_locks, reset) = match startup.filter(|_| !creating) {
         Some(policy) => preflight_startup_agents(shared, policy, &membership)?,
@@ -1252,6 +1253,11 @@ fn prepare_session(
             provenance,
         );
     }
+    // Acquire both handles before repairing or publishing either stream.
+    // Only the ordinary stream holds the exclusive lock; both release together.
+    let restore_lock = open_existing_session_artifact(shared, &lock_path, mode)?;
+    repair_tail(shared, &ordinary, ordinary_repair)?;
+    repair_tail(shared, &restore, restore_repair)?;
     let ordinary_offset = shared.backend.seek_end(&ordinary)?;
     let restore_offset = shared.backend.seek_end(&restore)?;
     streams.insert(
@@ -1267,9 +1273,6 @@ fn prepare_session(
             startup_agent_locks,
         },
     );
-    // The ordinary prepared stream owns the exclusive session lock. The restore
-    // stream needs no second mutable lock handle because both release together.
-    let restore_lock = open_existing_session_artifact(shared, &lock_path, mode)?;
     streams.insert(
         restore_identity.stream.clone(),
         PreparedStream {
@@ -1499,20 +1502,14 @@ enum TornTailPolicy {
     Reject,
 }
 
-fn recover_records<T: DeserializeOwned>(
+/// Parse without mutating the locked journal. A repair offset is actionable
+/// only once the caller validates the complete prefix and admits the
+/// generation.
+fn parse_records<T: DeserializeOwned>(
     shared: &Shared,
     file: &File,
     torn_tail_policy: TornTailPolicy,
-) -> io::Result<Vec<T>> {
-    recover_records_checked(shared, file, torn_tail_policy, |_| Ok(()))
-}
-
-fn recover_records_checked<T: DeserializeOwned>(
-    shared: &Shared,
-    file: &File,
-    torn_tail_policy: TornTailPolicy,
-    check: impl FnOnce(&[T]) -> io::Result<()>,
-) -> io::Result<Vec<T>> {
+) -> io::Result<(Vec<T>, Option<u64>)> {
     let bytes = shared.backend.read_open_file(file)?;
     let mut cursor = 0usize;
     let mut records = Vec::new();
@@ -1547,26 +1544,25 @@ fn recover_records_checked<T: DeserializeOwned>(
                 "semantic journal ends with an incomplete frame payload",
             ));
         }
-        let record = ciborium::from_reader(&bytes[cursor..cursor + length])
+        let record = tau_proto::decode_message_from_slice(&bytes[cursor..cursor + length])
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         records.push(record);
         cursor += length;
     };
-    // A historical reopen may only repair a journal after it establishes
-    // that the creation belongs to the requested agent.
-    check(&records)?;
-    if let Some((offset, error)) = torn_tail {
-        match torn_tail_policy {
-            TornTailPolicy::Repair => {
-                shared.backend.truncate(file, offset as u64)?;
-                shared.backend.sync_data(file)?;
-            }
-            TornTailPolicy::Reject => {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
-            }
+    match (torn_tail, torn_tail_policy) {
+        (Some((_, error)), TornTailPolicy::Reject) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, error))
         }
+        _ => Ok((records, torn_tail.map(|(offset, _)| offset as u64))),
     }
-    Ok(records)
+}
+
+fn repair_tail(shared: &Shared, file: &File, offset: Option<u64>) -> io::Result<()> {
+    if let Some(offset) = offset {
+        shared.backend.truncate(file, offset)?;
+        shared.backend.sync_data(file)?;
+    }
+    Ok(())
 }
 
 fn open_existing_session_artifact(
