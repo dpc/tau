@@ -119,7 +119,6 @@ impl EventRenderer {
             // Provider completion is not durable replacement success. Retain
             // the private marker and counts until the canonical transaction
             // terminal, even if a provider terminal is delivered separately.
-            self.staged_finished_status = None;
             return;
         }
         let projection = self.staged_finished_response.take().unwrap_or_else(|| {
@@ -337,36 +336,6 @@ impl EventRenderer {
         block
     }
 
-    /// Builds settled standalone lifecycle status without folding private
-    /// provider content, usage, or latency into ordinary turn accounting.
-    pub(super) fn stage_standalone_finished_status_block(
-        &mut self,
-        finished: &tau_proto::ProviderResponseFinished,
-        terminal_tool_calls: &TerminalToolCalls,
-    ) -> tau_cli_term::StyledBlock {
-        let original_status = self.transcript.status.clone();
-        let original_active_prompts = self.watches.active_agent_prompts.clone();
-
-        self.transcript
-            .status
-            .agent_activity
-            .finish_prompt_with_tool_call_ids(
-                &finished.agent_prompt_id,
-                terminal_tool_calls.call_ids(),
-            );
-        self.watches.active_agent_prompts.retain(|_, prompts| {
-            prompts.remove(&finished.agent_prompt_id);
-            !prompts.is_empty()
-        });
-        self.transcript.status.main_agent_turn_active = false;
-        self.transcript.status.main_tools_visible = false;
-        let block = self.build_model_status_block();
-
-        self.transcript.status = original_status;
-        self.watches.active_agent_prompts = original_active_prompts;
-        block
-    }
-
     /// Applies one selected transcript's complete final projection.
     fn commit_finished_response(
         &mut self,
@@ -388,9 +357,7 @@ impl EventRenderer {
         self.finalize_finished_compaction_block(prompt_state.compaction_block_id);
         self.finalize_finished_response_block(prompt_state.response_block_id);
         #[cfg(test)]
-        if let Some(hook) = &self.finished_commit_hook {
-            hook();
-        }
+        self.run_finished_commit_hook();
 
         self.record_finished_assistant_context(projection.editor_response.take());
         self.record_finished_turn_stats(

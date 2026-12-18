@@ -39,8 +39,6 @@ pub(crate) struct EventRenderer {
     pub(super) activity: RendererActivityState,
     /// Ordinary selected final staged before its redraw-suppressed routing cut.
     pub(super) staged_finished_response: Option<FinishedResponseProjection>,
-    /// Selected standalone final status staged before redraw suppression.
-    pub(super) staged_finished_status: Option<tau_cli_term::StyledBlock>,
     /// Whether selected-final routing defers intermediate status projections.
     pub(super) final_publication_in_progress: bool,
     /// Whether hidden-final routing must avoid visible watched-row projection.
@@ -56,7 +54,7 @@ pub(crate) struct EventRenderer {
     /// Test-only midpoint invoked after expensive ordinary-final projection.
     #[cfg(test)]
     pub(super) finished_staging_hook: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Test-only midpoint after transient final blocks retire.
+    /// Test-only midpoint during provider or lifecycle terminal publication.
     #[cfg(test)]
     pub(super) finished_commit_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Test-only midpoint after complete final publication but before cut exit.

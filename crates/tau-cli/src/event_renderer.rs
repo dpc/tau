@@ -1540,7 +1540,6 @@ impl EventRenderer {
                 agent_in_progress: Arc::new(AtomicBool::new(false)),
             },
             staged_finished_response: None,
-            staged_finished_status: None,
             final_publication_in_progress: false,
             hidden_finalization_in_progress: false,
             cold_attach_redraw: None,
@@ -1585,6 +1584,13 @@ impl EventRenderer {
     #[cfg(test)]
     pub(crate) fn set_finished_commit_hook(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
         self.finished_commit_hook = Some(hook);
+    }
+
+    #[cfg(test)]
+    fn run_finished_commit_hook(&self) {
+        if let Some(hook) = &self.finished_commit_hook {
+            hook();
+        }
     }
 
     /// Installs a selected-final publication-complete hook for frame tests.
@@ -1903,6 +1909,19 @@ impl EventRenderer {
         self.selection.displayed_agent_id = Some(agent_id);
     }
 
+    /// Lifecycle terminals can retire live blocks, publish output, and update
+    /// status in separate mutations. Keep them in one frame even when delivery
+    /// observation is disabled or initial discovery deferred the event.
+    fn is_lifecycle_terminal(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::AgentExecFinal(_)
+                | Event::AgentCompacted(_)
+                | Event::AgentStandaloneCompactionFailed(_)
+                | Event::AgentPromptTerminated(_)
+        )
+    }
+
     /// Render initialization summaries deferred while no first agent was
     /// selected.
     fn flush_pending_initial_discovery(&mut self) {
@@ -1919,8 +1938,16 @@ impl EventRenderer {
                 } else if prepared.finished().is_some() {
                     self.handle_deferred_provider_finished(&prepared, recorded_at);
                 } else {
-                    self.learn_agent_metadata(&prepared);
-                    self.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
+                    let publish = |renderer: &mut Self| {
+                        renderer.learn_agent_metadata(&prepared);
+                        renderer.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
+                    };
+                    if Self::is_lifecycle_terminal(prepared.event()) {
+                        let handle = self.resources.handle.terminal_handle();
+                        handle.with_redraw_suppressed(|| publish(self));
+                    } else {
+                        publish(self);
+                    }
                 }
             });
         }
@@ -1939,19 +1966,8 @@ impl EventRenderer {
         if self.ignore_standalone_provider_terminal(finished) {
             return;
         }
-        let is_standalone = self
-            .transcript
-            .runtime
-            .prompts
-            .get(&finished.agent_prompt_id)
-            .is_some_and(|state| state.is_standalone_compaction);
-        if is_standalone {
-            self.staged_finished_status =
-                Some(self.stage_standalone_finished_status_block(finished, terminal_tool_calls));
-        } else {
-            self.staged_finished_response =
-                Some(self.stage_finished_response(finished, terminal_tool_calls, recorded_at));
-        }
+        self.staged_finished_response =
+            Some(self.stage_finished_response(finished, terminal_tool_calls, recorded_at));
         let handle = self.resources.handle.terminal_handle();
         self.final_publication_in_progress = true;
         handle.with_redraw_suppressed(|| {
@@ -1961,8 +1977,6 @@ impl EventRenderer {
         self.final_publication_in_progress = false;
         // ast-grep-ignore: debug-assert-expression-must-not-mutate
         debug_assert!(self.staged_finished_response.is_none());
-        // ast-grep-ignore: debug-assert-expression-must-not-mutate
-        debug_assert!(self.staged_finished_status.is_none());
     }
 
     fn adopt_visible_no_agent_owners(&mut self, agent_id: &tau_proto::AgentId) {
@@ -4921,18 +4935,8 @@ impl EventRenderer {
             let selected = self.selection.displayed_agent_id.as_ref() == Some(&finished.agent_id)
                 || self.selection.current_agent_id.as_ref() == Some(&finished.agent_id);
             if selected {
-                let is_standalone = self
-                    .transcript
-                    .runtime
-                    .prompts
-                    .get(&finished.agent_prompt_id)
-                    .is_some_and(|state| state.is_standalone_compaction);
-                if is_standalone {
-                    self.staged_finished_status =
-                        Some(self.stage_standalone_finished_status_block(finished, calls));
-                }
-                self.staged_finished_response = (!is_standalone)
-                    .then(|| self.stage_finished_response(finished, calls, recorded_at));
+                self.staged_finished_response =
+                    Some(self.stage_finished_response(finished, calls, recorded_at));
                 let handle = self.resources.handle.terminal_handle();
                 self.final_publication_in_progress = true;
                 handle.with_redraw_suppressed(|| {
@@ -4946,8 +4950,6 @@ impl EventRenderer {
                 self.final_publication_in_progress = false;
                 // ast-grep-ignore: debug-assert-expression-must-not-mutate
                 debug_assert!(self.staged_finished_response.is_none());
-                // ast-grep-ignore: debug-assert-expression-must-not-mutate
-                debug_assert!(self.staged_finished_status.is_none());
                 return;
             }
             self.final_publication_in_progress = true;
@@ -4958,9 +4960,7 @@ impl EventRenderer {
             return;
         }
         let invalidates_pending = observation.is_some_and(|(_, class)| class.invalidates_pending());
-        // Retire the prompt tool summary and publish the assistant answer
-        // in the same frame, without staging another provider terminal.
-        if invalidates_pending || matches!(event, Event::AgentExecFinal(_)) {
+        if invalidates_pending || Self::is_lifecycle_terminal(event) {
             let handle = self.resources.handle.terminal_handle();
             handle.with_redraw_suppressed(|| {
                 self.handle_recorded_delivery_inner(
@@ -7462,6 +7462,8 @@ impl EventRenderer {
     }
 
     fn handle_agent_prompt_terminated(&mut self, terminated: &tau_proto::AgentPromptTerminated) {
+        #[cfg(test)]
+        self.run_finished_commit_hook();
         self.transcript
             .runtime
             .codemode_outer_turns
@@ -7492,6 +7494,8 @@ impl EventRenderer {
         if let Some(block_id) = prompt_state.thinking_block_id {
             self.resources.handle.remove_block(block_id);
         }
+        #[cfg(test)]
+        self.run_finished_commit_hook();
         if let Some(block_id) = prompt_state.compaction_block_id {
             self.resources.handle.remove_block(block_id);
         }
@@ -7580,6 +7584,8 @@ impl EventRenderer {
             self.resources.handle.remove_block(block_id);
         }
         if let Some((text, status)) = terminal {
+            #[cfg(test)]
+            self.run_finished_commit_hook();
             self.resources.handle.print_output(
                 "standalone-compaction-terminal",
                 render_compaction_block(&self.resources.theme, text, status),
@@ -9498,6 +9504,8 @@ impl EventRenderer {
                         );
                     } else {
                         self.complete_standalone_compaction_prompt(&prompt_id, None);
+                        #[cfg(test)]
+                        self.run_finished_commit_hook();
                         let mut display = compaction_tool_display(&summary, status);
                         if let Some(key) = self
                             .transcript
@@ -9563,6 +9571,8 @@ impl EventRenderer {
                             tau_proto::NoticeLevel::Warning,
                         ));
                 }
+                #[cfg(test)]
+                self.run_finished_commit_hook();
                 if let Some(prompt_id) = self
                     .transcript
                     .runtime

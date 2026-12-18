@@ -5624,3 +5624,139 @@ fn standalone_compaction_stream_is_hidden_from_cli_output() {
             .load(std::sync::atomic::Ordering::Relaxed)
     );
 }
+
+/// Force a redraw partway through each lifecycle terminal, without TRACE
+/// observation providing incidental redraw suppression.
+#[test]
+fn socket_lifecycle_terminals_publish_complete_frames() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tracing::subscriber::NoSubscriber;
+
+    let transaction_id =
+        tau_proto::CompactionTransactionId::parse("ct-frame").expect("transaction");
+    let prompt = "ap-frame";
+    let canceled = || {
+        Event::AgentPromptTerminated(AgentPromptTerminated {
+            automatic_compaction_decision: None,
+            agent_id: agent_id("main"),
+            agent_prompt_id: test_agent_prompt_id(prompt),
+            reason: AgentPromptTerminationReason::Canceled,
+            originator: tau_proto::PromptOriginator::User,
+        })
+    };
+    for (terminal, standalone, expected) in [
+        (
+            Event::AgentCompacted(AgentCompacted {
+                effectiveness: None,
+                compaction_input_bytes: None,
+                original_input_tokens: None,
+                compaction_output_tokens: None,
+                agent_id: agent_id("main"),
+                transaction_id: transaction_id.clone(),
+                cut: tau_proto::AgentHead::Root,
+                suffix_end: tau_proto::AgentHead::Root,
+                compact_prompt_id: test_agent_prompt_id(prompt),
+                model: "test/model".parse().expect("model"),
+                operation: tau_proto::PromptOperation::StandaloneCompaction,
+                replacement_window: Vec::new(),
+            }),
+            true,
+            "compact ?/? -> ?/? ok",
+        ),
+        (
+            Event::AgentStandaloneCompactionFailed(AgentStandaloneCompactionFailed {
+                agent_id: agent_id("main"),
+                transaction_id,
+                cut: tau_proto::AgentHead::Root,
+                reason: tau_proto::StandaloneCompactionFailureReason::OutputLengthExceeded,
+                resume_through: None,
+                context_retreat: None,
+                output_length_continuation: None,
+                error_category: None,
+                incomplete_response: None,
+            }),
+            true,
+            "Summary output-token limit reached.",
+        ),
+        (canceled(), true, "compact err: stopped"),
+        (canceled(), false, "@main"),
+    ] {
+        let (_term, handle, vt) = setup(120, 24);
+        let mut renderer = marker_test_renderer(handle.clone());
+        renderer.switch_agent(agent_id("main"));
+        let marker = if standalone {
+            renderer.handle(&Event::AgentStandaloneCompactionStarted(
+                standalone_compaction_started("ct-frame", prompt),
+            ));
+            renderer.handle(&Event::AgentPromptStarted(
+                standalone_compaction_prompt_started(prompt),
+            ));
+            "compact ?/?"
+        } else {
+            renderer.handle(&Event::AgentPromptStarted(agent_prompt_started(
+                prompt, "s1",
+            )));
+            renderer.handle(&Event::ProviderResponseUpdated(
+                provider_response_delta_update(
+                    test_agent_prompt_id(prompt),
+                    "cancel me",
+                    Some("cancel reasoning".to_owned()),
+                    tau_proto::PromptOriginator::User,
+                ),
+            ));
+            "cancel me"
+        };
+        sync(&handle);
+        let live = vt.screen_text(120);
+        assert!(live.iter().any(|row| row.contains(marker)), "{live:?}");
+        if !standalone {
+            assert!(
+                live.iter().any(|row| row.contains("cancel reasoning")),
+                "{live:?}"
+            );
+        }
+        let generation = vt.frame_generation();
+        let midpoint = Arc::new(AtomicBool::new(false));
+        let ran = midpoint.clone();
+        let commit_handle = handle.clone();
+        renderer.set_finished_commit_hook(Arc::new(move || {
+            ran.store(true, Ordering::Relaxed);
+            commit_handle.redraw_sync();
+        }));
+        tracing::subscriber::with_default(NoSubscriber::default(), || {
+            renderer.handle_socket_delivery(
+                &terminal,
+                tau_proto::UnixMicros::new(1),
+                tau_cli_term::RendererDeliveryId::new(1),
+            );
+        });
+        sync(&handle);
+        assert!(midpoint.load(Ordering::Relaxed));
+        let settled = vt.screen_text(120);
+        assert!(
+            settled.iter().any(|row| row.contains(expected)),
+            "{settled:?}"
+        );
+        assert!(
+            !settled.iter().any(|row| row.trim_end().ends_with(marker)),
+            "{settled:?}"
+        );
+        if !standalone {
+            assert!(
+                !settled
+                    .iter()
+                    .any(|row| row.contains("cancel") || row.contains("stopped")),
+                "{settled:?}"
+            );
+        }
+        let frames = vt.frames.0.lock().expect("frames");
+        assert!(frames.len() > generation);
+        for frame in &frames[generation..] {
+            assert!(
+                frame == &live || frame == &settled,
+                "partial {expected} frame: {frame:?}"
+            );
+        }
+    }
+}
