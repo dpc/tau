@@ -39,6 +39,8 @@ pub(crate) enum HarnessCommand {
     TraceCompleted(Box<crate::trace_export::Completed>),
     /// Consume an off-loop writer release or recovery for an unloaded agent.
     RetiredAgentStorageProgress,
+    /// A read-only cold message target lookup completed.
+    MessageProbeProgress,
     /// Resume a bounded off-loop history request without publishing an event.
     HistoryReadCompleted(Box<crate::history_reader::HistoryReadCompleted>),
     /// Advance one exact live socket task.

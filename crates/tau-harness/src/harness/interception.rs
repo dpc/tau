@@ -347,6 +347,8 @@ pub(super) enum StartGuard {
 /// Source and timing metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Original report selection, never inherited by derived events.
+    pub(super) report_route: Option<Arc<super::message_routing::ReportRoute>>,
     /// Preserve direct native intent across delayed interception.
     pub(super) start_guard: Option<StartGuard>,
     /// Private nested-tool authority carried by only this original request.
@@ -397,6 +399,8 @@ impl PeerPublicationContext {
 /// Inputs that survive setup until the generic publish dispatcher takes
 /// ownership.
 struct EnqueuePublishOptions {
+    /// Original report selection, never inherited by derived events.
+    pub(super) report_route: Option<Arc<super::message_routing::ReportRoute>>,
     /// Original VM callback; never derived from event payload fields.
     exec: Option<Arc<super::codemode_routing::ExecPublication>>,
     /// Explicit reload ticket retained through ordinary interception.
@@ -3432,6 +3436,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: Some(Arc::new(intent)),
                 reload: None,
                 ui_interaction: None,
@@ -3461,6 +3466,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3485,6 +3491,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             Event::SessionAgentLoaded(reload.loaded.clone()),
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: Some(reload),
                 ui_interaction: None,
@@ -3516,6 +3523,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3544,6 +3552,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3572,6 +3581,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3615,6 +3625,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3643,6 +3654,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3650,6 +3662,31 @@ impl Harness {
                 must_pass,
                 sync_head_for,
                 admission: Some(admission),
+                prompt_acceptance: None,
+                debug_sensitivity: DebugEventSensitivity::Ordinary,
+                start_owner: None,
+            },
+        );
+    }
+
+    /// Preserve the report journal decision through must-pass interception.
+    pub(super) fn enqueue_message_report(
+        &mut self,
+        event: Event,
+        route: super::message_routing::ReportRoute,
+    ) {
+        self.enqueue_publish_inner(
+            Some(super::harness_connection_id()),
+            event,
+            EnqueuePublishOptions {
+                admission: Some(route.admission.clone()),
+                report_route: Some(Arc::new(route)),
+                exec: None,
+                reload: None,
+                ui_interaction: None,
+                persist: true,
+                must_pass: true,
+                sync_head_for: None,
                 prompt_acceptance: None,
                 debug_sensitivity: DebugEventSensitivity::Ordinary,
                 start_owner: None,
@@ -3671,6 +3708,7 @@ impl Harness {
             None,
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: Some(Box::new(owner)),
@@ -3708,6 +3746,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3745,6 +3784,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             Event::AgentMessageReceived(message),
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3772,6 +3812,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                report_route: None,
                 exec: None,
                 reload: None,
                 ui_interaction: None,
@@ -3802,6 +3843,7 @@ impl Harness {
     ) {
         self.stamp_exec_terminal_parent(&mut event);
         let EnqueuePublishOptions {
+            report_route,
             exec,
             reload,
             ui_interaction,
@@ -3872,6 +3914,7 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            report_route,
             start_guard: match &event {
                 Event::ToolStarted(start)
                     if start

@@ -455,6 +455,7 @@ impl Harness {
             },
             session_runtime: SessionRuntimeState {
                 retired_storage: Default::default(),
+                message_routing: Default::default(),
                 history: Default::default(),
                 persistence_owner,
                 state_dir: state_dir.clone(),
@@ -1251,6 +1252,7 @@ impl Harness {
             },
             session_runtime: SessionRuntimeState {
                 retired_storage: Default::default(),
+                message_routing: Default::default(),
                 history: Default::default(),
                 persistence_owner: parts.persistence_owner,
                 state_dir: parts.state_dir,

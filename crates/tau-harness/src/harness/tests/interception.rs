@@ -1585,9 +1585,13 @@ fn assert_message_report_is_intercepted(selector: EventSelector, intercepts_cano
     .expect("register interceptor");
     connect_ready_message_publisher(&mut h, "bridge-connection", "configured-bridge");
 
+    let mut report = extension_message_report("m1");
+    if intercepts_canonical && let Event::MessageDeliveredReported(payload) = &mut report {
+        payload.agent_id = tau_proto::MessageAgentTarget::new("cold-missing");
+    }
     h.handle_extension_event_inner_with_persist(
         &crate::test_connection_id("bridge-connection"),
-        extension_message_report("m1"),
+        report,
         Some(false),
     )
     .expect("message report intake");
@@ -1621,6 +1625,8 @@ fn assert_message_report_is_intercepted(selector: EventSelector, intercepts_cano
     )
     .expect("commit report");
     if intercepts_canonical {
+        assert!(h.runtime_io.publication.pending_intercept.is_none());
+        h.settle_message_probes(Instant::now() + Duration::from_secs(5));
         assert!(h.runtime_io.publication.pending_intercept.is_some());
         h.handle_extension_event(
             "message-interceptor",

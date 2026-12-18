@@ -56,6 +56,8 @@ use crate::{PersistenceAdmissionError, PersistenceLease, SemanticPersistenceOwne
 /// Errors returned by the append-only agent store.
 #[derive(Debug)]
 pub enum AgentStoreError {
+    /// Cold identity classification could not read the complete journal.
+    IdentityProbeLimit,
     /// A managed record prefix was evicted and requires off-loop prefetch.
     HistoryNotResident {
         /// Exact prepared agent whose full history is unavailable
@@ -149,6 +151,7 @@ mod tests;
 impl fmt::Display for AgentStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IdentityProbeLimit => f.write_str("agent identity probe exceeded journal budget"),
             Self::HistoryNotResident { agent_id } => {
                 write!(
                     f,
@@ -261,6 +264,7 @@ impl Error for AgentStoreError {
             Self::InvalidAgentId { source, .. } => Some(source),
             Self::InvalidEvent { source } => Some(source),
             Self::RecordTooLarge { .. }
+            | Self::IdentityProbeLimit
             | Self::HistoryNotResident { .. }
             | Self::Locked { .. }
             | Self::InvalidAgentDir { .. }
@@ -949,29 +953,47 @@ impl AgentStore {
     /// excluded: they reserve an id but cannot establish routing identity.
     #[must_use]
     pub fn agent_has_committed_identity(&self, agent_id: &AgentId) -> bool {
+        self.local_agent_identity(agent_id).unwrap_or_else(|| {
+            self.agent_events(agent_id.as_str())
+                .is_ok_and(|events| records_begin_with_creation(agent_id, &events))
+        })
+    }
+
+    /// Answer the routing predicate without I/O, or return None for cold
+    /// durable storage.
+    #[must_use]
+    pub fn local_agent_identity(&self, agent_id: &AgentId) -> Option<bool> {
         if let Some(projection) = self.managed_projections.get(agent_id) {
-            return projection
-                .history
-                .first_record
-                .as_ref()
-                .is_some_and(|record| {
-                    records_begin_with_creation(agent_id, std::slice::from_ref(record))
-                });
+            return Some(
+                projection
+                    .history
+                    .first_record
+                    .as_ref()
+                    .is_some_and(|record| {
+                        records_begin_with_creation(agent_id, std::slice::from_ref(record))
+                    }),
+            );
         }
         if let Some(facts) = self.retired_agents.get(agent_id) {
-            return facts.creation_record.is_some();
+            return Some(facts.creation_record.is_some());
         }
         if self.created_agents.contains(agent_id) {
-            return true;
+            return Some(true);
         }
         if let Some(events) = self.ephemeral_events.get(agent_id) {
-            return records_begin_with_creation(agent_id, events);
+            return Some(records_begin_with_creation(agent_id, events));
         }
-        if self.default_persistence.is_ephemeral() {
-            return false;
+
+        self.agent_is_memory_only(agent_id).then_some(false)
+    }
+
+    /// Capture a read-only cold request without acquiring any writer authority.
+    pub fn agent_identity_probe(&self, agent_id: &AgentId) -> AgentIdentityProbe {
+        AgentIdentityProbe {
+            id: agent_id.clone(),
+            path: self.agent_dir(agent_id.as_str()).join("events.cbor"),
+            owner: self.persistence_owner.clone(),
         }
-        self.agent_events(agent_id.as_str())
-            .is_ok_and(|events| records_begin_with_creation(agent_id, &events))
     }
 
     /// Marks an agent id as memory-only before its first transcript write.
@@ -1826,16 +1848,7 @@ impl AgentStore {
             }
             return Ok(projection.history.records.clone());
         }
-        let path = self.agent_dir(parsed_agent_id.as_str()).join("events.cbor");
-        let events = load_agent_events(&path)?;
-        if let Some(owner) = &self.persistence_owner {
-            owner
-                .authorize_agent_records(&parsed_agent_id, &events)
-                .map_err(|source| AgentStoreError::Read { path, source })?;
-        }
-        AgentTree::try_from_events(parsed_agent_id, &events)
-            .map_err(|source| AgentStoreError::InvalidEvent { source })?;
-        Ok(events)
+        self.agent_identity_probe(&parsed_agent_id).read(None)
     }
 
     /// Returns the role from the first creation event while avoiding a clone of
@@ -2068,7 +2081,74 @@ fn validate_record_length(path: &Path, record_length: u64) -> Result<(), AgentSt
     }
 }
 
+/// Strict lockless history validation for an off-loop routing lookup.
+pub struct AgentIdentityProbe {
+    /// Requested journal identity.
+    id: AgentId,
+    /// Exact captured events file.
+    path: PathBuf,
+    /// Same read authorization as `AgentStore::agent_events`.
+    owner: Option<Arc<SemanticPersistenceOwner>>,
+}
+
+struct ProbeBudget {
+    /// Remaining payload bytes, excluding the fixed eight-byte headers.
+    bytes: u64,
+    /// Remaining frames, including zero-byte frames.
+    records: usize,
+}
+
+impl AgentIdentityProbe {
+    /// Return the first creation occurrence if strict replay succeeds. As with
+    /// `agent_has_committed_identity`, unreadable or unauthorized is unknown.
+    /// Only exhaustion of our independent input budget is inconclusive.
+    pub fn resolve(self) -> Result<Option<tau_proto::ObservationId>, AgentStoreError> {
+        self.resolve_with_budget(ProbeBudget {
+            bytes: 64 * 1024 * 1024,
+            records: 4096,
+        })
+    }
+
+    fn resolve_with_budget(
+        &self,
+        budget: ProbeBudget,
+    ) -> Result<Option<tau_proto::ObservationId>, AgentStoreError> {
+        match self.read(Some(budget)) {
+            Err(AgentStoreError::IdentityProbeLimit) => Err(AgentStoreError::IdentityProbeLimit),
+            Ok(events) if records_begin_with_creation(&self.id, &events) => {
+                Ok(Some(events[0].observation_id))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn read(
+        &self,
+        budget: Option<ProbeBudget>,
+    ) -> Result<Vec<PersistedAgentEvent>, AgentStoreError> {
+        let events = load_agent_events_with_budget(&self.path, budget)?;
+        if let Some(owner) = &self.owner {
+            owner
+                .authorize_agent_records(&self.id, &events)
+                .map_err(|source| AgentStoreError::Read {
+                    path: self.path.clone(),
+                    source,
+                })?;
+        }
+        AgentTree::try_from_events(self.id.clone(), &events)
+            .map_err(|source| AgentStoreError::InvalidEvent { source })?;
+        Ok(events)
+    }
+}
+
 fn load_agent_events(path: &Path) -> Result<Vec<PersistedAgentEvent>, AgentStoreError> {
+    load_agent_events_with_budget(path, None)
+}
+
+fn load_agent_events_with_budget(
+    path: &Path,
+    budget: Option<ProbeBudget>,
+) -> Result<Vec<PersistedAgentEvent>, AgentStoreError> {
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -2079,7 +2159,7 @@ fn load_agent_events(path: &Path) -> Result<Vec<PersistedAgentEvent>, AgentStore
         }
     })?;
     let mut events = Vec::new();
-    read_cbor_records(path, |record: PersistedAgentEvent| {
+    read_cbor_records(path, budget, |record: PersistedAgentEvent| {
         events.push(record);
     })?;
     for (idx, record) in events.iter().enumerate() {
@@ -2134,7 +2214,11 @@ fn managed_agent_encoded_event_bytes(events: &[PersistedAgentEvent]) -> usize {
     })
 }
 
-fn read_cbor_records<T, F>(path: &Path, mut handle: F) -> Result<(), AgentStoreError>
+fn read_cbor_records<T, F>(
+    path: &Path,
+    mut budget: Option<ProbeBudget>,
+    mut handle: F,
+) -> Result<(), AgentStoreError>
 where
     T: for<'de> Deserialize<'de>,
     F: FnMut(T),
@@ -2165,6 +2249,14 @@ where
                     ),
                 ),
             });
+        }
+
+        if let Some(remaining) = &mut budget {
+            if remaining.records == 0 || record_length > remaining.bytes {
+                return Err(AgentStoreError::IdentityProbeLimit);
+            }
+            remaining.records -= 1;
+            remaining.bytes -= record_length;
         }
         let mut record_bytes = vec![0_u8; record_length as usize];
         file.read_exact(&mut record_bytes)

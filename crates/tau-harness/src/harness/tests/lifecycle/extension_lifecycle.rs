@@ -4239,6 +4239,7 @@ fn extension_message_report_produces_stamped_durable_fact() {
         Some(false),
     )
     .expect("report intake");
+    h.settle_message_probes(Instant::now() + Duration::from_secs(5));
 
     assert!(matches!(
         h.session_runtime.store

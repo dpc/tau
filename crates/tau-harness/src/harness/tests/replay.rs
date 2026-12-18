@@ -22,7 +22,7 @@ fn append_persisted_record<T: serde::Serialize>(path: &Path, record: &T) {
     file.write_all(&encoded).expect("write record");
 }
 
-fn append_agent_creation(store: &mut tau_core::AgentStore, agent_id: &str) {
+pub(super) fn append_agent_creation(store: &mut tau_core::AgentStore, agent_id: &str) {
     let _ = store.reserve_new_agent(agent_id);
     store
         .append_agent_event(
@@ -390,6 +390,8 @@ fn fallback_message_fact_live_and_restart_replay_are_exact() {
             ))),
         )
         .expect("duplicate extension emit");
+        assert!(message_deliveries(&live_sink, false).is_empty());
+        h.settle_message_probes(Instant::now() + Duration::from_secs(5));
 
         assert_eq!(
             message_deliveries(&live_sink, false),
@@ -442,6 +444,24 @@ fn fallback_message_fact_live_and_restart_replay_are_exact() {
     resumed.shutdown().expect("shutdown");
 }
 
+fn emit_fallback(h: &mut Harness, fact: Event) {
+    if !h.extensions.entries.contains_key("bridge-connection") {
+        connect_ready_message_publisher(h, "bridge-connection", "configured-bridge");
+    }
+    let Event::MessageDelivered(payload) = fact else {
+        unreachable!()
+    };
+    h.handle_extension_event_inner_with_persist(
+        &crate::test_connection_id("bridge-connection"),
+        Event::MessageDeliveredReported(
+            payload.with_publisher(tau_proto::RawMessagePublisherId::new("configured-bridge")),
+        ),
+        Some(false),
+    )
+    .expect("report intake");
+    h.settle_message_probes(Instant::now() + Duration::from_secs(5));
+}
+
 /// Ephemeral fallback facts remain available for same-daemon ordinary replay
 /// without creating a session event file.
 #[test]
@@ -450,10 +470,7 @@ fn ephemeral_fallback_message_fact_replays_in_same_daemon() {
     let state_dir = td.path().join("state");
     let mut h = quiet_provider_harness_ephemeral(&state_dir).expect("start ephemeral");
     let fact = replay_message_fact();
-    h.commit_message_fact(
-        Some(&crate::test_connection_id("bridge-connection")),
-        fact.clone(),
-    );
+    emit_fallback(&mut h, fact.clone());
 
     let replay_sink = connect_test_client(&mut h, "late-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
@@ -1152,10 +1169,7 @@ fn metadata_only_offline_agent_message_fact_uses_session_journal() {
         "hello",
     ));
 
-    h.commit_message_fact(
-        Some(&crate::test_connection_id("bridge-connection")),
-        fact.clone(),
-    );
+    emit_fallback(&mut h, fact.clone());
 
     assert!(!ghost_dir.join("events.cbor").exists());
     assert!(
@@ -1553,10 +1567,10 @@ fn member_agent_message_fact_uses_agent_journal() {
     );
 }
 
-/// A live conversation route alone selects an agent journal when membership
-/// and pre-existing store state are absent.
+/// A live route with no corresponding writer must not create a
+/// creationless journal or fall back to the session.
 #[test]
-fn live_route_only_message_fact_uses_agent_journal() {
+fn live_route_only_message_fact_requires_prepared_creation() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -1597,18 +1611,12 @@ fn live_route_only_message_fact_uses_agent_journal() {
         "hello",
     ));
 
-    h.commit_message_fact(
-        Some(&crate::test_connection_id("bridge-connection")),
-        fact.clone(),
-    );
-
-    assert_eq!(
-        h.session_runtime
+    emit_fallback(&mut h, fact.clone());
+    assert!(!event_log_events(&h).contains(&fact));
+    assert!(
+        !h.session_runtime
             .agent_store
-            .snapshot_agent_events_for_test(agent_id.as_str())
-            .expect("live-route agent records")[0]
-            .event,
-        fact
+            .agent_id_is_reserved(agent_id.as_str())
     );
 }
 
@@ -1632,10 +1640,7 @@ fn fallback_message_fact_storage_failure_prevents_delivery() {
     .expect("subscribe live");
     reject_next_semantic_admission(&h);
 
-    h.commit_message_fact(
-        Some(&crate::test_connection_id("bridge-connection")),
-        replay_message_fact(),
-    );
+    emit_fallback(&mut h, replay_message_fact());
 
     assert!(message_deliveries(&live_sink, false).is_empty());
     assert!(
@@ -1733,8 +1738,8 @@ fn invalid_later_session_record_prevents_partial_message_replay() {
             }),
         )
         .expect("cache loaded membership");
-    h.commit_message_fact(
-        Some(&crate::test_connection_id("bridge-connection")),
+    emit_fallback(
+        &mut h,
         Event::MessageDelivered(tau_proto::MessageDelivered::new(
             tau_proto::MessagePublisherId::parse("configured-bridge")
                 .expect("canonical publisher id must satisfy the identifier grammar"),
@@ -1750,10 +1755,7 @@ fn invalid_later_session_record_prevents_partial_message_replay() {
             "agent history",
         )),
     );
-    h.commit_message_fact(
-        Some(&crate::test_connection_id("bridge-connection")),
-        replay_message_fact(),
-    );
+    emit_fallback(&mut h, replay_message_fact());
     append_persisted_record(
         &state_dir.join("sessions").join("s1").join("events.cbor"),
         &tau_core::PersistedSessionEvent {

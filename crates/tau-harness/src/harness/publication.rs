@@ -1697,7 +1697,7 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         event: Event,
     ) -> bool {
-        self.commit_message_fact_with_recorded_at(source, event, Instant::now(), None)
+        self.commit_message_fact_with_recorded_at(source, event, Instant::now(), None, None)
             .is_ok()
     }
 
@@ -1707,6 +1707,7 @@ impl Harness {
         event: Event,
         received_at: Instant,
         recorded_at: Option<tau_proto::UnixMicros>,
+        route: Option<&super::message_routing::ReportRoute>,
     ) -> Result<Option<tau_core::AgentAppendOutcome>, ()> {
         debug_assert_eq!(event.name().category(), &tau_proto::EventCategory::Message);
         if let Some(delay) = event.delivery_delay()
@@ -1718,22 +1719,23 @@ impl Harness {
         }
         let recorded_at = recorded_at.unwrap_or_else(tau_proto::UnixMicros::now);
         let source_id = source.cloned();
-        let persisted_agent = match self.persist_message_fact_record(source, &event, recorded_at) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                tracing::warn!(
-                    target: "tau_harness",
-                    event = %event.name(),
-                    %error,
-                    "message fact append failed before delivery"
-                );
-                self.emit_harness_failure(&format!(
-                    "message fact {} failed to persist: {error}",
-                    event.name()
-                ));
-                return Err(());
-            }
-        };
+        let persisted_agent =
+            match self.persist_message_fact_record(source, &event, recorded_at, route) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "tau_harness",
+                        event = %event.name(),
+                        %error,
+                        "message fact append failed before delivery"
+                    );
+                    self.emit_harness_failure(&format!(
+                        "message fact {} failed to persist: {error}",
+                        event.name()
+                    ));
+                    return Err(());
+                }
+            };
         let skip_debug_log = self.suppress_event_debug(&event, None);
         if !skip_debug_log && let Some(log) = &mut self.runtime_io.debug_log {
             let result = log.log_published_event(source_id.as_ref(), &event, recorded_at);
@@ -1867,26 +1869,12 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         event: &Event,
         recorded_at: tau_proto::UnixMicros,
+        route: Option<&super::message_routing::ReportRoute>,
     ) -> Result<Option<(tau_proto::AgentId, tau_core::AgentAppendOutcome)>, HarnessError> {
         let source = source
             .cloned()
             .map(tau_core::PersistedEventSource::Connection);
-        let known_agent = event.message_agent_target().and_then(|target| {
-            let agent_id = tau_proto::AgentId::parse(target.as_str()).ok()?;
-            let has_live_route = self
-                .agent_runtime
-                .agent_registry
-                .agent_routes
-                .get(agent_id.as_str())
-                .and_then(|cid| self.agent_runtime.agent_registry.agents.get(cid))
-                .is_some_and(|agent| agent.identity.agent_id.as_deref() == Some(agent_id.as_str()));
-            (has_live_route
-                || self
-                    .session_runtime
-                    .agent_store
-                    .agent_is_known_for_routing(agent_id.as_str()))
-            .then_some(agent_id)
-        });
+        let known_agent = self.message_journal(event, route)?;
         if let Some(agent_id) = known_agent {
             let outcome = self
                 .session_runtime
@@ -2487,6 +2475,7 @@ impl Harness {
                 accepted_event.clone(),
                 pending.admission.received_at,
                 None,
+                None,
             ) {
                 self.complete_message_acceptance(pending, accepted_event, append);
             } else {
@@ -2618,6 +2607,7 @@ impl Harness {
                 event,
                 peer_context.received_at.unwrap_or_else(Instant::now),
                 peer_context.recorded_at,
+                peer_context.report_route.as_deref(),
             );
             return;
         }

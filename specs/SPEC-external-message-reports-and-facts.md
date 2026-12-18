@@ -344,6 +344,16 @@ that ID later appears. This fallback is what preserves an invalid/unsupported
 target. A failure to append either selected journal is an ordinary storage
 failure, so no committed fact exists and no consumer runs.
 
+Step 3 may probe a cold durable identity off-loop before canonical enqueue.
+Pending ordinary reports preserve FIFO through enqueue per parsed `AgentId`,
+even if the target becomes local. Unrelated local and malformed targets proceed
+immediately. A completed probe uses the same strict predicate, including
+unknown for unreadable or unauthorized history. Queue saturation, worker failure,
+or exceeding 4096 records or 64 MiB of encoded record payloads fails derivation
+with a storage diagnostic rather than selecting fallback. A probe grants no
+writer authority. Recheck local identity before append; never transfer a known
+target's fact to a replacement creation.
+
 The session event stream accepts membership facts plus unrouteable `message.*`
 facts. `SessionMembership`
 continues to fold only loaded/unloaded variants, ignores message facts, and

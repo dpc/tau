@@ -3108,3 +3108,108 @@ fn trace_export_oversized_live_prefix_rejects_before_decode() {
         matches!(result, Err(AgentStoreError::Read {source,..}) if source.to_string().contains("replay budget"))
     );
 }
+
+/// Cold classification is the complete strict predicate, not a directory,
+/// first-frame, or unauthenticated history check.
+#[test]
+fn identity_probe_matches_strict_history_with_independent_limits() {
+    let temp = tempfile::tempdir().expect("root");
+    let id = AgentId::parse("cold").expect("id");
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    owner.bind_agent_load_policy(|root| root == Path::new("/allowed"));
+    let store = AgentStore::open_managed(temp.path(), owner).expect("store");
+    let probe = store.agent_identity_probe(&id);
+    let dir = temp.path().join(id.as_str());
+    let path = dir.join("events.cbor");
+    let check = |expected| {
+        assert_eq!(store.local_agent_identity(&id), None);
+        assert_eq!(store.agent_has_committed_identity(&id), expected);
+        assert_eq!(
+            store
+                .agent_identity_probe(&id)
+                .resolve()
+                .expect("completed")
+                .is_some(),
+            expected
+        );
+    };
+    check(false);
+    fs::create_dir_all(&dir).expect("directory");
+    fs::write(dir.join("meta.json"), "{}").expect("metadata");
+    check(false);
+    fs::write(&path, []).expect("empty");
+    check(false);
+    let frame = |record: &PersistedAgentEvent| {
+        let mut payload = Vec::new();
+        ciborium::into_writer(record, &mut payload).expect("encode");
+        let mut bytes = (payload.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(payload);
+        bytes
+    };
+    let mut start = history_record(0, started_event(&id));
+    fs::write(&path, frame(&start)).expect("unstamped");
+    check(false);
+    start.trace_origin = Some(crate::AgentTraceOrigin {
+        session_id: "s1".parse().expect("session"),
+        project_root: b"/allowed".to_vec(),
+    });
+    let first = frame(&start);
+    let mut suffix = history_record(1, display_name_event(&id, "next"));
+    suffix.trace_origin = start.trace_origin.clone();
+    let valid = [first.clone(), frame(&suffix)].concat();
+    fs::write(&path, &valid).expect("valid");
+    check(true);
+    let bytes = valid.len() as u64 - 16;
+    assert_eq!(
+        probe
+            .resolve_with_budget(ProbeBudget { bytes, records: 2 })
+            .expect("exact"),
+        Some(start.observation_id)
+    );
+    for budget in [
+        ProbeBudget {
+            bytes: bytes - 1,
+            records: 2,
+        },
+        ProbeBudget { bytes, records: 1 },
+    ] {
+        assert!(matches!(
+            probe.resolve_with_budget(budget),
+            Err(AgentStoreError::IdentityProbeLimit)
+        ));
+    }
+    let provenance = dir.join("journal-wire-protocol");
+    fs::write(&provenance, "bad provenance").expect("sidecar");
+    check(false);
+    fs::write(
+        &provenance,
+        format!(
+            "tau-journal-wire {}\n{}",
+            tau_proto::PROTOCOL_VERSION,
+            "x".repeat(4096)
+        ),
+    )
+    .expect("oversized sidecar");
+    check(false);
+    fs::remove_file(provenance).expect("remove sidecar");
+    suffix.trace_origin.as_mut().expect("origin").project_root = b"/denied".to_vec();
+    for bad in [
+        frame(&suffix),
+        first.clone(),
+        vec![0; 3],
+        vec![1, 0, 0, 0, 0, 0, 0, 0, 255],
+    ] {
+        fs::write(&path, [first.clone(), bad].concat()).expect("invalid suffix");
+        check(false);
+    }
+    // Over-budget header without a payload must fail *before* read_exact.
+    fs::write(
+        &path,
+        [first, MAX_RECORD_BYTES.to_le_bytes().to_vec()].concat(),
+    )
+    .expect("header");
+    assert!(matches!(
+        probe.resolve(),
+        Err(AgentStoreError::IdentityProbeLimit)
+    ));
+}

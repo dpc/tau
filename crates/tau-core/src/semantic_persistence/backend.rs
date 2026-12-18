@@ -74,7 +74,11 @@ pub(crate) trait PersistenceBackend: Send + Sync + 'static {
     /// Reads one bounded preparation input.
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Reads one already-open preparation input from its beginning.
-    fn read_open_file(&self, file: &File) -> io::Result<Vec<u8>>;
+    fn read_open_file(&self, file: &File) -> io::Result<Vec<u8>> {
+        self.read_open_prefix(file, u64::MAX)
+    }
+    /// Read at most `limit` bytes from the start of an open file.
+    fn read_open_prefix(&self, file: &File, limit: u64) -> io::Result<Vec<u8>>;
 }
 
 /// Ordinary production filesystem implementation.
@@ -236,11 +240,11 @@ impl PersistenceBackend for FilesystemBackend {
         std::fs::read(path)
     }
 
-    fn read_open_file(&self, file: &File) -> io::Result<Vec<u8>> {
+    fn read_open_prefix(&self, file: &File, limit: u64) -> io::Result<Vec<u8>> {
         let mut reader = file.try_clone()?;
         reader.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
+        reader.take(limit).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 }

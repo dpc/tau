@@ -56,7 +56,10 @@ impl JournalProvenance {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::Legacy),
                 Err(error) => return Err(error),
             };
-        Self::parse(&backend.read_open_file(&file)?)
+        // Two canonical decimal u32 values, a dot and a newline. Read one
+        // extra byte so a valid prefix cannot hide an oversized marker.
+        const MAX_LENGTH: usize = PREFIX.len() + 10 + 1 + 10 + 1;
+        Self::parse(&backend.read_open_prefix(&file, (MAX_LENGTH + 1) as u64)?)
     }
 
     fn parse(bytes: &[u8]) -> io::Result<Self> {

@@ -482,8 +482,8 @@ impl PersistenceBackend for WriteFaultBackend {
         self.traffic().read(result.len());
         Ok(result)
     }
-    fn read_open_file(&self, file: &File) -> io::Result<Vec<u8>> {
-        let result = FilesystemBackend.read_open_file(file)?;
+    fn read_open_prefix(&self, file: &File, limit: u64) -> io::Result<Vec<u8>> {
+        let result = FilesystemBackend.read_open_prefix(file, limit)?;
         self.traffic().read(result.len());
         Ok(result)
     }

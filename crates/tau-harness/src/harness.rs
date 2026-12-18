@@ -1762,6 +1762,7 @@ mod peer_lane_probe;
 mod peer_lane_selection;
 mod peer_send;
 pub(crate) use peer_send::ObservedPeer;
+mod message_routing;
 mod peer_messaging;
 mod peer_reports;
 mod peer_review;
@@ -3047,6 +3048,9 @@ impl Harness {
                 tau_proto::AgentPromptFailureStage::LifecycleTeardown,
                 "the session shut down before the initial prompt materialized",
             );
+            self.settle_message_probes(Instant::now() + Duration::from_secs(5));
+            self.session_runtime.message_routing.closing_generation =
+                Some(self.session_runtime.current_session_generation);
             // Revoke old-session admission before forcing all already accepted
             // publications through their terminal shutdown path.
             self.session_runtime.current_session_generation = self

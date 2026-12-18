@@ -638,6 +638,7 @@ impl Harness {
             HarnessCommand::SemanticPersistenceProgress => {
                 self.observe_semantic_persistence_progress();
             }
+            HarnessCommand::MessageProbeProgress => self.observe_message_probe(),
             HarnessCommand::RetiredAgentStorageProgress => {
                 self.observe_retired_storage();
             }

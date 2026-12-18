@@ -34,10 +34,10 @@ pub use agent_checkpoint::{
 pub use agent_retention::latest_agent_record_timestamp;
 pub use agent_store::{
     AgentAppendOutcome, AgentCreationFacts, AgentCreationFactsBudget,
-    AgentCreationFactsBudgetExceeded, AgentJournalLocks, AgentJournalReader, AgentJournalSnapshot,
-    AgentPersistenceMode, AgentPreparation, AgentStore, AgentStoreError, PrefetchedAgentHistory,
-    RecoveredAgent, agent_is_locked, read_agent_creation_record, retired_agent_tombstone,
-    retired_agents_dir,
+    AgentCreationFactsBudgetExceeded, AgentIdentityProbe, AgentJournalLocks, AgentJournalReader,
+    AgentJournalSnapshot, AgentPersistenceMode, AgentPreparation, AgentStore, AgentStoreError,
+    PrefetchedAgentHistory, RecoveredAgent, agent_is_locked, read_agent_creation_record,
+    retired_agent_tombstone, retired_agents_dir,
 };
 pub use bus::{DeliveryOutcomeCount, EventBus};
 pub use compaction_chain_view::{

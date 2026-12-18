@@ -45,6 +45,7 @@ fn report(h: &mut Harness, target: &str, id: &str) {
         Event::MessageDeliveredReported(m),
     )
     .expect("ordinary delivery");
+    h.settle_message_probes(Instant::now() + Duration::from_secs(5));
 }
 
 /// A legacy publisher that never opted in cannot prove first use by inspecting
@@ -240,6 +241,7 @@ fn retired_snapshot_requires_agreement_with_every_imported_branch() {
             None,
             &Event::MessageDelivered(message),
             tau_proto::UnixMicros::now(),
+            None,
         )
         .expect("canonical record");
         let unload = |h: &mut Harness, id: &str| {
@@ -410,6 +412,7 @@ fn retired_native_collision_requires_project_admission_at_both_cuts() {
             "retired-key",
         )),
         tau_proto::UnixMicros::now(),
+        None,
     )
     .expect("canonical delivery");
     let op = agent_unload_storage::connect_operator(&mut h);

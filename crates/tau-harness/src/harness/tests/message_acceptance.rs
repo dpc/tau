@@ -9,6 +9,7 @@ use super::dispatch::event_log_count;
 use super::*;
 
 mod pending;
+mod routing;
 
 /// Manual activation consumes an accepted pull-only external fact without
 /// inventing an empty UI context item or reaccepting the fact.

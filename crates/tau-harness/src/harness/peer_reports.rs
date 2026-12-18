@@ -929,14 +929,7 @@ impl Harness {
                     .message_option_names(&extension.source, message)
                     .unwrap_or_default();
             }
-            self.enqueue_publish_with_admission(
-                Some(crate::harness::harness_connection_id()),
-                canonical,
-                true,
-                true,
-                None,
-                extension.admission.clone(),
-            );
+            self.route_message_report(canonical, extension.admission.clone());
             return;
         }
         if matches!(
