@@ -602,7 +602,7 @@ impl<'a> InternalToolHost<'a> {
                         address: address.clone(),
                     },
                     DiscoveredSkillSource::BuiltIn { content } => InternalSkillSource::BuiltIn {
-                        content: content.clone(),
+                        content: Cow::Borrowed(content),
                     },
                 },
             })

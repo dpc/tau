@@ -2,6 +2,7 @@
 //! store, and the live extensions; routes every event between the agent,
 //! tools, and clients.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 pub(crate) mod invalid_tool_call;
 mod live_ui_alert;
@@ -9,12 +10,9 @@ use std::fs::OpenOptions;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, atomic as path_std_sync_atomic};
+use std::sync::{LazyLock, Mutex, atomic as path_std_sync_atomic};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{
-    borrow as path_std_borrow, collections as path_std_collections, io as path_std_io, io,
-    sync as path_std_sync,
-};
+use std::{collections as path_std_collections, io as path_std_io, io, sync as path_std_sync};
 
 use path_tau_config_settings::ShellToolStyle;
 use rand::SeedableRng as _;
@@ -1270,25 +1268,38 @@ fn tags_match_any(
 }
 
 fn built_in_discovered_skills() -> HashMap<tau_proto::SkillName, DiscoveredSkill> {
+    // The bundled text depends only on this binary. Discovery snapshots own
+    // their entries and selection state, but all borrow the same skill bodies.
+    static BUILT_INS: LazyLock<Vec<tau_skills::BuiltInSkill>> = LazyLock::new(|| {
+        tau_skills::built_in_skills()
+            .into_iter()
+            .map(|skill| tau_skills::BuiltInSkill {
+                content: render_built_in_self_knowledge_content(&skill.name, skill.content),
+                ..skill
+            })
+            .collect()
+    });
+
     let modified = built_in_skill_modified_time();
-    tau_skills::built_in_skills()
-        .into_iter()
+    BUILT_INS
+        .iter()
         .map(|skill| {
-            let content = render_built_in_self_knowledge_content(&skill.name, skill.content);
             (
-                skill.name,
+                skill.name.clone(),
                 DiscoveredSkill {
                     scope: tau_proto::DiscoveryScope::Other,
-                    visibility: skill.visibility,
+                    visibility: skill.visibility.clone(),
                     source_id: tau_proto::ConnectionId::parse(BUILT_IN_SKILLS_SOURCE_ID).expect(
                         "built-in skills source id must satisfy the connection identifier grammar",
                     ),
-                    description: skill.description,
-                    source: DiscoveredSkillSource::BuiltIn { content },
+                    description: skill.description.clone(),
+                    source: DiscoveredSkillSource::BuiltIn {
+                        content: skill.content.as_ref(),
+                    },
                     add_to_prompt: skill.add_to_prompt,
                     user_invocable: skill.user_invocable,
                     disable_model_invocation: skill.disable_model_invocation,
-                    argument_hint: skill.argument_hint,
+                    argument_hint: skill.argument_hint.clone(),
                     modified,
                 },
             )
@@ -1516,32 +1527,36 @@ fn selected_skill_candidate(candidates: &[DiscoveredSkill]) -> Option<&Discovere
 
 fn render_built_in_self_knowledge_content(
     skill_name: &str,
-    content: std::borrow::Cow<'static, str>,
-) -> std::borrow::Cow<'static, str> {
-    match skill_name {
-        SELF_KNOWLEDGE_CONFIG_SKILL_NAME => render_self_knowledge_config_content(),
-        _ => render_self_knowledge_content(content),
+    content: Cow<'static, str>,
+) -> Cow<'static, str> {
+    if skill_name == SELF_KNOWLEDGE_CONFIG_SKILL_NAME {
+        return Cow::Owned(render_self_knowledge_config_content());
     }
-}
-
-fn render_self_knowledge_config_content() -> std::borrow::Cow<'static, str> {
-    path_std_borrow::Cow::Owned(format!(
-        include_str!("../release-resources/tau-self-knowledge-config.md"),
-        XDG_RUNTIME_DIR = "{XDG_RUNTIME_DIR}",
-        harness_config = SELF_KNOWLEDGE_HARNESS_CONFIG,
-        ui_config = SELF_KNOWLEDGE_UI_CONFIG,
-    ))
-}
-
-fn render_self_knowledge_content(
-    content: std::borrow::Cow<'static, str>,
-) -> std::borrow::Cow<'static, str> {
+    if ![
+        SELF_KNOWLEDGE_VERSION_TOKEN,
+        SELF_KNOWLEDGE_HASH_TOKEN,
+        SELF_KNOWLEDGE_BUILD_DATE_TOKEN,
+    ]
+    .iter()
+    .any(|token| content.contains(token))
+    {
+        return content;
+    }
     let last_modified = crate::version::build_last_modified().unwrap_or_else(|| "unknown".into());
-    path_std_borrow::Cow::Owned(
+    Cow::Owned(
         content
             .replace(SELF_KNOWLEDGE_VERSION_TOKEN, env!("CARGO_PKG_VERSION"))
             .replace(SELF_KNOWLEDGE_HASH_TOKEN, &crate::version::build_revision())
             .replace(SELF_KNOWLEDGE_BUILD_DATE_TOKEN, &last_modified),
+    )
+}
+
+fn render_self_knowledge_config_content() -> String {
+    format!(
+        include_str!("../release-resources/tau-self-knowledge-config.md"),
+        XDG_RUNTIME_DIR = "{XDG_RUNTIME_DIR}",
+        harness_config = SELF_KNOWLEDGE_HARNESS_CONFIG,
+        ui_config = SELF_KNOWLEDGE_UI_CONFIG,
     )
 }
 

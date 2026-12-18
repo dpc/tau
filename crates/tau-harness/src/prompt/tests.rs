@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::{borrow as path_std_borrow, collections as path_std_collections, time as path_std_time};
+use std::{collections as path_std_collections, time as path_std_time};
 
 use tau_config::settings::HarnessSettings;
 use tau_proto::{
@@ -1163,9 +1163,7 @@ fn discovered_skill(description: &str, add_to_prompt: bool) -> DiscoveredSkill {
         visibility: Default::default(),
         source_id: crate::test_connection_id("test-extension"),
         description: description.to_owned(),
-        source: path_crate_discovery::DiscoveredSkillSource::BuiltIn {
-            content: path_std_borrow::Cow::Borrowed(""),
-        },
+        source: path_crate_discovery::DiscoveredSkillSource::BuiltIn { content: "" },
         add_to_prompt,
         user_invocable: true,
         disable_model_invocation: false,
@@ -1184,9 +1182,7 @@ fn system_prompt_excludes_disable_model_invocation_skills() {
             visibility: Default::default(),
             source_id: crate::test_connection_id("test-extension"),
             description: "Manual only".to_owned(),
-            source: path_crate_discovery::DiscoveredSkillSource::BuiltIn {
-                content: path_std_borrow::Cow::Borrowed(""),
-            },
+            source: path_crate_discovery::DiscoveredSkillSource::BuiltIn { content: "" },
             add_to_prompt: true,
             user_invocable: true,
             disable_model_invocation: true,

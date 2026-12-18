@@ -1,7 +1,6 @@
 //! Snapshot records for skills and AGENTS.md files announced by extensions
 //! during session init.
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -32,8 +31,8 @@ pub(crate) enum DiscoveredSkillSource {
         sample: SkillSample,
         precedence: Option<u32>,
     },
-    /// A Tau built-in skill embedded into the harness binary.
-    BuiltIn { content: Cow<'static, str> },
+    /// A Tau built-in skill with immutable, process-wide content.
+    BuiltIn { content: &'static str },
 }
 
 impl DiscoveredSkillSource {

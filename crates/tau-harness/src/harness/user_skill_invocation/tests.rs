@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use super::*;
 
 /// Ensures the user skill command parser recognizes spaced and compact forms,
@@ -91,7 +89,7 @@ fn formats_file_skill_prompt_with_escaped_location_and_opaque_arguments() {
 #[test]
 fn formats_truncated_builtin_skill_prompt_without_arguments() {
     let source = DiscoveredSkillSource::BuiltIn {
-        content: Cow::Borrowed("built-in source"),
+        content: "built-in source",
     };
 
     let prompt = format_user_invoked_skill_prompt(

@@ -19,7 +19,7 @@ pub(crate) fn read_user_invoked_skill_body(
             address: Some(_), ..
         } => return Err("skill requires an owner read".into()),
         DiscoveredSkillSource::BuiltIn { content } => {
-            tau_skills::read_skill_text_prefix(content.as_ref(), MAX_USER_INVOKED_SKILL_BYTES)
+            tau_skills::read_skill_text_prefix(content, MAX_USER_INVOKED_SKILL_BYTES)
         }
     };
     loaded.prepare_for_invocation()

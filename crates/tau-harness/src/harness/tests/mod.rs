@@ -1432,8 +1432,12 @@ fn minting_agent_ids_skips_journal_agent_dirs() {
 /// Bundled self-knowledge must quote the effective configuration defaults so
 /// agents do not advise users based on stale templates.
 #[test]
-fn render_self_knowledge_config_content_inserts_config_defaults() {
-    let rendered = crate::harness::render_self_knowledge_config_content();
+fn discovered_self_knowledge_config_includes_config_defaults() {
+    let skills = super::built_in_discovered_skills();
+    let skill = &skills[&tau_proto::SkillName::new("tau-self-knowledge-config")];
+    let rendered = super::user_skill_invocation::read_user_invoked_skill_body(&skill.source)
+        .expect("built-in config skill must be readable")
+        .model_body;
 
     assert!(!rendered.contains("{harness_config}"));
     assert!(!rendered.contains("{ui_config}"));
@@ -1445,6 +1449,21 @@ fn render_self_knowledge_config_content_inserts_config_defaults() {
     assert!(rendered.contains("{{role}}-{{random_alphanumeric 4}}"));
     assert!(rendered.contains("{{role_group}}: {{task_name}}"));
     assert!(rendered.contains("{{#if task_name_present}}{{task_name}}{{/if}}"));
+}
+
+/// The discovered skill reports this binary's identity, not template tokens.
+#[test]
+fn discovered_self_knowledge_includes_build_identity() {
+    let skills = super::built_in_discovered_skills();
+    let skill = &skills[&tau_proto::SkillName::new("tau-self-knowledge")];
+    let rendered = super::user_skill_invocation::read_user_invoked_skill_body(&skill.source)
+        .expect("built-in self-knowledge must be readable")
+        .model_body;
+
+    let revision = crate::version::build_revision();
+    let date = crate::version::build_last_modified().unwrap_or_else(|| "unknown".into());
+    assert!(rendered.contains(&format!("git revision `{revision}`, built on `{date}`")));
+    assert!(!rendered.contains("__TAU_SELF_KNOWLEDGE_"));
 }
 
 fn agent_tree_for_conversation<'a>(h: &'a Harness, cid: &AgentId) -> &'a AgentTree {
