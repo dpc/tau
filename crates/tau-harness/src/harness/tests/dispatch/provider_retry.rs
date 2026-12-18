@@ -1264,3 +1264,219 @@ fn shared_cooldown_parks_queued_first_attempt_and_profile_rotation_releases_it()
     );
     h.shutdown().expect("shutdown");
 }
+
+/// Backoff and rejection leave Working intact; only settlement notifies a
+/// watcher.
+#[test]
+fn cancellation_settles_working_once_with_or_without_retry() {
+    use tau_proto::AgentWorkStatusPhase::*;
+    for retry in [false, true] {
+        for phase in [Working, Waiting, Done, Blocked] {
+            let temp = TempDir::new().expect("temp");
+            let mut h = quiet_provider_harness(temp.path()).expect("harness");
+            let cid = ensure_test_user_agent(&mut h);
+            h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("cancel me".into()))
+                .expect("dispatch");
+            let created = read_nth_prompt_created(&h, 0);
+            let prompt = &created.agent_prompt_id;
+            let id = &created.agent_id;
+            watch_working(&mut h, &cid);
+            if phase != Working {
+                h.report_agent_work_status(
+                    &cid,
+                    crate::WorkStatusReport::new(phase, "prior phase".to_owned())
+                        .expect("valid report"),
+                )
+                .expect("status");
+            }
+            if retry {
+                fail_transport(&mut h, id.clone(), prompt);
+                assert!(
+                    h.prompt_coordination
+                        .provider_admission
+                        .retries
+                        .contains_key(&cid)
+                );
+                h.session_runtime
+                    .persistence_owner
+                    .as_ref()
+                    .expect("owner")
+                    .reject_admissions_after_for_test(0, 1);
+            }
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(id.clone()),
+                    agent_prompt_id: Some(prompt.clone()),
+                },
+            );
+            if retry {
+                assert_eq!(
+                    h.agent_runtime.agent_registry.agents[&cid]
+                        .turn
+                        .work_status
+                        .phase(),
+                    phase
+                );
+                h.retry_pending_agent_publications();
+            }
+            h.handle_provider_response_finished(provider_text_response(prompt, id.clone(), "late"))
+                .expect("late");
+            if phase == Working {
+                let records = h
+                    .session_runtime
+                    .agent_store
+                    .snapshot_agent_events_for_test(id.as_str())
+                    .expect("records");
+                assert_eq!(records.iter().filter(|r| matches!(&r.event, Event::AgentPromptTerminated(term) if term.agent_prompt_id == *prompt)).count(), 1);
+                let cold = tau_core::AgentTree::from_events(id.clone(), &records);
+                assert!(cold.pending_inference_retry().is_none());
+                assert_cancelled_status(&h, &cid);
+            } else {
+                assert_eq!(
+                    h.agent_runtime.agent_registry.agents[&cid]
+                        .turn
+                        .work_status
+                        .phase(),
+                    phase
+                );
+            }
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+/// Abandonment after rewinding over a released steer is not Escape on the
+/// selected turn.
+#[test]
+fn cancellation_settles_working_only_on_selected_retry_tail() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".into()))
+        .expect("dispatch");
+    let created = read_nth_prompt_created(&h, 0);
+    watch_working(&mut h, &cid);
+    let through = h.selected_head_for_agent(&cid).expect("checkpoint");
+    h.publish_prompts_as_steered(&cid, vec![PendingPrompt::user("deferred".to_owned())], None);
+    assert_eq!(h.selected_head_for_agent(&cid), Some(through));
+    fail_transport(&mut h, created.agent_id.clone(), &created.agent_prompt_id);
+    assert_ne!(h.selected_head_for_agent(&cid), Some(through));
+    h.publish_event(
+        None,
+        Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+            agent_id: created.agent_id,
+            head: through,
+        }),
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptTerminated(term) if term.agent_prompt_id == created.agent_prompt_id)
+        ),
+        1
+    );
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .turn
+            .work_status
+            .phase(),
+        tau_proto::AgentWorkStatusPhase::Working
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Escape during canonical failure publication must follow the attempt into
+/// backoff.
+#[test]
+fn cancellation_settles_working_across_parked_failure() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".into()))
+        .expect("dispatch");
+    let created = read_nth_prompt_created(&h, 0);
+    watch_working(&mut h, &cid);
+    connect_test_tool(&mut h, "failure-interceptor");
+    h.handle_extension_event(
+        "failure-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_ATTEMPT_FAILED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    fail_transport(&mut h, created.agent_id.clone(), &created.agent_prompt_id);
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: h.session_runtime.current_session_id.clone(),
+            target_agent_id: Some(created.agent_id),
+            agent_prompt_id: Some(created.agent_prompt_id.clone()),
+        },
+    );
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .turn
+            .work_status
+            .phase(),
+        tau_proto::AgentWorkStatusPhase::Working
+    );
+    h.handle_extension_event(
+        "failure-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("pass");
+    h.process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptTerminated(term) if term.agent_prompt_id == created.agent_prompt_id)
+        ),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::UiCancelPrompt(_))),
+        1
+    );
+    assert_cancelled_status(&h, &cid);
+    h.shutdown().expect("shutdown");
+}
+
+/// A standalone retry settles through the transaction instead of prompt
+/// termination.
+#[test]
+fn cancellation_settles_working_after_standalone_backoff() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    enable_remote_compaction_for_test_model(&mut h);
+    let model = h
+        .provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model");
+    model.supports_compaction = false;
+    model.supports_standalone_compaction = true;
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(&id),
+    );
+    let created = read_nth_prompt_created(&h, 0);
+    watch_working(&mut h, &cid);
+    fail_transport(&mut h, id, &created.agent_prompt_id);
+    assert!(h.cancel_provider_retry(&cid, Some(&created.agent_prompt_id)));
+    assert_cancelled_status(&h, &cid);
+    h.shutdown().expect("shutdown");
+}

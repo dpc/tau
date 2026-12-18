@@ -431,6 +431,7 @@ fn explicit_response_continuation_cancel_between_responses() {
             1
         );
         assert!(h.has_pending_response_continuation(&cid));
+        watch_working(&mut h, &cid);
         h.handle_cancel_prompt(
             crate::harness::harness_connection_id(),
             &tau_proto::UiCancelPrompt {
@@ -456,6 +457,7 @@ fn explicit_response_continuation_cancel_between_responses() {
                 .dispatch
                 .discovery_fold_pending = false;
         }
+        assert_cancelled_status(&h, &cid);
         h.drain_publish_idle_dispatches();
         assert_eq!(
             event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),

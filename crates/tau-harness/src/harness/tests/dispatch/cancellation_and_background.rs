@@ -1399,7 +1399,7 @@ fn cancel_publishes_tool_cancel_request() {
     h.prompt_coordination
         .prompt_runtime
         .agents
-        .insert(spid.clone(), cid);
+        .insert(spid.clone(), cid.clone());
     h.handle_provider_response_finished(ProviderResponseFinished {
         dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
@@ -1440,6 +1440,7 @@ fn cancel_publishes_tool_cancel_request() {
     })
     .expect("tool call routed");
 
+    watch_working(&mut h, &cid);
     h.handle_cancel_prompt(
         crate::harness::harness_connection_id(),
         &tau_proto::UiCancelPrompt {
@@ -1458,6 +1459,7 @@ fn cancel_publishes_tool_cancel_request() {
         Event::ToolCancelled(cancelled) if cancelled.call_id.as_str() == "cancel-call"
     )));
 
+    assert_cancelled_status(&h, &cid);
     h.shutdown().expect("shutdown");
 }
 

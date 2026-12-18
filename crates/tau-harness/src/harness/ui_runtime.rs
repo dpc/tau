@@ -786,6 +786,42 @@ impl Harness {
         }
     }
 
+    /// Retry backoff has no in-flight prompt or pending UI cancel. Only a
+    /// cancellation on the failed attempt's selected branch settles Working.
+    pub(super) fn owns_cancelled_prompt(
+        &self,
+        cid: &AgentId,
+        terminal: &AgentPromptTerminated,
+    ) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return false;
+        };
+        let prompt = &terminal.agent_prompt_id;
+        if let Some(cancel) = &agent.dispatch.pending_cancel {
+            return cancel.agent_prompt_id.as_ref() == Some(prompt);
+        }
+        if agent.dispatch.in_flight_prompt.is_some() {
+            return agent.dispatch.in_flight_prompt.as_ref() == Some(prompt)
+                && !self
+                    .prompt_coordination
+                    .prompt_runtime
+                    .pending_stale_provider_responses
+                    .contains_key(prompt);
+        }
+        let Some(tree) = self
+            .session_runtime
+            .agent_store
+            .agent(terminal.agent_id.as_str())
+        else {
+            return false;
+        };
+        tree.selected_inference_retry_failure()
+            .is_some_and(|failed| &failed.agent_prompt_id == prompt)
+            && tree.prompt_started(prompt).is_some_and(|started| {
+                started.outer_turn_id.as_ref() == agent.turn.outer_turn.owned_id()
+            })
+    }
+
     pub(super) fn apply_pending_cancel_for_agent(&mut self, cid: &AgentId) {
         if !self
             .agent_runtime
@@ -853,6 +889,7 @@ impl Harness {
                             agent.dispatch.clear_pending_prompts();
                             agent.turn.terminal_notice_eligible = false;
                         }
+                        self.invalidate_working_status_after_unsuccessful_terminal(cid);
                         // Finishing the existing outer turn retires this
                         // durable source; no second source terminal is emitted.
                         self.set_agent_turn_state(cid, AgentTurnState::Idle);
@@ -1038,6 +1075,7 @@ impl Harness {
             });
             conv.dispatch.in_flight_prompt = None;
         }
+        self.invalidate_working_status_after_unsuccessful_terminal(cid);
         self.retire_prompt_reads(cid, None);
         self.set_agent_turn_state(cid, AgentTurnState::Idle);
         if let Some(requester) = requester {
@@ -1368,6 +1406,7 @@ impl Harness {
                 conv.dispatch.activation_dispatch = path_crate_agent::ActivationDispatchState::None;
             }
         }
+        self.invalidate_working_status_after_unsuccessful_terminal(cid);
         self.set_agent_turn_state(cid, AgentTurnState::Idle);
     }
 

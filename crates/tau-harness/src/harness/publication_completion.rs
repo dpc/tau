@@ -4138,6 +4138,20 @@ impl Harness {
                     }
                     _ => None,
                 });
+            // A parked standalone retry has no in-flight prompt and no
+            // AgentPromptTerminated reaction. The transaction settles it.
+            if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled
+                && failed_prompt_id.is_none()
+                && cancelled_status_owner.is_some()
+                && self
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(&cid)
+                    .is_some_and(|agent| !agent.dispatch.terminating)
+            {
+                self.invalidate_working_status_after_unsuccessful_terminal(&cid);
+            }
             if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled
                 && let Some((compact_prompt_id, turn_generation)) = cancelled_status_owner
                 && let Some(public_id) = self.ensure_agent_id_for_agent(&cid)
@@ -4759,6 +4773,12 @@ impl Harness {
                 .agents
                 .get(&cid)
                 .is_some_and(|agent| agent.dispatch.terminating);
+            if !finish_unload
+                && terminated.reason == AgentPromptTerminationReason::Canceled
+                && self.owns_cancelled_prompt(&cid, terminated)
+            {
+                self.invalidate_working_status_after_unsuccessful_terminal(&cid);
+            }
             self.prompt_coordination
                 .prompt_runtime
                 .operations

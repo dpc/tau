@@ -189,14 +189,27 @@ impl Harness {
             .provider_admission
             .deadlines
             .remove(&(retry.due, cid.clone()));
-        self.publish_event(
-            None,
-            Event::UiCancelPrompt(tau_proto::UiCancelPrompt {
-                session_id: self.session_runtime.current_session_id.clone(),
-                target_agent_id: Some(retry.failed.agent_id.clone()),
-                agent_prompt_id: Some(retry.failed.agent_prompt_id.clone()),
-            }),
-        );
+        // Escape already queued the stop if it arrived during failure
+        // publication.
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && agent
+                .dispatch
+                .pending_cancel
+                .as_ref()
+                .and_then(|cancel| cancel.agent_prompt_id.as_ref())
+                == Some(&retry.failed.agent_prompt_id)
+        {
+            agent.dispatch.pending_cancel = None;
+        } else {
+            self.publish_event(
+                None,
+                Event::UiCancelPrompt(tau_proto::UiCancelPrompt {
+                    session_id: self.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(retry.failed.agent_id.clone()),
+                    agent_prompt_id: Some(retry.failed.agent_prompt_id.clone()),
+                }),
+            );
+        }
         if retry.checkpoint.is_none() {
             self.cancel_running_compaction(cid, &retry.failed.retry.successor_agent_prompt_id);
             return true;
@@ -358,6 +371,18 @@ impl Harness {
                 restore_profile: false,
             },
         );
+        // Escape may have waited behind the canonical failure. Retire the
+        // just-created debt before any scheduler can claim its successor.
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && agent
+                .dispatch
+                .pending_cancel
+                .as_ref()
+                .and_then(|cancel| cancel.agent_prompt_id.as_ref())
+                == Some(prompt)
+        {
+            self.cancel_provider_retry(cid, Some(prompt));
+        }
     }
 
     /// Rebuilds only ordinary committed debt on cold load. A wall-clock jump

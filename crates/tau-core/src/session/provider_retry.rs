@@ -123,6 +123,20 @@ impl AgentTree {
     /// Returns an unclaimed ordinary retry only on its owning selected branch.
     #[must_use]
     pub fn pending_inference_retry(&self) -> Option<&tau_proto::ProviderAttemptFailed> {
+        let failed = self.selected_inference_retry_failure()?;
+        self.inference_dispatches
+            .get(&failed.agent_prompt_id)?
+            .cancelled_terminal_head
+            .is_none()
+            .then_some(failed)
+    }
+
+    /// Returns the latest selected failed inference without a successor
+    /// checkpoint, including during its cancellation reaction. The branch
+    /// includes deferred input released at failure. Use
+    /// `pending_inference_retry` for scheduling.
+    #[must_use]
+    pub fn selected_inference_retry_failure(&self) -> Option<&tau_proto::ProviderAttemptFailed> {
         let dispatch = self
             .inference_dispatches
             .get(self.inference_dispatch_order.last()?)?;
@@ -130,10 +144,9 @@ impl AgentTree {
             .provider_retries
             .failures
             .get(&dispatch.checkpoint.agent_prompt_id)?;
-        (dispatch.cancelled_terminal_head.is_none()
-            && !self
-                .inference_dispatches
-                .contains_key(&failed.retry.successor_agent_prompt_id)
+        (!self
+            .inference_dispatches
+            .contains_key(&failed.retry.successor_agent_prompt_id)
             && self.is_ancestor_head(
                 dispatch.retry_terminal_head?,
                 self.head.map_or(AgentHead::Root, AgentHead::Node),

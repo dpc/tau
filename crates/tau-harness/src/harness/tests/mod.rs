@@ -3159,3 +3159,53 @@ fn generated_runtime_initialization_and_shell_ids_accept_maximum_inputs() {
     );
     assert!(initialization.as_str().len() <= 64);
 }
+
+/// Observe cancellation through the same durable messages a watcher receives.
+fn watch_working(h: &mut Harness, cid: &AgentId) {
+    let watched = durable_agent_id_for_conversation(h, cid);
+    let watcher = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&watcher)
+        .expect("watcher")
+        .dispatch
+        .discovery_fold_pending = true;
+    let watcher = durable_agent_id_for_conversation(h, &watcher);
+    h.set_agent_watch(
+        watcher.as_str(),
+        watched.as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    h.report_agent_work_status(
+        cid,
+        crate::WorkStatusReport::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            "working before cancel".to_owned(),
+        )
+        .expect("valid report"),
+    )
+    .expect("working");
+}
+
+fn assert_cancelled_status(h: &Harness, cid: &AgentId) {
+    let watched = durable_agent_id_for_conversation(h, cid);
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[cid]
+            .turn
+            .work_status
+            .phase(),
+        tau_proto::AgentWorkStatusPhase::Unknown
+    );
+    assert_eq!(
+        dispatch::event_log_count(h, |event| matches!(event,
+            Event::AgentMessageReceived(message) if message.sender_id == watched
+                && message.watch_work_status.as_ref().is_some_and(|status| !status.initial && status.work_status.phase() == tau_proto::AgentWorkStatusPhase::Unknown)
+        )),
+        1
+    );
+}

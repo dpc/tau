@@ -2534,6 +2534,9 @@ impl Harness {
                     if matches!(
                         &completion,
                         AgentPublishCompletion::UncertainSupersession { .. }
+                            // Retry cancellation has a durable semantic parent even
+                            // though prompt termination defaults to live-only.
+                            | AgentPublishCompletion::LocalDispatchFailure { .. }
                     )
             );
         let resume_interrupted = matches!(
