@@ -3446,6 +3446,14 @@ impl Harness {
             timing.finish(PromptAcceptanceTerminal::Accepted);
         }
         let post_commit_started = Instant::now();
+        // A head move can retry an approved publication and drain another
+        // navigation during its reactions. Reply in commit order, before
+        // that nested move can send its own success.
+        if matches!(event, Event::AgentHeadMoved(_))
+            && let Some(owner) = ui_interaction.take()
+        {
+            self.commit_ui_interaction(*owner, &event);
+        }
         self.observe_completed_visible_response(&event);
         // Observe commit order before continuations can publish nested facts.
         // Otherwise a tool response could see its own message receipt and be

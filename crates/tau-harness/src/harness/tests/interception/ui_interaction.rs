@@ -790,6 +790,23 @@ fn standalone_shutdown_rejects_ui_interaction_before_accounting_settlement() {
     );
 }
 
+fn responses(frames: &Arc<Mutex<Vec<RoutedFrame>>>) -> Vec<(tau_proto::NoticeLevel, String)> {
+    frames
+        .lock()
+        .expect("request frames")
+        .drain(..)
+        .filter_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::HarnessNotice(n))
+                if n.purpose == tau_proto::NoticePurpose::Response
+                    || n.kind == tau_proto::notice_kind::HARNESS_FAILURE =>
+            {
+                Some((n.level, n.message.clone()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+}
+
 /// Only the initiating UI sees the outcome, and it describes the committed
 /// head rather than the requested one when an interceptor changes it.
 #[test]
@@ -805,22 +822,6 @@ fn ui_tree_navigation_replies_only_for_resolved_head_move() {
     assert_ne!(first, second);
     let requester = connect_test_client(&mut h, "navigator", tau_proto::ClientKind::Ui);
     let observer = connect_test_client(&mut h, "observer", tau_proto::ClientKind::Ui);
-    let responses = |frames: &Arc<Mutex<Vec<RoutedFrame>>>| {
-        frames
-            .lock()
-            .expect("request frames")
-            .drain(..)
-            .filter_map(|frame| match peel_inner_event(&frame.frame) {
-                Some(Event::HarnessNotice(n))
-                    if n.purpose == tau_proto::NoticePurpose::Response
-                        || n.kind == tau_proto::notice_kind::HARNESS_FAILURE =>
-                {
-                    Some((n.level, n.message.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
     let navigate = |h: &mut Harness| {
         h.handle_ui_navigate_tree(
             &crate::test_connection_id("navigator"),
@@ -916,4 +917,72 @@ fn ui_tree_navigation_replies_only_for_resolved_head_move() {
         tau_proto::AgentHead::Root
     );
     assert!(responses(&observer).is_empty());
+}
+
+/// Two head moves parked behind a steer must reply in commit order even if
+/// the first move retries that steer's rejected semantic append.
+#[test]
+fn navigation_replies_follow_commits_across_approved_retry() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    append_user_message_via_event(&mut h, "s1", "initial");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let first = h.selected_head_for_agent(&cid).expect("head");
+    let requester = connect_test_client(&mut h, "navigator", tau_proto::ClientKind::Ui);
+    connect_test_tool(&mut h, "gate");
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_STEERED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register");
+    h.publish_prompts_as_steered(
+        &cid,
+        vec![PendingPrompt::human_ui_watch_notified("retry".to_owned())],
+        None,
+    );
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    for target in [
+        tau_proto::UiTreeNavigationTarget::Node(first.as_option().expect("node")),
+        tau_proto::UiTreeNavigationTarget::Root,
+    ] {
+        h.handle_ui_navigate_tree(
+            &crate::test_connection_id("navigator"),
+            tau_proto::UiNavigateTree {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(id.clone()),
+                target,
+            },
+        )
+        .expect("navigate");
+    }
+    assert!(responses(&requester).is_empty());
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release");
+    let commits = event_log_events(&h)
+        .into_iter()
+        .filter(|e| matches!(e, Event::AgentHeadMoved(_) | Event::AgentPromptSteered(_)))
+        .collect::<Vec<_>>();
+    assert!(matches!(commits.as_slice(),
+        [Event::AgentHeadMoved(a), Event::AgentPromptSteered(s), Event::AgentHeadMoved(b)]
+            if a.head == first && s.text == "retry" && b.head == tau_proto::AgentHead::Root
+    ));
+    assert_eq!(
+        responses(&requester),
+        [first, tau_proto::AgentHead::Root].map(|head| (
+            tau_proto::NoticeLevel::Info,
+            format!("navigated to {}", crate::harness::format_agent_head(head))
+        ))
+    );
 }
