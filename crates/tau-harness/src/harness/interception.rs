@@ -4051,20 +4051,26 @@ impl Harness {
         if let Some(timing) = source.prompt_acceptance.as_mut() {
             timing.finish_setup();
         }
-        if self.runtime_io.publication.pending_intercept.is_some() {
+        // Committing a resumed report can publish a new quota snapshot inline
+        // while an older snapshot (e.g. a disconnect clear) is still queued.
+        let publication = &mut self.runtime_io.publication;
+        if publication.pending_intercept.is_some()
+            || matches!(&event, Event::HarnessProviderQuotaChanged(changed) if
+            publication.deferred.iter().any(|deferred| {
+                matches!(&deferred.event, Event::HarnessProviderQuotaChanged(earlier)
+                    if earlier.provider == changed.provider)
+            }))
+        {
             if let Some(timing) = source.prompt_acceptance.as_mut() {
                 timing.begin_interception_wait();
             }
-            self.runtime_io
-                .publication
-                .deferred
-                .push_back(DeferredPublish {
-                    source,
-                    event,
-                    persist,
-                    must_pass,
-                    sync_head_for,
-                });
+            publication.deferred.push_back(DeferredPublish {
+                source,
+                event,
+                persist,
+                must_pass,
+                sync_head_for,
+            });
             return;
         }
         self.dispatch_publish_step(source, event, persist, must_pass, sync_head_for, None);

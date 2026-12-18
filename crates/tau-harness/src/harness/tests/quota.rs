@@ -122,6 +122,74 @@ fn committed_quota_events(harness: &Harness) -> Vec<(Option<tau_proto::Connectio
     events
 }
 
+fn subscribe_to_quota(harness: &mut Harness, name: &str) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let events = connect_test_client(harness, name, tau_proto::ClientKind::Ui);
+    let selectors = vec![EventSelector::Exact(
+        tau_proto::EventName::HARNESS_PROVIDER_QUOTA_CHANGED,
+    )];
+    harness
+        .complete_subscription(
+            &crate::test_connection_id(name),
+            selectors.clone(),
+            selectors,
+        )
+        .expect("subscribe to quota");
+    events
+}
+
+fn delivered_quota(
+    events: &Mutex<Vec<RoutedFrame>>,
+) -> Vec<tau_proto::HarnessProviderQuotaChanged> {
+    events
+        .lock()
+        .expect("events")
+        .iter()
+        .filter_map(|routed| {
+            let HarnessOutputMessage::Deliver(delivery) = &routed.frame else {
+                return None;
+            };
+            let Event::HarnessProviderQuotaChanged(changed) = delivery.event.as_ref() else {
+                return None;
+            };
+            assert_eq!(
+                routed.source_id,
+                Some(crate::test_connection_id(HARNESS_CONNECTION_ID))
+            );
+            Some(changed.clone())
+        })
+        .collect()
+}
+
+fn assert_committed_quota_delta(
+    harness: &Harness,
+    since: usize,
+    expected: &[tau_proto::HarnessProviderQuotaChanged],
+) {
+    let source = Some(crate::test_connection_id(HARNESS_CONNECTION_ID));
+    let events = committed_quota_events(harness);
+    let canonical: Vec<_> = events[since..]
+        .iter()
+        .filter_map(|(actual_source, event)| match event {
+            Event::HarnessProviderQuotaChanged(changed) => {
+                assert_eq!(actual_source, &source);
+                Some(changed.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(canonical, expected);
+}
+
+fn empty_quota(
+    snapshot: &tau_proto::HarnessProviderQuotaChanged,
+) -> tau_proto::HarnessProviderQuotaChanged {
+    tau_proto::HarnessProviderQuotaChanged {
+        windows: Vec::new(),
+        route_bindings: Vec::new(),
+        ..snapshot.clone()
+    }
+}
+
 /// A configured Provider's report commits before downstream validation and the
 /// separate harness-sourced canonical current-state snapshot.
 #[test]
@@ -698,6 +766,216 @@ fn parked_stale_provider_quota_report_cannot_mutate_state() {
     ));
 }
 
+#[derive(Clone, Copy)]
+enum QuotaReportPark {
+    OnDepartingProvider,
+    BehindOtherEvent,
+    OnSurvivingInterceptor,
+    OnSocketWatcher,
+}
+
+/// A socket watcher can disconnect during delivery of the provider's
+/// withdrawal, while still owing a reply to an independent intercept.
+struct FailingSocketWatcher;
+
+impl ConnectionSink for FailingSocketWatcher {
+    fn send(&mut self, routed: RoutedFrame) -> Result<(), ConnectionSendError> {
+        use tau_proto::socket::{Change, Notice};
+
+        if matches!(
+            routed.frame,
+            HarnessOutputMessage::Socket(delivery)
+                if matches!(delivery.notice, Notice::Discovery(Change::Withdrawn(_)))
+        ) {
+            return Err(ConnectionSendError::new("test socket watcher closed"));
+        }
+        Ok(())
+    }
+}
+
+fn connect_failing_quota_socket_watcher(harness: &mut Harness) {
+    use tau_proto::socket::{Op, Request};
+
+    harness.runtime_io.bus.connect(Connection::new(
+        PendingConnectionMetadata {
+            id: Some(crate::test_connection_id("interceptor")),
+            name: crate::test_extension_name("interceptor"),
+            kind: tau_proto::ClientKind::Tool,
+            origin: ConnectionOrigin::InMemory,
+        },
+        Box::new(FailingSocketWatcher),
+    ));
+    mark_connected_test_extension_configured(
+        harness,
+        "interceptor",
+        "interceptor",
+        tau_proto::ClientKind::Tool,
+    );
+    for (name, op) in [
+        (
+            "z",
+            Op::Listen {
+                name: "quota-test".into(),
+                descriptor: Vec::new(),
+            },
+        ),
+        (
+            "interceptor",
+            Op::Watch {
+                publisher: crate::test_extension_name("z"),
+                name: "quota-test".into(),
+            },
+        ),
+    ] {
+        harness
+            .handle_extension_message(
+                &crate::test_connection_id(name),
+                HarnessInputMessage::Socket(Box::new(Request { endpoint: 1, op })),
+            )
+            .expect("set up socket watch");
+    }
+}
+
+fn check_quota_disconnect_handoff(park: QuotaReportPark) {
+    let temp = TempDir::new().expect("temp dir");
+    let mut harness = quiet_provider_harness(temp.path()).expect("harness");
+    for name in ["a", "z"] {
+        connect_ready_configured_extension(
+            &mut harness,
+            name,
+            name,
+            tau_proto::ClientKind::Provider,
+        );
+        harness
+            .apply_provider_models_snapshot(&crate::test_connection_id(name), vec![quota_model()]);
+    }
+    let departing = crate::test_connection_id("z");
+    let survivor = crate::test_connection_id("a");
+    let provider = tau_proto::ProviderName::new("chatgpt");
+    harness
+        .handle_extension_event_inner_with_persist(
+            &departing,
+            quota_replace_report("departing-epoch", 1_000),
+            Some(false),
+        )
+        .expect("establish departing quota");
+    let initial = harness.provider_runtime.quota[&provider].snapshot.clone();
+    assert_eq!(
+        harness.provider_runtime.quota[&provider].source_id,
+        departing
+    );
+    let live = subscribe_to_quota(&mut harness, "live-quota-ui");
+    assert_eq!(delivered_quota(&live), vec![initial.clone()]);
+    let before = committed_quota_events(&harness).len();
+
+    let (interceptor, selector) = match park {
+        QuotaReportPark::OnDepartingProvider => {
+            ("z", tau_proto::EventName::PROVIDER_QUOTA_REPLACE_REPORTED)
+        }
+        QuotaReportPark::BehindOtherEvent => ("z", tau_proto::EventName::HARNESS_MODELS_AVAILABLE),
+        QuotaReportPark::OnSurvivingInterceptor => {
+            connect_test_tool(&mut harness, "interceptor");
+            (
+                "interceptor",
+                tau_proto::EventName::PROVIDER_QUOTA_REPLACE_REPORTED,
+            )
+        }
+        QuotaReportPark::OnSocketWatcher => {
+            connect_failing_quota_socket_watcher(&mut harness);
+            (
+                "interceptor",
+                tau_proto::EventName::PROVIDER_QUOTA_REPLACE_REPORTED,
+            )
+        }
+    };
+    harness
+        .handle_extension_event(
+            interceptor,
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(selector.clone())],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("register interceptor");
+    if matches!(park, QuotaReportPark::BehindOtherEvent) {
+        harness.refresh_provider_models_and_publish_state();
+    }
+    harness
+        .handle_extension_event_inner_with_persist(
+            &survivor,
+            quota_replace_report("surviving-epoch", 2_000),
+            Some(false),
+        )
+        .expect("submit surviving provider's replacement");
+    let pending = harness
+        .runtime_io
+        .publication
+        .pending_intercept
+        .as_ref()
+        .expect("parked intercept");
+    assert_eq!(pending.conn_id, crate::test_connection_id(interceptor));
+    assert_eq!(pending.event.name(), selector);
+    assert_eq!(committed_quota_events(&harness).len(), before);
+
+    harness.handle_disconnect(&departing);
+    if matches!(park, QuotaReportPark::OnSocketWatcher) {
+        assert!(
+            harness
+                .runtime_io
+                .bus
+                .connection(&crate::test_connection_id(interceptor))
+                .is_none(),
+            "withdrawal delivery must trigger nested interceptor cleanup"
+        );
+    }
+    if matches!(park, QuotaReportPark::OnSurvivingInterceptor) {
+        assert_eq!(committed_quota_events(&harness).len(), before);
+        harness
+            .handle_extension_event(
+                interceptor,
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(None),
+                })),
+            )
+            .expect("pass survivor report after disconnect");
+    }
+
+    let accepted = &harness.provider_runtime.quota[&provider];
+    assert_eq!(accepted.source_id, survivor);
+    assert_eq!(accepted.snapshot.profile_epoch.as_str(), "surviving-epoch");
+    assert_eq!(accepted.snapshot.windows, vec![quota_window(2_000)]);
+    assert_eq!(accepted.snapshot.route_bindings, vec![quota_binding()]);
+    let accepted = accepted.snapshot.clone();
+    let cleared = empty_quota(&initial);
+    assert_committed_quota_delta(&harness, before, &[cleared.clone(), accepted.clone()]);
+    assert_eq!(
+        delivered_quota(&live),
+        vec![initial, cleared, accepted.clone()]
+    );
+    let late = subscribe_to_quota(&mut harness, "late-quota-ui");
+    assert_eq!(delivered_quota(&late), vec![accepted]);
+}
+
+#[test]
+fn quota_disconnect_handoff_resumes_report_parked_on_departing_provider() {
+    check_quota_disconnect_handoff(QuotaReportPark::OnDepartingProvider);
+}
+
+#[test]
+fn quota_disconnect_handoff_drains_report_queued_behind_departing_interceptor() {
+    check_quota_disconnect_handoff(QuotaReportPark::BehindOtherEvent);
+}
+
+#[test]
+fn quota_disconnect_handoff_orders_deferred_clear_before_surviving_interceptor_report() {
+    check_quota_disconnect_handoff(QuotaReportPark::OnSurvivingInterceptor);
+}
+
+#[test]
+fn quota_disconnect_handoff_retires_owner_before_socket_delivery_failure_resumes_report() {
+    check_quota_disconnect_handoff(QuotaReportPark::OnSocketWatcher);
+}
+
 /// Replace/Patch enforce source ownership and strict upstream sequencing while
 /// applying complete records by stable key.
 #[test]
@@ -978,6 +1256,10 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
     let model = quota_model();
     let mut retained_model = quota_model();
     retained_model.id = "chatgpt/gpt-5.7-sol".into();
+    let retained_binding = tau_proto::ProviderQuotaRouteBinding {
+        model: retained_model.id.clone(),
+        ..quota_binding()
+    };
     harness.apply_provider_models_snapshot(&owner, vec![model.clone(), retained_model.clone()]);
     let epoch = tau_proto::ProviderQuotaEpoch::parse("epoch-withdrawn-route").expect("epoch");
     harness.handle_provider_quota_replace(
@@ -988,10 +1270,11 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
             sequence: tau_proto::ProviderQuotaSequence::new(1),
             establishes_new_epoch: true,
             windows: vec![quota_window(1_000)],
-            route_bindings: vec![quota_binding()],
+            route_bindings: vec![quota_binding(), retained_binding.clone()],
         },
     );
 
+    let before = committed_quota_events(&harness).len();
     harness.apply_provider_models_snapshot(&owner, vec![retained_model.clone()]);
     let provider = tau_proto::ProviderName::new("chatgpt");
     let withdrawn_snapshot = harness.provider_runtime.quota[&provider].snapshot.clone();
@@ -1000,7 +1283,8 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
         tau_proto::ProviderQuotaSequence::new(1)
     );
     assert_eq!(withdrawn_snapshot.windows, vec![quota_window(1_000)]);
-    assert!(withdrawn_snapshot.route_bindings.is_empty());
+    assert_eq!(withdrawn_snapshot.route_bindings, vec![retained_binding]);
+    assert_committed_quota_delta(&harness, before, std::slice::from_ref(&withdrawn_snapshot));
     let canonical_count = committed_quota_events(&harness)
         .iter()
         .filter(|(_, event)| matches!(event, Event::HarnessProviderQuotaChanged(_)))
@@ -1042,11 +1326,11 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
     );
 
     harness.apply_provider_models_snapshot(&owner, vec![model, retained_model]);
-    assert!(
+    assert_eq!(
         harness.provider_runtime.quota[&provider]
             .snapshot
-            .route_bindings
-            .is_empty(),
+            .route_bindings,
+        withdrawn_snapshot.route_bindings,
         "route reintroduction must not revive the rejected binding"
     );
     let late_events = connect_test_client(&mut harness, "late-quota-ui", tau_proto::ClientKind::Ui);
@@ -1081,7 +1365,69 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
         tau_proto::ProviderQuotaSequence::new(2),
         "the rejected sequence remains reusable once its exact route exists"
     );
-    assert_eq!(accepted.route_bindings, vec![quota_binding()]);
+    assert_eq!(accepted.route_bindings.len(), 2);
+    assert!(accepted.route_bindings.contains(&quota_binding()));
+    assert!(
+        accepted
+            .route_bindings
+            .contains(&withdrawn_snapshot.route_bindings[0])
+    );
+}
+
+/// Splitting a provider across two connections invalidates the whole snapshot,
+/// including bindings for routes that did not themselves change.
+#[test]
+fn quota_split_ownership_publishes_only_empty_current_state() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut harness = quiet_provider_harness(temp.path()).expect("harness");
+    for name in ["a", "z"] {
+        connect_ready_configured_extension(
+            &mut harness,
+            name,
+            name,
+            tau_proto::ClientKind::Provider,
+        );
+    }
+    let a = crate::test_connection_id("a");
+    let z = crate::test_connection_id("z");
+    let mut second_model = quota_model();
+    second_model.id = "chatgpt/gpt-5.7-sol".into();
+    let second_binding = tau_proto::ProviderQuotaRouteBinding {
+        model: second_model.id.clone(),
+        ..quota_binding()
+    };
+    harness.apply_provider_models_snapshot(&a, vec![quota_model()]);
+    harness.apply_provider_models_snapshot(&z, vec![quota_model(), second_model.clone()]);
+    let Event::ProviderQuotaReplaceReported(mut report) =
+        quota_replace_report("split-epoch", 1_000)
+    else {
+        unreachable!();
+    };
+    report.route_bindings.push(second_binding.clone());
+    let provider = report.provider.clone();
+    harness
+        .handle_extension_event_inner_with_persist(
+            &z,
+            Event::ProviderQuotaReplaceReported(report),
+            Some(false),
+        )
+        .expect("establish quota for both routes");
+    let initial = harness.provider_runtime.quota[&provider].snapshot.clone();
+    assert_eq!(
+        initial.route_bindings,
+        vec![quota_binding(), second_binding]
+    );
+    let before = committed_quota_events(&harness).len();
+
+    harness.apply_provider_models_snapshot(&z, vec![second_model.clone()]);
+
+    assert_eq!(harness.provider_runtime.model_routes[&quota_model().id], a);
+    assert_eq!(harness.provider_runtime.model_routes[&second_model.id], z);
+    assert!(!harness.provider_runtime.quota.contains_key(&provider));
+    let cleared = empty_quota(&initial);
+    assert_committed_quota_delta(&harness, before, std::slice::from_ref(&cleared));
+    let late = subscribe_to_quota(&mut harness, "late-quota-ui");
+    assert_eq!(delivered_quota(&late), vec![cleared]);
 }
 
 /// Withdrawing the last effective model clears sensitive account state while
@@ -1147,41 +1493,16 @@ fn quota_catch_up_preserves_clocks_and_model_withdrawal_clears() {
         ))
     );
     drop(routed_events);
+    let provider = tau_proto::ProviderName::new("chatgpt");
+    let expected_clear = empty_quota(&harness.provider_runtime.quota[&provider].snapshot);
+    let before = committed_quota_events(&harness).len();
     harness.apply_provider_models_snapshot(&crate::test_connection_id("owner"), Vec::new());
     assert!(harness.provider_runtime.quota.is_empty());
-    let cleared_events = connect_test_client(
-        &mut harness,
-        "post-clear-quota-ui",
-        tau_proto::ClientKind::Ui,
-    );
-    let selectors = vec![EventSelector::Exact(
-        tau_proto::EventName::HARNESS_PROVIDER_QUOTA_CHANGED,
-    )];
-    harness
-        .complete_subscription(
-            &crate::test_connection_id("post-clear-quota-ui"),
-            selectors.clone(),
-            selectors,
-        )
-        .expect("subscribe after quota clear");
-    let cleared = cleared_events
-        .lock()
-        .expect("events")
-        .iter()
-        .find_map(|routed| match &routed.frame {
-            HarnessOutputMessage::Deliver(delivery) => match delivery.event.as_ref() {
-                Event::HarnessProviderQuotaChanged(changed) => Some((
-                    changed.provider.clone(),
-                    changed.windows.len(),
-                    changed.route_bindings.len(),
-                )),
-                _ => None,
-            },
-            _ => None,
-        });
+    assert_committed_quota_delta(&harness, before, std::slice::from_ref(&expected_clear));
+    let cleared_events = subscribe_to_quota(&mut harness, "post-clear-quota-ui");
     assert_eq!(
-        cleared,
-        Some((tau_proto::ProviderName::new("chatgpt"), 0, 0)),
+        delivered_quota(&cleared_events),
+        vec![expected_clear],
         "late subscribers must retain the same running-harness capability as live clients"
     );
     harness

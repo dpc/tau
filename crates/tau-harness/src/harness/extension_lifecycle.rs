@@ -89,7 +89,6 @@ impl Harness {
         now: Instant,
     ) {
         self.runtime_io.sockets.disconnect(connection_id);
-        self.flush_sockets();
         self.cancel_connection_history(connection_id);
         self.ui_runtime.main_demand_clients.remove(connection_id);
         self.retire_compaction_image_admissions(Some(connection_id));
@@ -166,6 +165,26 @@ impl Harness {
                 }),
             );
         }
+        // Cleanup can resume intercepted reports and dispatch prompts inline.
+        // Retire the old quota and route ownership before either can proceed.
+        let removed_providers = self
+            .provider_runtime
+            .quota
+            .iter()
+            .filter(|(_, quota)| quota.source_id == *connection_id)
+            .map(|(provider, _)| provider.clone())
+            .collect::<Vec<_>>();
+        for provider in removed_providers {
+            self.remove_provider_quota(&provider);
+        }
+        if self
+            .provider_runtime
+            .models_by_extension
+            .remove(connection_id)
+            .is_some()
+        {
+            self.refresh_provider_models_and_publish_state();
+        }
         self.extensions.activation_staging.remove(connection_id);
         self.extensions
             .pending_provider_model_declarations
@@ -207,6 +226,9 @@ impl Harness {
             .publication
             .interceptors
             .remove_connection(connection_id);
+        // A failed socket delivery can disconnect another interceptor inline.
+        // Flush only after retiring this connection's routes and context.
+        self.flush_sockets();
         self.fail_pending_intercept_for_disconnect(connection_id);
         if is_extension {
             self.tool_routing
@@ -395,24 +417,6 @@ impl Harness {
                     cancellation.store(true, path_std_sync_atomic::Ordering::Release);
                 }
             }
-        }
-        let removed_providers = self
-            .provider_runtime
-            .quota
-            .iter()
-            .filter(|(_, quota)| quota.source_id == *connection_id)
-            .map(|(provider, _)| provider.clone())
-            .collect::<Vec<_>>();
-        for provider in removed_providers {
-            self.remove_provider_quota(&provider);
-        }
-        if self
-            .provider_runtime
-            .models_by_extension
-            .remove(connection_id)
-            .is_some()
-        {
-            self.refresh_provider_models_and_publish_state();
         }
         if !self.extensions.resolving_initial_collisions {
             if !self

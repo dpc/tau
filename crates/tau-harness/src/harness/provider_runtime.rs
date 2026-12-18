@@ -174,8 +174,8 @@ impl Harness {
             .chain(removed_models.iter().cloned())
             .collect::<HashSet<_>>();
         self.set_provider_models(source_id, models);
-        self.clear_changed_quota_bindings(source_id, &changed_models);
         self.clear_unowned_provider_quota();
+        self.clear_changed_quota_bindings(source_id, &changed_models);
         self.refresh_unclaimed_provider_attempts();
         self.reconcile_pending_context_recoveries(false);
         self.resume_restored_compaction_checkpoints(
