@@ -1868,6 +1868,134 @@ fn review_request(
     }
 }
 
+/// A connected assignment delegates main's messaging capability. Losing that
+/// capability invalidates even a parked receive, but not delivery to main
+/// itself.
+#[test]
+fn connected_peer_receive_rechecks_delegating_main_message_access() {
+    use tau_proto::ExternalAgentMessageRecipient::BareEntrypoint;
+
+    use crate::harness::Submission;
+    for delegated in [false, true] {
+        let dir = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness(dir.path()).expect("launch");
+        let role = h.config.available_roles["engineer"].clone();
+        h.config.available_roles.insert("worker".to_owned(), role);
+        configure_main_role(&mut h, "engineer");
+        let main = h.ensure_main_agent().expect("main").expect("available");
+        let worker =
+            h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "worker");
+        let mut request = review_request(&h, BareEntrypoint);
+        let session = &request.sender_session_id;
+        let (origin, _, _) = seed_test_peer(&mut h, session, delegated.then_some(&worker), false);
+        let actor = origin.local.owner.main.clone();
+        request.sender_id = actor.agent.clone();
+        let selected = h.select_peer_lane(&origin, &actor).expect("live lane");
+        assert_eq!(
+            &selected.target.agent,
+            if delegated { &worker } else { &main }
+        );
+        let pin = tau_proto::peer_lane::PeerMessagePin {
+            origin,
+            destination: h.current_peer_consent(session).expect("consent").clone(),
+            actor,
+            owner_incarnation: 1,
+            incarnation: 1,
+            delegation: None,
+            intended_worker: None,
+            selected,
+        };
+        let accepts = |h: &Harness| {
+            h.accepts_peer_pin(
+                &pin,
+                session,
+                &request.sender_id,
+                &request.recipient_session_id,
+                &BareEntrypoint,
+            )
+        };
+        assert!(accepts(&h));
+
+        let observer = connect_test_tool(&mut h, "receive-observer");
+        h.handle_extension_event(
+            "receive-observer",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept receive");
+        let peer = crate::test_connection_id("connected-peer");
+        let sink = connect_test_client(&mut h, "connected-peer", tau_proto::ClientKind::External);
+        h.peer_messaging.external_message_peers.insert(peer.clone());
+        let result = h.finish_connected_peer_auth(
+            peer,
+            h.session_runtime.current_session_generation,
+            request.clone(),
+            Some(Box::new(Submission::Connected(pin.clone()))),
+            Ok(()),
+            Instant::now(),
+        );
+        assert!(result.is_none());
+        assert!(matches!(
+            intercepted_payload(&observer).0,
+            Event::AgentMessageReceived(_)
+        ));
+
+        h.config
+            .available_roles
+            .get_mut("engineer")
+            .expect("role")
+            .disable_tools
+            .push(ToolName::new("message"));
+        assert!(h.live_consent_owner(&main).is_some());
+        assert!(!h.exposes_peer_message(&main));
+        assert!(h.exposes_peer_message(&worker));
+        assert_eq!(
+            h.select_peer_lane(&pin.origin, &pin.actor).as_ref(),
+            (!delegated).then_some(&pin.selected)
+        );
+        assert_eq!(accepts(&h), !delegated);
+        h.handle_extension_event(
+            "receive-observer",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass receive");
+
+        assert!(h.peer_messaging.pending_external_receive_acks.is_empty());
+        let recipients: Vec<_> = event_log_events(&h)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::AgentMessageReceived(r) if r.message_id == request.message_id => {
+                    Some(r.recipient_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recipients, (!delegated).then_some(main).as_slice());
+        let frames = sink.lock().expect("peer results");
+        let failures: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| match &frame.frame {
+                HarnessOutputMessage::ExternalAgentMessageResult(r)
+                    if r.request_id == request.request_id =>
+                {
+                    Some(r.failure)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            failures,
+            [delegated.then_some(tau_proto::ExternalAgentMessageFailure::Rejected)]
+        );
+    }
+}
+
 /// The unpinned authentication seam delivers to the exact recipient only after
 /// successful original-target callback authentication.
 #[test]

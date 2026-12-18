@@ -120,13 +120,13 @@ impl Harness {
             None => (&local.local.owner.main, None),
             Some(lane)
                 if lane.assignment.issuer == local.local.owner.main
+                    && self.exposes_peer_message(&local.local.owner.main.agent)
                     && match &lane.authority {
                         PeerLaneAuthority::Session { .. } => {
                             lane.source() == Some(&remote.local.owner.main)
                                 && lane.authority.connection().is_none_or(|pair| {
                                     pair == (local.local.generation, remote.local.generation)
                                 })
-                                && self.exposes_peer_message(&local.local.owner.main.agent)
                         }
                         PeerLaneAuthority::Denied { .. } => false,
                         PeerLaneAuthority::Connected {
@@ -142,11 +142,7 @@ impl Harness {
                         PeerLaneAuthority::Independent {
                             remote_main,
                             source,
-                        } => {
-                            source == actor
-                                && *remote_main == remote.local.owner.main
-                                && self.exposes_peer_message(&local.local.owner.main.agent)
-                        }
+                        } => source == actor && *remote_main == remote.local.owner.main,
                     } =>
             {
                 (&lane.assignment.target, Some(lane.assignment.generation))
