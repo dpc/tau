@@ -185,7 +185,25 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         &main,
         json!({"operation":"assign","purpose":"Triage incoming reports","source":format!("!route:{}", channel.locator),"target":worker}),
     );
-    assert!(invoke(&mut h, &sink, &worker, "message", msg(&other)).is_none());
+    let (denied, dispatch) = invoke_tracked(&mut h, &sink, &worker, "message", msg(&other));
+    assert!(dispatch.is_none());
+    let assert_error_display = |h: &Harness, call: &ToolCallId, recipient, reason| {
+        let error = event_log_events(h)
+            .into_iter()
+            .find_map(|e| match e {
+                Event::ToolError(error) if error.call_id == *call => Some(error),
+                _ => None,
+            })
+            .expect("native tool error");
+        assert!(error.message.contains(reason), "{}", error.message);
+        let display = error.display.expect("native error display");
+        assert_eq!(display.args, recipient);
+        assert_eq!(display.stats.bytes, Some(4));
+        assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+        assert!(display.status_text.is_empty());
+        assert_eq!(display.parent_call_id, None);
+    };
+    assert_error_display(&h, &denied, other.as_str(), "no authorized outbound");
     assert!(!event_log_events(&h).iter().any(|e| matches!(e,
         Event::AgentMessageReceived(m) if m.sender_id == worker && m.recipient_id == main
     )));
@@ -388,6 +406,17 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         ),
         ChannelRouteOutcome::Updated
     );
+    let terminal = event_log_events(&h)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::ToolResultDisplay(r) if r.call_id == confirmed.call_id => r.display,
+            _ => None,
+        })
+        .expect("native send terminal display");
+    assert_eq!(terminal.args, address);
+    assert_eq!(terminal.stats.bytes, Some(4));
+    assert_eq!(terminal.status_text, "ok");
+    assert_eq!(terminal.parent_call_id, None);
     let mut reaction = tau_proto::MessageReactionAdded::new(
         tau_proto::RawMessagePublisherId::new("bridge"),
         tau_proto::MessageAgentTarget::new(worker.as_str()),
@@ -432,7 +461,7 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         out(&mut h, &sink, finish()),
         ChannelRouteOutcome::Rejected { .. }
     ));
-    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(error) if error.call_id==work.call_id && error.message.contains("unknown:"))));
+    assert_error_display(&h, &work.call_id, locator.as_str(), "unknown:");
     // A reconnect loses the offer. Re-offering the exact path restores
     // ordinary sends without any intervening inbound delivery.
     h.handle_disconnect(&source);

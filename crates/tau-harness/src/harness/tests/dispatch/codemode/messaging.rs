@@ -298,7 +298,7 @@ assert "backing" not in info[0]["actions"][0], info
 assert info[0]["actions"][0]["modes"] == ["upload"], info
 files = [{"blob":"0123456789abcdef01234567", "filename":"test.txt", "content_type":"text/plain"}]
 assert isinstance(await tools.message(recipient_id=room, attachments=files, attachment_mode="reference"), ToolError)
-send = tools.message(recipient_id=room, attachments=files, attachment_mode="upload", options={"mention":True})
+send = tools.message(recipient_id=room, message="café\n☕", attachments=files, attachment_mode="upload", options={"mention":True})
 await send
 "#,
         )],
@@ -347,6 +347,25 @@ await send
         Some("test.txt")
     );
     assert_eq!(work.arguments.options["mention"], true);
+    let assert_message_display = |display: &tau_proto::ToolUseState, status_text| {
+        assert_eq!(display.args, "!bridge/room");
+        assert_eq!(display.stats.lines, Some(2));
+        assert_eq!(display.stats.bytes, Some(9));
+        assert_eq!(display.status_text, status_text);
+        assert_eq!(
+            display.parent_call_id.as_ref().map(ToolCallId::as_str),
+            Some("outer"),
+        );
+    };
+    let progress = event_log_events(&h)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::ToolProgress(p) if p.call_id == work.call_id => p.display,
+            _ => None,
+        })
+        .expect("native send progress display before bridge receipt");
+    assert_message_display(&progress, tau_proto::PROGRESS_INDICATOR_TEXT);
+    assert_eq!(progress.status, tau_proto::ToolUseStatus::InProgress);
     let outbound = |request| ChannelRouteOperation::Outbound { request };
     let attempt = work.attempt;
     let admit = || outbound(OutboundRequest::Admit { attempt });
@@ -385,6 +404,15 @@ await send
         ChannelRouteOutcome::Rejected { .. }
     ));
     assert_eq!(snippet_result_for(&mut h, "next").as_text(), Some("sent"));
+    let terminal = event_log_events(&h)
+        .into_iter()
+        .find_map(|e| match e {
+            Event::ToolResultDisplay(r) if r.call_id == work.call_id => r.display,
+            _ => None,
+        })
+        .expect("native send terminal display");
+    assert_message_display(&terminal, "ok");
+    assert_eq!(terminal.status, tau_proto::ToolUseStatus::Success);
     h.shutdown().expect("shutdown");
 }
 

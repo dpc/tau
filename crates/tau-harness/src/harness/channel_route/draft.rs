@@ -16,6 +16,8 @@ pub(crate) struct DraftCompletion {
     pub parties: [(RouteMember, u64); 2],
     /// Exact live offer for a native draft; absent for peer reports.
     pub native: Option<(ConnectionId, tau_proto::ObservationId)>,
+    /// Compact summary of the attempted native message.
+    display: Option<tau_proto::ToolUseState>,
 }
 
 impl Harness {
@@ -26,6 +28,7 @@ impl Harness {
         locator: &RouteLocator,
         attempted: String,
         call: (ToolCallId, ToolName, tau_proto::ToolType),
+        display: Option<tau_proto::ToolUseState>,
     ) -> Result<(), String> {
         if attempted.len() > 64 * 1024 {
             return Err("Message not sent. Local draft exceeds 64 KiB.".into());
@@ -54,6 +57,7 @@ impl Harness {
                 refused,
                 parties: [main, worker],
                 native: Some(native),
+                display,
             },
             body,
         )
@@ -108,6 +112,7 @@ impl Harness {
                 call,
                 refused,
                 native: None,
+                display: None,
                 parties: [main, worker],
             },
             body,
@@ -173,6 +178,14 @@ impl Harness {
         let error = error.map_or(n.refused, |s| {
             format!("Message not sent. Local draft delivery failed: {s}")
         });
-        self.finish_harness_owned_tool_with_error(&n.caller, call, name, ty, error, None);
+        self.finish_harness_owned_tool_with_display_error(
+            &n.caller,
+            call,
+            name,
+            ty,
+            error,
+            None,
+            super::outbound::outbound_error_display(n.display),
+        );
     }
 }

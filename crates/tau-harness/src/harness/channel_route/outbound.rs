@@ -1,6 +1,6 @@
 //! Live native authority. Ordinary role grants and selected delegations are
 //! independent paths; a dispatch pins the chosen path through completion.
-use tau_proto::ObservationId;
+use tau_proto::{ObservationId, ToolUseState, ToolUseStatus};
 
 use super::*;
 
@@ -35,6 +35,18 @@ pub(super) struct Attempt {
     operation: String,
     grant: Grant,
     visible: ToolName,
+    /// Recipient and text size captured before handing delivery to the bridge.
+    display: Option<ToolUseState>,
+}
+
+/// Preserve the message summary, letting the terminal diagnostic label
+/// failures.
+pub(super) fn outbound_error_display(display: Option<ToolUseState>) -> Option<ToolUseState> {
+    display.map(|mut display| {
+        display.status = ToolUseStatus::Error;
+        display.status_text.clear();
+        display
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -407,7 +419,7 @@ impl Harness {
                 a.visible,
                 tau_proto::ToolType::Function,
                 tau_proto::json_to_cbor(value),
-                None,
+                a.display,
             ),
             other => {
                 let message = match other {
@@ -417,13 +429,14 @@ impl Harness {
                     OutboundReceipt::NotStarted(s) => format!("not_started: {s}"),
                     OutboundReceipt::Confirmed(_) => unreachable!(),
                 };
-                self.finish_harness_owned_tool_with_error(
+                self.finish_harness_owned_tool_with_display_error(
                     actor,
                     a.call,
                     a.visible,
                     tau_proto::ToolType::Function,
                     message,
                     None,
+                    outbound_error_display(a.display),
                 );
             }
         }

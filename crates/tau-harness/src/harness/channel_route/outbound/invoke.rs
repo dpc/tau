@@ -28,7 +28,29 @@ impl Harness {
         call: &AgentToolCall,
         visible: ToolName,
     ) {
-        let result = self.dispatch_outbound_call(actor, call, &visible);
+        let display = (call.name.as_str() == crate::message_tool_display::MESSAGE_TOOL_NAME)
+            .then(|| crate::message_tool_display(&call.arguments));
+        if let Some(mut progress) = display.clone() {
+            progress.status = ToolUseStatus::InProgress;
+            progress.status_text = tau_proto::PROGRESS_INDICATOR_TEXT.to_owned();
+            progress.parent_call_id = self
+                .tool_routing
+                .tool_runtime
+                .exec_inner_calls
+                .get(&call.id)
+                .map(|owner| owner.parent_call_id.clone());
+            self.publish_for_agent(
+                actor,
+                Event::ToolProgress(tau_proto::ToolProgress {
+                    call_id: call.id.clone(),
+                    tool_name: visible.clone(),
+                    message: None,
+                    progress: None,
+                    display: Some(progress),
+                }),
+            );
+        }
+        let result = self.dispatch_outbound_call(actor, call, &visible, display.clone());
         match result {
             Ok(None) => {}
             Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
@@ -37,15 +59,16 @@ impl Harness {
                 visible,
                 call.tool_type,
                 value,
-                None,
+                display,
             ),
-            Err(error) => self.finish_harness_owned_tool_with_error(
+            Err(error) => self.finish_harness_owned_tool_with_display_error(
                 actor,
                 call.id.clone(),
                 visible,
                 call.tool_type,
                 error,
                 None,
+                outbound_error_display(display),
             ),
         }
     }
@@ -81,6 +104,7 @@ impl Harness {
         actor: &AgentId,
         call: &AgentToolCall,
         visible: &ToolName,
+        display: Option<ToolUseState>,
     ) -> Result<Option<CborValue>, String> {
         let (address, args) = arguments::parse(call)?;
         let describe = args.operation == "describe";
@@ -154,6 +178,7 @@ impl Harness {
                 &offer.destination.resource.locator,
                 body,
                 (call.id.clone(), visible.clone(), call.tool_type),
+                display,
             )?;
             return Ok(None);
         }
@@ -190,6 +215,7 @@ impl Harness {
             operation: action.name.clone(),
             grant: grant.clone(),
             visible: visible.clone(),
+            display,
         };
         let invoke = OutboundInvoke {
             session_id: self.session_runtime.current_session_id.clone(),

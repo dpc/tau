@@ -108,18 +108,23 @@ fn native_drafts_stay_local_until_worker_sends_again() {
             })
             .collect::<Vec<_>>()
     };
-    let assert_error = |h: &Harness, id: ToolCallId, expected: &str| {
+    let assert_error = |h: &Harness, id: ToolCallId, expected: &str, body: &str| {
         let errors = event_log_events(h)
             .into_iter()
             .filter_map(|e| match e {
-                Event::ToolError(err) if err.call_id == id => Some(err.message),
+                Event::ToolError(err) if err.call_id == id => Some(err),
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert!(
-            matches!(errors.as_slice(), [error] if error.contains(expected)),
+            matches!(errors.as_slice(), [error] if error.message.contains(expected)),
             "{id}: {errors:?}"
         );
+        let display = errors[0].display.as_ref().expect("native draft display");
+        assert_eq!(display.args, locator);
+        assert_eq!(display.stats.bytes, Some(body.len() as u64));
+        assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+        assert!(display.status_text.is_empty());
     };
     assert!(
         outbound::invoke(
@@ -143,7 +148,12 @@ fn native_drafts_stay_local_until_worker_sends_again() {
     let role = h.config.available_roles.remove("engineer").expect("role");
     release(&mut h);
     assert!(drafts(&h).is_empty());
-    assert_error(&h, id, "Local draft delivery failed");
+    assert_error(
+        &h,
+        id,
+        "Local draft delivery failed",
+        "intercepted original",
+    );
     h.config.available_roles.insert("engineer".into(), role);
     let observer = park(&mut h, tau_proto::EventName::AGENT_MESSAGE_RECEIVED);
     let (id, dispatch) = send(&mut h, "retired while intercepted");
@@ -164,7 +174,12 @@ fn native_drafts_stay_local_until_worker_sends_again() {
     );
     release(&mut h);
     assert!(drafts(&h).is_empty());
-    assert_error(&h, id, "Local draft delivery failed");
+    assert_error(
+        &h,
+        id,
+        "Local draft delivery failed",
+        "retired while intercepted",
+    );
     let key = tau_proto::ObservationId::random();
     let fresh = OutboundDestination { key, ..offer };
     assert!(matches!(
@@ -180,7 +195,7 @@ fn native_drafts_stay_local_until_worker_sends_again() {
     for body in ["first body", "second body"] {
         let (id, dispatch) = send(&mut h, body);
         assert!(dispatch.is_none());
-        assert_error(&h, id, &format!("@{main} received the draft"));
+        assert_error(&h, id, &format!("@{main} received the draft"), body);
     }
     let received = drafts(&h);
     assert_eq!(received.len(), 2);
