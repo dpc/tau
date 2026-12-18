@@ -447,6 +447,139 @@ fn codemode_tool_summary_groups_turns_and_prompts_from_retained_events() {
     assert_eq!(text.matches("First final answer").count(), 1, "{text}");
 }
 
+/// Aggregates the producer's result severity for ordinary and nested calls.
+#[test]
+fn tool_summaries_count_terminal_severity() {
+    use tau_proto::{PromptOriginator, ToolName, ToolType, ToolUseState, ToolUseStatus};
+
+    let calls = [
+        ("nonzero", "shell"),
+        ("timeout", "shell"),
+        ("not-recorded", "papercut"),
+        ("failed", "external_tool"),
+        ("cancelled", "external_tool"),
+    ];
+    for mode in ["summarize-turn", "summarize-prompt"] {
+        for nested in [false, true] {
+            let (_term, handle, vt) = setup(100, 24);
+            let mut renderer = EventRenderer::new(
+                handle.clone(),
+                tau_cli_term::CompletionData::new(),
+                cli_test_theme(),
+            );
+            renderer.apply_setting("show-tools", if nested { "off" } else { mode });
+            renderer.apply_setting("show-codemode-tools", if nested { mode } else { "off" });
+
+            let label = if nested { "codemode" } else { "tools" };
+            let assert_summary = |counts| {
+                sync(&handle);
+                assert!(
+                    vt.screen_contains(100, &format!("{label} {counts}")),
+                    "{mode}, nested={nested}: {:?}",
+                    vt.screen_text(100)
+                );
+            };
+            let declared_calls = if nested {
+                &[("parent", "exec")][..]
+            } else {
+                &calls[..]
+            };
+            let items = declared_calls
+                .iter()
+                .map(|&(id, name)| {
+                    ContextItem::ToolCall(ToolCallItem {
+                        call_id: id.into(),
+                        name: ToolName::new(name),
+                        tool_type: ToolType::Function,
+                        arguments: CborValue::Null,
+                        raw_arguments_json: None,
+                        responses_envelope: None,
+                    })
+                })
+                .collect();
+            renderer.handle(&Event::ProviderResponseFinished(finished_response(
+                "turn", items,
+            )));
+
+            for (id, name) in calls {
+                let mut event = tool_started(id, name, CborValue::Null);
+                let Event::ToolStarted(start) = &mut event else {
+                    unreachable!()
+                };
+                start.agent_id = agent_id("main");
+                start.parent_call_id = nested.then(|| "parent".into());
+                renderer.handle(&event);
+            }
+
+            let result = |id: &str, name: &str, display| {
+                Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+                    call_id: id.into(),
+                    tool_name: ToolName::new(name),
+                    tool_type: ToolType::Function,
+                    kind: tau_proto::ToolResultKind::Final,
+                    display,
+                    originator: PromptOriginator::User,
+                })
+            };
+            renderer.handle(&result(
+                "nonzero",
+                "shell",
+                Some(ToolUseState {
+                    info_chips: vec!["exit: 7".into()],
+                    ..Default::default()
+                }),
+            ));
+            renderer.handle(&result(
+                "timeout",
+                "shell",
+                Some(ToolUseState {
+                    status: ToolUseStatus::Error,
+                    status_text: "timeout".into(),
+                    ..Default::default()
+                }),
+            ));
+            renderer.handle(&Event::ToolBackgroundResultDisplay(
+                tau_proto::ToolBackgroundResultDisplay {
+                    call_id: "not-recorded".into(),
+                    tool_name: ToolName::new("papercut"),
+                    tool_type: ToolType::Function,
+                    display: Some(ToolUseState {
+                        status: ToolUseStatus::Warning,
+                        status_text: "not recorded".into(),
+                        ..Default::default()
+                    }),
+                    originator: PromptOriginator::User,
+                },
+            ));
+            assert_summary("3/5 ok: 1 warn: 1 err: 1 …");
+            renderer.handle(&Event::ToolError(ToolError {
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: "failed".into(),
+                tool_name: ToolName::new("external_tool"),
+                tool_type: ToolType::Function,
+                message: "failed".into(),
+                details: None,
+                display: Some(ToolUseState::default()),
+                originator: PromptOriginator::User,
+            }));
+            renderer.handle(&Event::ToolCancelled(ToolCancelled {
+                output: None,
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: "cancelled".into(),
+                tool_name: ToolName::new("external_tool"),
+                tool_type: ToolType::Function,
+                display: None,
+            }));
+            if nested {
+                renderer.handle(&result("parent", "exec", None));
+            }
+            assert_summary("5/5 ok: 1 warn: 1 err: 3");
+        }
+    }
+}
+
 /// Any extension's ordered text updates share the existing live payload path.
 /// They keep the argument label and disappear with the terminal, including late
 /// duplicate deliveries which must not create an orphan history row.

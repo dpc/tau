@@ -513,11 +513,14 @@ impl ToolCallDisplay {
     }
 }
 
+/// Aggregate presentation counters for one direct or codemode summary.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ToolSummaryDisplay {
     pub(crate) total: u64,
     pub(crate) completed: u64,
     pub(crate) ok: u64,
+    /// Results whose producer reported a non-fatal warning.
+    pub(crate) warn: u64,
     pub(crate) err: u64,
     pub(crate) matches: u64,
     pub(crate) lines: u64,
@@ -988,6 +991,12 @@ pub(crate) fn build_tool_summary_display(summary: &ToolSummaryDisplay) -> ToolCa
         suffixes.push(tool_suffix(
             format!("ok: {}", summary.ok),
             ToolStatus::Success,
+        ));
+    }
+    if 0 < summary.warn {
+        suffixes.push(tool_suffix(
+            format!("warn: {}", summary.warn),
+            ToolStatus::Warning,
         ));
     }
     if 0 < summary.err {

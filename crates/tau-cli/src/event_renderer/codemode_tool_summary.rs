@@ -140,7 +140,7 @@ impl EventRenderer {
         blocks: Option<[BlockId; 2]>,
         display: Option<&tau_proto::ToolUseState>,
         diff: Option<&tau_proto::ToolUsePayload>,
-        is_error: bool,
+        outcome: TerminalToolOutcome<'_>,
     ) {
         for block_id in blocks.into_iter().flatten() {
             if let Some(summary) = self
@@ -149,7 +149,7 @@ impl EventRenderer {
                 .codemode_summary_stats
                 .get_mut(&block_id)
             {
-                Self::accumulate_tool_summary_result(&mut summary.stats, display, diff, is_error);
+                Self::accumulate_tool_summary_result(&mut summary.stats, display, diff, outcome);
             }
             self.update_codemode_summary(block_id);
         }

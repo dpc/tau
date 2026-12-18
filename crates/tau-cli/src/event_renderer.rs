@@ -19,7 +19,7 @@ use tau_cli_term::RendererDeliveryId;
 use tau_config::settings as path_tau_config_settings;
 use tau_proto::{
     CborValue, ContentPart, ContextItem, ContextRole, Event, MessageItem,
-    ProviderResponseTextDelta, UnixMicros,
+    ProviderResponseTextDelta, ToolUseStatus, UnixMicros,
 };
 
 const MAX_SUBMITTED_PROMPT_CORRELATIONS: usize = 64;
@@ -3138,13 +3138,13 @@ impl EventRenderer {
         block_id: Option<tau_cli_term::BlockId>,
         display: Option<&tau_proto::ToolUseState>,
         diff: Option<&tau_proto::ToolUsePayload>,
-        is_error: bool,
+        outcome: TerminalToolOutcome<'_>,
     ) {
         let Some(block_id) = block_id else {
             return;
         };
         if let Some(summary) = self.transcript.status.tool_summaries.get_mut(&block_id) {
-            Self::accumulate_tool_summary_result(summary, display, diff, is_error);
+            Self::accumulate_tool_summary_result(summary, display, diff, outcome);
         }
         let finished = self
             .transcript
@@ -3180,13 +3180,17 @@ impl EventRenderer {
         summary: &mut ToolSummaryDisplay,
         display: Option<&tau_proto::ToolUseState>,
         diff: Option<&tau_proto::ToolUsePayload>,
-        is_error: bool,
+        outcome: TerminalToolOutcome<'_>,
     ) {
         summary.completed += 1;
-        if is_error {
-            summary.err += 1;
-        } else {
-            summary.ok += 1;
+        let status = outcome.status(display.map_or(ToolUseStatus::Success, |d| d.status));
+        match (outcome, status) {
+            // Cancellation retains its existing place in the unsuccessful
+            // total, even though an individual cancellation row is a warning.
+            (TerminalToolOutcome::Cancelled, _) | (_, ToolUseStatus::Error) => summary.err += 1,
+            (_, ToolUseStatus::Warning) => summary.warn += 1,
+            (_, ToolUseStatus::Success) => summary.ok += 1,
+            (_, ToolUseStatus::InProgress) => unreachable!("terminal tool status settled above"),
         }
         if let Some(display) = display {
             summary.matches += display.stats.matches.unwrap_or(0);
@@ -8659,7 +8663,7 @@ impl EventRenderer {
         }
     }
 
-    /// Projects borrowed success-terminal fields without constructing another
+    /// Projects borrowed result-terminal fields without constructing another
     /// complete result DTO around a potentially large display payload.
     fn handle_tool_result_fields(
         &mut self,
@@ -8743,9 +8747,14 @@ impl EventRenderer {
             prior.summary_block_id,
             (!is_blocker).then_some(descriptor).flatten(),
             diff.as_ref(),
-            false,
+            TerminalToolOutcome::Result,
         );
-        self.record_codemode_summary_result(summary_blocks, descriptor, diff.as_ref(), false);
+        self.record_codemode_summary_result(
+            summary_blocks,
+            descriptor,
+            diff.as_ref(),
+            TerminalToolOutcome::Result,
+        );
         self.record_tool_result_block(prior.history_block_id, display, diff);
         self.render_model_status_after_tool_completion(known_main_tool);
     }
@@ -8920,13 +8929,16 @@ impl EventRenderer {
                 wait_timeout.or(prior.effective_tool_timeout),
             );
         }
+        let outcome = TerminalToolOutcome::Error {
+            canonical_message: error.message,
+        };
         self.record_tool_summary_result(
             prior.summary_block_id,
             (!is_blocker).then_some(error.descriptor).flatten(),
             None,
-            true,
+            outcome,
         );
-        self.record_codemode_summary_result(summary_blocks, error.descriptor, None, true);
+        self.record_codemode_summary_result(summary_blocks, error.descriptor, None, outcome);
         self.record_plain_finished_tool_block(prior.history_block_id, display, "tool-error");
         self.render_model_status_after_tool_completion(known_main_tool);
     }
@@ -9015,8 +9027,9 @@ impl EventRenderer {
                 wait_timeout.or(prior.effective_tool_timeout),
             );
         }
-        self.record_tool_summary_result(prior.summary_block_id, None, None, true);
-        self.record_codemode_summary_result(summary_blocks, None, None, true);
+        let outcome = TerminalToolOutcome::Cancelled;
+        self.record_tool_summary_result(prior.summary_block_id, None, None, outcome);
+        self.record_codemode_summary_result(summary_blocks, None, None, outcome);
         self.record_plain_finished_tool_block(prior.history_block_id, display, "tool-cancelled");
         self.render_model_status_after_tool_completion(known_main_tool);
     }

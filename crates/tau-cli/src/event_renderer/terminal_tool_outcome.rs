@@ -14,6 +14,20 @@ pub(super) enum TerminalToolOutcome<'a> {
     Cancelled,
 }
 
+impl TerminalToolOutcome<'_> {
+    /// Settle the producer's status using the canonical terminal event.
+    pub(super) fn status(self, reported: ToolUseStatus) -> ToolUseStatus {
+        match self {
+            Self::Result => match reported {
+                ToolUseStatus::InProgress => ToolUseStatus::Success,
+                status => status,
+            },
+            Self::Error { .. } => ToolUseStatus::Error,
+            Self::Cancelled => ToolUseStatus::Warning,
+        }
+    }
+}
+
 /// Borrowed fields shared by foreground and background tool-error terminals.
 pub(super) struct BorrowedToolError<'a> {
     /// Stable call identity used to finish runtime state.
@@ -40,14 +54,12 @@ pub(super) fn normalize_terminal_tool_use_state(
     mut descriptor: ToolUseState,
     outcome: TerminalToolOutcome<'_>,
 ) -> ToolUseState {
+    let status = outcome.status(descriptor.status);
     match outcome {
         TerminalToolOutcome::Result => {
-            if matches!(
-                descriptor.status,
-                ToolUseStatus::Error | ToolUseStatus::Warning
-            ) {
+            if matches!(status, ToolUseStatus::Error | ToolUseStatus::Warning) {
                 if descriptor.status_text.trim().is_empty() {
-                    descriptor.status_text = if descriptor.status == ToolUseStatus::Error {
+                    descriptor.status_text = if status == ToolUseStatus::Error {
                         "err"
                     } else {
                         "warn"
@@ -55,14 +67,12 @@ pub(super) fn normalize_terminal_tool_use_state(
                     .to_owned();
                 }
             } else {
-                descriptor.status = ToolUseStatus::Success;
                 descriptor.status_text = "ok".to_owned();
             }
         }
         TerminalToolOutcome::Error { canonical_message } => {
             let retain_producer_label = descriptor.status == ToolUseStatus::Error
                 && !descriptor.status_text.trim().is_empty();
-            descriptor.status = ToolUseStatus::Error;
             if !retain_producer_label {
                 descriptor.status_text = if canonical_message.trim().is_empty() {
                     "err".to_owned()
@@ -78,9 +88,9 @@ pub(super) fn normalize_terminal_tool_use_state(
             }
         }
         TerminalToolOutcome::Cancelled => {
-            descriptor.status = ToolUseStatus::Warning;
             descriptor.status_text = "cancelled".to_owned();
         }
     }
+    descriptor.status = status;
     descriptor
 }
