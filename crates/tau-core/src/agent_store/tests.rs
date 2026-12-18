@@ -706,7 +706,7 @@ fn historical_agent_reopen_rejects_foreign_writer_and_replaced_creation() {
     assert!(matches!(
         prepare(&store, replacement).recover(),
         Err(AgentStoreError::Persistence(
-            PersistenceAdmissionError::Lifecycle(_)
+            PersistenceAdmissionError::StreamLocked
         ))
     ));
     assert!(agent_is_locked(temp.path(), agent_id.as_str()).expect("foreign writer still locked"));

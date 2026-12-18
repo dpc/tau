@@ -712,6 +712,10 @@ operator command for saved agents. Committed and already-unloaded outcomes
 succeed; typed rejections fail. A timeout, EOF, disconnect, or malformed result
 after request transmission is indeterminate and reports
 `outcome unknown; retry safely`.
+`tau agent load <session-id> <agent-id>` follows the same retry rules for
+completed delegates. `:agent load <id>` changes membership, while `:agent resume`
+changes navigation. Keep drafts addressed to unloaded agents for explicit
+resubmission after load.
 The provider setup CLI owns credential-free per-instance settings publication
 and harness-layout secret initialization. Exact target selection and
 secret-first/settings-last ordering follow

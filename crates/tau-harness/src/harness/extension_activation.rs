@@ -1969,6 +1969,7 @@ impl Harness {
             | HarnessInputMessage::GetRenderedToolDefinitions(_)
             | HarnessInputMessage::GetCurrentSession(_)
             | HarnessInputMessage::GetSessionAgentList(_)
+            | HarnessInputMessage::LoadSessionAgent(_)
             | HarnessInputMessage::UnloadSessionAgent(_)
             | HarnessInputMessage::UiDebugEventStatsRequest(_)
             | HarnessInputMessage::UiShutdownRequest(_)

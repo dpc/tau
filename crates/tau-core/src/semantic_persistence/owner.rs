@@ -158,6 +158,8 @@ pub enum PersistenceAdmissionError {
     NotPrepared,
     /// Explicit existing-stream preparation found no canonical journal.
     StreamNotFound,
+    /// Another owner holds the historical writer lock.
+    StreamLocked,
     /// The stream is poisoned after rollback could not be proven.
     Poisoned,
     /// The stream failed non-destructive first creation.
@@ -290,6 +292,7 @@ impl fmt::Display for PersistenceAdmissionError {
             Self::Unavailable => formatter.write_str("semantic persistence is unavailable"),
             Self::StaleLease => formatter.write_str("semantic persistence lease is stale"),
             Self::NotPrepared => formatter.write_str("semantic persistence stream is not prepared"),
+            Self::StreamLocked => formatter.write_str("historical agent writer is locked"),
             Self::StreamNotFound => {
                 formatter.write_str("semantic persistence stream was not found")
             }
@@ -1540,7 +1543,7 @@ impl SemanticPersistenceOwner {
         &self,
         agent_id: tau_proto::AgentId,
         journal_path: PathBuf,
-        expected_creation: Option<tau_proto::ObservationId>,
+        expected_creation: Option<super::HistoricalCreation>,
     ) -> Result<PreparedAgentStream, PersistenceAdmissionError> {
         let lease = self.register(
             StreamIdentity::Agent(agent_id),

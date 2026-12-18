@@ -386,7 +386,11 @@ fn valid_headless_noop(text: &str) -> bool {
             | [":agent"]
             | [":agent", "new"]
             | [":agent", "switch" | "suspend" | "resume" | "auto"]
-            | [":agent", "switch" | "suspend" | "resume" | "auto", _]
+            | [
+                ":agent",
+                "switch" | "load" | "suspend" | "resume" | "auto",
+                _
+            ]
             | [":agent", "name", _, _, ..]
     )
 }

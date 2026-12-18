@@ -1150,68 +1150,7 @@ fn cold_restored_completed_worker_is_ordinary_and_remains_loaded() {
     let sp = td.path().join("state");
     let worker_agent_id = {
         let mut h = echo_harness(&sp).expect("start");
-        h.config.selected_model = Some("test/model".into());
-        let _delegate_events = connect_test_tool(&mut h, "conn-cold-delegate");
-        let parent_cid = ensure_test_user_agent(&mut h);
-        let parent_agent_id = durable_agent_id_for_conversation(&h, &parent_cid);
-        h.tool_routing
-            .tool_runtime
-            .tool_agents
-            .insert("cold-delegate-call".into(), parent_cid);
-
-        let mut query = ext_query("q-cold-completed");
-        query.tool_call_id = Some("cold-delegate-call".into());
-        h.handle_start_agent_request(&crate::test_connection_id("conn-cold-delegate"), query)
-            .expect("start worker");
-        let worker_cid = ext_query_cid(&h, "q-cold-completed").expect("worker conversation");
-        let worker_agent_id = durable_agent_id_for_conversation(&h, &worker_cid);
-        let worker_prompt_id = h
-            .prompt_coordination
-            .prompt_runtime
-            .agents
-            .iter()
-            .find_map(|(prompt_id, cid)| (cid == &worker_cid).then_some(prompt_id.clone()))
-            .expect("worker prompt");
-        let mut completed = provider_text_response(
-            &worker_prompt_id,
-            worker_agent_id.clone(),
-            "worker complete",
-        );
-        completed.originator = tau_proto::PromptOriginator::Extension {
-            name: crate::test_extension_name("conn-cold-delegate"),
-            query_id: "q-cold-completed".to_owned(),
-        };
-        h.handle_provider_response_finished(completed)
-            .expect("complete worker");
-
-        let worker = h
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(&worker_cid)
-            .expect("detached worker");
-        assert!(worker.identity.originator.is_user());
-        assert!(worker.identity.source_connection.is_none());
-        assert!(worker.identity.parent_tool_call_id.is_none());
-        assert_eq!(
-            h.agent_runtime
-                .agent_registry
-                .navigation_modes
-                .get(&worker_agent_id),
-            Some(&tau_proto::AgentNavigationMode::ActiveAuto)
-        );
-        let creation = h
-            .session_runtime
-            .agent_store
-            .snapshot_agent_events_for_test(worker_agent_id.as_str())
-            .expect("worker journal")
-            .into_iter()
-            .find_map(|record| match record.event {
-                Event::AgentStarted(started) => Some(started),
-                _ => None,
-            })
-            .expect("worker creation");
-        assert_eq!(creation.parent_agent.as_ref(), Some(&parent_agent_id));
+        let worker_agent_id = completed_delegate(&mut h);
         h.shutdown().expect("shutdown first boot");
         worker_agent_id
     };
@@ -2138,4 +2077,274 @@ fn configured_input_wait_bounds_drive_wait_registration() {
         now.checked_add(path_std_time::Duration::from_secs(7 * 60))
     );
     h.shutdown().expect("shutdown");
+}
+fn completed_delegate(h: &mut Harness) -> AgentId {
+    h.config.selected_model = Some("test/model".into());
+    let _delegate_events = connect_test_tool(h, "conn-cold-delegate");
+    let parent_cid = ensure_test_user_agent(h);
+    let parent_agent_id = durable_agent_id_for_conversation(h, &parent_cid);
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert("cold-delegate-call".into(), parent_cid);
+
+    let mut query = ext_query("q-cold-completed");
+    query.tool_call_id = Some("cold-delegate-call".into());
+    h.handle_start_agent_request(&crate::test_connection_id("conn-cold-delegate"), query)
+        .expect("start worker");
+    let worker_cid = ext_query_cid(h, "q-cold-completed").expect("worker conversation");
+    let worker_agent_id = durable_agent_id_for_conversation(h, &worker_cid);
+    let worker_prompt_id = h
+        .prompt_coordination
+        .prompt_runtime
+        .agents
+        .iter()
+        .find_map(|(prompt_id, cid)| (cid == &worker_cid).then_some(prompt_id.clone()))
+        .expect("worker prompt");
+    let mut completed = provider_text_response(
+        &worker_prompt_id,
+        worker_agent_id.clone(),
+        "worker complete",
+    );
+    completed.originator = tau_proto::PromptOriginator::Extension {
+        name: crate::test_extension_name("conn-cold-delegate"),
+        query_id: "q-cold-completed".to_owned(),
+    };
+    h.handle_provider_response_finished(completed)
+        .expect("complete worker");
+
+    let worker = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get(&worker_cid)
+        .expect("detached worker");
+    assert!(worker.identity.originator.is_user());
+    assert!(worker.identity.source_connection.is_none());
+    assert!(worker.identity.parent_tool_call_id.is_none());
+    assert_eq!(
+        h.agent_runtime
+            .agent_registry
+            .navigation_modes
+            .get(&worker_agent_id),
+        Some(&tau_proto::AgentNavigationMode::ActiveAuto)
+    );
+    let creation = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(worker_agent_id.as_str())
+        .expect("worker journal")
+        .into_iter()
+        .find_map(|record| match record.event {
+            Event::AgentStarted(started) => Some(started),
+            _ => None,
+        })
+        .expect("worker creation");
+    assert_eq!(creation.parent_agent.as_ref(), Some(&parent_agent_id));
+    worker_agent_id
+}
+use tau_proto::LoadSessionAgentOutcome as Loaded;
+
+use super::super::agent_unload::{directed_outcome, request};
+use super::super::agent_unload_storage::{connect_operator, drive_storage_until, request_unload};
+
+fn request_load(h: &mut Harness, id: &AgentId, key: &str) {
+    h.handle_client_message(
+        &crate::test_connection_id("operator"),
+        HarnessInputMessage::LoadSessionAgent(tau_proto::LoadSessionAgent {
+            request_id: key.into(),
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: id.clone(),
+        }),
+    )
+    .expect("load request");
+}
+
+fn load_result(frames: &Arc<Mutex<Vec<RoutedFrame>>>, key: &str) -> Option<Loaded> {
+    frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .find_map(|frame| match &frame.frame {
+            HarnessOutputMessage::LoadSessionAgentResult(result)
+                if result.request.request_id == key =>
+            {
+                Some(result.outcome)
+            }
+            _ => None,
+        })
+}
+
+#[test]
+fn operator_reload_completed_delegate_before_release_and_after_restart() {
+    for restart in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let sp = td.path().join("state");
+        let mut h = echo_harness(&sp).expect("start");
+        let id = completed_delegate(&mut h);
+        let mut frames = connect_operator(&mut h);
+        let unload = request(id.clone());
+        request_unload(&mut h, &unload);
+        assert_eq!(
+            directed_outcome(&frames, &unload),
+            Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+        );
+        if restart {
+            h.shutdown().expect("shutdown");
+            drop(h);
+            h = echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+                .expect("resume");
+            frames = connect_operator(&mut h);
+        }
+        request_load(&mut h, &id, "load");
+        request_load(&mut h, &id, "dup");
+        assert_eq!(load_result(&frames, "dup"), Some(Loaded::Busy));
+        drive_storage_until(&mut h, |_| load_result(&frames, "load").is_some());
+        assert_eq!(load_result(&frames, "load"), Some(Loaded::Loaded));
+        request_load(&mut h, &id, "again");
+        assert_eq!(load_result(&frames, "again"), Some(Loaded::AlreadyLoaded));
+        let registry = &h.agent_runtime.agent_registry;
+        assert_eq!(
+            registry.navigation_modes[&id],
+            tau_proto::AgentNavigationMode::Active
+        );
+        let worker = &registry.agents[&registry.agent_routes[&id]];
+        assert!(worker.identity.originator.is_user());
+        assert!(worker.dispatch.next_prompt_index > 0);
+        assert!(!h.agent_has_accepted_work(&id, &id));
+        let history = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("journal");
+        assert_eq!(
+            history
+                .iter()
+                .filter(|r| matches!(r.event, Event::AgentInferenceDispatchStarted(_)))
+                .count(),
+            1
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn operator_reload_refuses_locked_missing_and_rejected_membership() {
+    use super::super::agent_unload_storage::await_cold_storage;
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let id = completed_delegate(&mut h);
+    let frames = connect_operator(&mut h);
+    request_unload(&mut h, &request(id.clone()));
+    await_cold_storage(&mut h, &id);
+    let dir = h.session_runtime.agent_store.agents_dir().join(id.as_str());
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("lock"))
+        .expect("lock");
+    lock.try_lock_exclusive().expect("exclusive");
+    request_load(&mut h, &id, "locked");
+    await_cold_storage(&mut h, &id);
+    assert_eq!(load_result(&frames, "locked"), Some(Loaded::JournalLocked));
+    drop(lock);
+    let journal = dir.join("events.cbor");
+    let backup = dir.join("hidden");
+    std::fs::rename(&journal, &backup).expect("hide");
+    request_load(&mut h, &id, "missing");
+    await_cold_storage(&mut h, &id);
+    assert_eq!(
+        load_result(&frames, "missing"),
+        Some(Loaded::JournalMissing)
+    );
+    std::fs::rename(&backup, &journal).expect("restore");
+    reject_next_semantic_admission(&h);
+    request_load(&mut h, &id, "rejected");
+    await_cold_storage(&mut h, &id);
+    assert_eq!(
+        load_result(&frames, "rejected"),
+        Some(Loaded::TransitionRejected)
+    );
+    assert!(!h.agent_runtime.agent_registry.agents.contains_key(&id));
+    assert!(!h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    assert!(!h.history_load_is_pending(&id));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn operator_reload_failed_discovery_reports_runtime_unavailable_after_commit() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let id = completed_delegate(&mut h);
+    let frames = connect_operator(&mut h);
+    request_unload(&mut h, &request(id.clone()));
+    super::super::agent_unload_storage::await_cold_storage(&mut h, &id);
+    h.handle_client_message(
+        &crate::test_connection_id("operator"),
+        HarnessInputMessage::Subscribe(Subscribe {
+            historical_selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_STARTED)],
+            live_selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_RUNTIME_UNAVAILABLE,
+            )],
+        }),
+    )
+    .expect("subscribe");
+    drive_harness_until_history_complete(&mut h);
+    // Membership commits, but discovery is retained for a capacity wake.
+    let owner = h
+        .session_runtime
+        .persistence_owner
+        .as_ref()
+        .expect("owner")
+        .clone();
+    owner.reject_admissions_after_for_test(1, 1);
+    request_load(&mut h, &id, "load");
+    drive_storage_until(&mut h, |h| {
+        h.prompt_coordination
+            .context_discovery
+            .pending_agents
+            .get(&id)
+            .is_some_and(|pending| pending.retained_install.is_some())
+    });
+    assert_eq!(load_result(&frames, "load"), None);
+    let lease = h
+        .session_runtime
+        .agent_store
+        .managed_persistence_lease(&id)
+        .expect("active lease");
+    owner
+        .release(&[lease], Duration::from_secs(5))
+        .expect("invalidate writer");
+    h.retry_capacity_rejected_discovery_installs();
+    assert_eq!(load_result(&frames, "load"), Some(Loaded::DiscoveryFailed));
+    request_load(&mut h, &id, "again");
+    assert_eq!(
+        load_result(&frames, "again"),
+        Some(Loaded::AgentUnavailable)
+    );
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    assert!(
+        !h.agent_runtime
+            .agent_registry
+            .agent_routes
+            .contains_key(&id)
+    );
+    let frames = frames.lock().expect("frames");
+    let seen = frames
+        .iter()
+        .filter_map(|f| match &f.frame {
+            HarnessOutputMessage::LoadSessionAgentResult(result)
+                if result.request.request_id == "load" =>
+            {
+                Some("result")
+            }
+            output => match output.delivered_event() {
+                Some(Event::AgentStarted(started)) if started.agent_id == id => Some("started"),
+                Some(Event::AgentRuntimeUnavailable(unavailable)) if unavailable.agent_id == id => {
+                    Some("unavailable")
+                }
+                _ => None,
+            },
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(seen, ["started", "unavailable", "result"]);
 }

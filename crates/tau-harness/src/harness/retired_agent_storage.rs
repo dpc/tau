@@ -1,12 +1,15 @@
 //! Writer ownership after an explicit, committed membership unload.
 
+mod operator;
 mod reload;
 mod worker;
 
 use std::sync::Arc;
 
+use operator::OperatorLoad;
 pub(super) use reload::ReloadTicket;
 use tau_core::PersistenceLease;
+use tau_proto::LoadSessionAgentOutcome as LoadOutcome;
 use worker::{Job, Outcome, Worker};
 
 use super::interception::RetiredPublication;
@@ -17,8 +20,7 @@ const PENDING_LIMIT: usize = 64;
 // An otherwise admissible individual wire event fits when the queue is empty.
 const PENDING_BYTES: usize = tau_proto::MAX_PROTOCOL_MESSAGE_BYTES as usize;
 
-/// Only explicitly unloaded agents enter this table. Cold membership is not
-/// writer authority.
+/// Writer handoffs for actual retirements and directed historical loads.
 #[derive(Default)]
 pub(super) struct RetiredAgentStorage {
     /// Last exact generation, including the fence across a cold interval.
@@ -29,7 +31,9 @@ pub(super) struct RetiredAgentStorage {
     /// Resume after the last physical job so a hot writer cannot starve peers.
     last_served: Option<AgentId>,
     /// At most one recover/release operation and its unconsumed result.
-    active: Option<(AgentId, PersistenceLease)>,
+    active: Option<(AgentId, Option<PersistenceLease>)>,
+    /// Committed operator loads awaiting current discovery.
+    discovering: HashMap<AgentId, (tau_proto::AgentInitializationId, OperatorLoad)>,
     /// Lazy off-loop handoff worker.
     worker: Option<Worker>,
     /// Whether a scheduling turn has been requested.
@@ -48,9 +52,11 @@ pub(super) struct RetiredAgentStorage {
 struct Slot {
     /// Old generation while cold, current exact lease while releasing or
     /// transiently open.
-    lease: PersistenceLease,
+    lease: Option<PersistenceLease>,
     /// Immutable sequence-zero occurrence selected on actual unload.
-    creation: tau_proto::ObservationId,
+    creation: Option<tau_proto::ObservationId>,
+    /// Cold-start membership alone never permits late historical writes.
+    retired_here: bool,
     /// Logical phase; the active worker ticket qualifies in-flight
     /// releases/opens.
     phase: Phase,
@@ -81,10 +87,14 @@ enum Phase {
 
 enum Demand {
     Publish(Box<RetiredPublication>),
+    Operator(OperatorLoad),
     Load(Reload),
 }
 
 struct Reload {
+    /// Keep an operator's provisional runtime invisible until membership
+    /// commits.
+    operator: Option<(OperatorLoad, Box<Agent>)>,
     /// Exact already-created runtime requesting an explicit load.
     cid: AgentId,
     /// A replaced or stopped runtime cannot inherit the prepared writer.
@@ -184,8 +194,9 @@ impl Harness {
         storage.slots.insert(
             id.clone(),
             Slot {
-                lease,
-                creation,
+                lease: Some(lease),
+                creation: Some(creation),
+                retired_here: true,
                 phase: Phase::Original,
                 handoff: None,
                 pending,
@@ -196,6 +207,10 @@ impl Harness {
     }
 
     pub(super) fn defer_retired_publication(&mut self, id: AgentId, publish: RetiredPublication) {
+        if !self.session_runtime.retired_storage.slots[&id].retired_here {
+            publish.reject(self, "agent membership has not committed");
+            return;
+        }
         let bytes = Self::encoded_emit_size(publish.event(), true);
         self.queue_retired_demand(id, bytes, Demand::Publish(Box::new(publish)));
     }
@@ -213,6 +228,7 @@ impl Harness {
         };
         if let Some(reason) = reason {
             self.reject_retired_demand(&id, demand, reason);
+            self.discard_cold_attempt(&id);
             return;
         }
         storage
@@ -230,6 +246,9 @@ impl Harness {
     fn reject_retired_demand(&mut self, id: &AgentId, demand: Demand, reason: &str) {
         let reason = format!("failed to access unloaded agent `{id}`: {reason}");
         match demand {
+            Demand::Operator(request) => {
+                return request.reply(self, LoadOutcome::StorageUnavailable);
+            }
             Demand::Publish(publish) => publish.reject(self, &reason),
             Demand::Load(load) => self.reject_retired_reload(id, load, &reason),
         }
@@ -266,7 +285,7 @@ impl Harness {
                     let (id, _) = storage.active.take().expect("active worker");
                     storage.worker = None;
                     storage.lost_handoff = true;
-                    self.fail_retired_slot(&id, "storage worker exited", true);
+                    self.fail_retired_slot(&id, "storage worker exited");
                 }
             }
         }
@@ -304,6 +323,7 @@ impl Harness {
             let reopen = slot.phase == Phase::Cold;
             if (reopen && slot.pending.is_empty()) || slot.phase == Phase::Failed {
                 self.session_runtime.retired_storage.scheduled.remove(&id);
+                self.discard_cold_attempt(&id);
                 continue;
             }
             if !reopen
@@ -313,7 +333,7 @@ impl Harness {
                 continue;
             }
             if let Err(error) = self.start_retired_storage_job(&id, reopen) {
-                self.fail_retired_slot(&id, &error, true);
+                self.fail_retired_slot(&id, &error);
             }
         }
     }
@@ -331,7 +351,10 @@ impl Harness {
                 .agent_store
                 .existing_agent_preparation(id)
                 .map_err(|e| e.to_string())?;
-            Job::Recover(prepare.expect_creation(slot.creation))
+            Job::Recover(match slot.creation {
+                Some(id) => prepare.expect_creation(id),
+                None => prepare.historical_member(),
+            })
         } else {
             let owner = self
                 .session_runtime
@@ -340,7 +363,7 @@ impl Harness {
                 .ok_or("missing persistence owner")?;
             Job::Release(
                 owner
-                    .begin_agent_release(&slot.lease, RELEASE_TIMEOUT)
+                    .begin_agent_release(slot.lease.as_ref().expect("open writer"), RELEASE_TIMEOUT)
                     .map_err(|e| e.to_string())?,
             )
         };
@@ -356,7 +379,11 @@ impl Harness {
         let matches = storage
             .slots
             .get(&id)
-            .is_some_and(|slot| slot.lease.is_same_generation_as(&prior));
+            .is_some_and(|slot| match (&slot.lease, &prior) {
+                (Some(a), Some(b)) => a.is_same_generation_as(b),
+                (None, None) => true,
+                _ => false,
+            });
         match outcome {
             Outcome::Released(Ok(proof)) if matches => {
                 match self
@@ -365,14 +392,31 @@ impl Harness {
                     .finish_released_agent(&proof)
                 {
                     Ok(()) => storage.slots.get_mut(&id).expect("matched").phase = Phase::Cold,
-                    Err(error) => self.fail_retired_slot(&id, &error.to_string(), true),
+                    Err(error) => self.fail_retired_slot(&id, &error.to_string()),
                 }
             }
-            Outcome::Released(Err(error)) => self.fail_retired_slot(&id, &error.to_string(), true),
+            Outcome::Released(Err(error)) => self.fail_retired_slot(&id, &error.to_string()),
             Outcome::Recovered(Err(error)) => {
-                self.fail_retired_slot(&id, &error.to_string(), false)
+                use tau_core::AgentStoreError::Persistence;
+                use tau_core::PersistenceAdmissionError as Error;
+                let outcome = match &error {
+                    Persistence(Error::StreamLocked) => LoadOutcome::JournalLocked,
+                    Persistence(Error::StreamNotFound) => LoadOutcome::JournalMissing,
+                    Persistence(Error::PermissionDenied(_)) => LoadOutcome::AccessDenied,
+                    Persistence(Error::Lifecycle(_)) => LoadOutcome::InvalidJournal,
+                    _ => LoadOutcome::StorageUnavailable,
+                };
+                storage.scheduled.remove(&id);
+                while let Some(demand) = self.pop_retired_demand(&id) {
+                    match demand {
+                        Demand::Operator(request) => request.reply(self, outcome),
+                        other => self.reject_retired_demand(&id, other, &error.to_string()),
+                    }
+                }
+                self.discard_cold_attempt(&id);
             }
             Outcome::Recovered(Ok(agent)) => {
+                let creation = agent.creation_observation_id();
                 let lease = agent.lease().clone();
                 if !matches {
                     storage.uninstalled.push(lease);
@@ -386,12 +430,13 @@ impl Harness {
                 {
                     Ok(()) => {
                         let slot = storage.slots.get_mut(&id).expect("matched");
-                        slot.lease = lease;
+                        slot.lease = Some(lease);
+                        slot.creation = creation;
                         slot.phase = Phase::Transient;
                     }
                     Err(error) => {
                         storage.uninstalled.push(lease);
-                        self.fail_retired_slot(&id, &error.to_string(), true);
+                        self.fail_retired_slot(&id, &error.to_string());
                     }
                 }
             }
@@ -409,19 +454,30 @@ impl Harness {
         Some(demand)
     }
 
-    fn fail_retired_slot(&mut self, id: &AgentId, reason: &str, fence: bool) {
-        self.session_runtime.retired_storage.scheduled.remove(id);
-        if fence {
-            self.session_runtime
-                .retired_storage
-                .slots
-                .get_mut(id)
-                .expect("registered")
-                .phase = Phase::Failed;
-            self.emit_harness_failure(&format!(
-                "storage retirement for `{id}` is fenced: {reason}"
-            ));
+    fn discard_cold_attempt(&mut self, id: &AgentId) {
+        let storage = &mut self.session_runtime.retired_storage;
+        if storage
+            .slots
+            .get(id)
+            .is_some_and(|s| !s.retired_here && s.pending.is_empty() && s.phase == Phase::Cold)
+        {
+            storage.slots.remove(id);
+            storage.scheduled.remove(id);
         }
+    }
+
+    fn fail_retired_slot(&mut self, id: &AgentId, reason: &str) {
+        self.session_runtime.retired_storage.scheduled.remove(id);
+
+        self.session_runtime
+            .retired_storage
+            .slots
+            .get_mut(id)
+            .expect("registered")
+            .phase = Phase::Failed;
+        self.emit_harness_failure(&format!(
+            "storage retirement for `{id}` is fenced: {reason}"
+        ));
         while let Some(demand) = self.pop_retired_demand(id) {
             self.reject_retired_demand(id, demand, reason);
         }
@@ -449,6 +505,49 @@ impl Harness {
                         unreachable!()
                     };
                     publish.commit(self);
+                }
+                Some((_, Demand::Operator(request))) => {
+                    let result = if !shutdown
+                        && slot.phase == Phase::Transient
+                        && self.operator_load_current(request)
+                    {
+                        self.prepare_operator_runtime(id)
+                    } else {
+                        Err(LoadOutcome::TransitionRejected)
+                    };
+                    match result {
+                        Ok(runtime) => {
+                            let slot = self
+                                .session_runtime
+                                .retired_storage
+                                .slots
+                                .get_mut(id)
+                                .expect("selected");
+                            let (bytes, Demand::Operator(request)) =
+                                slot.pending.pop_front().expect("head")
+                            else {
+                                unreachable!()
+                            };
+                            slot.pending.push_front((
+                                bytes,
+                                Demand::Load(Reload {
+                                    cid: id.clone(),
+                                    incarnation: runtime.identity.runtime_incarnation,
+                                    session: request.session,
+                                    metadata: Vec::new(),
+                                    start: None,
+                                    operator: Some((request, Box::new(runtime))),
+                                }),
+                            ));
+                        }
+                        Err(outcome) => {
+                            let Some(Demand::Operator(request)) = self.pop_retired_demand(id)
+                            else {
+                                unreachable!()
+                            };
+                            request.reply(self, outcome);
+                        }
+                    }
                 }
                 Some((_, Demand::Load(load))) => {
                     let current = !shutdown

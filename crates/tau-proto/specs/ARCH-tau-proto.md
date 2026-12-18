@@ -446,7 +446,9 @@ Cargo releases or journal physical formats.
 Saved-agent operator unload uses dedicated `UnloadSessionAgent` and
 `UnloadSessionAgentResult` control messages. They are directed and transient,
 not generic events; the only extension-visible or durable semantic transition
-remains `session.agent_unloaded`.
+remains `session.agent_unloaded`. The inverse `LoadSessionAgent` and
+`LoadSessionAgentResult` follow the same transport rules and use the existing
+`session.agent_loaded` fact.
 
 Detailed turn activity is a required transient field in complete
 `agent.stats_updated` snapshots and an optional field in live roster entries.

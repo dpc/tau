@@ -2031,6 +2031,13 @@ fn spawn_renderer_thread(
                             &shell_output,
                             agent_id.as_ref(),
                         ),
+                        RendererCmd::LoadResult(result) => {
+                            shell_output.command_feedback(&format!(
+                                "agent load {}: {}",
+                                result.request.agent_id,
+                                result.outcome.as_str()
+                            ));
+                        }
                         RendererCmd::UiQuitDispositionChanged {
                             disposition,
                             initial_applied,
@@ -2394,6 +2401,19 @@ fn spawn_socket_reader(
                                 socket_delivery_memory.as_deref(),
                             )
                         }
+                        HarnessOutputMessage::LoadSessionAgentResult(result) => {
+                            if let Some(memory) = &socket_delivery_memory {
+                                memory.release(delivery_id);
+                            }
+                            {
+                                let _guard = socket_renderer_arbiter.lock().expect(MUTEX_POISONED);
+                                socket_remote_admitted.fetch_add(1, Ordering::AcqRel);
+                            }
+                            if remote_tx.send(RendererCmd::LoadResult(result)).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         HarnessOutputMessage::UiQuitResult(disposition) => {
                             let _ = quit_result_tx.send(disposition);
                             if let Some(memory) = &socket_delivery_memory {
@@ -2756,6 +2776,8 @@ enum RendererCmd {
         /// Transcript that owns the action result.
         owner_agent_id: Option<tau_proto::AgentId>,
     },
+    /// Directed response after committed history and context deliveries.
+    LoadResult(tau_proto::LoadSessionAgentResult),
     /// Harness-owned prediction of this UI's current ordinary-quit outcome.
     UiQuitDispositionChanged {
         /// Current ordinary-quit outcome for this UI only.
@@ -4383,9 +4405,28 @@ impl<'a> TerminalInputSession<'a> {
                 let known_agents = self.ctx.routing.known_agents();
                 let active_count = self.ctx.routing.active_count();
                 self.output.command_feedback(&format!(
-                    ":agent <new|switch|suspend|resume|auto|name> [agent_id]; current: {current}; active: {active_count}; known: {}",
+                    ":agent <new|switch|load|suspend|resume|auto|name> [agent_id]; current: {current}; active: {active_count}; known: {}",
                     known_agents.join(", ")
                 ));
+            }
+            Ok(AgentCommandEffect::Load(agent_id)) => {
+                if self.ctx.harness_protocol_version < Some(tau_proto::ProtocolVersion::new(29, 64))
+                {
+                    self.output
+                        .command_feedback("agent load requires protocol 29.64 or newer");
+                    return;
+                }
+                let request = tau_proto::LoadSessionAgent {
+                    request_id: crate::ui_client::next_request_id("agent-load"),
+                    session_id: self.session_id.clone(),
+                    agent_id,
+                };
+                if let Err(e) =
+                    send_frame(self.writer, &HarnessInputMessage::LoadSessionAgent(request))
+                {
+                    self.output
+                        .command_feedback(&format!("agent load send failed; outcome unknown: {e}"));
+                }
             }
             Ok(AgentCommandEffect::New) => self.handle_agent_new(None),
             Ok(AgentCommandEffect::Switch(target)) => self.apply_agent_switch(target),
@@ -4821,6 +4862,12 @@ impl<'a> TerminalInputSession<'a> {
             return None;
         }
         let event = if let UiTarget::Viewing(target_agent_id) = target {
+            if !locked(&self.ctx.routing.agent_navigation).is_live(&target_agent_id) {
+                self.term.handle().set_buffer(text.to_owned(), text.len());
+                self.output.command_feedback(&format!("Agent {target_agent_id} is unavailable. For a completed delegate, use :agent load {target_agent_id}, then submit again."));
+                self.update_draft();
+                return None;
+            }
             Event::UiPromptSubmitted(UiPromptSubmitted {
                 response_schema: None,
                 delivery_delay: Some(match submission {
@@ -5149,6 +5196,7 @@ enum AgentCommandEffect {
     ShowStatus,
     New,
     Switch(Option<tau_proto::AgentId>),
+    Load(tau_proto::AgentId),
     SetNavigation {
         agent_id: tau_proto::AgentId,
         action: tau_proto::UiAgentNavigationModeAction,
@@ -5179,7 +5227,7 @@ fn agent_command_effect(
     let target = parts.next();
     if parts.next().is_some() {
         return Err(
-            ":agent: too many arguments (use :agent <new|switch|suspend|resume|auto|name> [agent_id])"
+            ":agent: too many arguments (use :agent <new|switch|load|suspend|resume|auto|name> [agent_id])"
                 .to_owned(),
         );
     }
@@ -5188,6 +5236,10 @@ fn agent_command_effect(
             .is_none()
             .then_some(AgentCommandEffect::New)
             .ok_or_else(|| ":agent new".to_owned()),
+        "load" => target
+            .ok_or_else(|| ":agent load <agent_id>".to_owned())
+            .and_then(|id|tau_proto::AgentId::parse_reference(id).map_err(|error|format!("invalid agent id `{id}`: {error}")))
+            .map(AgentCommandEffect::Load),
         "switch" => routing
             .agent_switch_target(target)
             .map(AgentCommandEffect::Switch),
@@ -5215,7 +5267,7 @@ fn agent_command_effect(
             ":agent auto <agent_id>",
         ),
         _ => Err(
-            ":agent <new|switch|suspend|resume|auto|name> [agent_id]; use :agent switch <agent_id>"
+            ":agent <new|switch|load|suspend|resume|auto|name> [agent_id]; use :agent switch <agent_id>"
                 .to_owned(),
         ),
     }
@@ -5600,6 +5652,7 @@ fn route_create_submission(
 const AGENT_SUBCOMMAND_COMPLETIONS: &[(&str, &str)] = &[
     ("new", "Enter explicit new-agent creation mode"),
     ("switch", "Show a known agent transcript"),
+    ("load", "Restore a completed delegate from session history"),
     ("suspend", "Exclude an active agent from navigation"),
     ("resume", "Make a loaded agent always navigation-eligible"),
     ("auto", "Make a loaded agent eligible only while running"),
@@ -5704,6 +5757,10 @@ fn agent_completion_candidates(
             agents.insert(0, "none".to_owned());
             agents
         }
+        "load" => known_agents
+            .into_iter()
+            .filter(|agent| !live_agents.contains(agent.as_str()))
+            .collect(),
         "suspend" => known_agents
             .into_iter()
             .filter(|agent| active_agents.contains(agent.as_str()))

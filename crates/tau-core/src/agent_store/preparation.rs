@@ -22,7 +22,7 @@ pub struct AgentPreparation {
     /// Owner that must acquire and recover the existing stream.
     owner: Arc<SemanticPersistenceOwner>,
     /// Exact creation required for a historical reopen.
-    expected_creation: Option<ObservationId>,
+    expected_creation: Option<crate::semantic_persistence::HistoricalCreation>,
 }
 
 /// A recovered generation and replay projection ready for non-I/O installation.
@@ -47,7 +47,16 @@ impl AgentPreparation {
     /// observation.
     #[must_use]
     pub fn expect_creation(mut self, id: ObservationId) -> Self {
-        self.expected_creation = Some(id);
+        self.expected_creation = Some(crate::semantic_persistence::HistoricalCreation::Exact(id));
+        self
+    }
+
+    /// Recover an unloaded historical session member after restart. Require
+    /// matching sequence-zero creation under a fresh lock at the ordered cut.
+    #[must_use]
+    pub fn historical_member(mut self) -> Self {
+        self.expected_creation
+            .get_or_insert(crate::semantic_persistence::HistoricalCreation::ById);
         self
     }
 

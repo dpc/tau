@@ -9152,3 +9152,64 @@ fn compaction_activity_counts_are_optional() {
         serde_json::from_str(r#"{"status":"started"}"#).expect("old activity");
     assert_eq!((old.current, old.total), (None, None));
 }
+/// Saved-agent load control messages and every terminal outcome keep exact
+/// wire spellings.
+#[test]
+fn saved_agent_load_wire_contract_is_exact() {
+    let request = HarnessInputMessage::LoadSessionAgent(LoadSessionAgent {
+        request_id: "request-1".to_owned(),
+        session_id: test_session_id("session-1"),
+        agent_id: agent_id("agent-1"),
+    });
+    assert_eq!(
+        serde_json::to_value(&request).expect("serialize request"),
+        serde_json::json!({
+            "message": "load_session_agent",
+            "payload": {
+                "request_id": "request-1",
+                "session_id": "session-1",
+                "agent_id": "agent-1"
+            }
+        })
+    );
+    let outcomes = [
+        LoadSessionAgentOutcome::Loaded,
+        LoadSessionAgentOutcome::AlreadyLoaded,
+        LoadSessionAgentOutcome::StaleSession,
+        LoadSessionAgentOutcome::MembershipUnavailable,
+        LoadSessionAgentOutcome::AgentNotFound,
+        LoadSessionAgentOutcome::Busy,
+        LoadSessionAgentOutcome::AgentUnavailable,
+        LoadSessionAgentOutcome::JournalMissing,
+        LoadSessionAgentOutcome::JournalLocked,
+        LoadSessionAgentOutcome::AccessDenied,
+        LoadSessionAgentOutcome::InvalidJournal,
+        LoadSessionAgentOutcome::StorageUnavailable,
+        LoadSessionAgentOutcome::UnsupportedAgent,
+        LoadSessionAgentOutcome::Unsettled,
+        LoadSessionAgentOutcome::RoleUnavailable,
+        LoadSessionAgentOutcome::TransitionRejected,
+        LoadSessionAgentOutcome::DiscoveryFailed,
+    ];
+    for outcome in outcomes {
+        let response = HarnessOutputMessage::LoadSessionAgentResult(LoadSessionAgentResult {
+            request: LoadSessionAgent {
+                request_id: "request-1".to_owned(),
+                session_id: test_session_id("session-1"),
+                agent_id: agent_id("agent-1"),
+            },
+            outcome,
+        });
+        let value = serde_json::to_value(&response).expect("serialize response");
+        assert_eq!(value["message"], "load_session_agent_result");
+        assert_eq!(value["payload"]["outcome"], outcome.as_str());
+        let decoded: HarnessOutputMessage =
+            serde_json::from_value(value).expect("decode exact response");
+        assert_eq!(decoded, response);
+    }
+    let decoded: HarnessInputMessage = serde_json::from_value(
+        serde_json::to_value(request.clone()).expect("serialize exact request"),
+    )
+    .expect("decode exact request");
+    assert_eq!(decoded, request);
+}

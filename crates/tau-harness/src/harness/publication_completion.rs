@@ -5104,6 +5104,9 @@ impl Harness {
                 self.complete_ui_main_demands();
             }
         }
+        if let Event::AgentRuntimeUnavailable(unavailable) = event {
+            self.finish_failed_operator_load(&unavailable.agent_id);
+        }
         if let Event::AgentInitializationContextSet(context) = event {
             self.apply_finalized_agent_initialization_context(context);
         }

@@ -61,53 +61,72 @@ fn flush_failure_after_frame_write_is_indeterminate() {
 /// success.
 #[test]
 fn exact_incident_command_succeeds_over_socket() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let path = temp.path().join("harness.sock");
-    let listener = UnixListener::bind(&path).expect("listener");
-    let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
-        let read_stream = stream.try_clone().expect("clone");
-        let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(read_stream));
-        let mut writer = tau_proto::HarnessOutputWriter::new(BufWriter::new(stream));
-        writer
-            .write_message(&HarnessOutputMessage::SessionAccepted(
-                tau_proto::SessionAccepted {
-                    session_id: "tau-zulip-bot".parse().expect("session"),
-                    harness_protocol_version: None,
-                },
-            ))
-            .expect("admit");
-        writer.flush().expect("flush admission");
-        let _hello = reader.read_message().expect("hello").expect("hello frame");
-        let HarnessInputMessage::UnloadSessionAgent(request) = reader
-            .read_message()
-            .expect("request")
-            .expect("request frame")
-        else {
-            panic!("expected unload request");
-        };
-        assert_eq!(request.session_id.as_str(), "tau-zulip-bot");
-        assert_eq!(request.agent_id.as_str(), "zulip-bot-ngMK");
-        writer
-            .write_message(&HarnessOutputMessage::UnloadSessionAgentResult(
-                tau_proto::UnloadSessionAgentResult {
-                    request_id: request.request_id,
-                    session_id: request.session_id,
-                    agent_id: request.agent_id,
-                    outcome: UnloadSessionAgentOutcome::Unloaded,
-                },
-            ))
-            .expect("result");
-        writer.flush().expect("flush result");
-    });
-    let result = request_at_socket(
-        &path,
-        &"tau-zulip-bot".parse().expect("session"),
-        &"zulip-bot-ngMK".parse().expect("agent"),
-        Duration::from_secs(1),
-    );
-    assert!(result.is_ok());
-    server.join().expect("server");
+    for action in [Action::Load, Action::Unload] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("harness.sock");
+        let listener = UnixListener::bind(&path).expect("listener");
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let read_stream = stream.try_clone().expect("clone");
+            let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(read_stream));
+            let mut writer = tau_proto::HarnessOutputWriter::new(BufWriter::new(stream));
+            writer
+                .write_message(&HarnessOutputMessage::SessionAccepted(
+                    tau_proto::SessionAccepted {
+                        session_id: "tau-zulip-bot".parse().expect("session"),
+                        harness_protocol_version: Some(tau_proto::ProtocolVersion::new(29, 64)),
+                    },
+                ))
+                .expect("admit");
+            writer.flush().expect("flush admission");
+            let _hello = reader.read_message().expect("hello").expect("hello frame");
+            let input = reader
+                .read_message()
+                .expect("request")
+                .expect("request frame");
+            if let HarnessInputMessage::LoadSessionAgent(request) = input {
+                assert!(action == Action::Load);
+                assert_eq!(request.session_id.as_str(), "tau-zulip-bot");
+                assert_eq!(request.agent_id.as_str(), "zulip-bot-ngMK");
+                writer
+                    .write_message(&HarnessOutputMessage::LoadSessionAgentResult(
+                        tau_proto::LoadSessionAgentResult {
+                            request,
+                            outcome: tau_proto::LoadSessionAgentOutcome::Loaded,
+                        },
+                    ))
+                    .expect("result");
+                writer.flush().expect("flush result");
+                return;
+            }
+            assert!(action == Action::Unload);
+            let HarnessInputMessage::UnloadSessionAgent(request) = input else {
+                panic!("expected unload request");
+            };
+            assert_eq!(request.session_id.as_str(), "tau-zulip-bot");
+            assert_eq!(request.agent_id.as_str(), "zulip-bot-ngMK");
+            writer
+                .write_message(&HarnessOutputMessage::UnloadSessionAgentResult(
+                    tau_proto::UnloadSessionAgentResult {
+                        request_id: request.request_id,
+                        session_id: request.session_id,
+                        agent_id: request.agent_id,
+                        outcome: UnloadSessionAgentOutcome::Unloaded,
+                    },
+                ))
+                .expect("result");
+            writer.flush().expect("flush result");
+        });
+        let result = request_at_socket(
+            &path,
+            &"tau-zulip-bot".parse().expect("session"),
+            &"zulip-bot-ngMK".parse().expect("agent"),
+            Duration::from_secs(1),
+            action,
+        );
+        assert!(result.is_ok());
+        server.join().expect("server");
+    }
 }
 
 /// EOF after the daemon receives the unload frame is reported as an unknown
@@ -139,6 +158,7 @@ fn post_send_eof_is_indeterminate() {
         &"tau-zulip-bot".parse().expect("session"),
         &"zulip-bot-ngMK".parse().expect("agent"),
         Duration::from_secs(1),
+        Action::Unload,
     )
     .expect_err("EOF is unknown");
     assert!(error.to_string().contains("outcome unknown; retry safely"));

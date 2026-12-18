@@ -8,6 +8,9 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.64 adds a directed saved-agent load request and result. UIs must
+check the harness advertises at least 29.64 before sending the request.
+
 Protocol 29.63 adds optional `EventDelivery.agent_observation` to correlate
 live and replayed agent journal occurrences. Older peers can omit or ignore
 it. This identifier grants no authority.

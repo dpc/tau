@@ -466,7 +466,10 @@ pub enum AgentCommand {
     /// Only durable agents are supported. After the request is sent, timeout or
     /// disconnect is indeterminate; retrying the same session and agent is
     /// safe.
-    Unload(AgentUnloadArgs),
+    Unload(AgentMembershipArgs),
+    /// Restore a completed delegate from this running session's history.
+    /// Reload does not restore watches or VM state. Overdue timers may fire.
+    Load(AgentMembershipArgs),
     /// Project a validated durable agent snapshot (defaults to compact TOON
     /// lite).
     Trace(AgentTraceArgs),
@@ -660,12 +663,12 @@ pub struct SessionCacheArgs {
     pub options: CacheArgs,
 }
 
-/// Options for `tau agent unload`.
+/// Shared arguments for saved-agent membership commands.
 #[derive(Args, Clone)]
-pub struct AgentUnloadArgs {
+pub struct AgentMembershipArgs {
     /// Running session to mutate.
     pub session_id: SessionId,
-    /// Saved agent to unload.
+    /// Saved agent identity.
     pub agent_id: tau_proto::AgentId,
 }
 

@@ -3727,6 +3727,12 @@ impl Harness {
                 }
                 Ok(ClientMessageDisposition::Continue)
             }
+            HarnessInputMessage::LoadSessionAgent(request) => {
+                if self.is_attached_socket_ui(client_id) {
+                    self.handle_load_session_agent(client_id, request);
+                }
+                Ok(ClientMessageDisposition::Continue)
+            }
             HarnessInputMessage::UnloadSessionAgent(request) => {
                 if self.is_attached_socket_ui(client_id) {
                     self.handle_unload_session_agent(client_id, request);

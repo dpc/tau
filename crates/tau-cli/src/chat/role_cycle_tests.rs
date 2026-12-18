@@ -60,6 +60,7 @@ fn agent_completer_offers_subcommands_first() {
         vec![
             ("new", "Enter explicit new-agent creation mode"),
             ("switch", "Show a known agent transcript"),
+            ("load", "Restore a completed delegate from session history"),
             ("suspend", "Exclude an active agent from navigation"),
             ("resume", "Make a loaded agent always navigation-eligible"),
             ("auto", "Make a loaded agent eligible only while running"),
@@ -260,6 +261,12 @@ fn agent_commands_accept_prefixed_references_in_canonical_effects() {
     ])));
     let routing = routing_state(known, live, suspended);
 
+    for command in [":agent load retired", ":agent load @retired"] {
+        assert_eq!(
+            agent_command_effect(command, &routing).expect("load without local history"),
+            AgentCommandEffect::Load(agent_id("retired"))
+        );
+    }
     for command in [":agent switch helper", ":agent switch @helper"] {
         assert_eq!(
             agent_command_effect(command, &routing).expect("switch effect"),
@@ -323,6 +330,7 @@ fn agent_commands_reject_malformed_prefixed_references() {
 
     for command in [
         ":agent switch @",
+        ":agent load @@worker",
         ":agent suspend @@worker",
         ":agent resume @bad/id",
         ":agent auto @",

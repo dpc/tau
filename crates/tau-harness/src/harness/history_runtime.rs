@@ -21,6 +21,7 @@ fn expected_history_authority_failure(error: &PersistenceAdmissionError) -> bool
         PersistenceAdmissionError::Full
         | PersistenceAdmissionError::Unavailable
         | PersistenceAdmissionError::StaleLease
+        | PersistenceAdmissionError::StreamLocked
         | PersistenceAdmissionError::NotPrepared
         | PersistenceAdmissionError::Poisoned
         | PersistenceAdmissionError::PermissionDenied(_)

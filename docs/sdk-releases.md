@@ -2,6 +2,10 @@
 
 ## SDK 0.71.0 / skills 0.28.0 (source only)
 
+Protocol 29.64 adds `LoadSessionAgent` and `LoadSessionAgentResult` for
+attached UIs. Update exhaustive message matches; extensions keep receiving
+the usual membership and replay events.
+
 Protocol 29.63 adds optional `EventDelivery.agent_observation`. Set it to
 `None` in synthetic deliveries or use the existing constructors.
 

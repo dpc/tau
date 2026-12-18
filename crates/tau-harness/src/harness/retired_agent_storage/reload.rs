@@ -79,7 +79,11 @@ impl Harness {
                 .session_runtime
                 .agent_store
                 .managed_persistence_lease(id)
-                .is_some_and(|lease| lease.is_same_generation_as(&slot.lease))
+                .is_some_and(|lease| {
+                    slot.lease
+                        .as_ref()
+                        .is_some_and(|prior| lease.is_same_generation_as(prior))
+                })
             && matches!(slot.pending.front(), Some((_, Demand::Load(load))) if self.reload_is_current(id, load))
     }
 
@@ -98,6 +102,18 @@ impl Harness {
             .expect("validated");
         slot.handoff = None;
         slot.phase = Phase::Adopted;
+        slot.retired_here = true;
+        if let Some((operator, runtime)) = load.operator {
+            self.session_runtime.retired_storage.discovering.insert(
+                id.clone(),
+                (ticket.loaded.agent_initialization_id.clone(), operator),
+            );
+            self.agent_runtime
+                .agent_registry
+                .agents
+                .insert(id.clone(), *runtime);
+            self.restore_agent_context_usage(id, id);
+        }
         // Unload discarded the old context bucket, including the harness's
         // own role catalog. Rebuild it before discovery can resume prompts.
         self.publish_delegate_roles_context();
@@ -107,6 +123,10 @@ impl Harness {
     }
 
     pub(super) fn reject_retired_reload(&mut self, id: &AgentId, load: Reload, reason: &str) {
+        if let Some((operator, _)) = load.operator {
+            operator.reply(self, LoadOutcome::TransitionRejected);
+            return;
+        }
         // Membership was never installed. Remove only this provisional runtime;
         // an older terminal must not tear down its replacement or publish
         // unload.
@@ -134,6 +154,11 @@ impl Harness {
     }
 
     pub(super) fn reload_is_current(&self, id: &AgentId, load: &Reload) -> bool {
+        if let Some((operator, runtime)) = &load.operator {
+            return self.operator_load_current(operator)
+                && &operator.request.agent_id == id
+                && runtime.identity.runtime_incarnation == load.incarnation;
+        }
         self.reload_runtime_matches(id, load)
             && load.start.is_none_or(|start| {
                 self.agent_runtime
@@ -194,6 +219,7 @@ impl Harness {
             return;
         }
         let load = Reload {
+            operator: None,
             cid: cid.clone(),
             incarnation,
             session: self.session_runtime.current_session_generation,

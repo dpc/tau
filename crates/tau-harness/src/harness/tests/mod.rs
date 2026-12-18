@@ -88,6 +88,7 @@ enum TestMessage {
     RenderedToolDefinitionsResult(Box<tau_proto::RenderedToolDefinitionsResult>),
     CurrentSessionResult(tau_proto::CurrentSessionResult),
     SessionAgentListResult(Box<tau_proto::SessionAgentListResult>),
+    LoadSessionAgentResult(tau_proto::LoadSessionAgentResult),
     UnloadSessionAgentResult(tau_proto::UnloadSessionAgentResult),
     ExtensionDataResult(Box<tau_proto::ExtensionDataResult>),
     BridgeReceiverResult(tau_proto::BridgeReceiverResult),
@@ -209,6 +210,9 @@ impl TestProtocolItem {
             HarnessOutputMessage::SessionAgentListResult(message) => {
                 Self::Message(TestMessage::SessionAgentListResult(message))
             }
+            HarnessOutputMessage::LoadSessionAgentResult(message) => {
+                Self::Message(TestMessage::LoadSessionAgentResult(message))
+            }
             HarnessOutputMessage::UnloadSessionAgentResult(message) => {
                 Self::Message(TestMessage::UnloadSessionAgentResult(message))
             }
@@ -311,6 +315,7 @@ impl TestMessage {
             | Self::RenderedToolDefinitionsResult(_)
             | Self::CurrentSessionResult(_)
             | Self::SessionAgentListResult(_)
+            | Self::LoadSessionAgentResult(_)
             | Self::UnloadSessionAgentResult(_)
             | Self::ExtensionDataResult(_)
             | Self::BridgeReceiverResult(_)

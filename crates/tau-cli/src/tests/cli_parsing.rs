@@ -930,14 +930,14 @@ fn list_agents_command_parses_filters() {
 
 /// The one-shot unload command requires exact session and agent identifiers.
 #[test]
-fn unload_agent_command_parses_target() {
+fn agent_membership_command_parses_target() {
     // ast-grep-ignore: limit-rust-symbol-path-depth
     let cli = crate::cli::Cli::try_parse_from(["tau", "agent", "unload", "session-1", "agent-1"])
         .expect("valid unload command");
     assert!(matches!(
         cli.command,
         Some(crate::cli::Command::Agent {
-            command: crate::cli::AgentCommand::Unload(crate::cli::AgentUnloadArgs {
+            command: crate::cli::AgentCommand::Unload(crate::cli::AgentMembershipArgs {
                 ref session_id,
                 ref agent_id,
             }),

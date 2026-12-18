@@ -1976,8 +1976,22 @@ impl Harness {
         };
         self.cancel_agent_synchronized_publications(cid);
         self.retire_agent_routes(&agent_id);
-        let retiring_main = self.main_agent_id() == Some(&agent_id);
-        if !self.unload_agent_from_session_if_loaded(&session_id, &agent_id) {
+        let unavailable_delegate = self
+            .agent_runtime
+            .agent_registry
+            .restored_unavailable
+            .contains_key(&agent_id);
+        if unavailable_delegate {
+            self.prompt_coordination
+                .context_discovery
+                .retire_agent(&agent_id);
+            self.agent_runtime
+                .agent_registry
+                .navigation_modes
+                .remove(&agent_id);
+        }
+        if unavailable_delegate || !self.unload_agent_from_session_if_loaded(&session_id, &agent_id)
+        {
             let reason = self
                 .agent_runtime
                 .agent_watch
@@ -2009,7 +2023,7 @@ impl Harness {
                 .output_residencies
                 .retain(|_, owner| owner != cid);
             self.agent_runtime.agent_registry.agents.remove(cid);
-            if retiring_main {
+            if unavailable_delegate || self.main_agent_id() == Some(&agent_id) {
                 self.agent_runtime
                     .agent_registry
                     .session_loaded

@@ -16,6 +16,12 @@ or unavailable live agents, semantic rejection, and committed unload. The
 canonical membership fact remains the existing durable
 `session.agent_unloaded`; the RPC adds no event family.
 
+Attached socket UIs may explicitly load settled historical delegates under
+the same RPC rules. The result echoes the exact request. `loaded` confirms
+membership and discovery; `already_loaded` confirms a usable live runtime.
+`discovery_failed` leaves membership committed. Other failures leave the
+requested transition uncommitted.
+
 ## Event names and routing
 
 `Event` serde `rename` values, `EventName` constants, and `Event::name()` are one contract. When adding or renaming an event, update all three together and update `docs/events.md` when the selected guide should mention the event.

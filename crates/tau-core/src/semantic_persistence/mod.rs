@@ -4,6 +4,15 @@
 //! Stores prevalidate exact records and use a generation-bound lease to enqueue
 //! one FIFO frame before completing an exclusive incremental in-memory fold.
 
+/// Creation evidence available for non-startup recovery under the writer lock.
+#[derive(Clone, Copy)]
+pub(crate) enum HistoricalCreation {
+    /// Historical membership persisted only the immutable agent id.
+    ById,
+    /// Same-process retirement retained the exact observation as well.
+    Exact(tau_proto::ObservationId),
+}
+
 mod agent_history_prefix;
 mod agent_io_guard;
 mod agent_load;

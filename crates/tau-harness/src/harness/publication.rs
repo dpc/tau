@@ -2917,6 +2917,8 @@ impl Harness {
                         self.retain_admission_rejected_activation_successor(&event);
                     }
                     self.retain_capacity_rejected_discovery_install(&event);
+                } else if let Event::AgentInitializationContextSet(context) = &event {
+                    self.reject_operator_discovery(context, &error.to_string());
                 }
                 self.rollback_rejected_ui_compaction_acceptance(&event);
                 self.retain_rejected_ui_boundary_fact(&event);

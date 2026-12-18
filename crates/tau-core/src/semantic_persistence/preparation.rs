@@ -111,7 +111,7 @@ pub(crate) enum WorkerCommand {
         /// Exact generation being prepared.
         identity: Arc<LeaseIdentity>,
         /// Creation observation required for a historical reopen.
-        expected_creation: Option<tau_proto::ObservationId>,
+        expected_creation: Option<super::HistoricalCreation>,
         /// First FIFO frame excluded from a historical reopen's drain.
         exclusive_cut: Option<FrameAdmissionToken>,
         /// Bounded reply channel.

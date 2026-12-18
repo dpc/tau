@@ -1117,6 +1117,92 @@ pub struct SessionAgentListResult {
     pub result: SessionAgentListResultPayload,
 }
 
+/// Directed operator request to reload a settled durable delegate.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LoadSessionAgent {
+    /// Caller-generated correlation id.
+    pub request_id: String,
+    /// Exact session whose historical membership authorizes this request.
+    pub session_id: SessionId,
+    /// Historical agent identity.
+    pub agent_id: AgentId,
+}
+
+/// Terminal outcome for a same-session reload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadSessionAgentOutcome {
+    /// Membership and discovery committed.
+    Loaded,
+    /// A live usable runtime already exists.
+    AlreadyLoaded,
+    /// Session binding changed.
+    StaleSession,
+    /// The harness cannot admit membership changes.
+    MembershipUnavailable,
+    /// No durable history in this session.
+    AgentNotFound,
+    /// A lifecycle transition is pending.
+    Busy,
+    /// Current membership has no ready runtime.
+    AgentUnavailable,
+    /// No existing journal or lock.
+    JournalMissing,
+    /// A competing writer holds the lock.
+    JournalLocked,
+    /// The current load policy denied access.
+    AccessDenied,
+    /// Recovery could not validate the journal.
+    InvalidJournal,
+    /// Storage is otherwise unavailable.
+    StorageUnavailable,
+    /// The target is not a recoverable delegate.
+    UnsupportedAgent,
+    /// The journal cannot prove a settled execution.
+    Unsettled,
+    /// The original role cannot be restored.
+    RoleUnavailable,
+    /// Membership did not commit.
+    TransitionRejected,
+    /// Membership committed but discovery failed.
+    DiscoveryFailed,
+}
+
+impl LoadSessionAgentOutcome {
+    /// Returns the stable wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::AlreadyLoaded => "already_loaded",
+            Self::StaleSession => "stale_session",
+            Self::MembershipUnavailable => "membership_unavailable",
+            Self::AgentNotFound => "agent_not_found",
+            Self::Busy => "busy",
+            Self::AgentUnavailable => "agent_unavailable",
+            Self::JournalMissing => "journal_missing",
+            Self::JournalLocked => "journal_locked",
+            Self::AccessDenied => "access_denied",
+            Self::InvalidJournal => "invalid_journal",
+            Self::StorageUnavailable => "storage_unavailable",
+            Self::UnsupportedAgent => "unsupported_agent",
+            Self::Unsettled => "unsettled",
+            Self::RoleUnavailable => "role_unavailable",
+            Self::TransitionRejected => "transition_rejected",
+            Self::DiscoveryFailed => "discovery_failed",
+        }
+    }
+}
+
+/// Directed result of one [`LoadSessionAgent`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LoadSessionAgentResult {
+    /// Original request, including the correlation id.
+    pub request: LoadSessionAgent,
+    /// Whether membership and discovery succeeded.
+    pub outcome: LoadSessionAgentOutcome,
+}
+
 /// Directed operator request to unload one saved agent from the current
 /// session.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1774,6 +1860,7 @@ pub enum HarnessInputMessage {
     GetCurrentSession(GetCurrentSession),
     GetSessionAgentList(GetSessionAgentList),
     UnloadSessionAgent(UnloadSessionAgent),
+    LoadSessionAgent(LoadSessionAgent),
     UiDebugEventStatsRequest(UiDebugEventStatsRequest),
     UiShutdownRequest(UiShutdownRequest),
     UiQuitRequest(UiQuitRequest),
@@ -1870,6 +1957,7 @@ pub enum HarnessOutputMessage {
     CurrentSessionResult(CurrentSessionResult),
     SessionAgentListResult(Box<SessionAgentListResult>),
     UnloadSessionAgentResult(UnloadSessionAgentResult),
+    LoadSessionAgentResult(LoadSessionAgentResult),
     ExtensionDataResult(Box<ExtensionDataResult>),
     /// Correlated receiver resolution without external-input assignment.
     BridgeReceiverResult(crate::BridgeReceiverResult),

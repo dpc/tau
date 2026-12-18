@@ -724,6 +724,7 @@ impl Harness {
                 ),
                 HarnessInputMessage::ConnectedPeerMessage(_)
                 | HarnessInputMessage::DirectPeerMessage(_)
+                | HarnessInputMessage::LoadSessionAgent(_)
                 | HarnessInputMessage::UnloadSessionAgent(_) => true,
                 _ => false,
             },

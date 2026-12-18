@@ -2199,7 +2199,9 @@ impl Harness {
             tau_proto::AgentPromptFailureStage::Preprocessing,
             message,
         );
-        self.remove_agent_expected(&cid);
+        if !self.fail_operator_load(agent_id, &cid, message) {
+            self.remove_agent_expected(&cid);
+        }
     }
 
     pub(super) fn apply_finalized_agent_initialization_context(
@@ -2276,6 +2278,7 @@ impl Harness {
         self.drain_publish_idle_dispatches();
         self.try_advance_queue();
         self.finish_history_discovery(context);
+        self.complete_operator_load(context);
     }
 
     /// Rebuild payload-free activation obligations from uncovered durable
@@ -2879,21 +2882,7 @@ impl Harness {
                 conv.dispatch.next_prompt_index = restored_next_prompt_index;
                 conv.dispatch.prompt_index_initialized = true;
             }
-            self.clear_agent_context_usage(&cid);
-            let restored_context_usage = self.restored_agent_context_usage(agent_id.as_str());
-            if let Some((model, input_tokens, cached_tokens, usage_head, usage_prompt_id)) =
-                restored_context_usage
-                && let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-            {
-                conv.execution.context_input_tokens = Some(input_tokens);
-                conv.execution.context_cached_tokens = Some(cached_tokens);
-                conv.execution.context_usage_head = usage_head;
-                conv.execution.context_usage_model = Some(model.clone());
-                conv.execution.context_usage_prompt_id = Some(usage_prompt_id);
-                conv.execution.context_percent_used =
-                    context_window_for_model(&self.provider_runtime.model_info, &model)
-                        .map(|window| context_percent_used(input_tokens, window));
-            }
+            self.restore_agent_context_usage(&cid, &agent_id);
             self.agent_runtime
                 .agent_registry
                 .agent_routes
@@ -3972,6 +3961,24 @@ impl Harness {
             }
         }
         completed
+    }
+
+    pub(super) fn restore_agent_context_usage(&mut self, cid: &AgentId, agent_id: &AgentId) {
+        self.clear_agent_context_usage(cid);
+        let restored_context_usage = self.restored_agent_context_usage(agent_id.as_str());
+        if let Some((model, input_tokens, cached_tokens, usage_head, usage_prompt_id)) =
+            restored_context_usage
+            && let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+        {
+            conv.execution.context_input_tokens = Some(input_tokens);
+            conv.execution.context_cached_tokens = Some(cached_tokens);
+            conv.execution.context_usage_head = usage_head;
+            conv.execution.context_usage_model = Some(model.clone());
+            conv.execution.context_usage_prompt_id = Some(usage_prompt_id);
+            conv.execution.context_percent_used =
+                context_window_for_model(&self.provider_runtime.model_info, &model)
+                    .map(|window| context_percent_used(input_tokens, window));
+        }
     }
 
     pub(super) fn restored_agent_context_usage(

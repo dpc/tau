@@ -13,6 +13,7 @@ pub mod cli;
 
 mod action_commands;
 mod agent_activity;
+mod agent_membership;
 mod agent_navigation;
 mod binding_commands;
 mod blob_download;
@@ -59,7 +60,6 @@ mod ui_commands;
 mod ui_events;
 mod ui_logging;
 mod ui_prompt;
-mod unload_agent;
 mod watch_activity;
 
 use std::process::ExitCode;
@@ -1227,6 +1227,7 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 let command_name = match command {
                     cli::AgentCommand::List(_) => "agent list",
                     cli::AgentCommand::Unload(_) => "agent unload",
+                    cli::AgentCommand::Load(_) => "agent load",
                     cli::AgentCommand::Trace(_) => "agent trace",
                     cli::AgentCommand::Cache(_) => "agent cache",
                     cli::AgentCommand::Export(_) => "agent export",
@@ -1555,7 +1556,13 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 command: cli::AgentCommand::Unload(args),
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "agent unload")?;
-                unload_agent::run(&args)
+                agent_membership::run(&args, agent_membership::Action::Unload)
+            }
+            DispatchCommand::Other(cli::Command::Agent {
+                command: cli::AgentCommand::Load(args),
+            }) => {
+                reject_harness_config_overrides(&harness_config_overrides, "agent load")?;
+                agent_membership::run(&args, agent_membership::Action::Load)
             }
             DispatchCommand::Other(cli::Command::Agent {
                 command: cli::AgentCommand::Cache(args),

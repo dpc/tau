@@ -39,6 +39,14 @@ writing. The harness opens storage without loading membership or waking the
 agent. If the append fails, the harness does not redirect it. Explicit reload
 and final shutdown serialize with this writer handoff.
 
+Explicit load requires durable membership history in the current session.
+After restart, membership proves the immutable ID only. Recheck load policy,
+lock and matching sequence-zero creation before restoring a single detached
+parented worker. Require its original role, normal completion and no adoption,
+uncovered activation or recovery debt. Install its route at membership commit
+and report success after replay and discovery. No paid work, VM or watches
+are restored by the command. Extension replay can still fire overdue timers.
+
 Durable session state uses explicit lifecycle preparation. `Resume` requires a
 valid manifest, existing lock, and both strict existing journals. `New` creates
 missing state; valid same-id history is sequence-continued without rehydrating

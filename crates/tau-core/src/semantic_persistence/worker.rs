@@ -790,7 +790,13 @@ fn process_command(
         } => {
             let result = prepare_agent(shared, streams, &identity, expected_creation)
                 .map(PreparationResult::Agent)
-                .map_err(preparation_error);
+                .map_err(|error| {
+                    if expected_creation.is_some() && error.kind() == io::ErrorKind::WouldBlock {
+                        PersistenceAdmissionError::StreamLocked
+                    } else {
+                        preparation_error(error)
+                    }
+                });
             if result.is_ok() {
                 set_lifecycle(
                     shared,
@@ -1006,7 +1012,7 @@ fn prepare_agent(
     shared: &Shared,
     streams: &mut HashMap<StreamIdentity, PreparedStream>,
     identity: &super::identity::LeaseIdentity,
-    expected_creation: Option<tau_proto::ObservationId>,
+    expected_creation: Option<super::HistoricalCreation>,
 ) -> io::Result<Vec<crate::PersistedAgentEvent>> {
     let StreamIdentity::Agent(agent_id) = &identity.stream else {
         return Err(io::Error::other("agent preparation used non-agent stream"));
@@ -1042,7 +1048,10 @@ fn prepare_agent(
     if let Some(expected) = expected_creation
         && !events.first().is_some_and(|record| {
             record.seq == crate::PersistedAgentEventSeq::new(0)
-                && record.observation_id == expected
+                && match expected {
+                    super::HistoricalCreation::ById => true,
+                    super::HistoricalCreation::Exact(id) => record.observation_id == id,
+                }
                 && matches!(
                     &record.event,
                     tau_proto::Event::AgentStarted(started) if &started.agent_id == agent_id
