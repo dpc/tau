@@ -86,7 +86,6 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
                     .frozen_agents
                     .get_mut(&agent)
                     .expect("installed agent discovery")
-                    .inputs
                     .revision += 1
             }
             "disconnect" => h.handle_disconnect(&source),

@@ -21,12 +21,7 @@ impl Harness {
             pending.rebind_source(previous, replacement);
         }
         for frozen in state.frozen_agents.values_mut() {
-            frozen.inputs.rebind_source(previous, replacement);
-            for skill in frozen.skills.values_mut() {
-                if &skill.source_id == previous {
-                    skill.source_id = replacement.clone();
-                }
-            }
+            frozen.rebind_source(previous, replacement);
         }
     }
 
@@ -42,14 +37,14 @@ impl Harness {
         if !state.replacement_sources.remove(owner) {
             return;
         }
-        let needs_rebind = |inputs: &PendingAgentDiscovery| {
+        let needs_rebind = |inputs: &AgentDiscovery| {
             !inputs.workdir_sources.contains_key(owner) && !inputs.catalog_ids.contains_key(owner)
                 && inputs.skill_candidates.values().flatten().any(|skill| &skill.source_id == owner &&
                     matches!(&skill.source, DiscoveredSkillSource::Catalog {address: Some(address), ..} if &address.owner != owner))
         };
         for (id, frozen) in &state.frozen_agents {
-            if !state.pending_agents.contains_key(id) && needs_rebind(&frozen.inputs) {
-                let mut pending = frozen.inputs.clone();
+            if !state.pending_agents.contains_key(id) && needs_rebind(frozen) {
+                let mut pending = frozen.clone();
                 pending.waiting_on.clear();
                 pending.superseded_refreshes.clear();
                 for source in pending.workdir_sources.values_mut() {
@@ -113,13 +108,12 @@ impl Harness {
         };
         let now = Instant::now();
         let keys = frozen
-            .inputs
             .workdir_sources
             .values()
             .filter(|s| s.next_scan <= now)
             .map(|s| s.metadata_key.clone())
             .collect::<HashSet<_>>();
-        let needs_user_update = frozen.inputs.user_generation != state.user.generation;
+        let needs_user_update = frozen.user_generation != state.user.generation;
         let scanning = self.join_user_scan_if_due();
         if scanning || needs_user_update {
             self.prepare_user_checkpoint(&id, scanning || keys.is_empty());
@@ -158,14 +152,13 @@ impl Harness {
                 return;
             };
             if !frozen
-                .inputs
                 .workdir_sources
                 .values()
                 .any(|source| &source.metadata_key == key)
             {
                 return;
             }
-            let mut pending = frozen.inputs.clone();
+            let mut pending = frozen.clone();
             pending.waiting_on.clear();
             pending.publishing_revision = None;
             pending.superseded_refreshes.clear();

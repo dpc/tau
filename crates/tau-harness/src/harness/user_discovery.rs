@@ -237,7 +237,7 @@ impl Harness {
     /// Fork only this active agent's inputs, retaining all other source slots.
     pub(super) fn prepare_user_checkpoint(&mut self, id: &tau_proto::AgentId, wait_for_user: bool) {
         let state = &mut self.prompt_coordination.context_discovery;
-        let mut pending = state.frozen_agents[id].inputs.clone();
+        let mut pending = state.frozen_agents[id].clone();
         pending.publishing_revision = None;
         pending.retained_install = None;
         pending.superseded_refreshes.clear();

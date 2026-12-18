@@ -1998,7 +1998,7 @@ impl Harness {
         else {
             return Ok(());
         };
-        let revision = frozen.inputs.revision;
+        let revision = frozen.revision;
         if render.revision == revision {
             return Ok(());
         }
@@ -2632,7 +2632,7 @@ impl Harness {
                             .frozen_agents
                             .get(id)
                     })
-                    .map_or(0, |frozen| frozen.inputs.revision),
+                    .map_or(0, |frozen| frozen.revision),
                 role: role_name.to_owned(),
                 model_metadata,
                 capabilities: capability_specs,

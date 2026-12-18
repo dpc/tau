@@ -625,7 +625,7 @@ impl<'a> InternalToolHost<'a> {
         Some((
             agent.identity.runtime_incarnation,
             frozen.initialization_id.clone(),
-            frozen.inputs.revision,
+            frozen.revision,
         ))
     }
 

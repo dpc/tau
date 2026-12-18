@@ -38,6 +38,7 @@ use super::{
 use crate::agent::{
     AgentTurnState, DeliveryDeadlineKind, DeliverySchedule, PendingPrompt, PendingPromptSource,
 };
+use crate::agent_discovery::AgentDiscovery;
 use crate::daemon::{
     ServeOptions, bind_listener, get_daemon_rendered_system_prompt,
     get_daemon_rendered_tool_definitions, run_daemon_with_echo, run_embedded_message_with_echo,
@@ -51,7 +52,6 @@ use crate::model::{
     load_roles, role_infos, select_model_for_role, selected_params_for_role,
     thinking_summaries_for_model, verbosities_for_model,
 };
-use crate::pending_agent_discovery::PendingAgentDiscovery;
 use crate::tool_turn::ToolTurnCategories;
 use crate::turn::{PromptSubmission, TurnState};
 use crate::{AgentId, event_log as path_crate_event_log, extension as path_crate_extension};
@@ -463,7 +463,7 @@ fn set_test_agent_context_wait(
         .pending_agents
         .insert(
             agent_id,
-            PendingAgentDiscovery {
+            AgentDiscovery {
                 user_generation: 0,
                 user_refresh_revision: None,
                 revision: 0,
@@ -499,14 +499,7 @@ fn finish_test_agent_context_wait(h: &mut Harness, agent_id: &tau_proto::AgentId
     h.prompt_coordination
         .context_discovery
         .frozen_agents
-        .insert(
-            agent_id.clone(),
-            crate::frozen_agent_discovery::FrozenAgentDiscovery {
-                initialization_id: pending.initialization_id.clone(),
-                skills: pending.skills.clone(),
-                inputs: pending,
-            },
-        );
+        .insert(agent_id.clone(), pending);
 }
 
 /// Ensures build timestamps used for built-in skill freshness parse to exact

@@ -522,7 +522,7 @@ fn context_required_skill_is_validated_against_agent_specific_eligibility() {
         .pending_agents
         .insert(
             agent_id.clone(),
-            PendingAgentDiscovery {
+            AgentDiscovery {
                 user_generation: 0,
                 user_refresh_revision: None,
                 revision: 0,
@@ -614,7 +614,7 @@ fn context_required_skill_callback_failure_is_agent_local() {
             .pending_agents
             .insert(
                 agent_id.clone(),
-                PendingAgentDiscovery {
+                AgentDiscovery {
                     user_generation: 0,
                     user_refresh_revision: None,
                     revision: 0,
@@ -1196,7 +1196,7 @@ fn agent_snapshot_commit_boundary_rejects_wrong_initialization() {
         .pending_agents
         .insert(
             agent_id.clone(),
-            PendingAgentDiscovery {
+            AgentDiscovery {
                 user_generation: 0,
                 user_refresh_revision: None,
                 revision: 0,
@@ -1389,7 +1389,7 @@ fn agent_snapshot_delayed_replace_and_drop_obey_commit_boundary() {
         .pending_agents
         .insert(
             agent_id.clone(),
-            PendingAgentDiscovery {
+            AgentDiscovery {
                 user_generation: 0,
                 user_refresh_revision: None,
                 revision: 0,

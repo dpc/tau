@@ -1,12 +1,14 @@
-//! Mutable discovery state for one correlated agent initialization.
+//! Discovery state for one correlated agent initialization.
 
 use std::time::Instant;
 
 use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
 
-/// Mutable discovery state isolated to one correlated agent initialization.
+/// Source inputs and effective winners for one agent load.
+///
+/// Pending discovery replaces the installed snapshot only when it settles.
 #[derive(Clone)]
-pub(crate) struct PendingAgentDiscovery {
+pub(crate) struct AgentDiscovery {
     /// Shared host inputs installed in this load.
     pub(crate) user_generation: u64,
     /// A user-only soft revision can settle an unchanged projection in memory.
@@ -43,7 +45,7 @@ pub(crate) struct PendingAgentDiscovery {
     pub(crate) waiting_on: std::collections::HashSet<tau_proto::ConnectionId>,
 }
 
-impl PendingAgentDiscovery {
+impl AgentDiscovery {
     /// Transfer one retained configured source to its authoritative replacement
     /// connection without rescanning user inputs or changing load identity.
     pub(crate) fn rebind_source(

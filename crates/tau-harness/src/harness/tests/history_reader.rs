@@ -1575,7 +1575,7 @@ fn cold_history_idle_unload_releases_final_discovery_protection() {
         .pending_agents
         .insert(
             agent.clone(),
-            PendingAgentDiscovery {
+            AgentDiscovery {
                 user_generation: 0,
                 user_refresh_revision: None,
                 revision: 0,

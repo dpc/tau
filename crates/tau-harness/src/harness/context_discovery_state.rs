@@ -26,9 +26,10 @@ pub(crate) struct ContextDiscoveryState {
     /// Registered session-wide prompt-context providers.
     pub(crate) session_context_providers: HashSet<tau_proto::ConnectionId>,
     /// Mutable readiness state for current agent load attempts.
-    pub(crate) pending_agents: HashMap<tau_proto::AgentId, PendingAgentDiscovery>,
-    /// Frozen effective discovery snapshots for initialized agents.
-    pub(crate) frozen_agents: HashMap<tau_proto::AgentId, FrozenAgentDiscovery>,
+    pub(crate) pending_agents: HashMap<tau_proto::AgentId, AgentDiscovery>,
+    /// Installed discovery snapshots, including source inputs for later
+    /// refreshes.
+    pub(crate) frozen_agents: HashMap<tau_proto::AgentId, AgentDiscovery>,
     /// Undelivered prompt envelopes parked off the global publication queue.
     pub(crate) parked_prompts: HashMap<tau_proto::AgentId, interception::DeferredPublish>,
     /// Exact committed owners paused before any full request is constructed.

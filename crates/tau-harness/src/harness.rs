@@ -76,6 +76,7 @@ use crate::agent::{
 };
 use crate::agent_cost_ledger::AgentCostLedger;
 use crate::agent_creator_topology::{AgentCreatorTopology, RecordCreatorOutcome};
+use crate::agent_discovery::AgentDiscovery;
 use crate::background_completion_outcome::BackgroundErrorOutcome;
 use crate::client_writer_lifecycle::{
     ClientWriterLifecycle, FINAL_UI_DISCONNECT_GRACE, REJECTED_SOCKET_DISCONNECT_GRACE,
@@ -103,7 +104,6 @@ use crate::extension::{
     extension_stderr_log_path, spawn_supervised,
 };
 use crate::format::{format_tool_progress, render_entry_preview};
-use crate::frozen_agent_discovery::FrozenAgentDiscovery;
 use crate::harness::agent_context::AgentContextStore;
 use crate::harness::agent_watch_provider_deliveries::AgentWatchProviderDeliveries;
 use crate::harness::compaction_runtime_state::{
@@ -198,7 +198,6 @@ use crate::model::{
     role_infos, select_model_for_role, selected_params_for_role, thinking_summaries_for_model,
     verbosities_for_model,
 };
-use crate::pending_agent_discovery::PendingAgentDiscovery;
 use crate::prompt::{
     BUILT_IN_SYSTEM_TEMPLATE_NAME, PromptTemplateEngine, RolePromptTemplateContext,
     ToolPromptFragment, built_in_system_prompt_templates, render_effective_prompt_message,

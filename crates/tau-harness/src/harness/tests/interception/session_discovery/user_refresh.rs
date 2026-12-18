@@ -149,8 +149,7 @@ fn user_refresh_shares_one_catalog_across_new_and_active_agents()
         assert!(view.skills.contains_key("new-guide"));
         assert!(!view.skills.contains_key("old-guide"));
         assert!(
-            view.inputs
-                .agents_files
+            view.agents_files
                 .iter()
                 .any(|file| file.content == "new user instructions")
         );

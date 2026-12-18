@@ -2242,35 +2242,24 @@ impl Harness {
                 HarnessOutputMessage::SkillCatalogAccepted(*catalog),
             );
         }
-        let frozen = FrozenAgentDiscovery {
-            initialization_id: pending.initialization_id.clone(),
-            skills: pending.skills.clone(),
-            inputs: pending,
-        };
-        self.prompt_coordination
-            .context_discovery
-            .frozen_agents
-            .insert(context.agent_id.clone(), frozen);
-        let frozen = self
-            .prompt_coordination
-            .context_discovery
-            .frozen_agents
-            .get(&context.agent_id)
-            .expect("just inserted frozen discovery");
         let projection = tau_proto::HarnessAgentContextInitialized {
             discovery_revision: context.discovery_revision,
             discovery_refreshes: context.discovery_refreshes.clone(),
             discovery_diagnostics: context.discovery_diagnostics.clone(),
             session_id: context.session_id.clone(),
             agent_id: context.agent_id.clone(),
-            agent_initialization_id: frozen.initialization_id.clone(),
-            effective_skills: effective_skills(&frozen.skills),
-            listed_skills: effective_skills(&frozen.skills)
+            agent_initialization_id: pending.initialization_id.clone(),
+            effective_skills: effective_skills(&pending.skills),
+            listed_skills: effective_skills(&pending.skills)
                 .into_iter()
                 .filter(|skill| skill.add_to_prompt && !skill.disable_model_invocation)
                 .collect(),
             agents_files: context.agents_files.clone(),
         };
+        self.prompt_coordination
+            .context_discovery
+            .frozen_agents
+            .insert(context.agent_id.clone(), pending);
         self.prompt_coordination
             .context_discovery
             .initialized_agent_context

@@ -75,9 +75,7 @@ impl Harness {
             return false;
         };
         let text = prompt.text.clone();
-        let revision = self.prompt_coordination.context_discovery.frozen_agents[&id]
-            .inputs
-            .revision;
+        let revision = self.prompt_coordination.context_discovery.frozen_agents[&id].revision;
         let incarnation = agent.identity.runtime_incarnation;
         let prompt = &mut self
             .agent_runtime
@@ -122,7 +120,7 @@ impl Harness {
                         .context_discovery
                         .frozen_agents
                         .get(&id)
-                        .is_some_and(|frozen| frozen.inputs.revision == revision)
+                        .is_some_and(|frozen| frozen.revision == revision)
                     && h.user_skill_address(&id, &text) == Some(address);
                 let outcome = if valid {
                     let (name, args) = user_skill_invocation::parse_user_skill_command(&text)

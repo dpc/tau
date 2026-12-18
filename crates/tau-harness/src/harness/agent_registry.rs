@@ -2856,7 +2856,7 @@ impl Harness {
             .pending_agents
             .insert(
                 agent_id.clone(),
-                PendingAgentDiscovery {
+                AgentDiscovery {
                     user_generation: self.prompt_coordination.context_discovery.user.generation,
                     user_refresh_revision: None,
                     revision: 0,

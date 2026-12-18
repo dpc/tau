@@ -55,7 +55,6 @@ fn discovery_due_scan_replaces_only_project_inputs_without_a_wake() {
             .frozen_agents
             .get_mut(&id)
             .expect("loaded agent")
-            .inputs
             .workdir_sources
             .get_mut(&source)
             .expect("bound source")
@@ -1375,7 +1374,6 @@ fn workdir_refresh_reconnect_rebinds_retained_source_and_allows_repair() {
     );
     assert!(
         !frozen
-            .inputs
             .workdir_sources
             .contains_key(&crate::test_connection_id("one"))
     );
