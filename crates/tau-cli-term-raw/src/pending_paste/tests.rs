@@ -24,7 +24,12 @@ fn upload_notice_tracks_success_failure_retry_and_cancel() {
             return false;
         }
         assert_eq!(
-            rows[0].1.iter().map(|cell| cell.ch).collect::<String>(),
+            rows[0]
+                .1
+                .to_cells()
+                .iter()
+                .map(|cell| cell.ch)
+                .collect::<String>(),
             "Uploading blob; Ctrl-C to cancel"
         );
         true

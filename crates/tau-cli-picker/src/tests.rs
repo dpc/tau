@@ -347,8 +347,8 @@ fn visible_window_centers_selection() {
     assert_eq!(visible_window(20, 10, 1), 10..11);
 }
 
-fn line_text(line: &[tau_term_screen::style::Cell]) -> String {
-    line.iter().map(|cell| cell.ch).collect()
+fn line_text(line: &tau_term_screen::CellRow) -> String {
+    line.to_cells().iter().map(|cell| cell.ch).collect()
 }
 
 /// Ensures one-row terminals use the compact frame so rendering stays within
@@ -387,7 +387,7 @@ fn normal_terminal_uses_prompt_plus_items() {
 
     assert_eq!(cursor_row, 3);
     assert_eq!(
-        lines.iter().map(|line| line_text(line)).collect::<Vec<_>>(),
+        lines.iter().map(line_text).collect::<Vec<_>>(),
         ["? pick", "  ordinary", "X unavailab…", "> selected …"]
     );
 }

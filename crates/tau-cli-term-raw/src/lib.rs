@@ -6516,7 +6516,7 @@ fn full_render(
             if 0 < i {
                 stdout.queue(Print("\r\n"))?;
             }
-            emit_styled_cells(stdout, line)?;
+            emit_styled_cells(stdout, &line.to_cells())?;
         }
 
         stdout.queue(Print("\x1b[?7h"))?;

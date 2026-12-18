@@ -154,8 +154,17 @@ impl Screen {
 
         for (row, desired_line) in desired_lines.iter().enumerate() {
             let actual_line = self.lines.get(row);
-            let actual_slice = actual_line.map(|line| line.as_ref()).unwrap_or(&[]);
-            let desired_slice = desired_line.as_ref();
+            let is_last_desired = row == desired_count - 1;
+            let has_extra_actual_below = is_last_desired && self.lines.len() > desired_count;
+            if !has_extra_actual_below
+                && actual_line.map_or(desired_line.is_empty(), |actual| actual == desired_line)
+            {
+                continue;
+            }
+            let actual = actual_line.map(CellRow::to_cells).unwrap_or_default();
+            let desired = desired_line.to_cells();
+            let actual_slice = actual.as_slice();
+            let desired_slice = desired.as_slice();
 
             // Find the first cell index where actual and desired differ.
             let common_prefix = actual_slice
@@ -166,18 +175,7 @@ impl Screen {
             let common_prefix =
                 repaint_prefix_for_cluster_boundary(common_prefix, actual_slice, desired_slice);
 
-            let is_last_desired = row == desired_count - 1;
             let actual_wider = cols(actual_slice) > cols(desired_slice);
-            let has_extra_actual_below = is_last_desired && self.lines.len() > desired_count;
-
-            // Skip if this line is completely unchanged and we don't need
-            // to clear below.
-            if common_prefix == actual_slice.len()
-                && common_prefix == desired_slice.len()
-                && !has_extra_actual_below
-            {
-                continue;
-            }
 
             // Compute column offset for the first changed cell.
             // Done here (before move_to) to avoid borrowing self.lines
@@ -326,11 +324,8 @@ impl Screen {
         let max_idx = all_lines.len().max(prev_viewport_top + self.lines.len());
         let mut changed_range: Option<ChangedLineRange> = None;
         for line_idx in prev_viewport_top..max_idx {
-            let old = self
-                .lines
-                .get(line_idx - prev_viewport_top)
-                .map(|line| line.as_ref());
-            let new = all_lines.get(line_idx).map(|line| line.as_ref());
+            let old = self.lines.get(line_idx - prev_viewport_top);
+            let new = all_lines.get(line_idx);
             if old != new {
                 changed_range = Some(match changed_range {
                     Some(range) => ChangedLineRange {
@@ -386,9 +381,12 @@ impl Screen {
             }
             w.queue(terminal::Clear(ClearType::UntilNewLine))?;
             if let Some(line) = all_lines.get(line_idx) {
-                emit_styled_cells(w, line)?;
+                let cells = line.to_cells();
+                emit_styled_cells(w, &cells)?;
+                self.cursor_col = cols(&cells);
+            } else {
+                self.cursor_col = 0;
             }
-            self.cursor_col = all_lines.get(line_idx).map(|line| cols(line)).unwrap_or(0);
         }
         Ok(())
     }

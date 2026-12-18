@@ -219,7 +219,7 @@ fn modal_wrapped_rows_and_half_open_highlights() {
     let highlight: String = tail
         .lines
         .iter()
-        .flat_map(|row| row.iter())
+        .flat_map(|row| row.to_cells())
         .filter(|cell| cell.style.underline)
         .map(|cell| cell.ch)
         .collect();
@@ -284,14 +284,14 @@ fn modal_newline_selection_at_exact_prefix_wrap() {
     handle.set_buffer("\nabc".into(), 0);
     type_keys(&term, "\x1bl");
     let selected = layout_tail(&handle.lock(), 0);
-    assert!(selected.lines[0][0].style.strikethrough);
+    assert!(selected.lines[0].to_cells()[0].style.strikethrough);
     type_keys(&term, ";l");
     let tail = layout_tail(&handle.lock(), 0);
     assert_eq!((tail.cursor_row, tail.cursor_col), (1, 1));
-    assert_eq!(tail.lines[1][0].ch, 'a');
+    assert_eq!(tail.lines[1].to_cells()[0].ch, 'a');
     type_keys(&term, ";");
     assert!(
-        !layout_tail(&handle.lock(), 0).lines[0][0]
+        !layout_tail(&handle.lock(), 0).lines[0].to_cells()[0]
             .style
             .strikethrough
     );
@@ -304,23 +304,24 @@ fn modal_marker_stays_visible_after_scrolling_and_wide_prefix_wrap() {
     handle.set_buffer("\na".into(), 2);
     let tail = layout_tail(&handle.lock(), 0);
     assert_eq!((tail.cursor_row, tail.cursor_col), (2, 1));
-    assert_eq!(tail.lines[2][0].ch, 'a');
+    assert_eq!(tail.lines[2].to_cells()[0].ch, 'a');
     handle.set_buffer("a\n".repeat(20) + "cd", 39);
     type_keys(&term, "\x1bl");
     let selected = layout_tail(&handle.lock(), 0);
-    assert_eq!(selected.lines[0][0].ch, 'a');
+    assert_eq!(selected.lines[0].to_cells()[0].ch, 'a');
     assert_eq!(
         selected.lines[0]
+            .to_cells()
             .iter()
             .map(crate::Cell::col_width)
             .sum::<usize>(),
         4
     );
-    assert_eq!(selected.lines[0][3].ch, '↕');
-    assert!(selected.lines[0][0].style.strikethrough);
+    assert_eq!(selected.lines[0].to_cells()[3].ch, '↕');
+    assert!(selected.lines[0].to_cells()[0].style.strikethrough);
     type_keys(&term, ";");
     assert!(
-        !layout_tail(&handle.lock(), 0).lines[0][0]
+        !layout_tail(&handle.lock(), 0).lines[0].to_cells()[0]
             .style
             .strikethrough
     );
@@ -333,45 +334,48 @@ fn modal_marker_and_selection_follow_live_styles_without_moving_input() {
     let role = Style::default().fg(Color::Magenta);
     handle.set_left_prompt(Span::new("◯ ", role));
     let insert = layout_tail(&handle.lock(), 0);
-    assert_eq!(insert.lines[0][0].style, role.bold());
+    assert_eq!(insert.lines[0].to_cells()[0].style, role.bold());
     let role = role.bold();
     handle.set_left_prompt(Span::new("◯ ", role));
     handle.set_buffer("abc".into(), 0);
     let render = || layout_tail(&handle.lock(), 0);
     let insert = render();
     assert_eq!(insert.cursor_col, 2);
-    assert_eq!(insert.lines[0][0].style, role);
-    assert_eq!(insert.lines[0][2].ch, 'a');
+    assert_eq!(insert.lines[0].to_cells()[0].style, role);
+    assert_eq!(insert.lines[0].to_cells()[2].ch, 'a');
 
     type_keys(&term, "\x1b");
     let normal = render();
     assert_eq!(normal.cursor_col, 2);
-    assert_eq!(normal.lines[0][0].style, Style::default().fg(Color::Cyan));
+    assert_eq!(
+        normal.lines[0].to_cells()[0].style,
+        Style::default().fg(Color::Cyan)
+    );
     type_keys(&term, "vl");
     let select = render();
-    assert!(select.lines[0][0].style.underline);
-    assert!(select.lines[0][2].style.underline);
+    assert!(select.lines[0].to_cells()[0].style.underline);
+    assert!(select.lines[0].to_cells()[2].style.underline);
 
     let selection = Style::default().fg(Color::Black).bg(Color::Yellow);
     handle.set_input_styles(Some(Color::Black), Some(selection));
     let colored = render();
     assert_eq!(
-        colored.lines[0][0].style,
+        colored.lines[0].to_cells()[0].style,
         Style::default().fg(Color::Yellow).bg(Color::Black)
     );
-    assert_eq!(colored.lines[0][2].style, selection);
-    assert_eq!(colored.lines[0][3].style.bg, Some(Color::Black));
+    assert_eq!(colored.lines[0].to_cells()[2].style, selection);
+    assert_eq!(colored.lines[0].to_cells()[3].style.bg, Some(Color::Black));
     type_keys(&term, "v");
     let normal = render();
-    assert_eq!(normal.lines[0][0].style.fg, Some(Color::Cyan));
-    assert_eq!(normal.lines[0][2].style, selection);
+    assert_eq!(normal.lines[0].to_cells()[0].style.fg, Some(Color::Cyan));
+    assert_eq!(normal.lines[0].to_cells()[2].style, selection);
     handle.set_input_styles(None, None);
     assert_eq!(
-        render().lines[0][2].style,
+        render().lines[0].to_cells()[2].style,
         Style::default().bold().underline()
     );
     handle.set_helix_dpc(false);
-    assert_eq!(render().lines[0][0].style, role);
+    assert_eq!(render().lines[0].to_cells()[0].style, role);
 }
 
 #[test]
@@ -379,7 +383,7 @@ fn modal_newline_cue_is_independent_of_mode() {
     for newline in ["\n", "\r", "\r\n"] {
         let (term, handle, _tx) = terminal(8);
         handle.set_buffer(format!("{newline}a"), 0);
-        let marker = || layout_tail(&handle.lock(), 0).lines[0][0].style;
+        let marker = || layout_tail(&handle.lock(), 0).lines[0].to_cells()[0].style;
         type_keys(&term, "\x1bl");
         let normal = Style::default().fg(crate::Color::Cyan).strikethrough();
         assert_eq!(marker(), normal);

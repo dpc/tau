@@ -339,6 +339,36 @@ fn hyperlink_emission_has_exact_safe_boundaries() {
     assert_eq!(unsafe_buf, b"x");
 }
 
+/// Scrolling must notice a target-only change and emit the same cells as
+/// direct layout, including zero-width continuations and styled padding.
+#[test]
+fn scrolling_preserves_mixed_width_link_runs() {
+    let row = |target: &str| {
+        StyledText::from(vec![
+            Span::plain("α"),
+            Span::plain("路e\u{301}").hyperlink(target),
+            Span::new("   ", Style::default().bg(Color::Blue)),
+        ])
+        .to_cells()
+    };
+    let mut screen = Screen::new(20);
+    screen.reset_to(vec![row("https://old.test").into()], 0, 0);
+    let cells = row("https://new.test");
+    let mut expected = Vec::new();
+    emit_styled_cells(&mut expected, &cells).expect("emit reference row");
+    let desired = CellRow::new(cells.clone());
+    assert_eq!(desired.to_cells(), cells);
+    let mut output = Vec::new();
+    screen
+        .render_scrolling(&mut output, &[desired], 0, 5, (0, 0))
+        .expect("render new link");
+    assert!(
+        output
+            .windows(expected.len())
+            .any(|window| window == expected)
+    );
+}
+
 /// The shared one-shot OSC 8 writer sanitizes provider-facing link labels
 /// independently of structured styled-text layout.
 #[test]
@@ -406,8 +436,8 @@ fn screen_update_normalizes_public_cells_before_caching() {
         .expect("update should succeed");
     term.term.process(&buf);
 
-    assert_eq!(term.screen.lines[0][0].ch, '�');
-    assert_eq!(term.screen.lines[0][0].col_width(), 1);
+    assert_eq!(term.screen.lines[0].to_cells()[0].ch, '�');
+    assert_eq!(term.screen.lines[0].to_cells()[0].col_width(), 1);
     let rendered = String::from_utf8_lossy(&buf);
     assert!(rendered.contains('�'));
 
@@ -418,7 +448,7 @@ fn screen_update_normalizes_public_cells_before_caching() {
         .expect("update should succeed");
     term.term.process(&buf);
 
-    assert_eq!(term.screen.lines[0][0].ch, 'A');
+    assert_eq!(term.screen.lines[0].to_cells()[0].ch, 'A');
 }
 
 // --- layout_block tests ---
@@ -950,7 +980,7 @@ fn styled_content_renders_with_color() {
     ]);
     let desired = cell_rows(layout_lines().content(&styled).width(80).call());
     let mut buf = Vec::new();
-    emit_styled_cells(&mut buf, &desired[0]).expect("cell emission should succeed");
+    emit_styled_cells(&mut buf, &desired[0].to_cells()).expect("cell emission should succeed");
     t.term.process(&buf);
 
     assert_eq!(t.row_text(0), "hi world!");

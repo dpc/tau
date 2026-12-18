@@ -30,8 +30,8 @@ fn plain_lines(texts: &[&str]) -> Vec<CellRow> {
         .collect()
 }
 
-fn line_text(line: &[Cell]) -> String {
-    line.iter().map(|cell| cell.ch).collect()
+fn line_text(line: &CellRow) -> String {
+    line.to_cells().iter().map(|cell| cell.ch).collect()
 }
 
 fn skip_virtual_redraw_on_drop(term: &Term) {
@@ -86,10 +86,10 @@ fn run_full_render(
     (term, screen)
 }
 
-/// A full redraw must move only shared row pointers through layout, planning,
-/// replay, terminal-model retention, and the differential screen cache.
+/// Full redraw shares retained rows across the layout, plan, terminal model
+/// and screen cache. Replay can expand individual rows for output.
 #[test]
-fn full_redraw_shares_row_buffers_without_cell_copies() {
+fn full_redraw_shares_retained_row_buffers() {
     let mut state = SharedState::new(20, 3, "> ".into());
     append_history_for_cache_test(&mut state, "history α".to_owned());
     append_history_for_cache_test(&mut state, "emoji 👩‍💻".to_owned());
@@ -113,9 +113,8 @@ fn full_redraw_shares_row_buffers_without_cell_copies() {
     if let Some(metrics) = CellRow::metrics() {
         assert_eq!(
             metrics.allocations, 0,
-            "redraw must not allocate row buffers"
+            "redraw must not allocate new retained rows"
         );
-        assert_eq!(metrics.cell_copies, 0, "redraw must not copy cell buffers");
         assert!(
             3 <= metrics.pointer_clones,
             "layout, plan, model, and screen should share pointers"
@@ -784,7 +783,7 @@ fn empty_input_renders_placeholder_without_moving_cursor() {
     assert_eq!(layout.cursor_col, 2);
     assert_eq!(st.editor.buffer, "");
     assert_eq!(st.editor.cursor, 0);
-    assert!(layout.all_lines[0][2].style.italic);
+    assert!(layout.all_lines[0].to_cells()[2].style.italic);
 }
 
 /// The input background covers markers, hints, wide graphemes, wrapping, blank
@@ -808,8 +807,15 @@ fn input_background_covers_full_element_only() {
                     source,
                     LineSource::Input { .. } | LineSource::InputScrollIndicator
                 ) {
-                    assert_eq!(row.iter().map(Cell::col_width).sum::<usize>(), width);
-                    assert!(row.iter().all(|cell| cell.style.bg == Some(Color::Black)));
+                    assert_eq!(
+                        row.to_cells().iter().map(Cell::col_width).sum::<usize>(),
+                        width
+                    );
+                    assert!(
+                        row.to_cells()
+                            .iter()
+                            .all(|cell| cell.style.bg == Some(Color::Black))
+                    );
                 }
             }
             assert_eq!(st.editor.buffer, buffer);
@@ -850,7 +856,11 @@ fn input_background_redraw_clears_stale_cells_and_style() {
                 let painted = (y + cursor_row)
                     .checked_sub(physical_cursor_row)
                     .and_then(|index| layout.all_lines.get(index))
-                    .is_some_and(|row| row.iter().any(|cell| cell.style.bg == Some(Color::Black)));
+                    .is_some_and(|row| {
+                        row.to_cells()
+                            .iter()
+                            .any(|cell| cell.style.bg == Some(Color::Black))
+                    });
                 let expected = if painted {
                     vt100::Color::Idx(0)
                 } else {
@@ -5615,7 +5625,7 @@ fn restored_finalized_table_reflows_on_virtual_terminal_resize() {
         flush_redraws(&handle, &buf, &mut parser);
         let mut expected = layout_block(&block, width as usize)
             .iter()
-            .map(|row| line_text(row))
+            .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
             .collect::<Vec<_>>();
         expected.push("> ".to_owned());
         let expected = expected.iter().map(String::as_str).collect::<Vec<_>>();

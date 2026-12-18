@@ -1,9 +1,8 @@
 #[cfg(debug_assertions)]
 use std::cell::Cell as Counter;
-use std::ops::Deref;
 use std::sync::Arc;
 
-use crate::Cell;
+use crate::{Cell, Style};
 
 #[cfg(debug_assertions)]
 thread_local! {
@@ -47,7 +46,29 @@ enum CellRowStorage {
     /// Canonical allocation-free empty row.
     Empty,
     /// Shared nonempty row cells.
-    Cells(Arc<Vec<Cell>>),
+    Cells(Arc<RowData>),
+}
+
+/// Keep text once and share metadata across consecutive like cells. The
+/// canonical run boundaries make equality exact even for offscreen rows.
+#[derive(Debug, PartialEq, Eq)]
+struct RowData {
+    /// Sanitized characters, including padding and grapheme continuations.
+    text: Box<str>,
+    /// Maximal runs in display order.
+    runs: Box<[Run]>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Run {
+    /// Exclusive byte offset in the row's UTF-8 text.
+    end: usize,
+    /// Per-character width from layout, not derivable from isolated scalars.
+    width: usize,
+    /// Style shared by this run.
+    style: Style,
+    /// Optional OSC 8 target.
+    hyperlink: Option<Arc<str>>,
 }
 
 impl CellRow {
@@ -66,9 +87,25 @@ impl CellRow {
             cells = cells.iter().map(Cell::normalized).collect();
             record_cell_copies(copied);
         }
+        let mut text = String::with_capacity(cells.len());
+        let mut runs = Vec::new();
+        for run in cells
+            .chunk_by(|a, b| a.width == b.width && a.style == b.style && a.hyperlink == b.hyperlink)
+        {
+            text.extend(run.iter().map(|cell| cell.ch));
+            runs.push(Run {
+                end: text.len(),
+                width: run[0].width,
+                style: run[0].style,
+                hyperlink: run[0].hyperlink.clone(),
+            });
+        }
         record_allocation();
         Self {
-            cells: CellRowStorage::Cells(Arc::new(cells)),
+            cells: CellRowStorage::Cells(Arc::new(RowData {
+                text: text.into_boxed_str(),
+                runs: runs.into_boxed_slice(),
+            })),
         }
     }
 
@@ -113,20 +150,29 @@ impl Clone for CellRow {
     }
 }
 
-impl Deref for CellRow {
-    type Target = [Cell];
-
-    fn deref(&self) -> &Self::Target {
-        match &self.cells {
-            CellRowStorage::Empty => &[],
-            CellRowStorage::Cells(cells) => cells.as_slice(),
-        }
+impl CellRow {
+    /// Reports whether this row contains no cells.
+    pub fn is_empty(&self) -> bool {
+        matches!(self.cells, CellRowStorage::Empty)
     }
-}
 
-impl AsRef<[Cell]> for CellRow {
-    fn as_ref(&self) -> &[Cell] {
-        self
+    /// Expands one physical row for cell-level diffing or output.
+    pub fn to_cells(&self) -> Vec<Cell> {
+        let CellRowStorage::Cells(data) = &self.cells else {
+            return Vec::new();
+        };
+        let mut cells = Vec::with_capacity(data.text.chars().count());
+        let mut start = 0;
+        for run in &data.runs {
+            cells.extend(data.text[start..run.end].chars().map(|ch| Cell {
+                ch,
+                style: run.style,
+                width: run.width,
+                hyperlink: run.hyperlink.clone(),
+            }));
+            start = run.end;
+        }
+        cells
     }
 }
 
@@ -138,7 +184,7 @@ impl From<Vec<Cell>> for CellRow {
 
 impl PartialEq<Vec<Cell>> for CellRow {
     fn eq(&self, other: &Vec<Cell>) -> bool {
-        self.as_ref() == other.as_slice()
+        self.to_cells() == *other
     }
 }
 
