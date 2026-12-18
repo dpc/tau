@@ -45,22 +45,19 @@ struct TestAbortWaker;
 
 impl TurnAbortWaker for TestAbortWaker {}
 
-/// Guard that exposes and pauses its drop for publication-order tests.
-struct BlockingDropWaker {
-    /// Announces that callback unregistration reached guard drop.
-    entered: std_mpsc::Sender<()>,
-    /// Releases guard drop so physical publication may finish.
-    release: std_mpsc::Receiver<()>,
-}
+/// Model a notification without a corresponding cancellation.
+struct HintOnly;
 
-impl Drop for BlockingDropWaker {
-    fn drop(&mut self) {
-        self.entered.send(()).expect("announce guard drop");
-        self.release.recv().expect("release guard drop");
+impl TurnAbort for HintOnly {
+    fn is_aborted(&mut self) -> bool {
+        false
+    }
+
+    fn register_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) -> Box<dyn TurnAbortWaker> {
+        wake();
+        Box::new(TestAbortWaker)
     }
 }
-
-impl TurnAbortWaker for BlockingDropWaker {}
 
 fn context(items: &[ContextItem]) -> &'static tau_proto::PromptContext {
     Box::leak(Box::new(tau_proto::PromptContext {
@@ -691,6 +688,11 @@ fn shared_prewarm_silent_peer_cancels_and_releases_reservation() {
         worker.join().expect("prewarm worker"),
         Err(LlmError::Canceled)
     ));
+    {
+        let inner = pool.inner.lock().expect("pool state");
+        assert!(inner.prewarm_owners.is_empty());
+        assert!(inner.invalidated_busy.is_empty());
+    }
     assert!(
         matches!(
             pool.try_checkout(&key, &config.api_key)
@@ -770,8 +772,18 @@ fn prewarm_owner_generation_wraps_exactly() {
     assert_eq!(source.0, 0);
 }
 
-/// Old prewarm authority must not invalidate, publish, abandon, or wake work
-/// owned by a newer generation for the same pool key.
+/// Take a live socket out of the cache while retaining the key reservation.
+fn take_warm_socket(pool: &SharedWsPool, config: &ResponsesConfig, key: &PoolKey) -> WsConn {
+    let TryCheckout::Reserved(Some(conn)) =
+        pool.try_checkout(key, &config.api_key).expect("reserve")
+    else {
+        panic!("expected warm socket");
+    };
+    conn
+}
+
+/// Old publication and abandonment must not disturb an active successor or
+/// remove a socket that the successor has since published.
 #[test]
 fn stale_prewarm_owner_generation_cannot_mutate_current_owner() {
     let (addr, _server) = spawn_fake_codex_server();
@@ -779,146 +791,137 @@ fn stale_prewarm_owner_generation_cannot_mutate_current_owner() {
     let pool = SharedWsPool::new(Arc::new(crate::test_network_policy()));
     run_shared_turn(&pool, &config, "stale-owner", "sp-warm");
     let key = pool_key_for(&config, "test-agent", tau_proto::PromptOriginator::User);
-    let TryCheckout::Reserved(Some(conn)) = pool
-        .try_checkout(&key, &config.api_key)
-        .expect("reserve warm socket")
-    else {
-        panic!("expected warm socket");
+    let conn = take_warm_socket(&pool, &config, &key);
+    let stale = PrewarmReservation {
+        pool: &pool,
+        key: key.clone(),
+        generation: pool.claim_prewarm(&key).expect("stale owner"),
+        armed: true,
     };
-    let stale_generation = pool.claim_prewarm(&key).expect("claim stale owner");
-    let current_generation = pool.claim_prewarm(&key).expect("claim current owner");
-    pool.stage_prewarm_release(&key, conn)
-        .expect("stage current owner's socket");
-
-    pool.invalidate_prewarm(&key, stale_generation)
-        .expect("ignore stale invalidation");
-    pool.finish_prewarm_release(&key, stale_generation)
-        .expect("ignore stale finish");
-    pool.abandon_prewarm(&key, stale_generation)
+    let old = stale.generation;
+    let current = pool.claim_prewarm(&key).expect("current owner");
+    pool.invalidate_all().expect("invalidate current owner");
+    assert!(matches!(
+        stale.publish(conn, StreamState::new(), &mut NeverAbort),
+        Ok(WarmPublication::Invalidated)
+    ));
+    pool.abandon_prewarm(&key, old)
         .expect("ignore stale abandonment");
-
     {
         let inner = pool.inner.lock().expect("pool state");
-        assert!(
-            inner.prewarm_owners.get(&key) == Some(&current_generation),
-            "stale authority must preserve the current owner",
-        );
-        assert!(inner.busy.contains(&key), "current owner must remain busy");
-        assert!(
-            !inner.invalidated_busy.contains(&key),
-            "stale invalidation must not mark the current owner invalid",
-        );
-        assert!(
-            inner.pool.conns.contains(&key),
-            "stale authority must preserve the staged socket",
-        );
+        assert!(inner.prewarm_owners.get(&key) == Some(&current));
+        assert!(inner.busy.contains(&key));
+        assert!(inner.invalidated_busy.contains(&key));
+        assert!(!inner.pool.conns.contains(&key));
     }
-    assert!(matches!(
-        pool.try_checkout(&key, &config.api_key)
-            .expect("checkout while current owner remains active"),
-        TryCheckout::Busy
-    ));
-
-    pool.finish_prewarm_release(&key, current_generation)
-        .expect("finish current owner");
-    assert!(matches!(
-        pool.try_checkout(&key, &config.api_key)
-            .expect("checkout after current owner publishes"),
-        TryCheckout::Reserved(Some(_))
-    ));
+    pool.abandon_prewarm(&key, current)
+        .expect("retire invalid owner");
+    run_shared_turn(&pool, &config, "stale-owner", "sp-new");
+    pool.abandon_prewarm(&key, old)
+        .expect("ignore stale abandonment");
+    drop(take_warm_socket(&pool, &config, &key));
     pool.abandon(&key).expect("release test reservation");
 }
 
-/// Cancellation landing after socket installation but before reservation
-/// publication must remove the staged socket before a waiter can reuse it.
+/// Cancel exactly at publication, after an unrelated key fills the LRU.
 #[test]
-fn cancel_between_staged_release_and_finish_discards_socket() {
-    let (addr, _server) = spawn_fake_codex_server();
+fn canceled_prewarm_does_not_evict_another_socket() {
+    let (addr, server) = spawn_fake_codex_server();
     let config = make_config(&format!("http://{addr}/backend-api"), Some("acc"));
     let pool = SharedWsPool::new(Arc::new(crate::test_network_policy()));
+    pool.inner
+        .lock()
+        .expect("pool")
+        .pool
+        .conns
+        .resize(NonZeroUsize::MIN);
     run_shared_turn(&pool, &config, "cancel-release", "sp-warm");
     let key = pool_key_for(&config, "test-agent", tau_proto::PromptOriginator::User);
-    let TryCheckout::Reserved(Some(conn)) = pool
-        .try_checkout(&key, &config.api_key)
-        .expect("reserve warm socket")
-    else {
-        panic!("expected warm socket");
+    let conn = take_warm_socket(&pool, &config, &key);
+    let reservation = PrewarmReservation {
+        pool: &pool,
+        key: key.clone(),
+        generation: pool.claim_prewarm(&key).expect("claim prewarm"),
+        armed: true,
     };
-    let generation = pool.claim_prewarm(&key).expect("claim prewarm");
-    pool.stage_prewarm_release(&key, conn)
-        .expect("stage prewarm release");
-    pool.invalidate_prewarm(&key, generation)
-        .expect("cancel reserved prewarm");
-    pool.finish_prewarm_release(&key, generation)
-        .expect("finish canceled release");
-
+    run_shared_turn_for_agent(&pool, &config, "other", "other-agent", "sp-other");
     assert!(matches!(
-        pool.try_checkout(&key, &config.api_key)
-            .expect("checkout after cancellation"),
-        TryCheckout::Reserved(None)
+        pool.try_checkout(&key, &config.api_key),
+        Ok(TryCheckout::Busy)
+    ));
+    let mut abort = AtomicAbort {
+        canceled: Arc::new(AtomicBool::new(true)),
+        waker: Arc::new(Mutex::new(None)),
+        registered_tx: std_mpsc::channel().0,
+    };
+    assert!(matches!(
+        reservation.publish(conn, StreamState::new(), &mut abort),
+        Err(LlmError::Canceled)
+    ));
+    assert!(matches!(
+        pool.try_checkout(&key, &config.api_key),
+        Ok(TryCheckout::Reserved(None))
     ));
     pool.abandon(&key).expect("release test reservation");
+    run_shared_turn_for_agent(&pool, &config, "other", "other-agent", "sp-reuse");
+    assert_eq!(server.lock_state().upgrade_count, 2);
 }
 
-/// A staged socket stays busy while cancellation callback authority is being
-/// unregistered, so a same-key waiter cannot take it before publication.
+/// A successful wire response cannot turn invalidation into a successful
+/// backend operation or leave a reusable socket.
 #[test]
-fn staged_socket_is_not_checkoutable_before_guard_unregisters() {
-    let (addr, _server) = spawn_fake_codex_server();
-    let config = Arc::new(make_config(
-        &format!("http://{addr}/backend-api"),
-        Some("acc"),
-    ));
-    let pool = Arc::new(SharedWsPool::new(Arc::new(crate::test_network_policy())));
-    run_shared_turn(&pool, &config, "publish-order", "sp-warm");
-    let key = pool_key_for(&config, "test-agent", tau_proto::PromptOriginator::User);
-    let TryCheckout::Reserved(Some(conn)) = pool
-        .try_checkout(&key, &config.api_key)
-        .expect("reserve warm socket")
-    else {
-        panic!("expected warm socket");
-    };
-    let generation = pool.claim_prewarm(&key).expect("claim prewarm");
-    let (entered_tx, entered_rx) = std_mpsc::channel();
-    let (release_tx, release_rx) = std_mpsc::channel();
-    let publisher = {
-        let pool = Arc::clone(&pool);
-        let key = key.clone();
-        thread::spawn(move || {
-            let mut reservation = PrewarmReservation {
-                pool: &pool,
-                key,
-                generation,
-                armed: true,
-            };
-            reservation
-                .publish(
-                    conn,
-                    Box::new(BlockingDropWaker {
-                        entered: entered_tx,
-                        release: release_rx,
-                    }),
-                    &mut NeverAbort,
-                )
-                .expect("publish socket");
-        })
-    };
-    entered_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("publication reaches guard unregister");
-    assert!(matches!(
-        pool.try_checkout(&key, &config.api_key)
-            .expect("checkout during unregister"),
-        TryCheckout::Busy
-    ));
-    release_tx.send(()).expect("finish unregister");
-    publisher.join().expect("publisher");
-    assert!(matches!(
-        pool.try_checkout(&key, &config.api_key)
-            .expect("checkout after publication"),
-        TryCheckout::Reserved(Some(_))
-    ));
-    pool.abandon(&key).expect("release test reservation");
+fn invalidated_prewarm_reports_failed_dispatch() {
+    for all in [false, true] {
+        let (addr, server) = spawn_fake_codex_server();
+        let gate = Arc::new(ResponseGate::new());
+        server.lock_state().response_gate = Some(Arc::clone(&gate));
+        let config = crate::ResolvedConfig {
+            inner: make_config(&format!("http://{addr}/backend-api"), Some("acc")),
+        };
+        let runtime = crate::CodexRuntime::new(Arc::new(crate::test_network_policy()));
+        let session_id = tau_proto::SessionId::parse("invalidate").expect("session");
+        let agent_id = tau_proto::AgentId::parse("test-agent").expect("agent");
+        let request = PromptPayload {
+            system_prompt: "sys",
+            context: context(&[]),
+            hosted_tools: &[],
+            tools: &[],
+            params: tau_proto::ModelParams::default(),
+            tool_choice: tau_proto::ToolChoice::default(),
+            compaction: None,
+            originator: &tau_proto::PromptOriginator::User,
+            session_id: &session_id,
+            agent_id: &agent_id,
+            debug_provider_requests: true,
+        };
+        let key = PoolKey::for_request(config.wire(), &request);
+        let pool = &runtime.ws_pool;
+        let (outcome, rows) = thread::scope(|scope| {
+            scope.spawn(|| {
+                gate.wait_for_arrival();
+                if all {
+                    pool.invalidate_all()
+                } else {
+                    pool.invalidate_profile(&key.profile_namespace)
+                }
+                .expect("invalidate");
+                gate.release_one();
+            });
+            crate::cache_diagnostic::tests::capture(|| {
+                runtime.prewarm(&config, session_id.as_str(), &request, &mut NeverAbort)
+            })
+        });
+        assert!(matches!(outcome, crate::PrewarmOutcome::Invalidated));
+        let end = rows.last().expect("warm summary");
+        assert_eq!(end["dispatch_count"], 1);
+        assert_eq!(end["outcome"], "error");
+        assert!(end["successful_dispatch_index"].is_null());
+        assert!(matches!(
+            pool.try_checkout(&key, &config.inner.api_key),
+            Ok(TryCheckout::Reserved(None))
+        ));
+        pool.abandon(&key).expect("release reservation");
+    }
 }
 
 /// Leaving prewarm work before normal release cannot strand the same-key busy
@@ -952,7 +955,7 @@ fn prewarm_reservation_drop_cleans_up_early_exit() {
 /// The changed shared-pool prewarm path must install one socket that the next
 /// real prompt reuses rather than opening a duplicate connection.
 #[test]
-fn shared_prewarm_socket_is_reused_by_real_turn() {
+fn shared_prewarm_socket_is_reused_by_real_turn_after_false_wakes() {
     let (addr, server) = spawn_fake_codex_server();
     let config = make_config(&format!("http://{addr}/backend-api"), Some("acc"));
     let pool = SharedWsPool::new(Arc::new(crate::test_network_policy()));
@@ -973,7 +976,7 @@ fn shared_prewarm_socket_is_reused_by_real_turn() {
         agent_id: &agent_id,
         debug_provider_requests: false,
     };
-    let mut abort = NeverAbort;
+    let mut abort = HintOnly;
     run_prewarm_through_shared_pool(&pool, &config, session_id.as_str(), &request, &mut abort)
         .expect("shared prewarm");
     run_shared_turn(&pool, &config, session_id.as_str(), "sp-after-prewarm");
@@ -1012,6 +1015,11 @@ fn shared_prewarm_connect_failure_releases_reservation() {
         run_prewarm_through_shared_pool(&pool, &config, session_id.as_str(), &request, &mut abort,)
             .is_err()
     );
+    {
+        let inner = pool.inner.lock().expect("pool state");
+        assert!(inner.prewarm_owners.is_empty());
+        assert!(inner.invalidated_busy.is_empty());
+    }
     assert!(matches!(
         pool.try_checkout(&key, &config.api_key)
             .expect("reservation after failure"),
@@ -1064,39 +1072,6 @@ fn already_canceled_cached_prewarm_sends_no_request() {
     assert!(matches!(
         pool.try_checkout(&key, &config.api_key)
             .expect("reservation after cancellation"),
-        TryCheckout::Reserved(None)
-    ));
-    pool.abandon(&key).expect("release test reservation");
-}
-
-/// Dropping ownership after staging must remove both the staged socket and busy
-/// reservation if normal publication cannot finish.
-#[test]
-fn staged_prewarm_reservation_drop_removes_socket() {
-    let (addr, _server) = spawn_fake_codex_server();
-    let config = make_config(&format!("http://{addr}/backend-api"), Some("acc"));
-    let pool = SharedWsPool::new(Arc::new(crate::test_network_policy()));
-    run_shared_turn(&pool, &config, "staged-drop", "sp-warm");
-    let key = pool_key_for(&config, "test-agent", tau_proto::PromptOriginator::User);
-    let TryCheckout::Reserved(Some(conn)) = pool
-        .try_checkout(&key, &config.api_key)
-        .expect("reserve warm socket")
-    else {
-        panic!("expected warm socket");
-    };
-    let generation = pool.claim_prewarm(&key).expect("claim prewarm");
-    let reservation = PrewarmReservation {
-        pool: &pool,
-        key: key.clone(),
-        generation,
-        armed: true,
-    };
-    pool.stage_prewarm_release(&key, conn)
-        .expect("stage release");
-    drop(reservation);
-    assert!(matches!(
-        pool.try_checkout(&key, &config.api_key)
-            .expect("reservation after staged drop"),
         TryCheckout::Reserved(None)
     ));
     pool.abandon(&key).expect("release test reservation");

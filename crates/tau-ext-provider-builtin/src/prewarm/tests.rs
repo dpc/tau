@@ -105,7 +105,7 @@ fn provider_cooldown_cancels_transport_but_retains_owner() {
 }
 
 /// Once cancellation enters a registered callback, guard drop must wait for
-/// that callback to finish; this makes unregister the publication boundary.
+/// that callback to finish.
 #[test]
 fn cancellation_callback_finishes_before_guard_unregisters() {
     let mut abort = PrewarmAbort::default();
@@ -146,7 +146,7 @@ fn cancellation_callback_finishes_before_guard_unregisters() {
 }
 
 /// If callback unregistration completes first, later cancellation starts
-/// after the worker's logical publication boundary and cannot call it.
+/// after the wait has retired and cannot call it.
 #[test]
 fn unregistered_callback_is_not_called_by_later_cancellation() {
     let mut abort = PrewarmAbort::default();

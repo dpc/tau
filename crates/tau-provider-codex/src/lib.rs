@@ -617,6 +617,8 @@ pub enum PrewarmOutcome {
     Installed,
     /// A real turn or another prewarm already owned the same socket key.
     SkippedBusy,
+    /// The socket lost its reservation or was invalidated before publication.
+    Invalidated,
     /// The outer owner may retry according to the typed provider decision.
     Retry(tau_provider::retry_policy::RetryDecision),
     /// Trusted local cancellation ended the operation.
@@ -1304,11 +1306,9 @@ impl CodexRuntime {
     /// socket and response-id anchor only for a real prompt with the exact
     /// non-input fingerprint and a lowered input extending the warmed prefix.
     /// A mismatch consumes the anchor and sends full context. Failure leaves no
-    /// reservation or cached replacement behind. Socket publication unregisters
-    /// its abort callback and then rechecks [`TurnAbort::is_aborted`]
-    /// before releasing the same-key reservation, so custom abort
-    /// implementations cannot publish cancellation that was already
-    /// authoritative at callback retirement.
+    /// reservation or cached replacement behind. The pool checks cancellation
+    /// and invalidation together while it holds the same-key reservation,
+    /// immediately before installing the socket.
     pub fn prewarm(
         &self,
         config: &ResolvedConfig,
@@ -1338,6 +1338,7 @@ impl CodexRuntime {
             .unwrap_or_default()
             == CacheDiagnostics::Metadata;
         use cache_diagnostic::warm::WarmObservation;
+        use responses::pool::WarmPublication;
         let mut observation = WarmObservation::new(request, refresh_id, metadata_enabled);
         let result = responses::pool::run_prewarm_through_shared_pool_observed(
             &self.ws_pool,
@@ -1351,8 +1352,9 @@ impl CodexRuntime {
             observation.finish(config.wire(), &result);
         }
         match result {
-            Ok(Some(_)) => PrewarmOutcome::Installed,
-            Ok(None) => PrewarmOutcome::SkippedBusy,
+            Ok(WarmPublication::Installed(_)) => PrewarmOutcome::Installed,
+            Ok(WarmPublication::SkippedBusy) => PrewarmOutcome::SkippedBusy,
+            Ok(WarmPublication::Invalidated) => PrewarmOutcome::Invalidated,
             Err(common::LlmError::Canceled) => PrewarmOutcome::Canceled,
             Err(error) => match error.retry_decision() {
                 Some(decision) => PrewarmOutcome::Retry(decision),

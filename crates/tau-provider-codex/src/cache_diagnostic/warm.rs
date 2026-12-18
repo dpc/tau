@@ -9,8 +9,9 @@ use tau_provider::cache_diagnostic::Reservation;
 use super::{
     CacheAttempt, DispatchEvidence, RequestShape, dispatch_fields, merge, response_fields,
 };
-use crate::common::{LlmError, StreamState};
+use crate::common::LlmError;
 use crate::responses::ResponsesConfig;
+use crate::responses::pool::WarmPublication;
 
 /// Closed facts from one entered backend warm invocation and its existing
 /// repair.
@@ -88,23 +89,20 @@ impl WarmObservation {
     pub(crate) fn finish(
         &self,
         config: &ResponsesConfig,
-        result: &Result<Option<StreamState>, LlmError>,
+        result: &Result<WarmPublication, LlmError>,
     ) {
         let Some(reservation) = Reservation::acquire() else {
             return;
         };
         let count = self.attempt.dispatch_count();
-        let success = matches!(result, Ok(Some(_)));
+        let success = matches!(result, Ok(WarmPublication::Installed(_)));
         let canceled = matches!(result, Err(LlmError::Canceled));
-        let state = result.as_ref().ok().and_then(Option::as_ref);
+        let terminal = match result {
+            Ok(WarmPublication::Installed(event)) => event.as_ref(),
+            _ => None,
+        };
         let mut record = self.attempt.common(&reservation, "attempt_end");
-        merge(
-            &mut record,
-            response_fields(
-                config,
-                state.and_then(|s| s.provider_terminal_event.as_ref()),
-            ),
-        );
+        merge(&mut record, response_fields(config, terminal));
         merge(
             &mut record,
             json!({

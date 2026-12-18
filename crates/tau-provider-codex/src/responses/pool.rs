@@ -302,23 +302,6 @@ impl SharedWsPool {
         Ok(generation)
     }
 
-    /// Invalidates only if the callback still belongs to the same prewarm.
-    fn invalidate_prewarm(
-        &self,
-        key: &PoolKey,
-        generation: PrewarmOwnerGeneration,
-    ) -> Result<(), WsTurnError> {
-        let mut inner = self.lock_inner()?;
-        if inner.prewarm_owners.get(key) != Some(&generation) {
-            return Ok(());
-        }
-        inner.pool.conns.pop(key);
-        if inner.busy.contains(key) {
-            inner.invalidated_busy.insert(key.clone());
-        }
-        Ok(())
-    }
-
     /// Abandons only the exact prewarm generation that still owns the busy key.
     fn abandon_prewarm(
         &self,
@@ -329,7 +312,6 @@ impl SharedWsPool {
         if inner.prewarm_owners.get(key) != Some(&generation) {
             return Ok(());
         }
-        inner.pool.conns.pop(key);
         inner.prewarm_owners.remove(key);
         inner.busy.remove(key);
         inner.invalidated_busy.remove(key);
@@ -459,36 +441,6 @@ impl SharedWsPool {
         Ok(())
     }
 
-    /// Installs a prewarmed socket while retaining its reservation until the
-    /// cancellation callback has been unregistered.
-    fn stage_prewarm_release(&self, key: &PoolKey, conn: WsConn) -> Result<(), WsTurnError> {
-        let mut inner = self.lock_inner()?;
-        if !inner.invalidated_busy.contains(key) {
-            inner.pool.release(key.clone(), conn);
-        }
-        Ok(())
-    }
-
-    /// Completes a staged prewarm release after cancellation can no longer
-    /// target this owner, then wakes a same-key prompt waiter.
-    fn finish_prewarm_release(
-        &self,
-        key: &PoolKey,
-        generation: PrewarmOwnerGeneration,
-    ) -> Result<(), WsTurnError> {
-        let mut inner = self.lock_inner()?;
-        if inner.prewarm_owners.get(key) != Some(&generation) {
-            return Ok(());
-        }
-        if inner.invalidated_busy.remove(key) {
-            inner.pool.conns.pop(key);
-        }
-        inner.prewarm_owners.remove(key);
-        inner.busy.remove(key);
-        self.changed.notify_all();
-        Ok(())
-    }
-
     fn abandon(&self, key: &PoolKey) -> Result<(), WsTurnError> {
         let mut inner = self.lock_inner()?;
         inner.busy.remove(key);
@@ -508,24 +460,32 @@ impl SharedWsPool {
         A: TurnAbort,
         C: FnOnce(&ResponsesConfig, &str, &mut A) -> Result<WsConn, LlmError>,
     {
-        if abort.is_aborted() {
+        let result = Self::connect_fresh(key, config, abort, connect);
+        if result.is_err() {
             self.abandon(key)?;
+        }
+        result
+    }
+
+    /// Leave cleanup to the caller: prewarm owns a generation-scoped guard.
+    fn connect_fresh<A, C>(
+        key: &PoolKey,
+        config: &ResponsesConfig,
+        abort: &mut A,
+        connect: C,
+    ) -> Result<WsConn, WsTurnError>
+    where
+        A: TurnAbort,
+        C: FnOnce(&ResponsesConfig, &str, &mut A) -> Result<WsConn, LlmError>,
+    {
+        if abort.is_aborted() {
             return Err(WsTurnError::Canceled);
         }
-        let conn = match connect(config, &key.thread_id, abort) {
-            Ok(conn) => conn,
-            Err(LlmError::Canceled) => {
-                self.abandon(key)?;
-                return Err(WsTurnError::Canceled);
-            }
-            Err(error) => {
-                self.abandon(key)?;
-                return Err(WsTurnError::Other(error));
-            }
-        };
+        let conn = connect(config, &key.thread_id, abort).map_err(|error| match error {
+            LlmError::Canceled => WsTurnError::Canceled,
+            other => WsTurnError::Other(other),
+        })?;
         if abort.is_aborted() {
-            drop(conn);
-            self.abandon(key)?;
             return Err(WsTurnError::Canceled);
         }
         Ok(conn)
@@ -560,6 +520,14 @@ enum TryCheckout {
     Busy,
 }
 
+/// Publication outcome, with the parsed terminal event for usage diagnostics
+/// only when the socket entered the pool.
+pub(crate) enum WarmPublication {
+    Installed(Option<serde_json::Value>),
+    SkippedBusy,
+    Invalidated,
+}
+
 /// Scope-bound ownership of one prewarm pool reservation.
 struct PrewarmReservation<'a> {
     /// Pool whose busy key must be released.
@@ -568,34 +536,42 @@ struct PrewarmReservation<'a> {
     key: PoolKey,
     /// Generation proving this guard still owns the key.
     generation: PrewarmOwnerGeneration,
-    /// False only after normal staged release completed.
+    /// False only after publication decided the fate of this reservation.
     armed: bool,
 }
 
 impl PrewarmReservation<'_> {
-    /// Prevents drop cleanup after normal pool release.
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-
-    /// Publishes one staged socket only after cancellation callback retirement.
+    /// Keep the socket local until the final cancellation check under the
+    /// pool lock. Only an installed socket can evict another LRU entry.
     fn publish(
-        &mut self,
+        mut self,
         conn: WsConn,
-        cancel_guard: Box<dyn crate::TurnAbortWaker>,
+        state: crate::common::StreamState,
         abort: &mut impl TurnAbort,
-    ) -> Result<(), WsTurnError> {
-        self.pool.stage_prewarm_release(&self.key, conn)?;
-        // Busy ownership remains held while this joins an already-started
-        // cancellation callback or unregisters before later cancellation.
-        drop(cancel_guard);
-        if abort.is_aborted() {
-            return Err(WsTurnError::Canceled);
+    ) -> Result<WarmPublication, LlmError> {
+        let mut inner = self
+            .pool
+            .lock_inner()
+            .map_err(WsTurnError::into_llm_error)?;
+        let key = &self.key;
+        if inner.prewarm_owners.get(key) != Some(&self.generation) {
+            self.armed = false;
+            return Ok(WarmPublication::Invalidated);
         }
-        self.pool
-            .finish_prewarm_release(&self.key, self.generation)?;
-        self.disarm();
-        Ok(())
+        let result = if abort.is_aborted() {
+            Err(LlmError::Canceled)
+        } else if inner.invalidated_busy.contains(key) {
+            Ok(WarmPublication::Invalidated)
+        } else {
+            inner.pool.release(key.clone(), conn);
+            Ok(WarmPublication::Installed(state.provider_terminal_event))
+        };
+        inner.invalidated_busy.remove(key);
+        inner.prewarm_owners.remove(key);
+        inner.busy.remove(key);
+        self.armed = false;
+        self.pool.changed.notify_all();
+        result
     }
 }
 
@@ -1401,17 +1377,16 @@ pub fn run_prewarm_through_pool(
 ///
 /// It reserves only the matching key while network work is in flight, so prompt
 /// workers on other keys continue concurrently. A busy same key skips. The
-/// caller-owned abort source covers connect, response wait, and a staged socket
-/// release that cannot race cancellation; errors and unwind abandon the exact
-/// reservation. Publication unregisters its callback and rechecks
-/// [`TurnAbort::is_aborted`] before waking any same-key waiter.
+/// caller-owned abort source covers connect and response waits. Publication
+/// rechecks cancellation and reservation validity under the pool lock before
+/// installing the socket and waking same-key waiters.
 pub fn run_prewarm_through_shared_pool(
     pool: &SharedWsPool,
     config: &ResponsesConfig,
     session_id: &str,
     request: &crate::common::PromptPayload<'_>,
     abort: &mut impl TurnAbort,
-) -> Result<Option<crate::common::StreamState>, LlmError> {
+) -> Result<WarmPublication, LlmError> {
     run_prewarm_through_shared_pool_observed(pool, config, session_id, request, abort, None)
 }
 
@@ -1425,7 +1400,7 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
     request: &crate::common::PromptPayload<'_>,
     abort: &mut impl TurnAbort,
     mut observation: Option<&mut WarmObservation>,
-) -> Result<Option<crate::common::StreamState>, LlmError> {
+) -> Result<WarmPublication, LlmError> {
     let key = PoolKey::for_request(config, request);
 
     let cached = if let TryCheckout::Reserved(cached) = pool
@@ -1439,9 +1414,9 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
             session_id,
             "skipping prompt prewarm: websocket pool key is busy",
         );
-        return Ok(None);
+        return Ok(WarmPublication::SkippedBusy);
     };
-    let mut reservation = PrewarmReservation {
+    let reservation = PrewarmReservation {
         pool,
         key: key.clone(),
         generation: pool
@@ -1449,13 +1424,6 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
             .map_err(WsTurnError::into_llm_error)?,
         armed: true,
     };
-    let cancel_pool = pool.clone();
-    let cancel_key = key.clone();
-    let cancel_generation = reservation.generation;
-    let cancel_guard = abort.register_waker(Arc::new(move || {
-        let _ = cancel_pool.invalidate_prewarm(&cancel_key, cancel_generation);
-    }));
-
     if abort.is_aborted() {
         return Err(LlmError::Canceled);
     }
@@ -1475,15 +1443,7 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
             deadline,
             observation.as_deref_mut(),
         ) {
-            Ok(state) => {
-                if abort.is_aborted() {
-                    return Err(LlmError::Canceled);
-                }
-                reservation
-                    .publish(conn, cancel_guard, abort)
-                    .map_err(WsTurnError::into_llm_error)?;
-                return Ok(Some(state));
-            }
+            Ok(state) => return reservation.publish(conn, state, abort),
             Err(err) if is_recoverable_ws_error(&err) => {
                 if let Some(observation) = observation.as_deref_mut() {
                     observation.repair();
@@ -1511,7 +1471,7 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
         ));
     }
     let mut conn =
-        match pool.connect_reserved_fresh(&key, config, abort, |config, thread_id, abort| {
+        match SharedWsPool::connect_fresh(&key, config, abort, |config, thread_id, abort| {
             let timeout = deadline
                 .map(|deadline| deadline.saturating_duration_since(path_std_time::Instant::now()))
                 .unwrap_or(super::ws::CONNECT_TIMEOUT);
@@ -1525,15 +1485,7 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
     let deadline = deadline
         .or_else(|| Some(path_std_time::Instant::now() + super::ws::PREWARM_RESPONSE_TIMEOUT));
     match conn.run_prewarm_observed(config, request, abort, deadline, observation.as_deref_mut()) {
-        Ok(state) => {
-            if abort.is_aborted() {
-                return Err(LlmError::Canceled);
-            }
-            reservation
-                .publish(conn, cancel_guard, abort)
-                .map_err(WsTurnError::into_llm_error)?;
-            Ok(Some(state))
-        }
+        Ok(state) => reservation.publish(conn, state, abort),
         Err(err) if repair_after_fresh && is_recoverable_ws_error(&err) => {
             if let Some(observation) = observation.as_deref_mut() {
                 observation.repair();
@@ -1548,8 +1500,8 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
                     "websocket prewarm response timeout".to_owned(),
                 ));
             }
-            let mut replacement = pool
-                .connect_reserved_fresh(&key, config, abort, |config, thread_id, abort| {
+            let mut replacement =
+                SharedWsPool::connect_fresh(&key, config, abort, |config, thread_id, abort| {
                     WsConn::connect_with_timeout(
                         config,
                         thread_id,
@@ -1568,10 +1520,7 @@ pub(crate) fn run_prewarm_through_shared_pool_observed(
                 Some(deadline),
                 observation,
             )?;
-            reservation
-                .publish(replacement, cancel_guard, abort)
-                .map_err(WsTurnError::into_llm_error)?;
-            Ok(Some(state))
+            reservation.publish(replacement, state, abort)
         }
         Err(err) => {
             drop(conn);

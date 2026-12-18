@@ -77,6 +77,10 @@ pub(crate) fn handle_resolved_prewarm(
             tracing::debug!(target: LOG_TARGET, session_id = session_id_str, "skipped prompt prewarm: websocket key is busy");
             tau_proto::ProviderCacheRefreshStatus::Failed
         }
+        PrewarmOutcome::Invalidated => {
+            tracing::debug!(target: LOG_TARGET, session_id = session_id_str, "prompt prewarm invalidated before publication");
+            tau_proto::ProviderCacheRefreshStatus::Failed
+        }
         PrewarmOutcome::Retry(decision) => {
             tracing::debug!(target: LOG_TARGET, session_id = session_id_str, retry_class = ?decision.class, "prompt prewarm ended with retryable provider failure");
             tau_proto::ProviderCacheRefreshStatus::Failed

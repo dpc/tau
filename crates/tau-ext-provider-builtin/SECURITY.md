@@ -255,9 +255,10 @@ stale reserved sockets from returning after profile/session boundaries.
 Terminal harness disconnect drops loop-side completion tracking only after
 cancellation; detached work retains its abort source and finite bounds.
 Prewarm cancellation callbacks run under their private registry lock and may
-only enqueue a worker/transport wake or invalidate a pool generation. Guard
-unregistration joins an already-started callback and is the socket-publication
-boundary; callback code must never re-enter that registry.
+only wake the worker or transport. Guard unregistration joins an already-started
+callback; callback code must never re-enter that registry. The pool checks the
+atomic cancellation flag and reservation validity under its own lock at socket
+publication.
 Provider execution output crosses the trusted local extension boundary as explicit
 transient `_reported` events. The harness, not this extension, publishes correlated
 canonical provider facts and directed retry outcomes. Terminal report image bytes are

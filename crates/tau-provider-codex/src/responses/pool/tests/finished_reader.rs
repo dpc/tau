@@ -82,15 +82,17 @@ fn finished_pooled_reader_is_rejected_before_prewarm_dispatch() {
     };
     let shared = SharedWsPool::new(Arc::new(crate::test_network_policy()));
     shared.inner.lock().expect("shared pool").pool = pool;
-    run_prewarm_through_shared_pool(
-        &shared,
-        &config,
-        session_id.as_str(),
-        &request,
-        &mut NeverAbort,
-    )
-    .expect("fresh prewarm")
-    .expect("prewarm admitted");
+    assert!(matches!(
+        run_prewarm_through_shared_pool(
+            &shared,
+            &config,
+            session_id.as_str(),
+            &request,
+            &mut NeverAbort,
+        )
+        .expect("fresh prewarm"),
+        WarmPublication::Installed(_)
+    ));
     let state = server.lock_state();
     assert_eq!(state.upgrade_count, 2);
     assert_eq!(state.turns_per_connection, vec![1, 1]);
