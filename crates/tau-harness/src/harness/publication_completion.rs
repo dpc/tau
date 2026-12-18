@@ -516,6 +516,17 @@ impl Harness {
         {
             return;
         }
+        // A dormant pre-start failure owes its own finish. Rewriting it
+        // to Cancelled would strand that repair after the terminal commits.
+        if matches!(
+            sync.as_ref().and_then(|sync| sync.completion()),
+            Some(AgentPublishCompletion::OutputLengthDormantRepair {
+                step: DormantOutputLengthCompletion::Terminal { .. },
+                ..
+            })
+        ) {
+            return;
+        }
         let output_length_owner = match &agent.turn.output_length_continuation {
             path_crate_agent::OutputLengthContinuationState::Active(continuation)
                 if continuation.plan.agent_prompt_id == response.agent_prompt_id =>
@@ -1818,27 +1829,6 @@ impl Harness {
     /// Advance one core-projected dormant output-length repair step, restoring
     /// the selected sibling before deriving the next step.
     pub(super) fn repair_dormant_output_length_lineage(&mut self, cid: &AgentId) {
-        if let Some(completion) = self
-            .prompt_coordination
-            .prompt_runtime
-            .pending_publish_completions
-            .remove(cid)
-        {
-            if matches!(
-                completion,
-                AgentPublishCompletion::OutputLengthSteer { .. }
-                    | AgentPublishCompletion::OutputLengthContinuation { .. }
-            ) {
-                // The exact dormant repair supersedes pre-branch live
-                // scheduling.
-            } else {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .pending_publish_completions
-                    .insert(cid.clone(), completion);
-                return;
-            }
-        }
         let Some((agent_id, repair)) =
             self.agent_runtime
                 .agent_registry
@@ -1856,6 +1846,26 @@ impl Harness {
         else {
             return;
         };
+        let runtime = &mut self.prompt_coordination.prompt_runtime;
+        match runtime.pending_publish_completions.get(cid) {
+            None
+            | Some(
+                AgentPublishCompletion::OutputLengthSteer { .. }
+                | AgentPublishCompletion::OutputLengthContinuation { .. },
+            ) => {}
+            // Terminal proves the successor has no durable prompt start. Its
+            // synthetic start can no longer retry on the selected branch.
+            Some(AgentPublishCompletion::OutputLengthPreDeliveryFailure { response, .. })
+                if matches!(&repair, tau_core::OutputLengthDormantRepair::Terminal { owner, .. }
+                    if owner.agent_prompt_id == response.agent_prompt_id) =>
+            {
+                runtime
+                    .local_route_failures
+                    .remove(&response.agent_prompt_id);
+            }
+            Some(_) => return,
+        }
+        runtime.pending_publish_completions.remove(cid);
         let (event, step) = match repair {
             tau_core::OutputLengthDormantRepair::Steer { parent, .. } => {
                 let prompt = PendingPrompt::output_length_continuation();
@@ -5061,22 +5071,6 @@ impl Harness {
                 .agent(moved.agent_id.as_str())
                 .is_some_and(|tree| tree.output_length_dormant_repair().is_some());
             if dormant_repair {
-                if let Some(completion) = self
-                    .prompt_coordination
-                    .prompt_runtime
-                    .pending_publish_completions
-                    .remove(&cid)
-                    && !matches!(
-                        completion,
-                        AgentPublishCompletion::OutputLengthSteer { .. }
-                            | AgentPublishCompletion::OutputLengthContinuation { .. }
-                    )
-                {
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .pending_publish_completions
-                        .insert(cid.clone(), completion);
-                }
                 self.repair_dormant_output_length_lineage(&cid);
                 return;
             }

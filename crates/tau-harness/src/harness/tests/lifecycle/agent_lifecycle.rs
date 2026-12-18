@@ -2557,6 +2557,182 @@ fn output_length_post_start_route_failure_race_prefers_cancelled_once() {
     h.shutdown().expect("shutdown");
 }
 
+fn park_output_length_failure_start(
+    h: &mut Harness,
+    source: &AgentPromptCreated,
+    source_cid: &AgentId,
+) -> tau_proto::AgentPromptId {
+    h.handle_extension_event(
+        "length-failure-race",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_STARTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register prompt-start interceptor");
+    h.handle_provider_response_finished(reasoning_only_length_response(source, 5))
+        .expect("source response");
+    h.provider_runtime.model_routes.remove(&source.model);
+    h.handle_extension_event(
+        "length-failure-race",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release normal prompt-start after route loss");
+    assert!(
+        h.runtime_io.publication.pending_intercept.is_some(),
+        "synthetic failure prompt-start is parked"
+    );
+    let successor_id = match &h.agent_runtime.agent_registry.agents[source_cid]
+        .turn
+        .output_length_continuation
+    {
+        OutputLengthContinuationState::Active(continuation) => {
+            continuation.plan.agent_prompt_id.clone()
+        }
+        other => panic!("expected active output-length successor, got {other:?}"),
+    };
+    let agent = &h.agent_runtime.agent_registry.agents[source_cid];
+    assert!(matches!(
+        &agent.turn.turn_state,
+        AgentTurnState::AgentThinking { agent_prompt_id }
+            if agent_prompt_id == &successor_id
+    ));
+    assert_eq!(agent.dispatch.in_flight_prompt, None);
+    assert!(
+        !h.prompt_coordination
+            .prompt_runtime
+            .agents
+            .contains_key(&successor_id)
+    );
+    assert!(
+        !h.provider_runtime
+            .pending_prompts
+            .contains_key(&successor_id)
+    );
+    successor_id
+}
+
+/// Navigation queued behind a rejected synthetic start must retire that
+/// attempt and finish on the original branch, even with cancellation pending.
+#[test]
+fn output_length_pre_delivery_failure_yields_to_dormant_repair() {
+    for cancel in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path()).expect("start");
+        let (ui, _socket) = connect_socket_ui(&mut h);
+        h.submit_user_prompt(test_session_id("s1"), "route loss".to_owned())
+            .expect("submit");
+        let source = read_nth_prompt_created(&h, 0);
+        let cid = h.agent_runtime.agent_registry.agent_routes[source.agent_id.as_str()].clone();
+        let _interceptor = connect_test_tool(&mut h, "length-failure-race");
+        let successor = park_output_length_failure_start(&mut h, &source, &cid);
+        let steer = h.agent_runtime.agent_registry.agents[&cid]
+            .identity
+            .head
+            .expect("steer");
+        if cancel {
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(source.agent_id.clone()),
+                    agent_prompt_id: None,
+                },
+            );
+            assert!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_cancel
+                    .is_some()
+            );
+        }
+        h.handle_ui_navigate_tree(
+            &ui,
+            tau_proto::UiNavigateTree {
+                session_id: test_session_id("s1"),
+                target_agent_id: Some(source.agent_id.clone()),
+                target: tau_proto::UiTreeNavigationTarget::Root,
+            },
+        )
+        .expect("queue root navigation");
+        reject_next_semantic_admission(&h);
+        h.handle_extension_event(
+            "length-failure-race",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("reject synthetic start");
+        h.drain_deferred_publishes();
+        h.retry_pending_agent_publish_completion(&cid);
+        h.drain_publish_idle_dispatches();
+        let agent = &h.agent_runtime.agent_registry.agents[&cid];
+        assert_eq!(agent.identity.head, None);
+        let runtime = &h.prompt_coordination.prompt_runtime;
+        assert!(!runtime.pending_publish_completions.contains_key(&cid));
+        assert!(!runtime.local_route_failures.contains(&successor));
+        assert!(agent.dispatch.pending_cancel.is_none());
+        assert!(matches!(agent.turn.turn_state, AgentTurnState::Idle));
+        assert!(!event_log_events(&h).iter().any(|event| matches!(
+            event,
+            Event::AgentPromptCreated(prompt) if prompt.agent_prompt_id == successor
+        )));
+
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(source.agent_id.as_str())
+            .expect("events");
+        let turn = tau_proto::AgentOuterTurnId::for_prompt(&source.agent_prompt_id);
+        let mut terminals = records.iter().filter_map(|record| match &record.event {
+            Event::ProviderResponseFinished(response) if response.agent_prompt_id == successor => {
+                Some((record.parent, response))
+            }
+            _ => None,
+        });
+        let (parent, response) = terminals.next().expect("dormant failure");
+        assert!(terminals.next().is_none());
+        assert_eq!(parent, tau_core::AgentEventParent::Under(steer));
+        assert!(response.output_items.is_empty());
+        assert!(matches!(
+            response.output_length_disposition,
+            tau_proto::OutputLengthDisposition::ContinuationTerminal {
+                outcome: tau_proto::OutputLengthContinuationOutcome::Failed,
+                outer_turn_finish_owed: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(
+                    &record.event,
+                    Event::AgentOuterTurnFinished(finish) if finish.outer_turn_id == turn
+                ))
+                .count(),
+            1
+        );
+        let replay = tau_core::AgentTree::try_from_events(source.agent_id.clone(), &records)
+            .expect("cold replay");
+        for tree in [
+            h.session_runtime
+                .agent_store
+                .agent(source.agent_id.as_str())
+                .expect("live"),
+            &replay,
+        ] {
+            assert_eq!(tree.head(), None);
+            assert!(tree.prompt_started(&successor).is_none());
+            assert!(!tree.outer_turn_is_open(&turn));
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Cancellation while a synthetic pre-delivery prompt-start is parked must
 /// choose Cancelled instead of racing a second Failed terminal.
 #[test]
@@ -2589,57 +2765,7 @@ fn output_length_pre_delivery_failure_race_prefers_cancellation_once() {
     )
     .expect("record working status");
     let _interceptor = connect_test_tool(&mut h, "length-failure-race");
-    h.handle_extension_event(
-        "length-failure-race",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::AGENT_PROMPT_STARTED,
-            )],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("register prompt-start interceptor");
-    h.handle_provider_response_finished(reasoning_only_length_response(&source, 5))
-        .expect("source response");
-    h.provider_runtime.model_routes.remove(&source.model);
-    h.handle_extension_event(
-        "length-failure-race",
-        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-            action: InterceptAction::Pass(None),
-        })),
-    )
-    .expect("release normal prompt-start after route loss");
-    assert!(
-        h.runtime_io.publication.pending_intercept.is_some(),
-        "synthetic failure prompt-start is parked"
-    );
-    let successor_id = match &h.agent_runtime.agent_registry.agents[&source_cid]
-        .turn
-        .output_length_continuation
-    {
-        OutputLengthContinuationState::Active(continuation) => {
-            continuation.plan.agent_prompt_id.clone()
-        }
-        other => panic!("expected active output-length successor, got {other:?}"),
-    };
-    let agent = &h.agent_runtime.agent_registry.agents[&source_cid];
-    assert!(matches!(
-        &agent.turn.turn_state,
-        AgentTurnState::AgentThinking { agent_prompt_id }
-            if agent_prompt_id == &successor_id
-    ));
-    assert_eq!(agent.dispatch.in_flight_prompt, None);
-    assert!(
-        !h.prompt_coordination
-            .prompt_runtime
-            .agents
-            .contains_key(&successor_id)
-    );
-    assert!(
-        !h.provider_runtime
-            .pending_prompts
-            .contains_key(&successor_id)
-    );
+    let successor_id = park_output_length_failure_start(&mut h, &source, &source_cid);
     h.handle_cancel_prompt(
         crate::harness::harness_connection_id(),
         &tau_proto::UiCancelPrompt {
