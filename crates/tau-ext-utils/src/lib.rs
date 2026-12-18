@@ -1286,7 +1286,7 @@ impl TimerRuntime {
     fn handle_live_tool(
         &mut self,
         invoke: &ToolStarted,
-        now: UnixMicros,
+        started_at: UnixMicros,
     ) -> Result<TimerToolCompletion, String> {
         // A live tool call is delivered only after the connection catch-up
         // phase has released live traffic for this agent, so timers
@@ -1299,7 +1299,7 @@ impl TimerRuntime {
             agent_id: invoke.agent_id.clone(),
             call_id: invoke.call_id.clone(),
             arguments: invoke.arguments.clone(),
-            started_at: now,
+            started_at,
         };
         let action = parse_action(&pending.arguments, pending.call_id.as_str())?;
         let display_args = timer_action_display_args(&action);
@@ -1316,8 +1316,12 @@ impl TimerRuntime {
         let TimerActionResult {
             mut result,
             outcome,
-        } =
-            self.apply_timer_action(&pending.agent_id, action, now, ScheduleMutationSource::Live)?;
+        } = self.apply_timer_action(
+            &pending.agent_id,
+            action,
+            pending.started_at,
+            ScheduleMutationSource::Live,
+        )?;
         if supplied_schedule_id {
             result = result_fields(Vec::new());
         }
@@ -1369,19 +1373,18 @@ impl TimerRuntime {
         &mut self,
         agent_id: &AgentId,
         action: TimerAction,
-        now: UnixMicros,
+        started_at: UnixMicros,
         source: ScheduleMutationSource,
     ) -> Result<TimerActionResult, String> {
         match action {
-            TimerAction::Schedule(args) => {
-                self.schedule_timer(agent_id, args, now, source)
-                    .map(|result| TimerActionResult {
-                        result,
-                        outcome: TimerActionOutcome::NoAdditionalContext,
-                    })
-            }
+            TimerAction::Schedule(args) => self
+                .schedule_timer(agent_id, args, started_at, source)
+                .map(|result| TimerActionResult {
+                    result,
+                    outcome: TimerActionOutcome::NoAdditionalContext,
+                }),
             TimerAction::Cancel { timer_id } => Ok(self.cancel_timer(agent_id, &timer_id)),
-            TimerAction::List => Ok(self.list_timers(agent_id, now)),
+            TimerAction::List => Ok(self.list_timers(agent_id, UnixMicros::now())),
         }
     }
 
@@ -1882,16 +1885,18 @@ fn handle_delivery(
 
     match delivery.event.as_ref() {
         Event::ToolStarted(invoke) if runtime.state().is_timer_tool(&invoke.tool_name) => {
+            // Anchor scheduling to the same start as replay even if delivery
+            // waited.
+            let started_at = delivery.recorded_at.unwrap_or_else(UnixMicros::now);
             if runtime.state().awaiting_presets.as_ref() == Some(&invoke.agent_id) {
-                let now = delivery.recorded_at.unwrap_or_else(UnixMicros::now);
                 runtime
                     .state_mut()
                     .held_timer_calls
-                    .push((invoke.clone(), now));
+                    .push((invoke.clone(), started_at));
                 return Ok(());
             }
             let handle = runtime.handle();
-            report_timer_tool(runtime.state_mut(), handle, invoke, UnixMicros::now())?;
+            report_timer_tool(runtime.state_mut(), handle, invoke, started_at)?;
         }
         Event::ToolStarted(invoke) if runtime.state().is_papercut_tool(&invoke.tool_name) => {
             report_papercut_tool(runtime.state(), runtime.handle(), invoke)?;
@@ -1976,9 +1981,9 @@ fn report_timer_tool(
     state: &mut TimerRuntime,
     handle: ClientHandle,
     invoke: &ToolStarted,
-    now: UnixMicros,
+    started_at: UnixMicros,
 ) -> ClientResult<()> {
-    let result = state.handle_live_tool(invoke, now);
+    let result = state.handle_live_tool(invoke, started_at);
     match result {
         Ok(completion) => handle.report_tool_result(ToolResult {
             captured_output: None,

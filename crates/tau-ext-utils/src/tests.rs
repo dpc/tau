@@ -253,6 +253,17 @@ fn configured_frames_with_config(
     purpose: tau_proto::ConfigurePurpose,
     deliveries: impl IntoIterator<Item = HarnessOutputMessage>,
 ) -> Vec<HarnessInputMessage> {
+    let input = configured_input(config, purpose, deliveries);
+    let output = SharedWriter::default();
+    run(Cursor::new(input), output.clone()).expect("run std-utils");
+    read_frames(output)
+}
+
+fn configured_input(
+    config: CborValue,
+    purpose: tau_proto::ConfigurePurpose,
+    deliveries: impl IntoIterator<Item = HarnessOutputMessage>,
+) -> Vec<u8> {
     let configure = HarnessOutputMessage::Configure(Configure {
         blob_limits: Default::default(),
         purpose,
@@ -276,9 +287,10 @@ fn configured_frames_with_config(
             .expect("delivery input");
     }
     input_writer.flush().expect("flush configure input");
+    input
+}
 
-    let output = SharedWriter::default();
-    run(Cursor::new(input), output.clone()).expect("run std-utils");
+fn read_frames(output: SharedWriter) -> Vec<HarnessInputMessage> {
     let mut reader = HarnessInputReader::new(Cursor::new(output.into_bytes()));
     let mut frames = Vec::new();
     while let Some(frame) = reader.read_message().expect("read output frame") {
@@ -442,6 +454,105 @@ fn runtime_with_timezone_provider(
         papercut_history_supported: false,
         blob_images: None,
     }
+}
+
+/// Delayed live deliveries must reconstruct the same initial deadlines on
+/// cold replay. Listing an overdue timer still uses handling time.
+#[test]
+fn delayed_live_timer_delivery_matches_cold_replay() {
+    let input = configured_input(CborValue::Map(Vec::new()), Default::default(), []);
+    let output = SharedWriter::default();
+    let start_runtime = |output| {
+        TauExtensionRunner::new(UtilsExtension)
+            .start_manual_loop(Cursor::new(input.clone()), output, runtime())
+            .expect("start timer delivery runtime")
+    };
+    let mut live = start_runtime(output.clone());
+    let recorded_at = UnixMicros::new(1_767_254_399_000_000); // 2026-01-01 07:59:59Z
+    let calls = [
+        (
+            "daily",
+            vec![
+                ("daily_time", text_result("08:00".into())),
+                ("utc", CborValue::Bool(true)),
+            ],
+            add_seconds(recorded_at, 1),
+        ),
+        (
+            "relative",
+            vec![("delay_seconds", CborValue::Integer(10.into()))],
+            add_seconds(recorded_at, 10),
+        ),
+    ]
+    .map(|(id, mut timing, expected)| {
+        timing.extend([
+            ("action", text_result("schedule".into())),
+            ("message", text_result("wake".into())),
+        ]);
+        (started(id, "agent-one", cbor_map(timing)), expected)
+    });
+    let deadline = |state: &TimerRuntime, invoke: &ToolStarted| {
+        state
+            .timers
+            .get(&TimerKey {
+                agent_id: invoke.agent_id.clone(),
+                timer_id: invoke.call_id.to_string(),
+            })
+            .and_then(TimerEntry::next_fire_at)
+    };
+    for (invoke, expected) in &calls {
+        handle_delivery(
+            &mut live,
+            HarnessOutputMessage::deliver_live(recorded_at, Event::ToolStarted(invoke.clone())),
+        )
+        .expect("deliver live timer call");
+        assert_eq!(deadline(live.state(), invoke), Some(*expected));
+    }
+    let list = started(
+        "list",
+        "agent-one",
+        cbor_map(vec![("action", text_result("list".into()))]),
+    );
+    handle_delivery(
+        &mut live,
+        HarnessOutputMessage::deliver_live(recorded_at, Event::ToolStarted(list)),
+    )
+    .expect("deliver live list call");
+    live.finish().expect("flush live tool receipts");
+
+    let results: Vec<_> = read_frames(output)
+        .into_iter()
+        .filter_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match *emit.event {
+                Event::ToolResultReported(result) => Some(result),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(rendered(&results[2].result).contains("daily: due in 0s, daily at 08:00 UTC"));
+    assert!(rendered(&results[2].result).contains("relative: due in 0s, one-shot"));
+
+    let mut replay = start_runtime(SharedWriter::default());
+    for ((invoke, expected), result) in calls.into_iter().zip(results) {
+        assert_eq!(result.call_id, invoke.call_id);
+        handle_delivery(
+            &mut replay,
+            HarnessOutputMessage::deliver_replay(recorded_at, Event::ToolStarted(invoke.clone())),
+        )
+        .expect("replay timer start");
+        handle_delivery(
+            &mut replay,
+            HarnessOutputMessage::deliver_replay(
+                add_seconds(recorded_at, 60),
+                Event::ToolResult(result),
+            ),
+        )
+        .expect("replay timer result");
+        assert_eq!(deadline(replay.state(), &invoke), Some(expected));
+    }
+    replay.finish().expect("finish replay runtime");
 }
 
 /// Invoke the normal live schedule mutation path in focused state tests.
@@ -721,6 +832,19 @@ fn pending_preset_at_replay_boundary_waits_for_live_replacement() {
         HarnessOutputMessage::deliver_live(old_clock, preset("replacement", old_clock)),
         boundary(false),
     ]);
+    let listing = frames
+        .iter()
+        .find_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                Event::ToolResultReported(result) if result.call_id.as_str() == "list" => {
+                    Some(rendered(&result.result))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("held list result");
+    assert!(listing.contains("agenda: due in 0s, one-shot"));
     let wakes = frames
         .iter()
         .filter_map(|frame| match frame {
@@ -1594,7 +1718,7 @@ fn timer_completion_display_summarizes_successful_action_outcomes() {
         .expect("list");
     assert_eq!(
         rendered(&listed.result),
-        "count: 1\nformat: timer_id: deadline, recurrence\n\nstandup: due in 600s, repeats every 3600s"
+        "count: 1\nformat: timer_id: deadline, recurrence\n\nstandup: due in 0s, repeats every 3600s"
     );
     assert_eq!(listed.display.args, "list");
     assert_eq!(listed.display.stats.matches, Some(1));
@@ -1679,7 +1803,7 @@ fn compact_timer_receipts_replay_live_mutations() {
     let listed = live.handle_live_tool(&list, now).expect("list");
     assert_eq!(
         rendered(&listed.result),
-        "count: 1\nformat: timer_id: deadline, recurrence\n\ngenerated: due in 10s, one-shot"
+        "count: 1\nformat: timer_id: deadline, recurrence\n\ngenerated: due in 0s, one-shot"
     );
     let cancelled = live.handle_live_tool(&cancel, now).expect("cancel");
     let mut absent_call = cancel.clone();
