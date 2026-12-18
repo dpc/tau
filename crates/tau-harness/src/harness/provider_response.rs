@@ -922,6 +922,7 @@ impl Harness {
                 assistant_text: assistant_text.as_deref(),
             },
         ) {
+            // ast-grep-ignore: debug-assert-expression-must-not-mutate
             debug_assert!(vetoed.is_none(), "only completed responses carry trailers");
             AgentPublishCompletion::OutputLengthContinuation {
                 batch_parent: self

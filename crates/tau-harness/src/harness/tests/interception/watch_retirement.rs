@@ -1,5 +1,6 @@
 use super::*;
 use crate::harness::subagents_tool::WatchRetirementDeliveryOutcome;
+use crate::harness::tests::dispatch::provider_tool_response;
 
 const OWNER: &str = "park-watch-retirement";
 const PROMPT_TERMINAL_OWNER: &str = "park-watcher-prompt-terminal";
@@ -267,7 +268,7 @@ fn delegate_cancel_releases_lifecycle_before_foreground_terminal() {
     h.dispatch_prompt_for_agent(&delegate_cid, PendingPrompt::user("run a tool".to_owned()))
         .expect("dispatch inference");
     let call = "call-delegate-foreground";
-    let response = super::super::dispatch::provider_tool_response(
+    let response = provider_tool_response(
         &read_nth_prompt_created(&h, 0),
         call,
         "read",
