@@ -417,7 +417,12 @@ the child.
 `papercut_list` returns the full listing as a Python string, with `generation:` and `count:` headers even when the list is empty. Pass the generation value as `expected_generation` to read or archive that snapshot.
 
 Canceling a queued snippet skips it. Canceling an active snippet interrupts
-its await sites with `KeyboardInterrupt`. A nested call can still finish.
+its await sites with `KeyboardInterrupt`. Once cancellation takes effect,
+already admitted calls can still run. Local cleanup and inspection with
+`pending_calls()`, `import_tool()` and `signature()` still work, but new tool
+calls and media requests raise `KeyboardInterrupt`. Run tool-based cleanup,
+including `cancel` or `unlock`, in a later snippet on the same VM.
+
 Save the individual tool futures before gathering when you need to recover
 results after an interruption. A gather can consume some results before it
 is interrupted. You can await those saved futures later on the same VM.

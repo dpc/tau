@@ -7,7 +7,7 @@ use tau_config::settings::Interpreter;
 
 use super::invalid_tool_call::Rejection;
 use super::*;
-use crate::codemode::{Admission, Intent, OutputMode};
+use crate::codemode::{Admission, AdmitError, Intent, OutputMode};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
 use crate::self_info_tool::SELF_INFO_TOOL_NAME;
 use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
@@ -878,7 +878,8 @@ impl Harness {
         let reply = match result {
             Ok(None) => return,
             Ok(Some(handle)) => serde_json::json!({"ok":handle}),
-            Err(error) => serde_json::json!({"error":error}),
+            Err(AdmitError::Interrupted) => serde_json::json!({"interrupt":true}),
+            Err(AdmitError::Invalid(error)) => serde_json::json!({"error":error}),
         };
         let _ = intent.reply.try_send(reply);
     }
@@ -887,17 +888,17 @@ impl Harness {
         &mut self,
         intent: &Intent,
         event: &Event,
-    ) -> Result<Option<u64>, &'static str> {
+    ) -> Result<Option<u64>, AdmitError> {
         let Event::ToolRequest(request) = event else {
-            return Err("exec request replaced");
+            return Err("exec request replaced".into());
         };
         if request != &intent.request || self.extension_tool_request_rejection(request).is_some() {
-            return Err("exec request no longer admissible");
+            return Err("exec request no longer admissible".into());
         }
         let mut target = if let Some(media) = intent.print_media {
             let (visible, target) = self.print_target(intent.owner(), intent.outer(), media)?;
             if visible != intent.visible {
-                return Err("media utility changed");
+                return Err("media utility changed".into());
             }
             target
         } else {
@@ -905,7 +906,7 @@ impl Harness {
         };
         self.exec_message_target(intent.owner(), &mut target, request)?;
         if target.connection != intent.connection {
-            return Err("tool backing changed");
+            return Err("tool backing changed".into());
         }
         let registry = &self.tool_routing.registry;
         let mut route = if target.spec.is_direct_message_backing() {
@@ -923,7 +924,7 @@ impl Harness {
             ToolRouteTarget::Extension(target.connection.clone())
         };
         if route.target != expected_route {
-            return Err("tool route changed");
+            return Err("tool route changed".into());
         }
         // One extra control slot lets a saturated session cancel ordinary work.
         let session_full = self.tool_routing.tool_runtime.exec_inner_calls.len()

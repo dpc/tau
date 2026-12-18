@@ -2294,6 +2294,116 @@ fn cached_bare_shell_rechecks_current_role_for_calls_and_signatures() {
 }
 
 #[test]
+fn intercepted_exec_admission_respects_cancellation_commit_order() {
+    use tau_proto::EventName;
+    for cancel_first in [true, false] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, prompt) = setup(td.path(), true);
+        batch(
+            &mut h,
+            &prompt,
+            &[
+                (
+                    "active",
+                    "main",
+                    r#"tool=import_tool('functions','structured')
+interrupted=False
+try:
+    child=tool()
+except KeyboardInterrupt:
+    interrupted=True"#,
+                ),
+                (
+                    "outer",
+                    "main",
+                    if cancel_first {
+                        "(interrupted, len(pending_calls()))"
+                    } else {
+                        "await child"
+                    },
+                ),
+            ],
+        );
+        callback(&mut h); // Import; the next worker callback requests the child.
+        connect_test_tool(&mut h, "interceptor");
+        let first = if cancel_first {
+            EventName::TOOL_CANCEL_REQUEST
+        } else {
+            EventName::TOOL_REQUEST
+        };
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(first)],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept first publication");
+        if cancel_first {
+            h.publish_scheduled_tool_cancel_request("active".into());
+            callback(&mut h);
+        } else {
+            callback(&mut h);
+            h.publish_scheduled_tool_cancel_request("active".into());
+        }
+        let publication = &h.runtime_io.publication;
+        let held = &publication.pending_intercept.as_ref().expect("held").event;
+        let deferred = publication.deferred.front().expect("deferred").event();
+        let (cancel, request) = if cancel_first {
+            (held, deferred)
+        } else {
+            (deferred, held)
+        };
+        assert!(
+            matches!(cancel, Event::ToolCancelRequest(c) if c.target_call_id.as_str()=="active")
+        );
+        assert!(matches!(request, Event::ToolRequest(r) if r.tool_name.as_str()=="structured"));
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release first publication");
+        drive(&mut h, 1);
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ToolCancelled(r) if r.call_id.as_str()=="active")
+        ));
+        let children = nested_calls(&h, "active", "structured");
+        assert_eq!(children.len(), usize::from(!cancel_first));
+        assert_eq!(
+            h.tool_routing.tool_runtime.exec_inner_calls.len(),
+            children.len()
+        );
+        if cancel_first {
+            assert_snippet_result(&mut h, "(True, 0)");
+        } else {
+            // The interceptor reply starts the admitted child synchronously
+            // before draining the deferred cancellation.
+            let events = event_log_events(&h);
+            let start = events
+                .iter()
+                .position(|e| matches!(e, Event::ToolStarted(s) if s.call_id == children[0]))
+                .expect("child started");
+            let cancel = events.iter().position(|e| matches!(e, Event::ToolCancelRequest(c) if c.target_call_id.as_str()=="active")).expect("cancel committed");
+            assert!(start < cancel);
+            h.handle_extension_event_inner(
+                &crate::test_connection_id("nested-owner"),
+                Event::ToolResultReported(final_tool_result(
+                    children[0].as_str(),
+                    "structured",
+                    "survived",
+                )),
+            )
+            .expect("finish admitted child");
+            assert_snippet_result(&mut h, "survived");
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_tool() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
@@ -2304,13 +2414,13 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
             (
                 "active",
                 "main",
-                "print_user('cancelled output')\ntool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n await a\nfinally:\n print('cleanup' * 2400)\n marker=41",
+                "print_user('cancelled output')\ntool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n await a\nfinally:\n assert pending_calls()[0] is a\n try:\n  tool()\n except KeyboardInterrupt:\n  cleanup_interrupted=True\n print('cleanup' * 2400)\n marker=41",
             ),
             ("queued", "main", "marker=0"),
             (
                 "successor",
                 "main",
-                "assert _tau_last_print == 'cleanup' * 2400 + '\\n'\nmarker+1",
+                "assert cleanup_interrupted\nassert _tau_last_print == \'cleanup' * 2400 + '\\n'\nmarker+1",
             ),
         ],
     );

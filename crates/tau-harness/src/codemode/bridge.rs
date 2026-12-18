@@ -59,7 +59,30 @@ pub(super) enum Request {
     },
 }
 
+/// Distinguish a cancelled feed from an invalid nested request.
+pub(crate) enum AdmitError {
+    Interrupted,
+    Invalid(&'static str),
+}
+
+impl From<&'static str> for AdmitError {
+    fn from(error: &'static str) -> Self {
+        Self::Invalid(error)
+    }
+}
+
 impl Request {
+    fn starts_work(&self) -> bool {
+        matches!(
+            self,
+            Self::Call { .. }
+                | Self::AsyncCall { .. }
+                | Self::PrintImage { .. }
+                | Self::PrintAudio { .. }
+                | Self::Notify { .. }
+        )
+    }
+
     /// Keep the installed workers in sync with the host. In particular, never
     /// launch a side effect through an old Python worker which returns an int
     /// where the caller now expects an awaitable.
@@ -223,7 +246,7 @@ impl Runtime {
         output: super::OutputMode,
         session_full: bool,
         cancel: bool,
-    ) -> Result<Option<Admission>, &'static str> {
+    ) -> Result<Option<Admission>, AdmitError> {
         let vm = self
             .vms
             .get_mut(&intent.key)
@@ -236,12 +259,17 @@ impl Runtime {
                         .is_some_and(|a| a.call().id == intent.outer)
             })
             .ok_or("exec VM retired")?;
+        // Cancellation can commit while the request waits behind an
+        // interceptor.
+        if vm.cancelled {
+            return Err(AdmitError::Interrupted);
+        }
         if intent.print_media.is_some() {
-            if vm.cancelled || session_full || vm.printing.is_some() {
-                return Err("media preparation unavailable");
+            if session_full || vm.printing.is_some() {
+                return Err("media preparation unavailable".into());
             }
             if vm.images.len() >= tau_proto::MAX_EXEC_IMAGES {
-                return Err("media limit reached");
+                return Err("media limit reached".into());
             }
             vm.printing = Some(super::Printing {
                 id: intent.request.call_id.clone(),
@@ -288,6 +316,10 @@ impl Harness {
         let Some(active) = &vm.active else {
             return;
         };
+        if request.starts_work() && (vm.cancelled || !incarnation.load(Ordering::Acquire)) {
+            let _ = reply.try_send(json!({"interrupt":true}));
+            return;
+        }
         let outer = active.call().id.clone();
         let call_ref = active.call().call_ref;
         let reflect = matches!(request, Request::Signature { .. });
@@ -305,9 +337,7 @@ impl Harness {
                 (String::new(), String::new(), Some(arguments))
             }
             Request::Notify { text } => {
-                let result = if vm.cancelled || !incarnation.load(Ordering::Acquire) {
-                    json!({"interrupt":true})
-                } else if !self.tool_call_streams_output(&key.0, &outer) {
+                let result = if !self.tool_call_streams_output(&key.0, &outer) {
                     json!({"error":"notify requires monitor=true on this exec call"})
                 } else if self.notify_monitor(&key.0, &outer, call_ref, text) {
                     json!({"ok":null})

@@ -65,6 +65,23 @@ r = await asyncio.gather(a,next_update(b.handle),next_update(c.handle),b,c)
 }
 
 #[test]
+fn first_completed_detaches_raw_update_before_terminal_await() {
+    let mut s = Session::start();
+    s.send(
+        r#"import asyncio
+f,b = tools.echo(),tools.echo()
+u = next_update(f.handle)
+done,pending = await asyncio.wait([u,b],return_when=asyncio.FIRST_COMPLETED)
+(b in done, u in pending, await f)"#,
+    );
+    call(&mut s, "echo", 1);
+    call(&mut s, "echo", 2);
+    resolve(&mut s, &[2], &[1], 2, false, json!({"result":7}));
+    resolve(&mut s, &[1], &[], 1, false, json!({"result":8}));
+    assert_eq!(s.recv()["result"], json!({"Ok":"(True, True, 8)"}));
+}
+
+#[test]
 fn oversize_only_settles_selected_id() {
     let mut s = Session::start();
     s.send(

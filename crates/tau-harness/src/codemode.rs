@@ -23,7 +23,7 @@ mod process;
 mod projection;
 #[cfg(all(test, feature = "codemode-integration-tests"))]
 mod python_tests;
-pub(crate) use bridge::{Callback, Intent};
+pub(crate) use bridge::{AdmitError, Callback, Intent};
 pub(crate) use events::Admission;
 pub(crate) use process::FinishText;
 

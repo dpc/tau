@@ -84,6 +84,31 @@ async for event in updates(f):
 }
 
 #[test]
+fn oversized_update_leaves_stream_and_terminal_readable() {
+    let mut s = Session::start();
+    s.send(
+        r#"f = tools.echo()
+stream = updates(f)
+items = []
+try:
+    await stream.__anext__()
+except MemoryError:
+    items.append('oversize')
+async for event in stream:
+    items.append(event['update'])
+(items, await f)"#,
+    );
+    call(&mut s, "echo", 1);
+    // Exercise the worker's ReplyBudget beyond the harness's normal progress
+    // cap.
+    update(&mut s, 1, json!({"update":vec![0;150000]}));
+    update(&mut s, 1, json!({"update":9}));
+    update(&mut s, 1, Value::Null);
+    terminal(&mut s, 1, json!(10));
+    assert_eq!(s.recv()["result"], json!({"Ok":"(['oversize', 9], 10)"}));
+}
+
+#[test]
 fn interrupted_stream_does_not_retire_its_tool_future() {
     let mut s = Session::start();
     s.send(
