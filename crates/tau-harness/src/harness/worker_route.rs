@@ -16,8 +16,6 @@ pub(super) struct WorkerAuthor {
     destination: PeerEndpoint,
     /// Only this remote actor creation can answer the selection.
     target: RouteMember,
-    /// Direct main delivery requires no local connection decision.
-    unconnected: bool,
     /// Pinned local worker assignment and load.
     pub worker: PeerLaneSelection,
 }
@@ -33,8 +31,7 @@ impl WorkerAuthor {
         peer: Option<PeerEndpoint>,
         selected: PeerLaneSelection,
     ) -> Option<DirectPeerPin> {
-        let fallback = self.unconnected
-            && !self.to_main()
+        let fallback = !self.to_main()
             && selected.assignment.is_none()
             && selected.target == self.destination.main;
         (peer.as_ref() == Some(&self.destination)
@@ -93,6 +90,11 @@ impl Harness {
         peer: &SessionId,
         recipient: &Recipient,
     ) -> Option<WorkerAuthor> {
+        // Independent assignments survive an offer, but delivery must now
+        // use matching connection grants, including at callback time.
+        if !self.unconnected_peer(peer) {
+            return None;
+        }
         let lane = self.peer_lanes().iter().find(|l| {
             &l.peer == peer
                 && &l.assignment.target.agent == actor
@@ -112,9 +114,6 @@ impl Harness {
             PeerLaneAuthority::Session { .. } => source,
             _ => return None,
         };
-        if remote_main == source && !self.unconnected_peer(peer) {
-            return None;
-        }
         let (origin, worker) = self.worker_lane_endpoint(lane)?;
         self.exposes_peer_message(actor).then(|| WorkerAuthor {
             origin,
@@ -123,7 +122,6 @@ impl Harness {
                 main: remote_main.clone(),
             },
             target: source.clone(),
-            unconnected: self.unconnected_peer(peer),
             worker,
         })
     }
@@ -133,7 +131,7 @@ impl Harness {
         peer: &PeerEndpoint,
         actor: &RouteMember,
     ) -> Option<PeerLaneSelection> {
-        if actor.agent == peer.main.agent {
+        if actor.agent == peer.main.agent || !self.unconnected_peer(&peer.session) {
             return None;
         }
         let lane = self.inbound_lane(&peer.session, &actor.agent)?;
@@ -142,8 +140,7 @@ impl Harness {
                 remote_main,
                 source,
             } if *remote_main == peer.main && source == actor => {}
-            PeerLaneAuthority::Session { .. }
-                if lane.source() == Some(&peer.main) && self.unconnected_peer(&peer.session) => {}
+            PeerLaneAuthority::Session { .. } if lane.source() == Some(&peer.main) => {}
             _ => return None,
         }
         self.worker_lane_endpoint(lane)

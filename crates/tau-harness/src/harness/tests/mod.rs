@@ -3100,6 +3100,7 @@ mod message_acceptance;
 mod mode;
 mod model;
 mod peer_consent;
+mod peer_workers;
 mod prompt_trigger_observer;
 mod protocol_items;
 mod sockets;

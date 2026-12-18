@@ -24,6 +24,10 @@ const WORKER_B: &str = "fixture-worker-b";
 const OTHER_B: &str = "fixture-other-b";
 const INBOUND: &str = "immutable legacy inbound body";
 const OUTBOUND: &str = "immutable legacy outbound body";
+const DIRECT_REPLY: &str = "direct reply before offer";
+const BLOCKED_WORKER: &str = "worker send with local offer only";
+const BLOCKED_REPLY: &str = "worker reply with remote offer only";
+const CONNECTED_REPLY: &str = "worker reply after acceptance";
 const FIRST_WORKER: &str = "first message on the reciprocal worker route";
 const ONE_SIDED: &str = "one-sided offer cannot authorize this send";
 const REVERSE_REVOKED: &str = "reverse send after the peer revoked";
@@ -540,7 +544,11 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     drive(&mut first_a, WORKER_A, "missing-reciprocal")?;
     drive(&mut first_b, MAIN_B, "assign-local-worker")?;
     drive(&mut first_a, WORKER_A, "first-worker-send")?;
+    drive(&mut first_b, WORKER_B, "direct-reply")?;
+    wait_for_turn(&mut first_a.ui, WORKER_A.parse()?, None, DIRECT_REPLY)?;
     drive(&mut first_a, MAIN_A, "offer")?;
+    drive(&mut first_a, WORKER_A, "blocked-worker")?;
+    drive(&mut first_b, WORKER_B, "blocked-reply")?;
     drive(&mut first_a, MAIN_A, "retry-offer")?;
     drive(&mut first_a, MAIN_A, "inspect-one-sided")?;
     drive(&mut first_a, MAIN_A, "send-one-sided")?;
@@ -549,6 +557,8 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     // Consume the main-addressed input before the restart recovery cut.
     drive(&mut first_b, MAIN_B, "retry-accept")?;
     drive(&mut first_a, WORKER_A, "send-worker-lane")?;
+    drive(&mut first_b, WORKER_B, "connected-reply")?;
+    wait_for_turn(&mut first_a.ui, WORKER_A.parse()?, None, CONNECTED_REPLY)?;
     drive(&mut first_a, MAIN_A, "deny-retargeting-legacy-hold")?;
     drive(&mut first_b, WORKER_B, "read worker inbox")?;
     first_b.stop()?;
@@ -563,6 +573,18 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
         "one worker route only",
     )?;
     assert!(receives(&b_before, ONE_SIDED).is_empty());
+    for body in [BLOCKED_WORKER, BLOCKED_REPLY] {
+        for snapshot in [&a_before, &b_before] {
+            assert!(receives(snapshot, body).is_empty());
+            assert_eq!(sent_count(snapshot, body), 0);
+        }
+    }
+    for body in [DIRECT_REPLY, CONNECTED_REPLY] {
+        assert_eq!(sent_count(&b_before, body), 1);
+        assert_eq!(receives(&a_before, body).len(), 1);
+        assert_receipts(&a_before, body, WORKER_B, WORKER_A, None)?;
+    }
+    assert_eq!(sent_count(&a_before, WORKER_BODY), 1);
     assert_eq!(sent_count(&a_before, FIRST_WORKER), 1);
     assert!(receives(&a_before, FIRST_WORKER).is_empty());
     assert_eq!(receives(&b_before, FIRST_WORKER).len(), 1);
@@ -1079,6 +1101,7 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
     for (label, target, body, rejected) in [
         ("missing-reciprocal", &bob, "one worker route only", true),
         ("first-worker-send", &bob, FIRST_WORKER, false),
+        ("blocked-worker", &bob, BLOCKED_WORKER, true),
         ("send-worker-lane", &bob, WORKER_BODY, false),
         ("send-after-cold-boot", &bob, REPLAY_BODY, false),
         ("send-after-revocation", &bob, "revoked worker lane", true),
@@ -1090,6 +1113,12 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
             send_args(target.clone(), body),
             rejected,
         );
+        if matches!(body, FIRST_WORKER | WORKER_BODY) {
+            worker.push(ScenarioActionV2::Text {
+                user_text: label.into(),
+                response: "Received the reply.".into(),
+            });
+        }
     }
     Ok(ScenarioV2::new(
         "peer-cutover-a",
@@ -1140,10 +1169,24 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
         send_args(a, REVERSE_REVOKED),
         true,
     );
-    let mut worker = vec![ScenarioActionV2::Text {
+    let mut worker = Vec::new();
+    for (label, body, rejected) in [
+        ("direct-reply", DIRECT_REPLY, false),
+        ("blocked-reply", BLOCKED_REPLY, true),
+        ("connected-reply", CONNECTED_REPLY, false),
+    ] {
+        peer(
+            &mut worker,
+            label,
+            "message",
+            send_args(address(SESSION_A, WORKER_A), body),
+            rejected,
+        );
+    }
+    worker.push(ScenarioActionV2::Text {
         user_text: "read worker inbox".into(),
         response: "I read the messages.".into(),
-    }];
+    });
     peer(
         &mut worker,
         "reply-after-cold-boot",

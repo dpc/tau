@@ -30,7 +30,7 @@ pub(crate) type ObservedPeer = Result<(PeerConsentSnapshot, AdmittedSocket), &'s
 #[derive(Eq, PartialEq)]
 enum Author {
     Main(PeerEndpoint, u64),
-    Workers(Box<super::worker_route::WorkerAuthor>, Option<PeerSender>),
+    Workers(Box<super::worker_route::WorkerAuthor>),
     Connected(PeerSender),
 }
 
@@ -63,23 +63,25 @@ impl Author {
                     },
                 ))
             }
-            Self::Workers(w, _) if w.to_main() => w
+            Self::Workers(_) if snapshot.consent.is_some() => {
+                Err("reciprocal worker route unavailable")
+            }
+            Self::Workers(w) if w.to_main() => w
                 .pin(snapshot.endpoint, target?)
                 .map(super::Submission::Direct)
                 .ok_or("delegated peer main unavailable"),
-            Self::Workers(w, _) if snapshot.worker_selection.is_some() => w
+            Self::Workers(w) if snapshot.worker_selection.is_some() => w
                 .pin(
                     snapshot.endpoint,
                     snapshot.worker_selection.expect("checked selection"),
                 )
                 .map(super::Submission::Direct)
                 .ok_or("reciprocal worker route unavailable"),
-            Self::Workers(w, None) if snapshot.consent.is_none() => w
+            Self::Workers(w) => w
                 .pin(snapshot.endpoint, target?)
                 .map(super::Submission::Direct)
                 .ok_or("peer worker or main unavailable"),
-            Self::Workers(_, None) => Err("reciprocal worker route unavailable"),
-            Self::Workers(_, Some(sender)) | Self::Connected(sender) => {
+            Self::Connected(sender) => {
                 let grant = snapshot.consent.ok_or("peer consent required")?;
                 if snapshot.endpoint.as_ref() != Some(&grant.local.owner) {
                     return Err("peer owner changed");
@@ -115,11 +117,6 @@ pub(super) struct Selection {
 
 impl Harness {
     fn peer_author(&self, request: &ExternalAgentMessageRequest, retained: bool) -> Option<Author> {
-        let connected = self.peer_sender(
-            &request.sender_id,
-            &request.recipient_session_id,
-            &request.recipient,
-        );
         if !retained
             && let Some(w) = self.worker_author(
                 &request.sender_id,
@@ -127,9 +124,13 @@ impl Harness {
                 &request.recipient,
             )
         {
-            return Some(Author::Workers(Box::new(w), connected));
+            return Some(Author::Workers(Box::new(w)));
         }
-        if let Some(sender) = connected {
+        if let Some(sender) = self.peer_sender(
+            &request.sender_id,
+            &request.recipient_session_id,
+            &request.recipient,
+        ) {
             return Some(Author::Connected(sender));
         }
         if retained {
@@ -138,6 +139,20 @@ impl Harness {
         self.direct_author(&request.sender_id, &request.recipient_session_id)
             .map(|(endpoint, load)| Author::Main(endpoint, load))
     }
+
+    /// Exercise local selection against a supplied peer observation without
+    /// socket I/O.
+    #[cfg(test)]
+    pub(super) fn test_peer_selection(
+        &self,
+        request: &ExternalAgentMessageRequest,
+        snapshot: PeerConsentSnapshot,
+    ) -> Option<super::Submission> {
+        self.peer_author(request, false)?
+            .selection(snapshot, &request.recipient)
+            .ok()
+    }
+
     pub(super) fn begin_connected_send(
         &mut self,
         request: ExternalAgentMessageRequest,
@@ -181,8 +196,8 @@ impl Harness {
             .push(Arc::downgrade(&canceled));
         let (counterparty, lane) = match &sender {
             Author::Main(endpoint, _) => (endpoint.clone(), None),
-            Author::Workers(w, None) => (w.origin.clone(), None),
-            Author::Workers(_, Some(s)) | Author::Connected(s) => (
+            Author::Workers(w) => (w.origin.clone(), None),
+            Author::Connected(s) => (
                 s.grant.local.owner.clone(),
                 Some(Box::new(PeerLaneQuery {
                     grant: s.grant.clone(),
@@ -193,7 +208,7 @@ impl Harness {
         let probe = PeerConsentProbe {
             directions: None,
             worker: match &sender {
-                Author::Workers(w, _) => Some(PeerLaneOperation::Select(w.worker.target.clone())),
+                Author::Workers(w) => Some(PeerLaneOperation::Select(w.worker.target.clone())),
                 _ => None,
             },
             request: id,
@@ -289,7 +304,7 @@ impl Harness {
                 pin: Some(Box::new(super::peer_messaging::ActivePeerSend {
                     sender_incarnation: match &s.sender {
                         Author::Main(_, load) => *load,
-                        Author::Workers(w, _) => w.worker.incarnation,
+                        Author::Workers(w) => w.worker.incarnation,
                         Author::Connected(sender) => sender.incarnation,
                     },
                     selection: pin.clone(),

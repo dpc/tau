@@ -8,6 +8,28 @@ use tau_proto::peer_consent::*;
 
 use super::*;
 
+pub(super) fn connect(h: &mut Harness, caller: &AgentId, args: serde_json::Value) {
+    let call = AgentToolCall {
+        call_ref: None,
+        id: tau_proto::ObservationId::random().to_string().into(),
+        tool_type: tau_proto::ToolType::Function,
+        name: ToolName::new("session_connect"),
+        arguments: tau_proto::json_to_cbor(&args),
+    };
+    h.ensure_harness_owned_tool_tracking(caller, &call, &call.name);
+    let started = tau_proto::ToolStarted {
+        model_visible_name: None,
+        call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        arguments: call.arguments.clone(),
+        agent_id: caller.clone(),
+        originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
+        invocation_policy: Default::default(),
+    };
+    assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
+}
+
 #[test]
 fn peer_consent_offline_revoke_checks_caller_generation_and_local_commit() {
     let dir = TempDir::new().expect("dir");
@@ -53,27 +75,11 @@ fn peer_consent_offline_revoke_checks_caller_generation_and_local_commit() {
         .append_session_event(local.session.as_str(), None, fact)
         .expect("seed durable decision");
     let revoke = |h: &mut Harness, caller: &AgentId, generation: tau_proto::ObservationId| {
-        let call = AgentToolCall {
-            call_ref: None,
-            id: tau_proto::ObservationId::random().to_string().into(),
-            tool_type: tau_proto::ToolType::Function,
-            name: ToolName::new("session_connect"),
-            arguments: tau_proto::json_to_cbor(
-                &serde_json::json!({"operation":"revoke", "peer":"&offline-peer","generation":generation}),
-            ),
-        };
-        h.ensure_harness_owned_tool_tracking(caller, &call, &call.name);
-        let started = tau_proto::ToolStarted {
-            model_visible_name: None,
-            call_id: call.id.clone(),
-            tool_name: call.name.clone(),
-            arguments: call.arguments.clone(),
-            agent_id: caller.clone(),
-            originator: tau_proto::PromptOriginator::User,
-            parent_call_id: None,
-            invocation_policy: Default::default(),
-        };
-        assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
+        connect(
+            h,
+            caller,
+            serde_json::json!({"operation":"revoke", "peer":"&offline-peer","generation":generation}),
+        );
     };
     revoke(&mut h, &worker, offer.generation);
     revoke(&mut h, &main, tau_proto::ObservationId::random());
