@@ -13,6 +13,28 @@ mod tests;
 const JOURNALS: usize = 32;
 const READ_BYTES: u64 = 64 << 20;
 const KEYS: usize = 4096;
+/// Bound owner-loop work even when few records belong to this publisher.
+const MEMORY_RECORDS: usize = 16_384;
+
+/// Bound both traversal and hashing across all process-local journals.
+struct MemoryBudget {
+    records: usize,
+    id_bytes: usize,
+}
+
+impl MemoryBudget {
+    fn charge(&mut self, event: &Event, publisher: &MessagePublisherId) -> Option<()> {
+        self.records = self.records.checked_sub(1)?;
+        // Raw legacy IDs can exceed the native admission limit. Stamp hashes
+        // the entire ID even when it cannot be a native collision.
+        if let Event::MessageDelivered(m) = event
+            && &m.publisher_extension_id == publisher
+        {
+            self.id_bytes = self.id_bytes.checked_sub(m.message_id.as_str().len())?;
+        }
+        Some(())
+    }
+}
 
 /// Immutable owner of a stream contributing omitted keys.
 #[derive(Clone, Eq, PartialEq, Hash)]
@@ -122,7 +144,7 @@ impl Evidence {
                 // The caller now folds the entire validated import, including
                 // any new suffix. If this import enrolled the publisher, keep
                 // its old census: even a matching record may now claim a
-                // binding. Only the worker may resolve that census as vetoes.
+                // binding. Only backfill may resolve that census as vetoes.
                 map.remove(&journal);
             }
         }
@@ -157,6 +179,44 @@ impl Drop for Permit {
     }
 }
 
+enum Memory<'a> {
+    Agent(&'a [tau_core::PersistedAgentEvent]),
+    Session(&'a [tau_core::PersistedSessionEvent]),
+}
+
+impl Journal {
+    fn memory<'a>(&self, h: &'a Harness) -> Option<Memory<'a>> {
+        let runtime = &h.session_runtime;
+        match self {
+            Self::Agent(id, _) => runtime
+                .agent_store
+                .ephemeral_agent_records(id)
+                .map(Memory::Agent),
+            Self::Session => runtime
+                .store
+                .ephemeral_session_events(&runtime.current_session_id)
+                .map(Memory::Session),
+        }
+    }
+
+    /// Durable owners must use their lease or an authorized snapshot, never
+    /// a resident cache that could be missing an evicted prefix.
+    fn disk(&self, h: &Harness) -> Option<Input> {
+        let runtime = &h.session_runtime;
+        let agents = &runtime.agent_store;
+        match self {
+            Self::Agent(id, Some(_)) if agents.has_managed_persistence_lease(id) => {
+                Some(Input::Managed(agents.agent_history_prefix(id).ok()??))
+            }
+            Self::Agent(_, Some(_)) if !agents.is_memory_only() => {
+                Some(Input::Inactive(runtime.persistence_owner.clone()?))
+            }
+            Self::Session if runtime.storage_mode.is_durable() => Some(Input::Session),
+            _ => None,
+        }
+    }
+}
+
 enum Input {
     Managed(tau_core::AgentHistoryPrefix),
     Inactive(std::sync::Arc<tau_core::SemanticPersistenceOwner>),
@@ -168,6 +228,8 @@ struct Read {
     session: tau_proto::SessionId,
     publisher: MessagePublisherId,
     inputs: Vec<(Journal, Stamp, Input)>,
+    /// Verified process-local vetoes share the disk reader's key budget.
+    ids: Blockers,
 }
 impl Harness {
     #[cfg(test)]
@@ -191,27 +253,39 @@ impl Harness {
         };
         match cut {
             HistoricalCut::Reading(rx) => match rx.try_recv() {
-                Ok(Some(ids)) => {
-                    let store = self.native_evidence();
-                    let domain = store.publishers.get_mut(publisher).expect("enrolled");
-                    for id in ids {
-                        domain.observe(id, Candidate::Unverifiable);
-                    }
-                    store.omitted_legacy.remove(publisher);
-                    return true;
-                }
+                Ok(Some(ids)) => return self.finish_backfill(publisher, ids),
                 Ok(None) | Err(TryRecvError::Disconnected) => *cut = HistoricalCut::Partial,
                 Err(TryRecvError::Empty) => (),
             },
-            HistoricalCut::Census(_) => self.start_backfill(publisher),
+            HistoricalCut::Census(_) => return self.start_backfill(publisher),
             HistoricalCut::Empty | HistoricalCut::Partial => (),
         }
         false
     }
 
-    fn start_backfill(&mut self, publisher: &MessagePublisherId) {
-        let Some(permit) = Permit::take() else {
-            return;
+    fn finish_backfill(&mut self, publisher: &MessagePublisherId, ids: Blockers) -> bool {
+        let store = self.native_evidence();
+        let domain = store.publishers.get_mut(publisher).expect("enrolled");
+        for id in ids {
+            domain.observe(id, Candidate::Unverifiable);
+        }
+        store.omitted_legacy.remove(publisher);
+        true
+    }
+
+    fn start_backfill(&mut self, publisher: &MessagePublisherId) -> bool {
+        let HistoricalCut::Census(map) =
+            &self.extensions.channel_routes.evidence.omitted_legacy[publisher]
+        else {
+            unreachable!()
+        };
+        let permit = if map.keys().any(|journal| journal.memory(self).is_none()) {
+            let Some(permit) = Permit::take() else {
+                return false;
+            };
+            Some(permit)
+        } else {
+            None
         };
         let store = self.native_evidence();
         // Enroll before releasing the cut. All subsequent commits, including
@@ -230,28 +304,35 @@ impl Harness {
             session: self.session_runtime.current_session_id.clone(),
             publisher: publisher.clone(),
             inputs: Vec::new(),
+            ids: Blockers::new(),
+        };
+        let mut remaining = MemoryBudget {
+            records: MEMORY_RECORDS,
+            id_bytes: KEYS * 256,
         };
         for (journal, stamp) in map {
-            let input = match &journal {
-                Journal::Agent(id, Some(_)) if agents.has_managed_persistence_lease(id) => {
-                    let Ok(Some(prefix)) = agents.agent_history_prefix(id) else {
-                        return;
-                    };
-                    Input::Managed(prefix)
+            if let Some(records) = journal.memory(self) {
+                let mut check = Verify {
+                    journal: &journal,
+                    publisher,
+                    session: &read.session,
+                    expected: stamp,
+                    actual: Stamp::default(),
+                    ids: &mut read.ids,
+                };
+                if check.memory(records, &mut remaining).is_none() {
+                    return false;
                 }
-                Journal::Agent(_, Some(_)) if !agents.is_memory_only() => {
-                    let Some(owner) = self.session_runtime.persistence_owner.clone() else {
-                        return;
-                    };
-                    Input::Inactive(owner)
-                }
-                Journal::Session if self.session_runtime.storage_mode.is_durable() => {
-                    Input::Session
-                }
-                _ => return,
+                continue;
+            }
+            let Some(input) = journal.disk(self) else {
+                return false;
             };
             read.inputs.push((journal, stamp, input));
         }
+        let Some(permit) = permit else {
+            return self.finish_backfill(publisher, read.ids);
+        };
         let (tx, rx) = sync_channel(1);
         if thread::Builder::new()
             .name("tau-native-backfill".into())
@@ -267,10 +348,11 @@ impl Harness {
                 .get_mut(publisher)
                 .expect("enrolled") = HistoricalCut::Reading(rx);
         }
+        false
     }
 }
 
-/// The worker can add vetoes only; it never reconstructs a live pin or a
+/// Backfill can add vetoes only; it never reconstructs a live pin or a
 /// receipt.
 struct Verify<'a> {
     journal: &'a Journal,
@@ -281,6 +363,34 @@ struct Verify<'a> {
     ids: &'a mut Blockers,
 }
 impl Verify<'_> {
+    fn memory(&mut self, records: Memory<'_>, remaining: &mut MemoryBudget) -> Option<()> {
+        match records {
+            Memory::Agent(records) => {
+                if records.first()?.seq.get() != 0 {
+                    return None;
+                }
+                for r in records {
+                    remaining.charge(&r.event, self.publisher)?;
+                    self.agent_record(r)?;
+                    if self.actual.count == self.expected.count {
+                        break;
+                    }
+                }
+            }
+            Memory::Session(records) => {
+                for r in records {
+                    remaining.charge(&r.event, self.publisher)?;
+                    self.observe(&r.event, None);
+                    if self.actual.count == self.expected.count {
+                        break;
+                    }
+                }
+            }
+        }
+        (self.expected.count != 0 && self.actual == self.expected && self.ids.len() <= KEYS)
+            .then_some(())
+    }
+
     fn observe(&mut self, event: &Event, record: Option<(u64, ObservationId)>) {
         let Event::MessageDelivered(m) = event else {
             return;
@@ -358,7 +468,7 @@ impl Verify<'_> {
 impl Read {
     fn run(self) -> Option<Blockers> {
         let mut bytes = READ_BYTES;
-        let mut ids = Blockers::new();
+        let mut ids = self.ids;
         for (journal, expected, input) in self.inputs {
             let mut check = Verify {
                 journal: &journal,

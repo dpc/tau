@@ -1542,6 +1542,15 @@ impl SessionStore {
         Ok(self.sessions.get(&sid))
     }
 
+    /// Borrow the process-local session journal, excluding durable sessions
+    /// and their ephemeral-agent membership overlays.
+    #[must_use]
+    pub fn ephemeral_session_events(&self, id: &SessionId) -> Option<&[PersistedSessionEvent]> {
+        self.mode
+            .is_ephemeral()
+            .then(|| self.loaded_session_events(id))
+    }
+
     /// Borrow the current runtime's ordinary replay window without disk I/O or
     /// copying the journal. Excludes any predecessor hidden by a fresh binding.
     pub fn loaded_session_events(&self, id: &SessionId) -> &[PersistedSessionEvent] {

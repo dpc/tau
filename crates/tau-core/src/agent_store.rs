@@ -737,6 +737,18 @@ impl AgentStore {
         self.default_persistence.is_ephemeral() || self.ephemeral_agents.contains(agent_id)
     }
 
+    /// Borrow the process-local journal, returning an empty slice for a
+    /// memory-only agent without records and `None` for durable agents.
+    #[must_use]
+    pub fn ephemeral_agent_records(&self, id: &AgentId) -> Option<&[PersistedAgentEvent]> {
+        self.agent_is_memory_only(id).then(|| {
+            self.ephemeral_events
+                .get(id)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        })
+    }
+
     /// Reports whether this store keeps every agent entirely in memory.
     pub fn is_memory_only(&self) -> bool {
         self.default_persistence.is_ephemeral()

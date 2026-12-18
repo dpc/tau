@@ -480,3 +480,143 @@ fn retired_native_collision_requires_project_admission_at_both_cuts() {
         ChannelRouteOutcome::Unknown
     );
 }
+
+/// A complete process-local prefix vetoes its own IDs, not the publisher.
+#[test]
+fn ephemeral_legacy_collisions_are_key_local() {
+    use crate::HarnessStorageMode::{Durable, MemoryOnly};
+    for (mode, mixed) in [(Durable, false), (Durable, true), (MemoryOnly, false)] {
+        let dir = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness_with_start_reason_and_storage_mode(
+            dir.path(),
+            tau_proto::SessionStartReason::Initial,
+            mode,
+        )
+        .expect("harness");
+        configure_main_role(&mut h, "engineer");
+        let main = h.ensure_main_agent().expect("load").expect("main");
+        let target = if mode.is_durable() {
+            let context = h
+                .prepare_new_agent_context("engineer", None)
+                .expect("context");
+            h.try_create_user_agent_with_parent(
+                h.session_runtime.current_session_id.clone(),
+                "engineer",
+                None,
+                Vec::new(),
+                tau_core::AgentPersistenceMode::Ephemeral,
+                context,
+            )
+            .expect("ephemeral worker")
+        } else {
+            main.clone()
+        };
+        let sink = connect(&mut h);
+        let lane = resource(&main, &["chat"], RouteLifetime::Stable);
+        report(&mut h, target.as_str(), "legacy");
+        let second = match mode {
+            MemoryOnly => Some("absent"),
+            Durable if mixed => Some(main.as_str()),
+            _ => None,
+        };
+        if let Some(other) = second {
+            report(&mut h, other, "other");
+        }
+        if let Some(owner) = &h.session_runtime.persistence_owner {
+            assert_eq!(
+                owner.wait_for_latest_durability_for_test(Duration::from_secs(5)),
+                tau_core::DurabilityBarrierOutcome::Durable
+            );
+        }
+        let outcome = if mixed {
+            settled(&mut h, &sink, &lane, "fresh")
+        } else {
+            // Memory alone needs neither a worker permit nor a retry.
+            resolve(&mut h, &sink, &lane, "fresh", 1)
+        };
+        assert!(
+            matches!(
+                outcome,
+                ChannelRouteOutcome::Reconciled {
+                    owner: ReconciledOwner::Selected { .. },
+                    ..
+                }
+            ),
+            "{mode:?} {second:?}: {outcome:?}"
+        );
+        assert_eq!(
+            resolve(&mut h, &sink, &lane, "legacy", 1),
+            ChannelRouteOutcome::Unknown
+        );
+        if second.is_some() {
+            assert_eq!(
+                resolve(&mut h, &sink, &lane, "other", 1),
+                ChannelRouteOutcome::Unknown
+            );
+        }
+        assert_eq!(
+            rpc(
+                &mut h,
+                &sink,
+                ChannelRouteOperation::Reconcile {
+                    resource: lane,
+                    occurrence: NativeOccurrence {
+                        message_id: tau_proto::MessageFactId::new("unseen"),
+                        namespace: [1; 32],
+                        content: [1; 32]
+                    },
+                }
+            ),
+            ChannelRouteOutcome::Unknown
+        );
+    }
+}
+
+/// A census without its corresponding process-local delivery proves no misses.
+#[test]
+fn missing_ephemeral_legacy_delivery_blocks_selection() {
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness_with_start_reason_and_storage_mode(
+        dir.path(),
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::MemoryOnly,
+    )
+    .expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("load").expect("main");
+    let sink = connect(&mut h);
+    let lane = resource(&main, &["chat"], RouteLifetime::Stable);
+    h.observe_session_native_blocker(&Event::MessageDelivered(legacy_delivery(
+        tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+        "absent",
+        "missing",
+    )));
+    assert_eq!(
+        settled(&mut h, &sink, &lane, "fresh"),
+        ChannelRouteOutcome::Unknown
+    );
+}
+
+/// Raw legacy IDs larger than native keys still cost hashing work. Two
+/// individually affordable journals together exceed the owner-loop budget.
+#[test]
+fn ephemeral_hash_budget_spans_agent_and_session_history() {
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness_with_start_reason_and_storage_mode(
+        dir.path(),
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::MemoryOnly,
+    )
+    .expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("load").expect("main");
+    let sink = connect(&mut h);
+    let lane = resource(&main, &["chat"], RouteLifetime::Stable);
+    let id = "x".repeat(512 * 1024 + 1);
+    report(&mut h, main.as_str(), &id);
+    report(&mut h, "absent", &id);
+    assert_eq!(
+        settled(&mut h, &sink, &lane, "fresh"),
+        ChannelRouteOutcome::Unknown
+    );
+}
