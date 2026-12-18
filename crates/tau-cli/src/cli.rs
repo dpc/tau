@@ -760,7 +760,8 @@ pub enum DevCommand {
         line: Vec<String>,
     },
 
-    /// Dump the initial provider prompt built from local config.
+    /// Dump the initial provider prompt using defaults. Use `dev print-prompt`
+    /// for local config.
     DumpInitialPrompt {
         /// Output path.
         #[arg(long, default_value = "tmp/initial_prompt.txt")]

@@ -29,21 +29,15 @@ fn tau_bin() -> PathBuf {
         .expect("CARGO_BIN_EXE_tau")
 }
 
-/// Builds one isolated Tau command with no bundled extensions enabled.
+/// Builds one isolated Tau command. Only launches take extension flags.
 fn command(root: &Path) -> Command {
-    let mut command = base_command(root);
-    command.arg("--disable-extensions-all");
-    command
-}
-
-/// Builds one isolated Tau command while retaining file-based extension config.
-fn base_command(root: &Path) -> Command {
     support::isolated_tau_command(tau_bin(), root)
 }
 
 /// Starts one durable headless session under the isolated test root.
 fn spawn_session(root: &Path, session_id: &str) -> Child {
     command(root)
+        .arg("--disable-extensions-all")
         .args(["serve", "--session", session_id, "--create"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -108,6 +102,7 @@ fn custom_state_and_runtime_roots_survive_strict_restart() {
         .args(["--harness-state-dir", "durable"]);
     for (mut cmd, mode) in [(initial, "--create"), (selected(), "--existing")] {
         let mut child = cmd
+            .arg("--disable-extensions-all")
             .args(["serve", "--session", session, mode])
             .stdin(Stdio::null())
             .spawn()
@@ -140,6 +135,7 @@ fn explicit_runtime_root_rejects_public_directory_without_modifying_it() {
     std::fs::set_permissions(runtime.path(), Permissions::from_mode(0o755))
         .expect("fixture permissions");
     let output = command(root.path())
+        .arg("--disable-extensions-all")
         .arg("--harness-runtime-dir")
         .arg(runtime.path())
         .args(["serve", "--session", "bad-runtime", "--create"])
@@ -533,7 +529,7 @@ fn session_kill_waits_for_the_exact_daemon_process_exit() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = support::bounded_runtime_tempdir();
-    let _ = base_command(root.path());
+    let _ = command(root.path());
     let script = root.path().join("shutdown-canary");
     let stopped = root.path().join("extension-stopped");
     let release = root.path().join("release-extension-wrapper");
@@ -565,7 +561,7 @@ fn session_kill_waits_for_the_exact_daemon_process_exit() {
     )
     .expect("write shutdown canary config");
 
-    let mut server = base_command(root.path())
+    let mut server = command(root.path())
         .args(["serve", "--session", "kill-waits", "--create"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -775,6 +775,82 @@ fn rejects_model_reference_alias_inputs(command: &DispatchCommand) -> bool {
         )
 }
 
+/// Identify explicit options. The ordered argv scanner also sees trailing
+/// payloads (e.g. `dev send` text), which Clap keeps out of these fields.
+fn extension_flag(extensions: &cli::ExtensionOverrideArgs) -> Option<&'static str> {
+    if !extensions.enable_extension.is_empty() {
+        Some("--enable-extension")
+    } else if !extensions.disable_extension.is_empty() {
+        Some("--disable-extension")
+    } else if extensions.enable_extensions_all != 0 {
+        Some("--enable-extensions-all")
+    } else if extensions.disable_extensions_all != 0 {
+        Some("--disable-extensions-all")
+    } else {
+        None
+    }
+}
+
+/// Reject launch flags that the selected command cannot apply. Version
+/// printing returns before dispatch and therefore has no command.
+fn check_launch_flags(
+    command: Option<&DispatchCommand>,
+    explicit_profile: bool,
+    extensions: &cli::ExtensionOverrideArgs,
+) -> Result<(), CliError> {
+    let extension = extension_flag(extensions);
+    let unsupported = |target: &str, flag: &str| {
+        Err(CliError::Participant(format!(
+            "{flag} cannot be used with {target}"
+        )))
+    };
+    let target = match command {
+        None => "--version",
+        // These commands provide their own diagnostics.
+        Some(
+            DispatchCommand::Startup {
+                mode: StartupMode::Attach(_),
+                ..
+            }
+            | DispatchCommand::Other(cli::Command::Dev {
+                command: cli::DevCommand::Tmux { .. },
+            }),
+        ) => return Ok(()),
+        Some(DispatchCommand::Other(cli::Command::Component {
+            name,
+            initial_ui_stdio,
+            ..
+        })) => {
+            if explicit_profile {
+                return Err(CliError::Participant(
+                    "`tau component` cannot apply --profile in-process; set TAU_PROFILE before starting the component"
+                        .to_owned(),
+                ));
+            }
+            if name != "harness" {
+                "`tau component`"
+            } else if *initial_ui_stdio {
+                "`tau component harness --initial-ui-stdio`"
+            } else {
+                return Ok(());
+            }
+        }
+        Some(DispatchCommand::Other(cli::Command::Blob { .. })) => {
+            return extension.map_or(Ok(()), |flag| unsupported("`tau blob download`", flag));
+        }
+        Some(DispatchCommand::Other(cli::Command::Provider { .. })) => "`tau provider`",
+        Some(DispatchCommand::Other(cli::Command::Dev {
+            command: cli::DevCommand::DumpInitialPrompt { .. },
+        })) => "`tau dev dump-initial-prompt`",
+        Some(command) if consumes_harness_settings(command) => return Ok(()),
+        Some(_) => "this command",
+    };
+    explicit_profile
+        .then_some("--profile")
+        .or(extension)
+        .map_or(Ok(()), |flag| unsupported(target, flag))
+}
+
 pub struct Component {
     /// Name accepted by the `tau component <name>` dispatcher.
     pub name: &'static str,
@@ -906,6 +982,11 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
             model_environment: model_alias_environment.is_some(),
         };
         if version {
+            check_launch_flags(
+                None,
+                profile_was_explicitly_selected,
+                &harness.extension_overrides,
+            )?;
             if harness.harness_config_file.is_some() {
                 return Err(CliError::Participant(
                     "--harness-config-file cannot be used with --version".to_owned(),
@@ -947,6 +1028,11 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 mode: StartupMode::New,
             },
         };
+        check_launch_flags(
+            Some(&command),
+            profile_was_explicitly_selected,
+            &harness.extension_overrides,
+        )?;
         let direct_harness_component = matches!(
             &command,
             DispatchCommand::Other(cli::Command::Component { name, .. }) if name == "harness"
@@ -1286,19 +1372,18 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 args.ephemeral,
             );
         }
-        // The spawned component validates explicit-file settings when it
-        // applies the parent's role and config overrides from the startup
-        // transport.
+        // For both discovered and explicit files, the spawned harness must
+        // decode the parent's role, extension and config overrides from its
+        // private environment before validating the effective settings.
         let validates_harness_settings = consumes_harness_settings
-            && !(harness_config_file.is_some()
-                && matches!(
-                    &command,
-                    DispatchCommand::Other(cli::Command::Component {
-                        name,
-                        initial_ui_stdio: true,
-                        ..
-                    }) if name == "harness"
-                ));
+            && !matches!(
+                &command,
+                DispatchCommand::Other(cli::Command::Component {
+                    name,
+                    initial_ui_stdio: true,
+                    ..
+                }) if name == "harness"
+            );
         if validates_harness_settings {
             validate_startup_settings(
                 config_source,
@@ -1644,12 +1729,6 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 extra_agents_dirs,
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "component")?;
-                if harness.profile.is_some() {
-                    return Err(CliError::Participant(
-                        "`tau component` cannot apply --profile in-process; set TAU_PROFILE before starting the component"
-                            .to_owned(),
-                    ));
-                }
                 if initial_ui_stdio && name != "harness" {
                     return Err(CliError::Participant(
                         "--initial-ui-stdio is only valid for `tau component harness`".to_owned(),

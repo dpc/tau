@@ -1303,6 +1303,62 @@ fn preview_has_test_dummy(output: &Output) -> bool {
     String::from_utf8_lossy(&output.stdout).contains("\"name\": \"restart_test_dummy\"")
 }
 
+/// A spawned preview must validate discovered settings with the same CLI
+/// repairs as its parent, including names introduced before environment
+/// enables.
+#[test]
+fn print_tools_applies_launch_flags_before_child_validation() {
+    let home = TempDir::new().expect("temporary home");
+    let config = home.path().join(".config/tau");
+    std::fs::create_dir_all(&config).expect("config directory");
+    let file = config.join("harness.yaml");
+    std::fs::write(
+        &file,
+        "extensions: { broken: { enable: true, command: [] } }",
+    )
+    .expect("broken extension");
+    let rejected = preview(&home, None, &["dev", "print-tools"]);
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && stderr.contains("extensions.broken.command"),
+        "{stderr}"
+    );
+
+    let check = |env, args: &[&str]| {
+        let output = preview(&home, env, args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).expect("JSON tool list");
+    };
+    check(
+        None,
+        &["--disable-extension", "broken", "dev", "print-tools"],
+    );
+    std::fs::write(&file, "extension_outer_prefix: [env]").expect("external prefix");
+    check(
+        None,
+        &[
+            "--harness-config=extension_filesystem_isolation=external",
+            "--disable-extensions-all",
+            "dev",
+            "print-tools",
+        ],
+    );
+    std::fs::write(&file, "{}").expect("empty config");
+    check(
+        Some("ad-hoc"),
+        &[
+            r#"--harness-config=extensions.ad-hoc.command=["/bin/true"]"#,
+            "--disable-extensions-all",
+            "dev",
+            "print-tools",
+        ],
+    );
+}
+
 /// The public extension environment must enable test-dummy idempotently when
 /// the same extension name appears more than once.
 #[test]

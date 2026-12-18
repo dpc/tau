@@ -13,6 +13,107 @@ fn tau_command(temp: &tempfile::TempDir) -> Command {
     )
 }
 
+/// Unsupported launch options must fail before config selection, IPC or output.
+#[test]
+fn explicit_launch_flags_require_a_consumer() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dump = temp.path().join("dump");
+    for args in [
+        &["--version"][..],
+        &["init"],
+        &["session", "list"],
+        &["provider", "list"],
+        &["component", "ext-shell"],
+        &["component", "harness", "--initial-ui-stdio"],
+        &[
+            "--harness-config-file",
+            "missing.yaml",
+            "component",
+            "harness",
+            "--initial-ui-stdio",
+        ],
+        &[
+            "dev",
+            "dump-initial-prompt",
+            "--out",
+            dump.to_str().expect("path"),
+            "--message",
+            "hi",
+        ],
+        &["blob", "download", "tau-blob:000000000000000000000000"],
+    ] {
+        for flag in [
+            &["--enable-extension", "bogus"][..],
+            &["--disable-extension", "bogus"],
+            &["--enable-extensions-all"],
+            &["--disable-extensions-all"],
+            &["--profile", "bogus"],
+        ] {
+            if args[0] == "blob" && flag[0] == "--profile" {
+                continue;
+            }
+            let mut command = tau_command(&temp);
+            if args[0] == "provider" {
+                command.env("TAU_HARNESS_CONFIG_FILE", "missing-ambient.yaml");
+            }
+            let output = command.args(flag).args(args).output().expect("run Tau");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && stderr.contains(flag[0]) && stderr.contains("cannot"),
+                "{flag:?} {args:?}: {stderr}"
+            );
+        }
+    }
+    assert!(!dump.exists());
+}
+
+/// These values must reach the real command or its configuration loader.
+#[test]
+fn launch_flags_preserve_payloads_and_supported_options() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    for (args, expected) in [
+        (
+            &["provider", "list", "--disable-extensions-all"][..],
+            "tau provider list accepts",
+        ),
+        (
+            &["dev", "send", "s1", "text", "--enable-extension", "bogus"],
+            "no running daemon for session `s1`",
+        ),
+        (
+            &["--enable-extension", "bogus", "component", "harness"],
+            "unknown extension in CLI override",
+        ),
+        (
+            &[
+                "--profile",
+                "bogus",
+                "--harness-config=sharing=null",
+                "blob",
+                "download",
+                "tau-blob:000000000000000000000000",
+            ],
+            "unknown configuration profile: `bogus`",
+        ),
+        (
+            &[
+                "--harness-config-file",
+                "missing-provider.yaml",
+                "provider",
+                "list",
+            ],
+            "missing-provider.yaml",
+        ),
+    ] {
+        let output = tau_command(&temp).args(args).output().expect("run Tau");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// Inheritance restores normal ambient startup even inside a forwarded shell.
 #[test]
 fn nested_inherit_uses_the_ambient_config_file() {
