@@ -40,6 +40,7 @@ fn prompt_oauth_401_overtakes_settled_waiter_before_preparation() {
                 .finish_provider_preparation(
                     test_preparation(&running, "running"),
                     &mut profiles,
+                    true,
                     None,
                     &handle,
                 )
@@ -231,7 +232,7 @@ fn cancel_queued_or_ready_successor_invalidates_execute_and_admits_peer() {
             peer.agent_prompt_id = "next".parse().expect("peer");
             for preparation in [request, test_preparation(&peer, "next")] {
                 state
-                    .finish_provider_preparation(preparation, &mut profiles, None, &handle)
+                    .finish_provider_preparation(preparation, &mut profiles, true, None, &handle)
                     .expect("prepare");
             }
             state.prompt_concurrency_limit = usize::from(ready);
@@ -277,6 +278,7 @@ fn executing_cancel_wakes_worker_and_wins_at_commit() {
             .finish_provider_preparation(
                 test_preparation(&prompt, "running"),
                 &mut profiles,
+                true,
                 None,
                 &handle,
             )

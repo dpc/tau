@@ -242,8 +242,10 @@ fn image_secret_requires_current_valid_generation() {
                         .images
                         .tools
                         .supersede_credentials(Some(&provider), &observations);
+                    let seq = state.declared.issue_read();
                     state
                         .publish_selected_models_if_changed(
+                            seq,
                             &provider,
                             &profiles,
                             observations,
@@ -427,7 +429,7 @@ fn image_pending_begin_charges_one_slot_until_late_reply() {
     });
 }
 
-/// A queued prompt can republish its older credential after synchronous
+/// A queued prompt must not republish its older credential after synchronous
 /// hydration read past both outstanding replies on the same connection.
 #[test]
 fn image_sync_rotation_survives_older_prompt_publication() {
@@ -454,9 +456,11 @@ fn image_sync_rotation_survives_older_prompt_publication() {
             .images
             .tools
             .supersede_credentials(Some(&provider), &observations);
+        let seq = state.declared.issue_read();
         state
-            .publish_selected_models_if_changed(&provider, &profiles, observations, &handle)
+            .publish_selected_models_if_changed(seq, &provider, &profiles, observations, &handle)
             .expect("newer sync read");
+        let current = state.declared.credential_observations.clone();
         state
             .route_credential_result(
                 tau_proto::ExtensionDataResult {
@@ -469,6 +473,7 @@ fn image_sync_rotation_survives_older_prompt_publication() {
         state
             .drain_workers_and_start_prompts(&handle)
             .expect("prompt publication");
+        assert_eq!(state.declared.credential_observations, current);
         state
             .route_credential_result(held, &handle)
             .expect("older image");
@@ -481,4 +486,58 @@ fn image_sync_rotation_survives_older_prompt_publication() {
             .count(),
         1
     );
+}
+
+#[test]
+fn parked_prompt_cannot_undo_newer_image_login() {
+    let frames = with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let state = runtime.state_mut();
+        state
+            .prepare_provider_attempt(crate::tests::test_preparation(&prompt(), "head"))
+            .expect("head");
+        let mut parked = prompt();
+        parked.agent_prompt_id = "parked".parse().expect("id");
+        state
+            .prepare_provider_attempt(crate::tests::test_preparation(&parked, "parked"))
+            .expect("prepare");
+        let request_id = state
+            .credential_admission
+            .admissions
+            .back()
+            .expect("parked")
+            .request_id
+            .clone()
+            .expect("read");
+        state
+            .route_credential_result(
+                tau_proto::ExtensionDataResult {
+                    request_id,
+                    result: tau_proto::ExtensionDataResultPayload::Error {
+                        kind: tau_proto::ExtensionDataErrorKind::NotFound,
+                        message: String::new(),
+                    },
+                },
+                &handle,
+            )
+            .expect("missing");
+        state.drain_prompt_admissions(&handle).expect("park");
+        let image = request_credentials(state, &handle);
+        state
+            .route_credential_result(image, &handle)
+            .expect("image");
+        let prior = state.declared.credential_observations.clone();
+        state.release_provider_attempt("head");
+        state.drain_prompt_admissions(&handle).expect("admit");
+        assert_eq!(state.declared.credential_observations, prior);
+        assert!(!state.declared.models.as_ref().expect("models").is_empty());
+    });
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| matches!(input_event(f), Some(Event::ProviderModelsDeclared(_))))
+            .count(),
+        2
+    );
+    assert!(frames.iter().any(|f|matches!(input_event(f),Some(Event::ProviderAttemptAdmissionReported(report)) if report.admission_id=="parked" && report.stage==tau_proto::ProviderAttemptAdmissionStage::Prepared)));
 }

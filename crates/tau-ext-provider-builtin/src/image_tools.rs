@@ -96,6 +96,8 @@ enum Phase {
     Availability,
     Resolving(Inputs),
     Credentials {
+        /// Secret read issue order for model publication.
+        observation_seq: u64,
         request_id: String,
         originals: Vec<Vec<u8>>,
         profiles: Box<BuiltinProviderProfiles>,
@@ -668,6 +670,7 @@ where
             profiles.credentials.get(provider),
             &self.extension_data_client,
         ) {
+            let observation_seq = self.declared.issue_read();
             let request_id = client.start_request(
                 tau_proto::ExtensionDataScope::Secret,
                 tau_proto::ExtensionDataRequestOp::ReadFile {
@@ -675,6 +678,7 @@ where
                 },
             )?;
             call.phase = Phase::Credentials {
+                observation_seq,
                 request_id,
                 originals,
                 profiles: Box::new(profiles),
@@ -705,6 +709,7 @@ where
             return call.time_out(handle);
         }
         let Phase::Credentials {
+            observation_seq,
             mut profiles,
             originals,
             superseded_by,
@@ -732,7 +737,13 @@ where
                 &profiles,
                 &observations,
             );
-            self.publish_selected_models_if_changed(provider, &profiles, observations, handle)?;
+            self.publish_selected_models_if_changed(
+                observation_seq,
+                provider,
+                &profiles,
+                observations,
+                handle,
+            )?;
         }
         self.dispatch_image(call, originals, &profiles, handle)
     }

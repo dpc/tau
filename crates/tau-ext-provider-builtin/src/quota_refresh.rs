@@ -8,6 +8,8 @@ mod tests;
 
 /// Owned by one quota profile until reply, timeout or supersession.
 pub(super) struct Pending {
+    /// Secret read issue order for model publication.
+    observation_seq: u64,
     /// Caller-owned asynchronous Secret RPC.
     request_id: String,
     /// Input can overtake the timer message, but never this deadline.
@@ -107,6 +109,7 @@ where
             self.retry_quota_read(provider);
             return Ok(());
         };
+        let observation_seq = self.declared.issue_read();
         let Ok(request_id) = client.start_request(
             tau_proto::ExtensionDataScope::Secret,
             tau_proto::ExtensionDataRequestOp::ReadFile {
@@ -123,6 +126,7 @@ where
             .get_mut(&provider)
             .expect("current profile");
         profile.credential_read = Some(Pending {
+            observation_seq,
             request_id,
             deadline,
             profiles,
@@ -167,7 +171,13 @@ where
             &read.profiles,
             &observations,
         );
-        self.publish_selected_models_if_changed(&provider, &read.profiles, observations, handle)?;
+        self.publish_selected_models_if_changed(
+            read.observation_seq,
+            &provider,
+            &read.profiles,
+            observations,
+            handle,
+        )?;
         self.resume_quota_refresh(provider, read.profiles, handle)
     }
 

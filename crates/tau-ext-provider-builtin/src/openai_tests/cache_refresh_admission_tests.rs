@@ -7,6 +7,8 @@ use tau_client::TauExtensionRunner;
 
 use super::*;
 
+mod publication_tests;
+
 /// Concrete loader keeps focused fixtures independent of runtime closure types.
 type TestRuntime =
     ManualExtensionRuntime<ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>>;

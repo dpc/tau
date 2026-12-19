@@ -2450,6 +2450,8 @@ fn hydrate_profile_credentials(
 enum CredentialObservation {
     /// Admission expired without observing a generation. Never publish this.
     TimedOut,
+    /// Transient storage failure, not evidence of a newer generation.
+    Io,
     /// Secret storage did not return credential bytes for this profile.
     Unavailable,
     /// Secret storage returned this opaque content generation.
@@ -2496,7 +2498,18 @@ fn hydrate_profile_credentials_with(
         let tau_proto::ExtensionDataValue::ReadFile { contents } = (match result {
             Ok(value) => value,
             Err(error) => {
-                observations.insert(name.clone(), CredentialObservation::Unavailable);
+                let observation = if matches!(
+                    error,
+                    tau_client::ExtensionDataRpcError::Harness {
+                        kind: tau_proto::ExtensionDataErrorKind::Io,
+                        ..
+                    }
+                ) {
+                    CredentialObservation::Io
+                } else {
+                    CredentialObservation::Unavailable
+                };
+                observations.insert(name.clone(), observation);
                 if credential_error_means_logged_out(
                     profiles.providers.get(&name),
                     &credential,
@@ -3300,10 +3313,33 @@ struct ProviderRuntime<F> {
 /// Paired snapshots used to decide whether model publication needs replacement.
 #[derive(Default)]
 struct DeclaredProviderState {
+    /// Main-loop issue order, independent of reply delivery or FIFO drain.
+    next_read: u64,
+    /// Latest synchronous full snapshot, including removed providers.
+    all_providers_seq: u64,
+    /// Selected observations or retained watermarks for transient I/O failures.
+    provider_seq: BTreeMap<ProviderName, u64>,
     /// Credential generations observed when publishing the latest snapshot.
     credential_observations: Option<BTreeMap<ProviderName, CredentialObservation>>,
     /// Latest complete replacement model snapshot published by this runtime.
     models: Option<Vec<ProviderModelInfo>>,
+}
+
+impl DeclaredProviderState {
+    /// Allocate before a read can be overtaken. Issuing alone confers no
+    /// authority.
+    fn issue_read(&mut self) -> u64 {
+        self.next_read += 1;
+        self.next_read
+    }
+
+    /// Full snapshots are synchronous; only selected reads can arrive late.
+    fn watermark(&self, provider: &ProviderName) -> u64 {
+        self.provider_seq
+            .get(provider)
+            .copied()
+            .unwrap_or(self.all_providers_seq)
+    }
 }
 
 impl<F> ProviderRuntime<F>
@@ -3319,6 +3355,7 @@ where
         let mut profiles = (self.load_prompt_profiles)(None);
         profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
+            let seq = self.declared.issue_read();
             let observations = hydrate_profile_credentials(client, &mut profiles);
             self.images.tools.supersede_credentials(None, &observations);
             self.configuration.exports.observe_sync(
@@ -3327,7 +3364,7 @@ where
                 &observations,
                 &self.credential_admission,
             );
-            self.publish_models_if_changed(&profiles, observations, handle)?;
+            self.publish_models_if_changed(seq, &profiles, observations, handle)?;
             if !self.credential_admission.initial_quota_started {
                 self.credential_admission.startup_quota_profiles = Some(profiles.clone());
             }
@@ -3346,6 +3383,7 @@ where
         let mut profiles = (self.load_prompt_profiles)(Some(provider));
         profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
+            let seq = self.declared.issue_read();
             let observations = hydrate_profile_credentials(client, &mut profiles);
             self.images
                 .tools
@@ -3356,24 +3394,39 @@ where
                 &observations,
                 &self.credential_admission,
             );
-            self.publish_selected_models_if_changed(provider, &profiles, observations, handle)?;
+            self.publish_selected_models_if_changed(
+                seq,
+                provider,
+                &profiles,
+                observations,
+                handle,
+            )?;
         }
         Ok(profiles)
     }
 
     /// Replaces one provider's contribution inside the latest complete model
-    /// declaration after selected credential hydration.
+    /// declaration after selected credential hydration. Returns whether this
+    /// read also owns compact-route publication during preparation.
     fn publish_selected_models_if_changed(
         &mut self,
+        seq: u64,
         provider: &ProviderName,
         profiles: &BuiltinProviderProfiles,
         observations: BTreeMap<ProviderName, CredentialObservation>,
         handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        let Some(previous_models) = self.declared.models.as_ref() else {
-            return self.publish_models_if_changed(profiles, observations, handle);
-        };
-        let models = replace_provider_models(previous_models, provider, profiles);
+    ) -> ClientResult<bool> {
+        if seq < self.declared.watermark(provider)
+            || observations.get(provider) == Some(&CredentialObservation::Io)
+        {
+            return Ok(false);
+        }
+        // Even an unchanged observation supersedes intervening deferred reads.
+        self.declared.provider_seq.insert(provider.clone(), seq);
+        let models = self.declared.models.as_ref().map_or_else(
+            || models_for_profiles(profiles),
+            |previous| replace_provider_models(previous, provider, profiles),
+        );
 
         let mut complete_observations = self
             .declared
@@ -3382,17 +3435,27 @@ where
             .unwrap_or_default();
         complete_observations.remove(provider);
         complete_observations.extend(observations);
-        self.publish_models_if_changed_from_models(models, complete_observations, handle)
+        self.publish_models_if_changed_from_models(models, complete_observations, handle)?;
+        Ok(true)
     }
 
     /// Publishes one replacement declaration after credential or route
     /// usability changes.
     fn publish_models_if_changed(
         &mut self,
+        seq: u64,
         profiles: &BuiltinProviderProfiles,
         observations: BTreeMap<ProviderName, CredentialObservation>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
+        // Full hydration omits unreadable routes, but transient errors
+        // cannot supersede an outstanding definitive read of that provider.
+        self.declared.provider_seq = observations
+            .iter()
+            .filter(|(_, obs)| **obs == CredentialObservation::Io)
+            .map(|(provider, _)| (provider.clone(), self.declared.watermark(provider)))
+            .collect();
+        self.declared.all_providers_seq = seq;
         self.publish_models_if_changed_from_models(
             models_for_profiles(profiles),
             observations,
@@ -3582,6 +3645,7 @@ where
     /// re-entering blocking Secret or network refresh work.
     fn resolve_admitted_backend_with_quota(
         &mut self,
+        publication_current: bool,
         model: &ModelId,
         profiles: &mut BuiltinProviderProfiles,
         handle: &ClientHandle,
@@ -3602,22 +3666,24 @@ where
         self.reconcile_provider_profile(&model.provider, provider_generation(&backend));
         if let PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config) = &backend
         {
-            let identity = config.inference_identity();
-            let changed = self
-                .compact_profile_identities
-                .insert(model.clone(), identity)
-                .is_some_and(|previous| previous != identity);
-            if changed {
-                let mut models = self.declared.models.as_ref().map_or_else(
-                    || models_for_profiles(profiles),
-                    |previous| replace_provider_models(previous, &model.provider, profiles),
-                );
-                apply_compact_route_downgrades(
-                    &mut models,
-                    &self.compact_profile_identities,
-                    &self.unavailable_compact_identities,
-                );
-                self.emit_model_declaration(models, handle)?;
+            if publication_current {
+                let identity = config.inference_identity();
+                let changed = self
+                    .compact_profile_identities
+                    .insert(model.clone(), identity)
+                    .is_some_and(|previous| previous != identity);
+                if changed {
+                    let mut models = self.declared.models.as_ref().map_or_else(
+                        || models_for_profiles(profiles),
+                        |previous| replace_provider_models(previous, &model.provider, profiles),
+                    );
+                    apply_compact_route_downgrades(
+                        &mut models,
+                        &self.compact_profile_identities,
+                        &self.unavailable_compact_identities,
+                    );
+                    self.emit_model_declaration(models, handle)?;
+                }
             }
             if matches!(&backend, PromptBackend::Responses(_)) {
                 let _ = self.ensure_quota_profile(&model.provider, config, handle)?;
@@ -3960,6 +4026,7 @@ where
         }
         let settings_started = receipt_observation.as_ref().map(|_| Instant::now());
         let provider = kind.model().provider.clone();
+        let observation_seq = self.declared.issue_read();
         self.supersede_quota_reads(Some(&provider));
         let profiles = load_fresh_provider_profiles(
             &mut self.load_prompt_profiles,
@@ -4000,6 +4067,7 @@ where
         self.credential_admission
             .admissions
             .push_back(PendingPromptAdmission {
+                observation_seq,
                 kind,
                 profiles,
                 request_id,
@@ -4123,7 +4191,7 @@ where
     ) -> ClientResult<()> {
         let (continuation_key, continuation_owner) = match &continuation {
             PromptOAuthRpc::CompareAndSwap { key, owner }
-            | PromptOAuthRpc::Reload { key, owner } => (key, *owner),
+            | PromptOAuthRpc::Reload { key, owner, .. } => (key, *owner),
         };
         if !self.prompt_oauth_owner_matches(continuation_key, continuation_owner) {
             return Ok(());
@@ -4151,18 +4219,27 @@ where
         match continuation {
             PromptOAuthRpc::CompareAndSwap { key, owner } => {
                 if prompt_oauth_cas_requires_reload(&result) {
+                    let read_seq = self.declared.issue_read();
                     self.start_prompt_oauth_rpc(
                         tau_proto::ExtensionDataRequestOp::ReadFile {
                             path: key.path.clone(),
                         },
-                        PromptOAuthRpc::Reload { key, owner },
+                        PromptOAuthRpc::Reload {
+                            key,
+                            owner,
+                            read_seq,
+                        },
                     )
                 } else {
                     self.fail_prompt_oauth_refresh(&key, owner, None, Some(request_id));
                     Ok(())
                 }
             }
-            PromptOAuthRpc::Reload { key, owner } => {
+            PromptOAuthRpc::Reload {
+                key,
+                owner,
+                read_seq,
+            } => {
                 let matching = self
                     .credential_admission
                     .admissions
@@ -4185,6 +4262,7 @@ where
                     tau_proto::ExtensionDataResultPayload::Ok { .. }
                     | tau_proto::ExtensionDataResultPayload::Error { .. } => (None, None),
                 };
+                let adopted = authoritative.is_some();
                 if let Some(authoritative) = authoritative {
                     self.complete_prompt_oauth_refresh(&key, owner, authoritative);
                 } else {
@@ -4204,6 +4282,9 @@ where
                             &admission.profiles,
                             &observations,
                         );
+                        if adopted {
+                            admission.observation_seq = read_seq;
+                        }
                         admission.observations = Some(observations);
                     }
                 }
@@ -4568,7 +4649,7 @@ where
     ) -> ClientResult<()> {
         let (continuation_key, continuation_owner) = match &continuation {
             PromptOAuthRpc::CompareAndSwap { key, owner }
-            | PromptOAuthRpc::Reload { key, owner } => (key, *owner),
+            | PromptOAuthRpc::Reload { key, owner, .. } => (key, *owner),
         };
         if !self.prompt_oauth_owner_matches(continuation_key, continuation_owner) {
             return Ok(());
@@ -4688,14 +4769,15 @@ where
         let provider = admission.kind.model().provider.clone();
         let observations = admission.observations.unwrap_or_default();
         let timed_out = observations.get(&provider) == Some(&CredentialObservation::TimedOut);
-        if !timed_out && !matches!(admission.kind, PendingPromptAdmissionKind::Forward(_)) {
-            self.publish_selected_models_if_changed(
+        let publication_current = !timed_out
+            && !matches!(admission.kind, PendingPromptAdmissionKind::Forward(_))
+            && self.publish_selected_models_if_changed(
+                admission.observation_seq,
                 &provider,
                 &admission.profiles,
                 observations.clone(),
                 handle,
             )?;
-        }
         // A 401 can overtake a settled waiter in the same worker drain or
         // while the waiter is parked behind an earlier Secret read.
         if let Some(BuiltinProviderProfile::Chatgpt(profile)) =
@@ -4729,6 +4811,7 @@ where
             PendingPromptAdmissionKind::Preparation(request) => self.finish_provider_preparation(
                 request,
                 &mut admission.profiles,
+                publication_current,
                 admission.receipt_observation.take(),
                 handle,
             ),
@@ -5249,7 +5332,7 @@ fn apply_prompt_credential_timeout(
     if let Some(continuation) = oauth_rpcs.remove(request_id) {
         return Some(match continuation {
             PromptOAuthRpc::CompareAndSwap { key, owner }
-            | PromptOAuthRpc::Reload { key, owner } => (key, owner),
+            | PromptOAuthRpc::Reload { key, owner, .. } => (key, owner),
         });
     }
     if let Some(admission) = admissions.iter_mut().find(|admission| {
@@ -5529,6 +5612,8 @@ fn chatgpt_prompt_backend(model: &ModelId, profile: &ChatGptProfile) -> PromptBa
 /// entry ready; [`ProviderRuntime::drain_prompt_admissions`] preserves FIFO
 /// submission when replies arrive out of order.
 struct PendingPromptAdmission {
+    /// Issue order of the observation retained across FIFO waits.
+    observation_seq: u64,
     /// Native Grok generation awaited by this admission.
     grok_refresh: Option<grok_runtime::Key>,
     /// The logical prompt transition that owns this credential read.

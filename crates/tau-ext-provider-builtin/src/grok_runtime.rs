@@ -40,10 +40,32 @@ pub(crate) struct Key {
 
 /// One retained worker, even when all inference waiters disappear.
 struct Flight {
+    /// Last definitive read, not the latest attempted CAS readback.
+    authoritative_read: Option<(CredentialObservation, u64)>,
     /// Every joining waiter must reject an unchanged unauthorized bearer.
     forced: bool,
     /// Cancellation is checked before exchange, never during publication.
     canceled: Arc<AtomicBool>,
+}
+
+impl Flight {
+    /// Failures synthesize missing-login even on transport errors. Only
+    /// actual NotFound can lend that fallback a newer issue order.
+    fn stamp_observation(
+        &self,
+        admission: &mut crate::PendingPromptAdmission,
+        provider: &ProviderName,
+    ) {
+        if let Some((observation, seq)) = &self.authoritative_read
+            && admission
+                .observations
+                .as_ref()
+                .and_then(|map| map.get(provider))
+                == Some(observation)
+        {
+            admission.observation_seq = *seq;
+        }
+    }
 }
 
 /// Private runtime ownership, independent of ChatGPT's refresh implementation.
@@ -54,7 +76,7 @@ pub(crate) struct State {
     /// Failed observed generations must not reuse possibly consumed tokens.
     failed: HashSet<Key>,
     /// Outstanding replies are removed on completion, including worker timeout.
-    rpcs: HashMap<String, Rpc>,
+    rpcs: HashMap<String, (Rpc, Option<u64>)>,
 }
 
 /// One main-loop mediated read or CAS; never serialized outside Secret RPC.
@@ -222,10 +244,25 @@ impl State {
     /// Consume only this module's correlated replies; late replies are
     /// harmless.
     pub(crate) fn result(&mut self, request_id: &str, result: &ExtensionDataResultPayload) -> bool {
-        let Some(rpc) = self.rpcs.remove(request_id) else {
+        let Some((rpc, seq)) = self.rpcs.remove(request_id) else {
             return false;
         };
-        let _ = rpc.reply.send(result.clone());
+        if rpc.reply.send(result.clone()).is_ok()
+            && let Some(seq) = seq
+            && let Some(flight) = self.flights.get_mut(&rpc.key)
+        {
+            let observation = match result {
+                ExtensionDataResultPayload::Ok {
+                    value: ExtensionDataValue::ReadFile { contents },
+                } => CredentialObservation::Contents(blake3::hash(contents)),
+                ExtensionDataResultPayload::Error {
+                    kind: ExtensionDataErrorKind::NotFound,
+                    ..
+                } => CredentialObservation::Unavailable,
+                _ => return true,
+            };
+            flight.authoritative_read = Some((observation, seq));
+        }
         true
     }
 }
@@ -316,6 +353,7 @@ where
         state.flights.insert(
             key.clone(),
             Flight {
+                authoritative_read: None,
                 forced,
                 canceled: Arc::clone(&canceled),
             },
@@ -374,10 +412,10 @@ where
         generation: blake3::Hash,
     ) {
         let state = &mut self.credential_admission.grok;
-        if state.flights.remove(&key).is_none() {
+        let Some(flight) = state.flights.remove(&key) else {
             return;
-        }
-        state.rpcs.retain(|_, rpc| rpc.key != key);
+        };
+        state.rpcs.retain(|_, (rpc, _)| rpc.key != key);
         let mut restage = Vec::new();
         for (index, admission) in self.credential_admission.admissions.iter_mut().enumerate() {
             if admission.grok_refresh.as_ref() != Some(&key) {
@@ -398,6 +436,7 @@ where
                     CredentialObservation::Contents(generation),
                 )]));
             }
+            flight.stamp_observation(admission, &key.provider);
             admission.grok_refresh = None;
             restage.push(index);
         }
@@ -419,8 +458,10 @@ where
         let Some(client) = &self.extension_data_client else {
             return;
         };
+        let seq = matches!(rpc.op, ExtensionDataRequestOp::ReadFile { .. })
+            .then(|| self.declared.issue_read());
         if let Ok(id) = client.start_request(ExtensionDataScope::Secret, rpc.op.clone()) {
-            self.credential_admission.grok.rpcs.insert(id, rpc);
+            self.credential_admission.grok.rpcs.insert(id, (rpc, seq));
         }
     }
 
@@ -438,10 +479,10 @@ where
             result
         };
         let state = &mut self.credential_admission.grok;
-        if state.flights.remove(&key).is_none() {
+        let Some(flight) = state.flights.remove(&key) else {
             return;
-        }
-        state.rpcs.retain(|_, rpc| rpc.key != key);
+        };
+        state.rpcs.retain(|_, (rpc, _)| rpc.key != key);
         if matches!(result, Err(credential::Error::Canceled)) {
             let indices = self
                 .credential_admission
@@ -517,6 +558,7 @@ where
                     CredentialObservation::Unavailable,
                 )]));
             }
+            flight.stamp_observation(admission, &key.provider);
             admission.grok_refresh = None;
         }
     }

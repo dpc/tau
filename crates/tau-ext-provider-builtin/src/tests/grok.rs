@@ -78,6 +78,7 @@ pub(crate) fn stage_generation(
         .credential_admission
         .admissions
         .push_back(PendingPromptAdmission {
+            observation_seq: 0,
             kind: PendingPromptAdmissionKind::Preparation(initial_preparation(&prompt, id)),
             profiles: profiles(credential),
             request_id: Some(id.to_owned()),

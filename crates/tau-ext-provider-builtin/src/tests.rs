@@ -4494,6 +4494,7 @@ pub(super) fn stage_prompt_oauth_test_flight(
         .credential_admission
         .admissions
         .push_back(PendingPromptAdmission {
+            observation_seq: 0,
             grok_refresh: None,
             kind: PendingPromptAdmissionKind::Preparation(test_preparation(&prompt, request_id)),
             profiles,
@@ -4784,6 +4785,7 @@ fn prompt_oauth_replacement_rejects_stale_secret_continuations() {
     runtime.credential_admission.oauth_rpcs.insert(
         "stale-timeout".to_owned(),
         PromptOAuthRpc::Reload {
+            read_seq: 0,
             key: key.clone(),
             owner: old_owner,
         },
@@ -4829,6 +4831,7 @@ fn production_prompt_oauth_failure_closes_private_observation() {
         .credential_admission
         .admissions
         .push_back(PendingPromptAdmission {
+            observation_seq: 0,
             grok_refresh: None,
             kind: PendingPromptAdmissionKind::Preparation(test_preparation(
                 &prompt,
@@ -4885,6 +4888,7 @@ fn production_prompt_oauth_failure_closes_private_observation() {
             .credential_admission
             .admissions
             .push_back(PendingPromptAdmission {
+                observation_seq: 0,
                 grok_refresh: None,
                 kind: PendingPromptAdmissionKind::Preparation(test_preparation(
                     &prompt,
@@ -4940,6 +4944,7 @@ fn production_prompt_oauth_failure_closes_private_observation() {
             .credential_admission
             .admissions
             .push_back(PendingPromptAdmission {
+                observation_seq: 0,
                 grok_refresh: None,
                 kind: PendingPromptAdmissionKind::Preparation(test_preparation(
                     &late_prompt,
@@ -5287,6 +5292,7 @@ fn prompt_credential_read_and_cas_timeouts_ignore_late_reentry() {
     let mut prompt = minimal_prompt();
     prompt.agent_prompt_id = "timed-read".parse().expect("valid prompt id");
     let mut admissions = VecDeque::from([PendingPromptAdmission {
+        observation_seq: 0,
         grok_refresh: None,
         kind: PendingPromptAdmissionKind::Preparation(test_preparation(&prompt, "read-rpc")),
         profiles: BuiltinProviderProfiles::default(),

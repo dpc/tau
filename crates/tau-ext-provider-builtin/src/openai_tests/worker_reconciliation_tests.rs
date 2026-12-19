@@ -188,6 +188,7 @@ fn mixed_codemode_isolates_compact_downgrade_without_resetting_admission() {
                 .finish_provider_preparation(
                     crate::tests::test_preparation(&prompt, id),
                     &mut selected,
+                    true,
                     None,
                     &handle,
                 )

@@ -44,6 +44,8 @@ pub(super) enum PromptOAuthRpc {
     },
     /// Adopt the authoritative record after CAS success or a losing CAS.
     Reload {
+        /// Issue order of the post-CAS Secret read.
+        read_seq: u64,
         /// Exact refresh operation.
         key: PromptOAuthRefreshKey,
         /// Process-local owner of the keyed flight.

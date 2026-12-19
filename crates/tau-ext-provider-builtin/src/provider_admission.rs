@@ -347,11 +347,17 @@ where
         &mut self,
         request: tau_proto::ProviderAttemptPreparation,
         profiles: &mut BuiltinProviderProfiles,
+        publication_current: bool,
         mut receipt_observation: Option<ReceiptObservation>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let quota_started = receipt_observation.as_ref().map(|_| Instant::now());
-        let backend = self.resolve_admitted_backend_with_quota(&request.model, profiles, handle)?;
+        let backend = self.resolve_admitted_backend_with_quota(
+            publication_current,
+            &request.model,
+            profiles,
+            handle,
+        )?;
         if let (Some(observation), Some(started)) = (receipt_observation.as_mut(), quota_started) {
             observation.quota_resolved(started.elapsed());
         }

@@ -311,3 +311,153 @@ fn grok_worker_secret_callbacks_suppress_exchanged_generation_not_readback() {
         runtime.finish().expect("finish SDK");
     }
 }
+
+/// A lost readback cannot lend the earlier successful read its issue order.
+/// A definitive winner (including logout) owns publication only if its read
+/// started after the intervening synchronous observation.
+#[test]
+fn grok_worker_secret_readback_order() {
+    use tau_proto::Event;
+
+    use crate::openai_tests::cache_refresh_admission_tests::with_runtime;
+    use crate::openai_tests::input_event;
+    use crate::tests::grok::login_profiles;
+    for (deferred, error) in [
+        (false, Some(ExtensionDataErrorKind::Io)),
+        (false, Some(ExtensionDataErrorKind::NotFound)),
+        (true, None),
+        (false, None),
+    ] {
+        let frames = with_runtime(|runtime| {
+            let handle = runtime.handle();
+            let b = credential("authoritative-b", 0);
+            let key = stage(runtime.state_mut(), "initial", &b).expect("flight");
+            stage(runtime.state_mut(), "peer", &b).expect("join");
+            let worker = worker(runtime, key.clone(), b.clone(), false);
+            let next_rpc = |runtime: &ManualExtensionRuntime<Runtime>| {
+                let WorkerMessage::GrokSecretRequest(rpc) = runtime
+                    .state()
+                    .worker_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("RPC")
+                else {
+                    panic!("unexpected worker message")
+                };
+                rpc
+            };
+            let first = next_rpc(runtime);
+            reply(
+                runtime,
+                first,
+                ExtensionDataResultPayload::Ok {
+                    value: ExtensionDataValue::ReadFile {
+                        contents: b.encode(),
+                    },
+                },
+            );
+            let cas = next_rpc(runtime);
+            reply(
+                runtime,
+                cas,
+                ExtensionDataResultPayload::Error {
+                    kind: ExtensionDataErrorKind::GenerationMismatch,
+                    message: String::new(),
+                },
+            );
+            let readback = next_rpc(runtime);
+            let sync = |state: &mut Runtime| {
+                let seq = state.declared.issue_read();
+                let observations = BTreeMap::from([(
+                    key.provider.clone(),
+                    CredentialObservation::Contents(blake3::hash(b"sync")),
+                )]);
+                state
+                    .publish_selected_models_if_changed(
+                        seq,
+                        &key.provider,
+                        &login_profiles("sync", "subject-a"),
+                        observations,
+                        &handle,
+                    )
+                    .expect("sync");
+            };
+            if !deferred {
+                sync(runtime.state_mut());
+            }
+            runtime.state_mut().start_grok_secret_request(readback);
+            if deferred {
+                sync(runtime.state_mut());
+            }
+            let request_id = runtime
+                .state()
+                .credential_admission
+                .grok
+                .rpcs
+                .keys()
+                .next()
+                .cloned()
+                .expect("readback");
+            let winner = credential("winner", now_ms()).encode();
+            let result = match error.clone() {
+                Some(kind) => ExtensionDataResultPayload::Error {
+                    kind,
+                    message: String::new(),
+                },
+                None => ExtensionDataResultPayload::Ok {
+                    value: ExtensionDataValue::ReadFile {
+                        contents: winner.clone(),
+                    },
+                },
+            };
+            runtime
+                .state_mut()
+                .handle_extension_data_result(ExtensionDataResult { request_id, result })
+                .expect("readback");
+            let WorkerMessage::GrokRefreshFinished {
+                key,
+                observed_generation,
+                authoritative_generation,
+                result,
+            } = worker.join().expect("worker")
+            else {
+                panic!("completion")
+            };
+            let state = runtime.state_mut();
+            state.finish_grok_refresh(
+                key.clone(),
+                observed_generation,
+                authoritative_generation,
+                result,
+            );
+            state.drain_prompt_admissions(&handle).expect("admit");
+            let expected = match error {
+                Some(ExtensionDataErrorKind::NotFound) => CredentialObservation::Unavailable,
+                None if !deferred => CredentialObservation::Contents(blake3::hash(&winner)),
+                _ => CredentialObservation::Contents(blake3::hash(b"sync")),
+            };
+            assert_eq!(
+                state
+                    .declared
+                    .credential_observations
+                    .as_ref()
+                    .expect("observations")[&key.provider],
+                expected
+            );
+            assert_eq!(
+                state.declared.models.as_ref().expect("models").is_empty(),
+                expected == CredentialObservation::Unavailable
+            );
+        });
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| matches!(
+                    input_event(frame),
+                    Some(Event::ProviderModelsDeclared(_))
+                ))
+                .count(),
+            2 + usize::from(!deferred && error != Some(ExtensionDataErrorKind::Io))
+        );
+        assert_eq!(frames.iter().filter(|frame| matches!(input_event(frame),Some(Event::ProviderAttemptAdmissionReported(report)) if report.stage==tau_proto::ProviderAttemptAdmissionStage::Prepared)).count(),2);
+    }
+}
