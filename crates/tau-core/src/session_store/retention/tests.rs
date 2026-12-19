@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use std::fs::Permissions;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use tau_proto::{AgentId, Event, SessionAgentLoaded, SessionId};
 use tempfile::TempDir;
@@ -26,6 +26,49 @@ fn append_load(store: &mut SessionStore, session: &SessionId, agent: &str) {
             }),
         )
         .expect("append durable load");
+}
+
+/// An empty canonical namespace is authoritative only while staging is clear.
+#[test]
+fn staged_session_invalidates_capture_and_refresh() {
+    let temp = TempDir::new().expect("state");
+    let sessions = temp.path().join("sessions");
+    let staging = temp.path().join(".sessions.cleanup");
+    std::fs::create_dir(&sessions).expect("empty sessions");
+    let mut references = SessionRetentionReferences::capture(&sessions).expect("absent staging");
+    references.refresh().expect("absent staging");
+    std::fs::create_dir(&staging).expect("create staging");
+    SessionRetentionReferences::capture(&sessions).expect("empty staging");
+    references.refresh().expect("empty staging");
+    std::fs::create_dir(staging.join("pending")).expect("stage detach");
+    assert!(SessionRetentionReferences::capture(&sessions).is_err());
+    assert!(references.refresh().is_err());
+}
+
+/// A file at the staging path cannot establish that all detaches are durable.
+#[test]
+fn non_directory_session_staging_aborts_capture() {
+    let temp = TempDir::new().expect("state");
+    std::fs::write(temp.path().join(".sessions.cleanup"), b"").expect("invalid staging");
+    assert!(SessionRetentionReferences::capture(&temp.path().join("sessions")).is_err());
+}
+
+/// Neither an indirect nor an unreadable directory establishes empty staging.
+#[cfg(unix)]
+#[test]
+fn unsafe_session_staging_aborts_capture() {
+    let temp = TempDir::new().expect("state");
+    let sessions = temp.path().join("sessions");
+    let staging = temp.path().join(".sessions.cleanup");
+    std::fs::create_dir(&sessions).expect("empty sessions");
+    symlink(&sessions, &staging).expect("symlink staging");
+    assert!(SessionRetentionReferences::capture(&sessions).is_err());
+    std::fs::remove_file(&staging).expect("unlink staging");
+    std::fs::create_dir(&staging).expect("create staging");
+    std::fs::set_permissions(&staging, Permissions::from_mode(0o000)).expect("deny staging reads");
+    let result = SessionRetentionReferences::capture(&sessions);
+    std::fs::set_permissions(&staging, Permissions::from_mode(0o700)).expect("restore staging");
+    assert!(result.is_err());
 }
 
 /// Refresh streams an unchanged journal's appended suffix while preserving

@@ -1004,6 +1004,31 @@ fn future_record_time_in_unknown_journal_delays_retirement() {
     assert_eq!(sweep(future + Duration::from_secs(1)).removed, 1);
 }
 
+/// A detach staged after initial capture invalidates the locked rescan
+/// before cleanup can publish a permanent tombstone.
+#[test]
+fn concurrent_session_detach_aborts_locked_refresh() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "orphan");
+    let agents = temp.path().join("agents");
+    let sessions = temp.path().join("sessions");
+    path_std_fs::create_dir(&sessions).expect("empty sessions");
+    let summary = super::cleanup_agents_with_before_rescan(
+        &agents,
+        &sessions,
+        Duration::from_secs(1),
+        SystemTime::now() + Duration::from_secs(60),
+        |_| {
+            path_std_fs::create_dir_all(temp.path().join(".sessions.cleanup/pending"))
+                .expect("stage detach");
+        },
+    );
+    assert_eq!(summary.failures, 1);
+    assert_eq!(summary.detached, 0);
+    assert!(agents.join("orphan").exists());
+    assert!(!tau_core::retired_agent_tombstone(&agents, &id).exists());
+}
+
 /// A replacement lock inode does not inherit exclusive ownership, even when
 /// it is installed inside the same (still old enough) directory.
 #[test]

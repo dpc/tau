@@ -300,11 +300,27 @@ fn interrupt_session_detach(cleanup: super::RetentionCleanup, now: SystemTime) {
 /// from agent reference authority until a later startup finalizes that detach.
 #[test]
 fn uncertain_session_detach_suppresses_agent_deletion_until_restart_finalization() {
+    check_interrupted_detach(interrupt_session_detach);
+}
+
+/// Another process can detach a session after this pass finalized staging
+/// without reporting its sync failure to this pass.
+#[test]
+fn concurrent_session_detach_blocks_retirement_until_finalization() {
+    check_interrupted_detach(|cleanup, now| {
+        super::run_retention_cleanup_with_session_cleanup(cleanup.clone(), now, |_, _, _, _| {
+            interrupt_session_detach(cleanup.clone(), now);
+            super::SessionCleanupSummary::default()
+        });
+    });
+}
+
+fn check_interrupted_detach(interrupt: impl FnOnce(super::RetentionCleanup, SystemTime)) {
     let temp = TempDir::new().expect("temp state");
     let agent_id = seed_agent_and_session(&temp);
     let cleanup = durable_cleanup(&temp);
     let now = SystemTime::now() + Duration::from_secs(60);
-    interrupt_session_detach(cleanup.clone(), now);
+    interrupt(cleanup.clone(), now);
 
     assert!(!temp.path().join("sessions/owner-session").exists());
     assert_eq!(

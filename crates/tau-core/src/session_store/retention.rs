@@ -81,6 +81,11 @@ impl SessionRetentionReferences {
                 scan_session_journal(&self.sessions_dir, &session, prior, &mut self.references)?;
             next_journals.insert(session.session_id, cursor);
         }
+        // A concurrent detach can hide a session before its rename is durable.
+        // Check staging *after* scanning: removers sync both rename parents
+        // before removing an entry, and later detaches cannot erase references
+        // already observed under the candidate agent's lock.
+        ensure_no_staged_sessions(&self.sessions_dir)?;
         self.journals = next_journals;
         Ok(())
     }
@@ -90,6 +95,33 @@ impl SessionRetentionReferences {
     #[must_use]
     pub fn contains(&self, agent_id: &AgentId) -> bool {
         self.references.contains(agent_id)
+    }
+}
+
+fn ensure_no_staged_sessions(sessions_dir: &Path) -> Result<(), SessionStoreError> {
+    let staging = crate::session_detach::detached_sessions_dir(sessions_dir);
+    match fs::symlink_metadata(&staging) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(read_error(&staging, source)),
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(read_error(
+                &staging,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "session staging is not a directory",
+                ),
+            ));
+        }
+    }
+    let mut entries = fs::read_dir(&staging).map_err(|source| read_error(&staging, source))?;
+    match entries.next() {
+        None => Ok(()),
+        Some(Err(source)) => Err(read_error(&staging, source)),
+        Some(Ok(_)) => Err(read_error(
+            &staging,
+            io::Error::other("session detach pending finalization"),
+        )),
     }
 }
 
