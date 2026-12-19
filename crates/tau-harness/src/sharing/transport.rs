@@ -43,7 +43,7 @@ impl Live {
     }
 }
 
-pub(super) use blobs::Catalog;
+pub(super) use blobs::{Catalog, FetchError};
 const GET: u16 = 2;
 
 const ALPN: &[u8] = b"tau/share/1";

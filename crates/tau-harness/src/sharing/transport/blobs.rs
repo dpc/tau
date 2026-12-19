@@ -19,6 +19,13 @@ pub(super) fn reference(key: &BlobKey) -> Reference {
     }
 }
 
+/// Only local admission pressure is safe for short Busy retries.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::sharing) enum FetchError {
+    Busy,
+    Unavailable,
+}
+
 /// One local CAS, never a forwarded namespace. Separate send/receive slots
 /// bound private snapshots without deadlocking reciprocal fetches.
 pub(in crate::sharing) struct Catalog {
@@ -112,13 +119,43 @@ impl Catalog {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) async fn assert_receive_backpressure(
+        self: &Arc<Self>,
+        fleet: Arc<Fleet>,
+        key: BlobKey,
+    ) {
+        let _held = self
+            .receives
+            .try_acquire_many(2)
+            .expect("all receive slots");
+        assert_eq!(self.clone().fetch(fleet, key).await, Err(FetchError::Busy));
+    }
+
     /// A dropped future withdraws publication authority up to the commit cut.
     pub(in crate::sharing) async fn fetch(
         self: Arc<Self>,
         fleet: Arc<Fleet>,
         key: BlobKey,
+    ) -> std::result::Result<bool, FetchError> {
+        let slot = self
+            .receives
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| FetchError::Busy)?;
+        // Even a local publication conflict hereafter would retry a full
+        // download.
+        self.download(fleet, key, slot)
+            .await
+            .map_err(|()| FetchError::Unavailable)
+    }
+
+    async fn download(
+        self: Arc<Self>,
+        fleet: Arc<Fleet>,
+        key: BlobKey,
+        slot: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<bool> {
-        let slot = self.receives.clone().try_acquire_owned().map_err(|_| ())?;
         let r = reference(&key);
         let Some((link, query)) = fleet.locate(r).await? else {
             return Ok(false);

@@ -62,7 +62,7 @@ struct BlobJob {
 }
 
 enum Route {
-    /// No sharing, or a successful fetch ready for the normal local path.
+    /// Local-only operation.
     Local,
     /// Check local first; offload only a confirmed Open or Stat miss.
     Initial(
@@ -71,8 +71,8 @@ enum Route {
         tau_proto::BlobKey,
         bool,
     ),
-    /// Terminal remote error or confirmed group miss.
-    Failed(BlobError),
+    /// Recheck once; the fallback applies only to a complete local miss.
+    Returned(tau_proto::BlobKey, bool, BlobError),
 }
 
 impl BlobJob {
@@ -83,7 +83,12 @@ impl BlobJob {
         slots: &Arc<Semaphore>,
     ) -> Option<Box<BlobCompleted>> {
         let result = match std::mem::replace(&mut self.route, Route::Local) {
-            Route::Failed(error) => Err(error),
+            Route::Returned(key, open, fallback) => {
+                match store.lookup(self.connection.as_str(), key, open) {
+                    Err(BlobError::NotFound) => Err(fallback),
+                    result => result,
+                }
+            }
             Route::Initial(client, tx, key, open) => {
                 let result = store.lookup(self.connection.as_str(), key.clone(), open);
                 if matches!(result, Err(BlobError::NotFound))
@@ -92,12 +97,13 @@ impl BlobJob {
                     // The retained permit guarantees a free FIFO slot on
                     // return.
                     client.runtime.clone().spawn(async move {
-                        let _slot = slot;
-                        self.route = match client.fetch(&key, &self.alive).await {
-                            Ok(true) => Route::Local,
-                            Ok(false) => Route::Failed(self.missing()),
-                            Err(error) => Route::Failed(error),
+                        let fallback = match client.fetch(&key, &self.alive).await {
+                            Ok(true) => BlobError::Unavailable,
+                            Ok(false) => self.missing(),
+                            Err(error) => error,
                         };
+                        self.route = Route::Returned(key, open, fallback);
+                        drop(slot);
                         let _ = tx.try_send(Job::Blob(self));
                     });
                     return None;
@@ -110,7 +116,7 @@ impl BlobJob {
                     }
                 })
             }
-            _ => match self.request.op {
+            Route::Local => match self.request.op {
                 tau_proto::BlobOp::List { prefix, limit } => {
                     store.list(&prefix, limit, || self.alive.load(Ordering::Acquire))
                 }

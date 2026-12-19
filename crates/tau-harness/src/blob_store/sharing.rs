@@ -78,12 +78,18 @@ impl BlobStore {
         if digest.key() != descriptor.key {
             return Err(BlobError::Integrity);
         }
-        let _lock = self.lock(true)?;
+        let (_lock, exclusive) = match self.lock(true) {
+            Ok(lock) => (lock, true),
+            // A reader can already hold the new copy. Verification needs
+            // only a shared lock and must not renew its age.
+            Err(BlobError::Busy) => (self.lock(false)?, false),
+            Err(error) => return Err(error),
+        };
         if let Some(existing) = self.find_storage_digest(&descriptor.key)? {
-            if existing != digest || self.verified_image_bytes_locked(descriptor)? != bytes {
-                return Err(BlobError::Integrity);
-            }
-            return Ok(());
+            return self.verify_existing_locked(&existing, &digest, descriptor, bytes);
+        }
+        if !exclusive {
+            return Err(BlobError::Busy);
         }
         if !alive() {
             return Err(BlobError::Unavailable);
@@ -95,5 +101,18 @@ impl BlobStore {
             crate::blob_worker::unix_now(),
             alive,
         )
+    }
+
+    fn verify_existing_locked(
+        &self,
+        existing: &StorageDigest,
+        digest: &StorageDigest,
+        descriptor: &BlobDescriptor,
+        bytes: &[u8],
+    ) -> Result<(), BlobError> {
+        if existing != digest || self.verified_image_bytes_locked(descriptor)? != bytes {
+            return Err(BlobError::Integrity);
+        }
+        Ok(())
     }
 }

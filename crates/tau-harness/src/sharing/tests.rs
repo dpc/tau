@@ -269,6 +269,105 @@ pub(crate) fn loopback_pair(a: &Path, b: &Path) -> io::Result<(Lease, Lease)> {
     Ok((producer, consumer))
 }
 
+/// Complete a real worker lookup after the stub observes its local miss.
+async fn fetch_reply(
+    status: u8,
+    open: Option<bool>,
+    publish: bool,
+) -> io::Result<Result<tau_proto::BlobValue, tau_proto::BlobError>> {
+    use tau_proto::{BlobDescriptor, BlobIdentity, BlobOp, BlobRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::event::{HarnessCommand, HarnessEvent};
+
+    let root = tempfile::tempdir_in("/tmp")?;
+    let socket = root.path().join("stub");
+    let listener = UnixListener::bind(&socket)?;
+    let (tx, rx) = mpsc::channel();
+    let mut worker = BlobWorker::start(root.path(), tx).expect("worker");
+    let bytes = b"concurrent";
+    let key =
+        BlobDescriptor::from_bytes(bytes, BlobIdentity::metadata(None, None).expect("identity"))
+            .expect("descriptor")
+            .key;
+    let request = BlobRequest {
+        expected_session_id: "session".parse().expect("session"),
+        request_id: "request".parse().expect("id"),
+        op: match open {
+            Some(report_missing) => BlobOp::Open {
+                key,
+                report_missing,
+            },
+            None => BlobOp::Stat { key },
+        },
+    };
+    worker
+        .submit_live(
+            "owner".into(),
+            crate::test_connection_id("reader"),
+            request,
+            Some(client::fixture(socket)),
+        )
+        .expect("submit");
+    let deadline = Duration::from_secs(3);
+    tokio::time::timeout(deadline, async {
+        let (mut stream, _) = listener.accept().await?;
+        stream
+            .read_exact(&mut [0; lease::VERSION.len() + 1 + 32 + 24])
+            .await?;
+        if publish {
+            use crate::blob_store::BlobStore;
+            let mut store = BlobStore::new(root.path());
+            crate::blob_store::put_fixture(&mut store, "owner", "writer", bytes, 1);
+        }
+        stream.write_u8(status).await
+    })
+    .await??;
+    let event = tokio::task::spawn_blocking(move || rx.recv_timeout(deadline))
+        .await?
+        .expect("completion");
+    let HarnessEvent::Command(HarnessCommand::BlobCompleted(completed)) = event else {
+        panic!("blob completion")
+    };
+    Ok(completed.result.result)
+}
+
+#[tokio::test]
+async fn sharing_fetch_local_publication_wins() -> io::Result<()> {
+    use tau_proto::BlobValue;
+    for status in [0, 1, 2, 3] {
+        assert!(matches!(
+            fetch_reply(status, None, true).await?,
+            Ok(BlobValue::Descriptor(_))
+        ));
+        assert!(matches!(
+            fetch_reply(status, Some(true), true).await?,
+            Ok(BlobValue::Opened { .. })
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sharing_fetch_absence_requires_complete_negative() -> io::Result<()> {
+    use tau_proto::BlobError;
+    for status in [3, 0, 1, 2] {
+        for open in [Some(true), Some(false), None] {
+            let expected = match (status, open) {
+                (1, Some(true)) => BlobError::NotFound,
+                (3, _) => BlobError::Busy,
+                _ => BlobError::Unavailable,
+            };
+            assert_eq!(
+                fetch_reply(status, open, false).await?,
+                Err(expected),
+                "{status} {open:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A stalled IPC reply must neither hold the FIFO nor outlive its caller.
 #[tokio::test]
 async fn sharing_disconnect_cancels_stalled_fetch() -> io::Result<()> {

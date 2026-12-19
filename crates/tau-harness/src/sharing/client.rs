@@ -64,6 +64,7 @@ impl Client {
             result=timeout_at(self.deadline,call)=>match result{
                 Ok(Ok(0))=>Ok(true),
                 Ok(Ok(1))=>Ok(false),
+                Ok(Ok(3))=>Err(tau_proto::BlobError::Busy),
                 _=>Err(tau_proto::BlobError::Unavailable),
             }
         }

@@ -103,6 +103,36 @@ async fn exercise() {
             .is_err()
     );
     assert!(!target.path().join("blobs").exists());
+    let destination = Catalog::new(
+        target.path().to_owned(),
+        tau_proto::BlobLimits::default().stored_bytes,
+    );
+    let mut reader = BlobStore::new(target.path());
+    let (_, other) = crate::blob_store::put_fixture(&mut reader, "owner", "conn", b"other", 1);
+    reader
+        .lookup("reader", other.key, true)
+        .expect("unrelated reader");
+    destination
+        .assert_receive_backpressure(fleet.clone(), descriptor.key.clone())
+        .await;
+    assert_eq!(
+        destination
+            .clone()
+            .fetch(fleet.clone(), descriptor.key.clone())
+            .await,
+        Err(FetchError::Unavailable)
+    );
+    reader.disconnect("reader");
+    crate::blob_store::put_fixture(&mut reader, "owner", "conn", b"original", 1);
+    reader
+        .lookup("reader", descriptor.key.clone(), true)
+        .expect("same reader");
+    assert_eq!(
+        destination
+            .fetch(fleet.clone(), descriptor.key.clone())
+            .await,
+        Ok(true)
+    );
     link.connection.close(0u32.into(), b"");
     let (fresh, _) = fleet.locate(r).await.expect("reconnect").expect("positive");
     assert_ne!(fresh.binding, link.binding);

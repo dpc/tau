@@ -1081,6 +1081,43 @@ fn blob_coordination_child() {
 }
 
 #[test]
+fn sharing_fetch_verifies_concurrent_copy_under_reader_lock() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let mut reader = BlobStore::new(temp.path());
+    let (_, descriptor) = put(&mut reader, "owner", "conn", b"abc", 10);
+    reader.open("reader", descriptor.key.clone()).expect("open");
+    let store = BlobStore::new(temp.path());
+    let other =
+        BlobDescriptor::from_bytes(b"xyz", descriptor.identity.clone()).expect("descriptor");
+    assert_eq!(store.ingest(&other, b"xyz", || true), Err(BlobError::Busy));
+    assert_eq!(store.ingest(&descriptor, b"abc", || true), Ok(()));
+    assert_eq!(
+        store
+            .metadata(&descriptor.key)
+            .expect("metadata")
+            .last_put_at,
+        10
+    );
+
+    let digest = store
+        .find_storage_digest(&descriptor.key)
+        .expect("lookup")
+        .expect("present");
+    fs::write(
+        store
+            .object_directory(&digest)
+            .expect("directory")
+            .join("data"),
+        b"abd",
+    )
+    .expect("corrupt");
+    assert_eq!(
+        store.ingest(&descriptor, b"abc", || true),
+        Err(BlobError::Integrity)
+    );
+}
+
+#[test]
 fn sharing_rejects_invalid_or_cancelled_copy() {
     let temp = tempfile::tempdir().expect("valid sharing fixture");
     let store = BlobStore::new(temp.path());
