@@ -1161,6 +1161,7 @@ impl AgentPublishCompletion {
                 disposition: GatedFinalDisposition::Accept { terminal },
                 ..
             } => Some(&terminal.response),
+            Self::StandaloneContextRejection { reducer, .. } => Some(reducer.response.as_ref()),
             Self::OutputLengthContinuation { reducer, .. } => Some(reducer.response.as_ref()),
             Self::OutputLengthPreDeliveryFailure { response, .. } => Some(response.as_ref()),
             Self::GatedFinal {
@@ -1906,6 +1907,82 @@ impl Harness {
                 .idle_dispatches
                 .iter()
                 .any(|dispatch| &dispatch.cid == cid)
+    }
+
+    /// The provider terminal may already own the transaction even though
+    /// interception or persistence has delayed the failure fact.
+    pub(super) fn parked_compaction_failure(
+        &self,
+        cid: &AgentId,
+        agent_id: &tau_proto::AgentId,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> Option<&tau_proto::AgentStandaloneCompactionFailed> {
+        let publication = &self.runtime_io.publication;
+        let retained = self
+            .prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .get(cid)
+            .and_then(AgentPublishCompletion::owned_publication)
+            .map(|publication| publication.approved_event.as_ref());
+        publication
+            .pending_intercept
+            .iter()
+            .map(|pending| &pending.event)
+            .chain(publication.deferred.iter().map(|pending| &pending.event))
+            .chain(retained)
+            .find_map(|event| match event {
+                Event::AgentStandaloneCompactionFailed(failed)
+                    if &failed.agent_id == agent_id && &failed.transaction_id == id =>
+                {
+                    Some(failed)
+                }
+                _ => None,
+            })
+    }
+
+    /// A parked canonical rejection already owns the predecessor terminal,
+    /// but its exact retreat identity is minted only after publication.
+    pub(super) fn cancel_parked_compaction_rejection(
+        &mut self,
+        cid: &AgentId,
+        agent_id: &tau_proto::AgentId,
+        prompt_id: &tau_proto::AgentPromptId,
+    ) -> bool {
+        let publication = &mut self.runtime_io.publication;
+        let retained = self
+            .prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .get_mut(cid);
+        publication
+            .pending_intercept
+            .iter_mut()
+            .filter_map(|p| p.sync_head_for.as_mut())
+            .chain(
+                publication
+                    .deferred
+                    .iter_mut()
+                    .filter_map(|p| p.sync_head_for.as_mut()),
+            )
+            .filter_map(|sync| match sync.continuation.as_mut() {
+                Some(PostCommitContinuation::AgentPublish(completion)) if &sync.cid == cid => {
+                    Some(completion.as_mut())
+                }
+                _ => None,
+            })
+            .chain(retained)
+            .any(|completion| {
+                if let AgentPublishCompletion::StandaloneContextRejection { reducer, .. } =
+                    completion
+                    && &reducer.response.agent_id == agent_id
+                    && &reducer.response.agent_prompt_id == prompt_id
+                {
+                    reducer.cancelled = true;
+                    return true;
+                }
+                false
+            })
     }
 
     /// Repeated queue drains must wait for the same passive append.

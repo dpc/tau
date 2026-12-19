@@ -32,6 +32,214 @@ pub(super) enum StartPersistenceFailureScope {
 }
 
 impl Harness {
+    /// Finalize the owner once the committed failure has no live successor.
+    pub(super) fn settle_final_compaction_failure(
+        &mut self,
+        failed: &tau_proto::AgentStandaloneCompactionFailed,
+        source: Option<&tau_proto::ConnectionId>,
+    ) {
+        if let Some(successor) = local_summary_continuation::reserved_successor(failed) {
+            self.prompt_coordination
+                .compaction_runtime
+                .remove_suppressed_start(failed.agent_id.clone(), successor.clone());
+        }
+        self.prompt_coordination
+            .compaction_runtime
+            .remove_ui_start(failed.agent_id.clone(), failed.transaction_id.clone());
+        if let Some(pending) = self
+            .prompt_coordination
+            .compaction_runtime
+            .take_model_tool_start(failed.agent_id.clone(), failed.transaction_id.clone())
+        {
+            let self_request = pending.caller_agent_id == pending.target_agent_id;
+            if self_request {
+                let prompt =
+                    self_compaction_terminal_pending_prompt(tau_proto::SelfCompactionTerminal {
+                        request_id: pending.request_id.clone(),
+                        tool_call_id: pending.call_id.clone(),
+                        transaction_id: Some(failed.transaction_id.clone()),
+                        outcome: tau_proto::SelfCompactionTerminalOutcome::Failed {
+                            reason: failed.reason,
+                        },
+                    });
+                let call_id = pending.call_id.clone();
+                self.finish_prebuilt_internal_tool_error_with_mode(
+                    ToolError {
+                        captured_output: None,
+                        presentation: Default::default(),
+                        call_id: pending.call_id,
+                        tool_name: pending.tool_name,
+                        tool_type: tau_proto::ToolType::Function,
+                        message: standalone_compaction_failure_message(failed.reason).to_owned(),
+                        details: None,
+                        display: None,
+                        originator: PromptOriginator::User,
+                    },
+                    BackgroundCompletionPromptMode::DoNotQueue,
+                );
+
+                if let Some(cid) =
+                    self.runtime_agent_id_for_target_agent(Some(pending.caller_agent_id.as_str()))
+                {
+                    self.consume_wait_background_completion(&cid, &call_id);
+                    if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                        agent.dispatch.pending_prompts.push_back(prompt);
+                    }
+                }
+            } else {
+                self.finish_manual_compaction_tool_with_error(
+                    pending.call_id,
+                    pending.tool_name,
+                    standalone_compaction_failure_message(failed.reason),
+                    false,
+                );
+            }
+        }
+        self.prompt_coordination
+            .compaction_runtime
+            .remove_suppressed_start(failed.agent_id.clone(), failed.transaction_id.clone());
+        if let Some(cid) = self.runtime_agent_id_for_target_agent(Some(failed.agent_id.as_str())) {
+            self.retire_retained_compaction_outcome(&cid, &failed.agent_id, &failed.transaction_id);
+            self.retire_reactive_compaction_watch_state(&cid, &failed.transaction_id);
+            let failed_prompt_id =
+                self.agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(&cid)
+                    .and_then(|agent| {
+                        agent.dispatch.in_flight_prompt.clone().or_else(|| {
+                            match &agent.dispatch.activation_dispatch {
+                        path_crate_agent::ActivationDispatchState::ContextRecoveryClaimPending {
+                            checkpoint,
+                            ..
+                        } => Some(checkpoint.agent_prompt_id.clone()),
+                        _ => None,
+                    }
+                        })
+                    });
+            let suppress_provider_watch = failed_prompt_id.as_ref().is_some_and(|prompt_id| {
+                self.prompt_coordination
+                    .compaction_runtime
+                    .silent_failure_prompts
+                    .remove(prompt_id)
+            });
+            let cancelled_status_owner = self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(&cid)
+                .and_then(|agent| match &agent.dispatch.activation_dispatch {
+                    path_crate_agent::ActivationDispatchState::Running {
+                        id,
+                        active_attempt_id: compact_prompt_id,
+                        ..
+                    } if id == &failed.transaction_id
+                        || self
+                            .session_runtime
+                            .agent_store
+                            .agent(failed.agent_id.as_str())
+                            .and_then(|tree| {
+                                tree.standalone_compaction_start(&failed.transaction_id)
+                            })
+                            .is_some_and(|started| started.supersedes.as_ref() == Some(id)) =>
+                    {
+                        Some((compact_prompt_id.clone(), agent.turn.turn_generation))
+                    }
+                    _ => None,
+                });
+            // A canonical rejection can exhaust its prefix or lose its
+            // reservation on navigation. Its recorded failure reason stays
+            // intact, but the exact attempt still owns the UI cancellation.
+            let cancelled = failed.reason
+                == tau_proto::StandaloneCompactionFailureReason::Cancelled
+                || cancelled_status_owner.as_ref().is_some_and(|(prompt, _)| {
+                    self.agent_runtime
+                        .agent_registry
+                        .agents
+                        .get(&cid)
+                        .and_then(|agent| agent.dispatch.pending_cancel.as_ref())
+                        .and_then(|cancel| cancel.agent_prompt_id.as_ref())
+                        == Some(prompt)
+                });
+            // A parked standalone retry has no in-flight prompt and no
+            // AgentPromptTerminated reaction. The transaction settles it.
+            if cancelled
+                && failed_prompt_id.is_none()
+                && cancelled_status_owner.is_some()
+                && self
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(&cid)
+                    .is_some_and(|agent| !agent.dispatch.terminating)
+            {
+                self.invalidate_working_status_after_unsuccessful_terminal(&cid);
+            }
+            if (cancelled || local_summary_continuation::reserved_successor(failed).is_some())
+                && let Some((compact_prompt_id, turn_generation)) = cancelled_status_owner
+                && let Some(public_id) = self.ensure_agent_id_for_agent(&cid)
+                && self
+                    .agent_runtime
+                    .agent_watch
+                    .provider_status
+                    .get(public_id.as_str())
+                    .is_some_and(|status| {
+                        status.turn_generation == turn_generation
+                            && (status.agent_prompt_id == compact_prompt_id
+                                || matches!(
+                                    status.state,
+                                    tau_proto::AgentWatchProviderState::RecoveringContext { .. }
+                                ))
+                    })
+            {
+                self.agent_runtime
+                    .agent_watch
+                    .provider_status
+                    .remove(public_id.as_str());
+            }
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                agent.dispatch.activation_dispatch =
+                    path_crate_agent::ActivationDispatchState::None;
+                agent.dispatch.in_flight_prompt = None;
+                if cancelled {
+                    // A canceled pre-inference summary must not leave its UI
+                    // correlation for a later, unrelated activation.
+                    agent.dispatch.next_prompt = None;
+                    agent.dispatch.pending_cancel = None;
+                }
+            }
+            if !cancelled && self.complete_failed_compaction_side_conversation(&cid, source) {
+                return;
+            }
+            if suppress_provider_watch {
+                if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                    agent.turn.turn_state = AgentTurnState::Idle;
+                    agent.turn.published_runtime_state = tau_proto::AgentRuntimeState::Idle;
+                }
+            } else {
+                self.set_agent_turn_state(&cid, AgentTurnState::Idle);
+            }
+            let has_terminal_continuation = self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(&cid)
+                .is_some_and(|agent| {
+                    agent
+                        .dispatch
+                        .pending_prompts
+                        .iter()
+                        .any(PendingPrompt::is_self_compaction_terminal)
+                });
+            if has_terminal_continuation {
+                self.fold_pending_prompts_as_steered(&cid);
+                self.dispatch_prompt_after_publish_idle(&cid);
+            }
+            self.try_start_queued_ui_compaction(&cid);
+            self.try_advance_queue();
+        }
+    }
+
     /// Retires a competing precommit outcome only after this transaction has a
     /// canonical outcome. Rejected cancellation must keep its owed publication.
     fn retire_retained_compaction_outcome(
@@ -4057,28 +4265,28 @@ impl Harness {
                 .clear_start(&failed.transaction_id);
         }
         if let Event::AgentStandaloneCompactionFailed(failed) = event
-            && let Some(plan) = failed.context_retreat.clone()
             && let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(failed.agent_id.as_str()))
-        {
-            self.start_context_retreat_from_plan(&cid, failed, plan);
-            return;
-        }
-        if let Event::AgentStandaloneCompactionFailed(failed) = event
-            && let Some(tau_core::StandaloneCompactionRecovery::AwaitingOutputLengthContinuation {
-                started,
-                plan,
-                ..
-            }) = self
+            && let Some(tree) = self
                 .session_runtime
                 .agent_store
                 .agent(failed.agent_id.as_str())
-                .and_then(|tree| tree.standalone_compaction_recovery())
-            && let Some(cid) =
-                self.runtime_agent_id_for_target_agent(Some(failed.agent_id.as_str()))
+            && tree
+                .pending_compaction_successor(&failed.transaction_id)
+                .is_some()
         {
-            self.start_local_summary_continuation(&cid, failed, &started, plan);
-            return;
+            if let Some(plan) = failed.context_retreat.clone() {
+                self.start_context_retreat_from_plan(&cid, failed, plan);
+                return;
+            }
+            if let Some(plan) = failed.output_length_continuation.clone()
+                && let Some(started) = tree
+                    .standalone_compaction_start(&failed.transaction_id)
+                    .cloned()
+            {
+                self.start_local_summary_continuation(&cid, failed, &started, plan);
+                return;
+            }
         }
         if let Event::AgentManualCompactionRequestFailed(failed) = event
             && let Some(pending) = self
@@ -4193,186 +4401,8 @@ impl Harness {
                 ));
         }
         if let Event::AgentStandaloneCompactionFailed(failed) = event {
-            self.prompt_coordination
-                .compaction_runtime
-                .remove_ui_start(failed.agent_id.clone(), failed.transaction_id.clone());
-            if let Some(pending) = self
-                .prompt_coordination
-                .compaction_runtime
-                .take_model_tool_start(failed.agent_id.clone(), failed.transaction_id.clone())
-            {
-                let self_request = pending.caller_agent_id == pending.target_agent_id;
-                if self_request {
-                    let prompt = self_compaction_terminal_pending_prompt(
-                        tau_proto::SelfCompactionTerminal {
-                            request_id: pending.request_id.clone(),
-                            tool_call_id: pending.call_id.clone(),
-                            transaction_id: Some(failed.transaction_id.clone()),
-                            outcome: tau_proto::SelfCompactionTerminalOutcome::Failed {
-                                reason: failed.reason,
-                            },
-                        },
-                    );
-                    let call_id = pending.call_id.clone();
-                    self.finish_prebuilt_internal_tool_error_with_mode(
-                        ToolError {
-                            captured_output: None,
-                            presentation: Default::default(),
-                            call_id: pending.call_id,
-                            tool_name: pending.tool_name,
-                            tool_type: tau_proto::ToolType::Function,
-                            message: standalone_compaction_failure_message(failed.reason)
-                                .to_owned(),
-                            details: None,
-                            display: None,
-                            originator: PromptOriginator::User,
-                        },
-                        BackgroundCompletionPromptMode::DoNotQueue,
-                    );
-
-                    if let Some(cid) = self
-                        .runtime_agent_id_for_target_agent(Some(pending.caller_agent_id.as_str()))
-                    {
-                        self.consume_wait_background_completion(&cid, &call_id);
-                        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-                        {
-                            agent.dispatch.pending_prompts.push_back(prompt);
-                        }
-                    }
-                } else {
-                    self.finish_manual_compaction_tool_with_error(
-                        pending.call_id,
-                        pending.tool_name,
-                        standalone_compaction_failure_message(failed.reason),
-                        false,
-                    );
-                }
-            }
-            self.prompt_coordination
-                .compaction_runtime
-                .remove_suppressed_start(failed.agent_id.clone(), failed.transaction_id.clone());
-        }
-        if let Event::AgentStandaloneCompactionFailed(failed) = event
-            && let Some(cid) =
-                self.runtime_agent_id_for_target_agent(Some(failed.agent_id.as_str()))
-        {
-            self.retire_retained_compaction_outcome(&cid, &failed.agent_id, &failed.transaction_id);
-            self.retire_reactive_compaction_watch_state(&cid, &failed.transaction_id);
-            let failed_prompt_id =
-                self.agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .and_then(|agent| {
-                        agent.dispatch.in_flight_prompt.clone().or_else(|| {
-                            match &agent.dispatch.activation_dispatch {
-                        path_crate_agent::ActivationDispatchState::ContextRecoveryClaimPending {
-                            checkpoint,
-                            ..
-                        } => Some(checkpoint.agent_prompt_id.clone()),
-                        _ => None,
-                    }
-                        })
-                    });
-            let suppress_provider_watch = failed_prompt_id.as_ref().is_some_and(|prompt_id| {
-                self.prompt_coordination
-                    .compaction_runtime
-                    .silent_failure_prompts
-                    .remove(prompt_id)
-            });
-            let cancelled_status_owner = self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .and_then(|agent| match &agent.dispatch.activation_dispatch {
-                    path_crate_agent::ActivationDispatchState::Running {
-                        id,
-                        active_attempt_id: compact_prompt_id,
-                        ..
-                    } if id == &failed.transaction_id => {
-                        Some((compact_prompt_id.clone(), agent.turn.turn_generation))
-                    }
-                    _ => None,
-                });
-            // A parked standalone retry has no in-flight prompt and no
-            // AgentPromptTerminated reaction. The transaction settles it.
-            if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled
-                && failed_prompt_id.is_none()
-                && cancelled_status_owner.is_some()
-                && self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&cid)
-                    .is_some_and(|agent| !agent.dispatch.terminating)
-            {
-                self.invalidate_working_status_after_unsuccessful_terminal(&cid);
-            }
-            if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled
-                && let Some((compact_prompt_id, turn_generation)) = cancelled_status_owner
-                && let Some(public_id) = self.ensure_agent_id_for_agent(&cid)
-                && self
-                    .agent_runtime
-                    .agent_watch
-                    .provider_status
-                    .get(public_id.as_str())
-                    .is_some_and(|status| {
-                        status.turn_generation == turn_generation
-                            && (status.agent_prompt_id == compact_prompt_id
-                                || matches!(
-                                    status.state,
-                                    tau_proto::AgentWatchProviderState::RecoveringContext { .. }
-                                ))
-                    })
-            {
-                self.agent_runtime
-                    .agent_watch
-                    .provider_status
-                    .remove(public_id.as_str());
-            }
-            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
-                agent.dispatch.activation_dispatch =
-                    path_crate_agent::ActivationDispatchState::None;
-                agent.dispatch.in_flight_prompt = None;
-                if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled {
-                    // A canceled pre-inference summary must not leave its UI
-                    // correlation for a later, unrelated activation.
-                    agent.dispatch.next_prompt = None;
-                    agent.dispatch.pending_cancel = None;
-                }
-            }
-            if failed.reason != tau_proto::StandaloneCompactionFailureReason::Cancelled
-                && self.complete_failed_compaction_side_conversation(&cid, source)
-            {
-                return;
-            }
-            if suppress_provider_watch {
-                if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
-                    agent.turn.turn_state = AgentTurnState::Idle;
-                    agent.turn.published_runtime_state = tau_proto::AgentRuntimeState::Idle;
-                }
-            } else {
-                self.set_agent_turn_state(&cid, AgentTurnState::Idle);
-            }
-            let has_terminal_continuation = self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .is_some_and(|agent| {
-                    agent
-                        .dispatch
-                        .pending_prompts
-                        .iter()
-                        .any(PendingPrompt::is_self_compaction_terminal)
-                });
-            if has_terminal_continuation {
-                self.fold_pending_prompts_as_steered(&cid);
-                self.dispatch_prompt_after_publish_idle(&cid);
-            }
-            self.try_start_queued_ui_compaction(&cid);
-            self.try_advance_queue();
+            self.settle_final_compaction_failure(failed, source);
+            return;
         }
         if let Event::AgentCompacted(compacted) = event
             && let Some(cid) =

@@ -1329,9 +1329,20 @@ impl StreamState {
     }
 
     /// Construct parser state with an optional compact-only output validator.
+    #[cfg(test)]
     fn new_for_attempt(
         cache_usage: CacheUsageCompat,
         compact_output_bytes: Option<tau_proto::ByteCount>,
+    ) -> Self {
+        Self::with_remaining_output(
+            cache_usage,
+            compact_output_bytes.map(|bytes| compact_stream::RemainingOutput::new(bytes.get())),
+        )
+    }
+
+    fn with_remaining_output(
+        cache_usage: CacheUsageCompat,
+        compact_output_bytes: Option<compact_stream::RemainingOutput>,
     ) -> Self {
         Self {
             unknown: Default::default(),
@@ -1456,7 +1467,11 @@ impl StreamState {
             return Ok(());
         }
         if let Some(validator) = &self.compact_validator {
-            validator.check_append(self.text.len(), delta.len())?;
+            compact_stream::CompactStreamValidator::check_append(
+                validator.limits.narrative,
+                self.text.len(),
+                delta.len(),
+            )?;
         }
         self.semantic_progress = SemanticProgress::Parsed;
         let output_index = match self.output_items.last() {
@@ -1485,7 +1500,11 @@ impl StreamState {
             return Ok(());
         }
         if let Some(validator) = &self.compact_validator {
-            validator.check_append(self.thinking.len(), delta.len())?;
+            compact_stream::CompactStreamValidator::check_append(
+                validator.limits.reasoning,
+                self.thinking.len(),
+                delta.len(),
+            )?;
         }
         self.semantic_progress = SemanticProgress::Parsed;
         let output_index = match self.output_items.last() {
@@ -1929,6 +1948,7 @@ fn chat_completions_stream(
     };
     let result = runtime.block_on(chat_completions_stream_async(
         AsyncAttemptContext {
+            remaining_output: body.remaining_output,
             accounting,
             url: &url,
             provider,
@@ -1995,6 +2015,8 @@ fn debug_capture_enabled_for_prompt(
 }
 
 struct AsyncAttemptContext<'a> {
+    /// Limits computed before wire dispatch.
+    remaining_output: Option<compact_stream::RemainingOutput>,
     /// Attempt-local scalar observer, independent of optional diagnostics.
     accounting: std::rc::Rc<path_std_cell::RefCell<ResponseAccounting>>,
     /// Private raw usage observer retained across later stream failure.
@@ -2144,17 +2166,10 @@ async fn chat_completions_stream_async(
             None => LlmError::HttpStatus(code, body),
         });
     }
-    let compact_output_bytes =
-        (context.prompt.operation == tau_proto::PromptOperation::StandaloneCompaction).then(|| {
-            let max_output_bytes = context
-                .provider
-                .local_summary_compaction
-                .expect("standalone request lowering already validated its compaction config")
-                .max_output_bytes();
-            tau_proto::ByteCount::new(max_output_bytes)
-        });
-    let mut state =
-        StreamState::new_for_attempt(context.provider.compat.cache_usage, compact_output_bytes);
+    let mut state = StreamState::with_remaining_output(
+        context.provider.compat.cache_usage,
+        context.remaining_output,
+    );
     state.cache = context.cache;
     state.accounting = context.accounting;
     let mut raw_events = DebugEventCapture::new(context.capture_raw_events);
@@ -2324,6 +2339,9 @@ fn ensure_non_empty_end_turn(state: StreamState) -> Result<StreamState, LlmError
 
 #[derive(Serialize)]
 struct ChatRequest {
+    /// Local parser authority, never serialized to the provider.
+    #[serde(skip)]
+    remaining_output: Option<compact_stream::RemainingOutput>,
     /// Omit on tool-bearing requests, compaction and ordinary text prompts.
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<serde_json::Value>,
@@ -2422,20 +2440,24 @@ fn try_build_request(
     }
     // Validation above establishes one trailing trigger on summary requests.
     let prefix_len = context.blocks.len() - usize::from(summary_config.is_some());
+    let mut remaining_output = summary_config
+        .map(|config| compact_stream::RemainingOutput::new(config.max_output_bytes()));
     if !prompt.local_summary_continuation.is_empty() {
-        if summary_config.is_none() {
+        let Some(remaining) = &mut remaining_output else {
             return Err(LlmError::InvalidCompaction(
                 "summary continuation requires standalone compaction".to_owned(),
             ));
-        }
+        };
         for step in &prompt.local_summary_continuation {
             if step.steer != tau_proto::local_summary_continuation_steer_at(step.recorded_at) {
                 return Err(LlmError::InvalidCompaction(
                     "summary continuation has an invalid steer".to_owned(),
                 ));
             }
-            tau_proto::local_summary_output_parts(&step.response.output_items)
-                .map_err(|error| LlmError::InvalidCompaction(error.to_owned()))?;
+            let (text, reasoning) =
+                tau_proto::local_summary_output_parts(&step.response.output_items)
+                    .map_err(|error| LlmError::InvalidCompaction(error.to_owned()))?;
+            remaining.retain(text.len(), reasoning)?;
             context
                 .blocks
                 .push(tau_proto::ContextBlock::AssistantResponse(
@@ -2514,6 +2536,7 @@ fn try_build_request(
         }),
     );
     let mut request = ChatRequest {
+        remaining_output,
         response_format: response_format::for_prompt(&provider.compat, prompt),
         model: model.id.as_str().to_owned(),
         messages,

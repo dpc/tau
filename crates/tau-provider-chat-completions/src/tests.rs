@@ -3984,6 +3984,83 @@ fn compact_narrative_limit_precedes_semantic_accumulation() {
     );
 }
 
+/// Retained fragments consume each channel before dispatch, including
+/// when an operator lowers the configured limit between attempts.
+#[test]
+fn local_summary_residual_limits_apply_before_dispatch_and_on_first_delta() {
+    let mut created = prompt();
+    created.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    created
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::CompactionTrigger],
+            },
+        ));
+    let mut config = resolved_provider(&provider());
+    for (text, reasoning, field, other) in [
+        ("éé", "a", "content", "reasoning_content"),
+        ("a", "éé", "reasoning_content", "content"),
+    ] {
+        let mut state = StreamState::new_for_attempt(
+            CacheUsageCompat::None,
+            Some(tau_proto::ByteCount::new(8)),
+        );
+        apply_event(&mut state, &serde_json::json!({
+            "choices": [{"index": 0, "delta": {"content": text, "reasoning_content": reasoning}, "finish_reason": "length"}]
+        }), &mut |_| {}).expect("length");
+        created.local_summary_continuation = vec![tau_proto::LocalSummaryContinuationStep {
+            recorded_at: Default::default(),
+            response: tau_proto::AssistantResponseBlock {
+                provider_response_id: None,
+                backend: None,
+                output_items: state.output_items(),
+                usage: None,
+            },
+            steer: tau_proto::local_summary_continuation_steer(),
+        }];
+        config.local_summary_compaction =
+            LocalSummaryCompactionConfig::with_overrides(8192, None, std::num::NonZeroU64::new(3))
+                .expect("config");
+        assert!(matches!(
+            try_build_request(&config, &provider().models[0], &created),
+            Err(LlmError::InvalidCompaction(_))
+        ));
+        config.local_summary_compaction =
+            LocalSummaryCompactionConfig::with_overrides(8192, None, std::num::NonZeroU64::new(4))
+                .expect("config");
+        let request =
+            try_build_request(&config, &provider().models[0], &created).expect("exact cap");
+        let fresh =
+            || StreamState::with_remaining_output(CacheUsageCompat::None, request.remaining_output);
+        let mut empty = fresh();
+        apply_event(
+            &mut empty,
+            &serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            &mut |_| {},
+        )
+        .expect("empty final");
+        empty.validate_compaction().expect("empty at cap");
+        let mut state = fresh();
+        apply_event(
+            &mut state,
+            &serde_json::json!({"choices":[{"index":0,"delta":{(other):"abc"}}]}),
+            &mut |_| {},
+        )
+        .expect("independent budget");
+        assert!(
+            apply_event(
+                &mut state,
+                &serde_json::json!({"choices":[{"index":0,"delta":{(field):"x"}}]}),
+                &mut |_| {}
+            )
+            .is_err()
+        );
+        assert_eq!(state.text.len() + state.thinking.len(), 3);
+    }
+}
+
 /// Standalone compaction must account reasoning independently from narrative,
 /// accepting its exact limit and rejecting the next byte before accumulation.
 #[test]

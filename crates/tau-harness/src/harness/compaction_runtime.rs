@@ -82,6 +82,14 @@ impl Harness {
         {
             return;
         }
+        if self
+            .prompt_coordination
+            .compaction_runtime
+            .has_model_tool_start_for_agent(&agent_id)
+        {
+            self.send_ui_error_response(client_id, "another manual compaction is in progress");
+            return;
+        }
         if let Some(request_key) = self
             .prompt_coordination
             .compaction_runtime
@@ -1092,10 +1100,13 @@ impl Harness {
             .head
             .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
         let failed = self.matching_durable_failed_recovery(agent_id.as_str(), model, head)?;
-        if failed.context_retreat.is_some() || failed.output_length_continuation.is_some() {
+        let tree = self.session_runtime.agent_store.agent(agent_id.as_str())?;
+        if tree
+            .pending_compaction_successor(&failed.transaction_id)
+            .is_some()
+        {
             return None;
         }
-        let tree = self.session_runtime.agent_store.agent(agent_id.as_str())?;
         let prompt = tree
             .standalone_compaction_start(&failed.transaction_id)?
             .compact_prompt_id

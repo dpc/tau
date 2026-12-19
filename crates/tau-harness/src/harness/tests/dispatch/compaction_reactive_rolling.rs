@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod ownership;
 mod reserved_ids;
 
 /// Build one clean local-summary length terminal without publishing context.

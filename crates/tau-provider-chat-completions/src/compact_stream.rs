@@ -2,6 +2,36 @@ use serde_json::Value;
 
 use super::{LlmError, OutputItemAccumulator, StreamState};
 
+/// Independent channel budgets left after lowering retained fragments.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RemainingOutput {
+    /// Assistant narrative bytes.
+    pub(super) narrative: u64,
+    /// Private reasoning bytes.
+    pub(super) reasoning: u64,
+}
+
+impl RemainingOutput {
+    pub(super) fn new(limit: u64) -> Self {
+        Self {
+            narrative: limit,
+            reasoning: limit,
+        }
+    }
+
+    pub(super) fn retain(&mut self, narrative: usize, reasoning: usize) -> Result<(), LlmError> {
+        self.narrative = self
+            .narrative
+            .checked_sub(narrative as u64)
+            .ok_or_else(output_limit_error)?;
+        self.reasoning = self
+            .reasoning
+            .checked_sub(reasoning as u64)
+            .ok_or_else(output_limit_error)?;
+        Ok(())
+    }
+}
+
 /// Compact-only validator for the exact Chat Completions summary event
 /// language.
 ///
@@ -10,17 +40,17 @@ use super::{LlmError, OutputItemAccumulator, StreamState};
 /// releases no final output until the complete compact response has passed
 /// validation.
 pub(super) struct CompactStreamValidator {
-    /// Independent maximum for narrative and reasoning bytes.
-    max_output_bytes: tau_proto::ByteCount,
+    /// Remaining per-channel limits.
+    pub(super) limits: RemainingOutput,
     /// Whether the one required `stop` terminal has been observed.
     completed: bool,
 }
 
 impl CompactStreamValidator {
     /// Start validation with the selected local-summary byte limit.
-    pub(super) fn new(max_output_bytes: tau_proto::ByteCount) -> Self {
+    pub(super) fn new(limits: RemainingOutput) -> Self {
         Self {
-            max_output_bytes,
+            limits,
             completed: false,
         }
     }
@@ -28,13 +58,11 @@ impl CompactStreamValidator {
     /// Reject a narrative or reasoning delta that would cross the selected
     /// per-channel limit before the ordinary parser appends it.
     pub(super) fn check_append(
-        &self,
+        limit: u64,
         current_bytes: usize,
         delta_bytes: usize,
     ) -> Result<(), LlmError> {
-        let next_bytes = current_bytes.saturating_add(delta_bytes);
-        let next_bytes = tau_proto::ByteCount::new(next_bytes.try_into().unwrap_or(u64::MAX));
-        if self.max_output_bytes < next_bytes {
+        if limit < current_bytes.saturating_add(delta_bytes) as u64 {
             return Err(output_limit_error());
         }
         Ok(())
@@ -122,24 +150,17 @@ impl CompactStreamValidator {
             ));
         }
         let mut narrative_count = 0_usize;
-        let mut narrative_bytes = tau_proto::ByteCount::ZERO;
-        let mut reasoning_bytes = tau_proto::ByteCount::ZERO;
+        let mut remaining = self.limits;
         for item in &state.output_items {
-            let (bytes, total) = match item {
+            match item {
                 OutputItemAccumulator::Message(text) => {
                     narrative_count = narrative_count.saturating_add(1);
-                    (text.len(), &mut narrative_bytes)
+                    remaining.retain(text.len(), 0)?;
                 }
-                OutputItemAccumulator::Reasoning(text) => (text.len(), &mut reasoning_bytes),
+                OutputItemAccumulator::Reasoning(text) => remaining.retain(0, text.len())?,
                 OutputItemAccumulator::ToolCall(_) => {
                     return Err(invalid("summary compactor returned a tool call"));
                 }
-            };
-            *total = total.saturating_add(tau_proto::ByteCount::new(
-                bytes.try_into().unwrap_or(u64::MAX),
-            ));
-            if self.max_output_bytes < *total {
-                return Err(output_limit_error());
             }
         }
         if 1 < narrative_count {

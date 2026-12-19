@@ -1475,6 +1475,29 @@ impl Harness {
                 _ => None,
             });
         if let Some((agent_id, transaction_id, cut, resume_through)) = transaction {
+            if self.cancel_parked_compaction_rejection(cid, &agent_id, prompt_id) {
+                return;
+            }
+            // Running names the predecessor until successor publication.
+            // Cancel the reservation rather than racing its owning failure.
+            let tree = self.session_runtime.agent_store.agent(agent_id.as_str());
+            if let Some(successor) = tree
+                .and_then(|tree| tree.pending_compaction_successor(&transaction_id))
+                .or_else(|| self.parked_compaction_failure(cid, &agent_id, &transaction_id))
+                .and_then(local_summary_continuation::reserved_successor)
+                .cloned()
+            {
+                self.prompt_coordination
+                    .compaction_runtime
+                    .suppress_start_for_cancellation(agent_id, successor);
+                return;
+            }
+            // A suppressed successor may itself be waiting for its Cancelled
+            // terminal while dispatch still names the predecessor.
+            if matches!(tree.and_then(|tree| tree.standalone_compaction_recovery()), Some(tau_core::StandaloneCompactionRecovery::Interrupted(started)) if started.supersedes.as_ref() == Some(&transaction_id))
+            {
+                return;
+            }
             // A previously received success may still own its provider route.
             // Carry that cleanup through rejected (and repeated) cancellation,
             // but never retire a route still awaiting its provider terminal.

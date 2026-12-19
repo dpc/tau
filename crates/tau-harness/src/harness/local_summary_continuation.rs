@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Both rolling transitions transfer ownership only when the start commits.
+pub(super) fn reserved_successor(
+    failed: &tau_proto::AgentStandaloneCompactionFailed,
+) -> Option<&tau_proto::CompactionTransactionId> {
+    failed
+        .output_length_continuation
+        .as_ref()
+        .map(|plan| &plan.transaction_id)
+        .or_else(|| {
+            failed
+                .context_retreat
+                .as_ref()
+                .map(|plan| &plan.transaction_id)
+        })
+}
+
 impl Harness {
     /// Project an eligible local-summary successor without consuming its
     /// identity.

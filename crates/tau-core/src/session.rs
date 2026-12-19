@@ -932,6 +932,9 @@ struct CompactionTransactionFold {
     outcome: Option<CompactionTransactionOutcome>,
     /// Durable failure order; absent until a failure commits.
     failure_event_seq: Option<PersistedAgentEventSeq>,
+    /// Unclaimed rolling authority. Navigation can retire this irreversibly
+    /// without changing the recorded failure or its reserved identities.
+    successor_pending: bool,
     checkpoint: Option<tau_proto::AgentInferenceDispatchStarted>,
     /// Canonical capacity or unusable-local-summary rejection awaiting its
     /// separate durable failure fact. Never contains a provisional draft.
@@ -1360,6 +1363,46 @@ impl AgentTree {
         self.indexes.compaction_chains.derive(latest)
     }
 
+    /// The exact failure still entitled to start a rolling successor, if any.
+    #[must_use]
+    pub fn pending_compaction_successor(
+        &self,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> Option<&tau_proto::AgentStandaloneCompactionFailed> {
+        let transaction = self.compaction_transactions.get(id)?;
+        if !transaction.successor_pending {
+            return None;
+        }
+        match transaction.outcome.as_ref()? {
+            CompactionTransactionOutcome::Failed(failed) => Some(failed),
+            _ => None,
+        }
+    }
+
+    /// A retreat changes the cut, but still owes the original rejected
+    /// prefix and roll-through target on the selected branch.
+    fn successor_on_selected_branch(
+        &self,
+        failed: &tau_proto::AgentStandaloneCompactionFailed,
+    ) -> bool {
+        let head = self.head.map_or(AgentHead::Root, AgentHead::Node);
+        let cut = if let Some(plan) = &failed.context_retreat {
+            if !self.is_ancestor_head(plan.roll_through, head) {
+                return false;
+            }
+            plan.cut
+        } else if failed.output_length_continuation.is_some() {
+            failed.cut
+        } else {
+            return false;
+        };
+        self.is_ancestor_head(failed.cut, head)
+            && failed
+                .resume_through
+                .is_none_or(|through| self.is_ancestor_head(through, head))
+            && self.active_provider_window_contains(head, cut)
+    }
+
     /// Returns the latest validated standalone transaction's recovery
     /// projection, following `SPEC-compaction-and-context-recovery`.
     #[must_use]
@@ -1396,12 +1439,15 @@ impl AgentTree {
                 },
             ),
             (Some(CompactionTransactionOutcome::Failed(failed)), _) => {
-                if let Some(plan) = failed.context_retreat.clone() {
+                let pending = self.pending_compaction_successor(id);
+                if let Some(plan) = pending.and_then(|failure| failure.context_retreat.clone()) {
                     Some(StandaloneCompactionRecovery::AwaitingContextRetreat {
                         failed: failed.clone(),
                         plan,
                     })
-                } else if let Some(plan) = failed.output_length_continuation.clone() {
+                } else if let Some(plan) =
+                    pending.and_then(|failure| failure.output_length_continuation.clone())
+                {
                     Some(
                         StandaloneCompactionRecovery::AwaitingOutputLengthContinuation {
                             failed: failed.clone(),
@@ -1698,6 +1744,35 @@ impl AgentTree {
         }
     }
 
+    /// Only rolling successors inherit ownership; explicit supersession
+    /// starts a new episode.
+    fn manual_compaction_episode<'a>(
+        &'a self,
+        mut transaction: &'a CompactionTransactionFold,
+    ) -> bool {
+        use tau_proto::StandaloneCompactionTrigger as Trigger;
+        loop {
+            match &transaction.started.trigger {
+                Trigger::AutomaticContextRetreat {
+                    failed_transaction_id,
+                    ..
+                }
+                | Trigger::AutomaticOutputLengthContinuation {
+                    failed_transaction_id,
+                } => {
+                    transaction = self
+                        .compaction_transactions
+                        .get(failed_transaction_id)
+                        .expect("validated rolling predecessor");
+                }
+                Trigger::Manual | Trigger::ManualAgentTool { .. } | Trigger::ManualUi { .. } => {
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
     /// Whether a queued manual UI request may follow its pinned automatic
     /// predecessor. Success satisfies the request instead of allowing a start.
     #[must_use]
@@ -1733,12 +1808,7 @@ impl AgentTree {
                 matches!(
                     transaction.outcome,
                     Some(CompactionTransactionOutcome::Succeeded(_))
-                ) && !matches!(
-                    transaction.started.trigger,
-                    tau_proto::StandaloneCompactionTrigger::Manual
-                        | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
-                        | tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
-                )
+                ) && !self.manual_compaction_episode(transaction)
             })
     }
 
@@ -1811,7 +1881,7 @@ impl AgentTree {
                             .as_ref()
                             .filter(|outcome| {
                                 !matches!(outcome, CompactionTransactionOutcome::Failed(failed)
-                                if failed.context_retreat.is_some() || failed.output_length_continuation.is_some())
+                                if self.pending_compaction_successor(&failed.transaction_id).is_some())
                             })
                             .map(|outcome| {
                                 Box::new(match outcome {
@@ -4269,6 +4339,11 @@ impl AgentTree {
                 }
             }
             Event::AgentStandaloneCompactionStarted(started) => {
+                if let Some(id) = self.compaction_transactions.order.last().cloned()
+                    && let Some(previous) = self.compaction_transactions.get_mut(&id)
+                {
+                    previous.successor_pending = false;
+                }
                 self.compaction_transactions
                     .order
                     .push(started.transaction_id.clone());
@@ -4281,6 +4356,7 @@ impl AgentTree {
                         started: started.clone(),
                         outcome: None,
                         failure_event_seq: None,
+                        successor_pending: false,
                         checkpoint: None,
                         standalone_rejection: None,
                     },
@@ -4355,12 +4431,14 @@ impl AgentTree {
                 }
             }
             Event::AgentStandaloneCompactionFailed(failed) => {
+                let pending = self.successor_on_selected_branch(failed);
                 if let Some(transaction) =
                     self.compaction_transactions.get_mut(&failed.transaction_id)
                 {
                     transaction.outcome =
                         Some(CompactionTransactionOutcome::Failed(failed.clone()));
                     transaction.failure_event_seq = Some(durable_event_seq);
+                    transaction.successor_pending = pending;
                 } else if let Some(decision) = self
                     .automatic_compaction_decisions
                     .get_mut(&failed.transaction_id)
@@ -4632,6 +4710,16 @@ impl AgentTree {
     fn apply_head_moved(&mut self, moved: &AgentHeadMoved) {
         if moved.agent_id == self.agent_id && self.validate_head_moved(moved).is_ok() {
             self.head = moved.head.as_option();
+            if let Some(id) = self.compaction_transactions.order.last()
+                && let Some(failed) = self.pending_compaction_successor(id)
+                && !self.successor_on_selected_branch(failed)
+            {
+                let id = id.clone();
+                self.compaction_transactions
+                    .get_mut(&id)
+                    .expect("known failure")
+                    .successor_pending = false;
+            }
             self.head_move_generation = self.head_move_generation.saturating_next();
         }
     }
@@ -6672,6 +6760,22 @@ impl AgentTree {
                 "another standalone compaction transaction is active",
             ));
         }
+        if let tau_proto::StandaloneCompactionTrigger::AutomaticContextRetreat {
+            failed_transaction_id,
+            ..
+        }
+        | tau_proto::StandaloneCompactionTrigger::AutomaticOutputLengthContinuation {
+            failed_transaction_id,
+        } = &started.trigger
+            && (started.supersedes.as_ref() != Some(failed_transaction_id)
+                || self
+                    .pending_compaction_successor(failed_transaction_id)
+                    .is_none())
+        {
+            return Err(AgentEventValidationError::new(
+                "rolling compaction start has no pending reservation",
+            ));
+        }
         if let Some(id) = &started.supersedes {
             let automatic_retreat = matches!(
                 &started.trigger,
@@ -7383,31 +7487,21 @@ impl AgentTree {
                 ));
             }
             let eligible_transaction = source.eligible_automatic_transaction_id.as_ref();
-            let active_transaction =
-                eligible_transaction.is_some_and(|id| {
-                    self.compaction_transactions.get(id).is_some_and(|transaction| {
-                    transaction.outcome.is_none()
-                        && !matches!(
-                            transaction.started.trigger,
-                            tau_proto::StandaloneCompactionTrigger::Manual
-                                | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
-                                | tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
-                        )
-                })
-                });
+            let active_transaction = eligible_transaction.is_some_and(|id| {
+                self.compaction_transactions
+                    .get(id)
+                    .is_some_and(|transaction| {
+                        transaction.outcome.is_none()
+                            && !self.manual_compaction_episode(transaction)
+                    })
+            });
             let active_decision = eligible_transaction.is_some_and(|id| {
                 self.automatic_compaction_decisions
                     .get(id)
                     .is_some_and(|decision| decision.state.is_awaiting_start())
             });
             let any_active_automatic = self.compaction_transactions.values().any(|transaction| {
-                transaction.outcome.is_none()
-                    && !matches!(
-                        transaction.started.trigger,
-                        tau_proto::StandaloneCompactionTrigger::Manual
-                            | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
-                            | tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
-                    )
+                transaction.outcome.is_none() && !self.manual_compaction_episode(transaction)
             }) || self
                 .automatic_compaction_decisions
                 .values()
@@ -7433,14 +7527,8 @@ impl AgentTree {
             .values()
             .any(|request| matches!(request.state, ManualCompactionRequestState::Waiting))
             || self.compaction_transactions.values().any(|transaction| {
-                transaction.outcome.is_none()
-                    && (!ui_request
-                        || matches!(
-                            transaction.started.trigger,
-                            tau_proto::StandaloneCompactionTrigger::Manual
-                                | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
-                                | tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
-                        ))
+                (transaction.outcome.is_none() || transaction.successor_pending)
+                    && (!ui_request || self.manual_compaction_episode(transaction))
             })
         {
             return Err(AgentEventValidationError::new(
@@ -7762,11 +7850,10 @@ impl AgentTree {
             ));
         }
         if let Some(plan) = &failed.context_retreat {
-            let current = self
-                .head
-                .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
-            let immediate_predecessor =
-                self.previous_provider_closed_cut_in_active_window(current, failed.cut);
+            // Validate the original prefix even when navigation won the
+            // race with publication. The fold separately retires stale plans.
+            let immediate_predecessor = self
+                .previous_provider_closed_cut_in_active_window(transaction.active_head, failed.cut);
             let expected_target = match &transaction.started.trigger {
                 tau_proto::StandaloneCompactionTrigger::AutomaticThresholdEvidence { .. }
                 | tau_proto::StandaloneCompactionTrigger::AutomaticPolicy { .. } => {

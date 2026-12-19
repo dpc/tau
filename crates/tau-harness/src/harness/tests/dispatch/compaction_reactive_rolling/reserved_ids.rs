@@ -211,12 +211,15 @@ fn reserved_successor_sequence(
         // The local-summary provider returns the assembled narrative, including
         // the provisional fragment carried in its continuation request.
         assert_eq!(next_prompt.local_summary_continuation.len(), 1);
-        h.handle_provider_response_finished(provider_text_response(
-            &next_prompt.agent_prompt_id,
-            agent_id.clone(),
-            "draft-finished-summary",
-        ))
-        .expect("successor success");
+        let mut response =
+            provider_text_response(&next_prompt.agent_prompt_id, agent_id.clone(), "");
+        response.output_items = vec![ContextItem::LocalCompactionNarrative(
+            tau_proto::LocalCompactionNarrativeItem {
+                narrative: "draft-finished-summary".to_owned(),
+            },
+        )];
+        h.handle_provider_response_finished(response)
+            .expect("successor success");
     } else {
         h.handle_provider_response_finished(failure(&next_prompt))
             .expect("successor failure");
@@ -264,6 +267,9 @@ fn reserved_successor_sequence(
                 .count(),
             1
         );
+        assert!(new_events.iter().any(|event| matches!(event,Event::AgentCompacted(compacted)
+            if matches!(compacted.replacement_window.as_slice(), [ContextItem::Message(message)]
+                if matches!(message.content.as_slice(), [ContentPart::SyntheticCompactionSummary{text}] if text == "draft-finished-summary")))));
         let context = serde_json::to_string(&created[0].context).expect("context");
         assert_eq!(context.matches("draft-finished-summary").count(), 1);
         assert_eq!(context.matches("retained-suffix").count(), 1);

@@ -2443,6 +2443,28 @@ impl Harness {
         sync_head_for: Option<ConversationHeadSync>,
         owners: interception::PublicationOutcomeOwners,
     ) {
+        // A move can retire a committed plan while its exact start waits
+        // for interception or persistence capacity. Never submit a stale
+        // start, even if the user has since returned to the original head.
+        if let Event::AgentStandaloneCompactionStarted(started) = &event
+            && let Some(previous) = &started.supersedes
+            && matches!(
+                started.trigger,
+                tau_proto::StandaloneCompactionTrigger::AutomaticContextRetreat { .. }
+                    | tau_proto::StandaloneCompactionTrigger::AutomaticOutputLengthContinuation { .. }
+            )
+            && let Some(tau_core::StandaloneCompactionRecovery::Blocked { failed, .. }) = self
+                .session_runtime
+                .agent_store
+                .agent(started.agent_id.as_str())
+                .and_then(tau_core::AgentTree::standalone_compaction_recovery)
+            && &failed.transaction_id == previous
+            && local_summary_continuation::reserved_successor(&failed)
+                == Some(&started.transaction_id)
+        {
+            self.settle_final_compaction_failure(&failed, source);
+            return;
+        }
         if !self.direct_start_current(peer_context, &event) {
             self.reject_invalid_start(peer_context);
             return;

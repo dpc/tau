@@ -125,6 +125,7 @@ impl Harness {
         let completion = if standalone {
             Some(AgentPublishCompletion::StandaloneContextRejection {
                 reducer: CommittedStandaloneContextRejection {
+                    cancelled: false,
                     yield_before_retreat: true,
                     response: Box::new(response.clone()),
                     source: None,

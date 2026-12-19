@@ -270,6 +270,13 @@ impl CompactionRuntimeState {
         })
     }
 
+    /// Rolling starts keep their original model-tool owner.
+    pub(super) fn has_model_tool_start_for_agent(&self, agent_id: &tau_proto::AgentId) -> bool {
+        self.active_manual_transactions.iter().any(|(key, owner)| {
+            key.belongs_to(agent_id) && matches!(owner, ManualCompactionStartOwner::ModelTool(_))
+        })
+    }
+
     /// Count open model-tool transactions belonging to `caller_agent_id`.
     pub(super) fn model_tool_start_count_for_caller(&self, caller_agent_id: &str) -> usize {
         self.active_manual_transactions

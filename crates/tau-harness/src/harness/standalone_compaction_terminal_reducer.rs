@@ -20,6 +20,8 @@ pub(crate) struct EagerStandaloneCompactionTerminal<'a> {
 /// provider rejection commits.
 #[derive(Clone)]
 pub(crate) struct CommittedStandaloneContextRejection {
+    /// Cancellation claimed this rejection before the retreat ID existed.
+    pub(super) cancelled: bool,
     /// Local pre-send rejection can recursively reject its own successor.
     pub(super) yield_before_retreat: bool,
     /// Exact canonical response used to derive the post-commit failure.

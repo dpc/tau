@@ -2040,8 +2040,11 @@ impl Harness {
             response,
             source,
             yield_before_retreat,
+            cancelled,
         } = reducer;
-        if yield_before_retreat {
+        // Suppression prevents recursive dispatch, so cancellation can settle
+        // inline even for a pre-send rejection that would normally yield.
+        if yield_before_retreat && !cancelled {
             let _ = self.runtime_io.tx.send(HarnessEvent::Command(
                 HarnessCommand::ResumeLocalCapacityRetreat {
                     cid: cid.clone(),
@@ -2053,14 +2056,20 @@ impl Harness {
             ));
             return;
         }
-        self.fail_standalone_compaction(
-            cid,
-            &response,
-            response
-                .standalone_rejection_reason()
-                .expect("classified standalone rejection committed"),
-            source.as_ref(),
-        );
+        let reason = response
+            .standalone_rejection_reason()
+            .expect("classified standalone rejection committed");
+        if let Some(prepared) = self.prepare_standalone_failure(cid, &response, reason) {
+            if cancelled && let Some(plan) = &prepared.failed.context_retreat {
+                self.prompt_coordination
+                    .compaction_runtime
+                    .suppress_start_for_cancellation(
+                        response.agent_id.clone(),
+                        plan.transaction_id.clone(),
+                    );
+            }
+            self.apply_standalone_failure(cid, &response, prepared, source.as_ref());
+        }
     }
 
     pub(super) fn accept_standalone_compaction(
@@ -2233,6 +2242,7 @@ impl Harness {
                 response,
                 Some(AgentPublishCompletion::StandaloneContextRejection {
                     reducer: CommittedStandaloneContextRejection {
+                        cancelled: false,
                         yield_before_retreat: false,
                         response: Box::new(retained_response),
                         source: source.cloned(),
