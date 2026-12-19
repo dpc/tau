@@ -57,7 +57,7 @@ pub(super) struct CreatedInitialPrompt {
     /// Whether skill expansion waits until dispatch.
     defer_skill_expansion: bool,
     /// Whether this exact prompt came from private serve bootstrap.
-    bootstrap_prompt: bool,
+    pub(super) bootstrap_prompt: bool,
     /// Completed-response count when this input selected its target.
     user_response_baseline: u64,
 }
@@ -101,18 +101,36 @@ impl Harness {
         &self,
         bootstrap_id: &str,
     ) -> Result<Option<tau_proto::AgentId>, HarnessError> {
+        let registry = &self.agent_runtime.agent_registry;
+        if !registry.roster_valid {
+            return Err(HarnessError::Participant(
+                "cannot verify bootstrap markers: session roster is unavailable".to_owned(),
+            ));
+        }
+        let key =
+            tau_proto::AgentMetadataKey::new(format!("{BOOTSTRAP_ADMISSION_PREFIX}{bootstrap_id}"));
         let mut found = None;
-        for agent_id in &self.agent_runtime.agent_registry.session_loaded {
-            let admission = self
-                .session_runtime
-                .agent_store
-                .agent(agent_id.as_str())
-                .and_then(|tree| {
-                    tree.metadata()
-                        .get(&tau_proto::AgentMetadataKey::new(format!(
-                            "{BOOTSTRAP_ADMISSION_PREFIX}{bootstrap_id}"
-                        )))
-                });
+        // Partial restore can omit committed members from session_loaded;
+        // pending membership publication can leave live agents out of the
+        // roster.
+        let store = &self.session_runtime.agent_store;
+        for agent_id in registry.roster_loaded.union(&registry.session_loaded) {
+            let missing = || {
+                HarnessError::Participant(format!(
+                    "cannot verify bootstrap markers for loaded agent `{agent_id}`: check its agent journal"
+                ))
+            };
+            let tree = store.agent(agent_id.as_str()).ok_or_else(missing)?;
+            let first = store
+                .loaded_agent_creation_record(agent_id)
+                .ok_or_else(missing)?;
+            let Event::AgentStarted(started) = &first.event else {
+                return Err(missing());
+            };
+            if first.seq.get() != 0 || &started.agent_id != agent_id {
+                return Err(missing());
+            }
+            let admission = tree.metadata().get(&key);
             if admission.is_some_and(|entry| {
                 entry.value != tau_proto::CborValue::Bool(true) || entry.inheritable
             }) {
@@ -121,19 +139,6 @@ impl Harness {
                 ));
             }
             let admitted = admission.is_some();
-            let Some(first) = self
-                .session_runtime
-                .agent_store
-                .loaded_agent_creation_record(agent_id)
-            else {
-                continue;
-            };
-            let Event::AgentStarted(started) = &first.event else {
-                continue;
-            };
-            if first.seq.get() != 0 {
-                continue;
-            }
             let mut marker = None;
             for metadata in &started.metadata {
                 if metadata.key.as_str() != BOOTSTRAP_PROMPT_AGENT_METADATA_KEY {
@@ -179,6 +184,32 @@ impl Harness {
             .insert(request_id, bootstrap_id);
     }
 
+    /// Repeat startup checks after the private client has read the source.
+    fn recheck_bootstrap_create(
+        &self,
+        id: &str,
+        targets_main: bool,
+        req: &tau_proto::UiCreateAgent,
+    ) -> Result<Option<AgentId>, HarnessError> {
+        if let Some(agent_id) = self.bootstrap_agent_for_id(id)? {
+            return Ok(Some(agent_id));
+        }
+        if !targets_main {
+            return Ok(None);
+        }
+        if req.initial_prompt.is_none() {
+            return Err(HarnessError::Participant(
+                "private bootstrap request requires an initial prompt".to_owned(),
+            ));
+        }
+        if req.role != self.bootstrap_role()? {
+            return Err(HarnessError::Participant(
+                "bootstrap request role conflicts with canonical main".to_owned(),
+            ));
+        }
+        Ok(None)
+    }
+
     /// Validate and execute one attached-UI create-agent request.
     pub(crate) fn handle_ui_create_agent_from(
         &mut self,
@@ -187,6 +218,10 @@ impl Harness {
     ) -> Result<bool, HarnessError> {
         let request_id = req.request_id.clone();
         let session_id = req.session_id.clone();
+        let bootstrap_id = self
+            .ui_runtime
+            .pending_bootstrap_creates
+            .remove(&request_id);
         let Ok(ValidatedCreateAdmission {
             parent_cid,
             context,
@@ -194,58 +229,41 @@ impl Harness {
         else {
             return Ok(true);
         };
-        if let Some(id) = self.ui_runtime.pending_bootstrap_creates.get(&request_id)
-            && let Some(agent_id) = self.bootstrap_agent_for_id(id)?
-        {
-            self.ui_runtime
-                .pending_bootstrap_creates
-                .remove(&request_id);
-            self.send_ui_create_agent_created(
-                client_id,
-                request_id,
-                session_id,
-                agent_id,
-                tau_proto::UiCreateAgentInitialPrompt::Queued,
-            );
-            return Ok(true);
-        }
-        if self
-            .ui_runtime
-            .pending_bootstrap_creates
-            .contains_key(&request_id)
+        let targets_main = bootstrap_id.is_some()
             && (self.main_agent_id().is_some()
-                || self.config.accepted_harness_settings.main_role().is_some())
-        {
-            if req.initial_prompt.is_none() {
-                self.ui_runtime
-                    .pending_bootstrap_creates
-                    .remove(&request_id);
-                self.send_ui_create_agent_rejection(
-                    client_id,
-                    request_id,
-                    session_id,
-                    tau_proto::UiCreateAgentRejection::CreationFailed,
-                    "private bootstrap request requires an initial prompt".to_owned(),
-                    None,
-                );
-                return Ok(true);
+                || self.config.accepted_harness_settings.main_role().is_some());
+        if let Some(id) = bootstrap_id.as_deref() {
+            match self.recheck_bootstrap_create(id, targets_main, &req) {
+                Ok(Some(agent_id)) => {
+                    self.send_ui_create_agent_created(
+                        client_id,
+                        request_id,
+                        session_id,
+                        agent_id,
+                        tau_proto::UiCreateAgentInitialPrompt::Queued,
+                    );
+                    return Ok(true);
+                }
+                Err(error) => {
+                    self.send_ui_create_agent_rejection(
+                        client_id,
+                        request_id,
+                        session_id,
+                        tau_proto::UiCreateAgentRejection::CreationFailed,
+                        error.to_string(),
+                        None,
+                    );
+                    return Ok(true);
+                }
+                Ok(None) => {}
             }
-            let role = self.bootstrap_role()?;
-            if req.role != role {
-                return Err(HarnessError::Participant(
-                    "bootstrap request role conflicts with canonical main".to_owned(),
-                ));
-            }
-            let bootstrap_id = self
-                .ui_runtime
-                .pending_bootstrap_creates
-                .remove(&request_id)
-                .expect("registered bootstrap");
+        }
+        if targets_main {
             // Install the owner before ensure: membership may publish inline.
             self.ui_runtime.pending_main_bootstrap = Some(PendingMainBootstrap {
                 client_id: client_id.clone(),
                 request: req,
-                bootstrap_id,
+                bootstrap_id: bootstrap_id.expect("registered bootstrap"),
             });
             if let Err(error) = self.ensure_main_agent() {
                 if let Some(pending) = self.ui_runtime.pending_main_bootstrap.take() {
@@ -283,10 +301,6 @@ impl Harness {
             tau_core::AgentPersistenceMode::Durable
         };
         let mut metadata = req.metadata;
-        let bootstrap_id = self
-            .ui_runtime
-            .pending_bootstrap_creates
-            .remove(&request_id);
         if let Some(bootstrap_id) = bootstrap_id.as_ref() {
             metadata.push(tau_proto::AgentInitialMetadata {
                 key: tau_proto::AgentMetadataKey::new(BOOTSTRAP_PROMPT_AGENT_METADATA_KEY),

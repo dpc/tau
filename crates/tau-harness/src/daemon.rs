@@ -1826,7 +1826,7 @@ fn wait_at_bootstrap_connected_test_barrier() {
 }
 
 /// Prepare and spawn the internal bootstrap socket client after publication.
-fn spawn_bootstrap_client(
+pub(crate) fn spawn_bootstrap_client(
     harness: &mut Harness,
     socket_path: PathBuf,
     options: BootstrapPromptOptions<'_>,

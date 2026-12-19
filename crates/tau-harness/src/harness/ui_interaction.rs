@@ -118,6 +118,18 @@ impl Harness {
         owner: &PendingUiInteraction,
         event: &Event,
     ) -> bool {
+        // A new bootstrap agent's marker is discoverable on restart only
+        // after its (possibly intercepted) membership publication commits.
+        if let UiInteractionAdmission::Created(admission) = &owner.admission
+            && admission.bootstrap_prompt
+            && !self
+                .agent_runtime
+                .agent_registry
+                .roster_loaded
+                .contains(&owner.agent_id)
+        {
+            return false;
+        }
         let exact_event = match &owner.admission {
             UiInteractionAdmission::Navigate(_) => {
                 matches!(event, Event::AgentHeadMoved(moved) if moved.agent_id == owner.agent_id)

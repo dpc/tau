@@ -1642,6 +1642,12 @@ fn cold_restore_classifies_unroutable_extension_worker_as_unavailable() {
         resumed.agent_message_recipient_status(worker_agent_id.as_str()),
         crate::harness::AgentMessageRecipientStatus::RestoredUnavailable
     );
+    assert_eq!(
+        resumed
+            .bootstrap_agent_for_id("fresh")
+            .expect("unavailable worker retains inspectable markers"),
+        None
+    );
     let watch_error = resumed
         .try_set_agent_watch(
             parent_agent_id.as_str(),

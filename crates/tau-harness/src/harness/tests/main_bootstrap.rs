@@ -250,30 +250,32 @@ fn timer_preset_skew_and_closed_journal_release() {
     }
 }
 
-/// Submit the same private, literal create request used by the serve worker.
-fn bootstrap(h: &mut Harness, id: &str) {
+/// Register the same private, literal create request used by the serve worker.
+fn bootstrap_request(h: &mut Harness, id: &str) -> tau_proto::UiCreateAgent {
     let request_id = format!("bootstrap-{id}");
     h.register_bootstrap_create(request_id.clone(), id.to_owned());
-    h.handle_ui_create_agent_from(
-        &crate::test_connection_id("bootstrap-ui"),
-        tau_proto::UiCreateAgent {
-            response_schema: None,
-            request_id,
-            session_id: h.session_runtime.current_session_id.clone(),
-            role: h.bootstrap_role().expect("bootstrap role"),
-            model_override: None,
-            effort_override: None,
-            metadata: Vec::new(),
-            initial_prompt: Some(format!("literal bootstrap {id}\n")),
-            literal: true,
-            message_class: tau_proto::PromptMessageClass::User,
-            originator: tau_proto::PromptOriginator::User,
-            ctx_id: Some(format!("bootstrap-{id}-prompt")),
-            parent_agent: None,
-            ephemeral: false,
-        },
-    )
-    .expect("bootstrap admission");
+    tau_proto::UiCreateAgent {
+        response_schema: None,
+        request_id,
+        session_id: h.session_runtime.current_session_id.clone(),
+        role: h.bootstrap_role().expect("bootstrap role"),
+        model_override: None,
+        effort_override: None,
+        metadata: Vec::new(),
+        initial_prompt: Some(format!("literal bootstrap {id}\n")),
+        literal: true,
+        message_class: tau_proto::PromptMessageClass::User,
+        originator: tau_proto::PromptOriginator::User,
+        ctx_id: Some(format!("bootstrap-{id}-prompt")),
+        parent_agent: None,
+        ephemeral: false,
+    }
+}
+
+fn bootstrap(h: &mut Harness, id: &str) {
+    let request = bootstrap_request(h, id);
+    h.handle_ui_create_agent_from(&crate::test_connection_id("bootstrap-ui"), request)
+        .expect("bootstrap admission");
 }
 
 /// UI/peer-first and bootstrap-first demand select the same main; subsequent
@@ -503,10 +505,23 @@ fn canonical_bootstrap_admission_metadata_is_reserved_and_validated() {
         None,
         Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
             value: CborValue::Bool(false),
+            ..set.clone()
+        }),
+    );
+    assert!(h.bootstrap_agent_for_id("reserved").is_err());
+    h.publish_event(
+        None,
+        Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
+            inheritable: true,
             ..set
         }),
     );
     assert!(h.bootstrap_agent_for_id("reserved").is_err());
+    assert_eq!(
+        h.bootstrap_agent_for_id("other")
+            .expect("independent generation"),
+        None
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -672,4 +687,239 @@ fn canonical_bootstrap_missing_prompt_rejects_before_main_creation() {
             if matches!(result.outcome, tau_proto::UiCreateAgentOutcome::Rejected { .. }))
     ));
     h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn bootstrap_rejection_consumes_registration_and_replies_once() {
+    for validation_failure in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let client = connect_test_client(&mut h, "bootstrap-ui", tau_proto::ClientKind::Ui);
+        let mut request = bootstrap_request(&mut h, "v1");
+        let expected = if validation_failure {
+            request.ctx_id = None;
+            tau_proto::UiCreateAgentRejection::InvalidRequestId
+        } else {
+            h.agent_runtime.agent_registry.roster_valid = false;
+            tau_proto::UiCreateAgentRejection::CreationFailed
+        };
+        h.handle_ui_create_agent_from(&crate::test_connection_id("bootstrap-ui"), request)
+            .expect("directed rejection");
+        assert!(h.ui_runtime.pending_bootstrap_creates.is_empty());
+        assert!(h.agent_runtime.agent_registry.agents.is_empty());
+        let frames = client.lock().expect("client");
+        let results = frames
+            .iter()
+            .filter_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::UiCreateAgentResult(result)) => Some(result),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].request_id, "bootstrap-v1");
+        assert!(matches!(&results[0].outcome,
+            tau_proto::UiCreateAgentOutcome::Rejected {reason, agent_id: None, ..} if reason == &expected));
+    }
+}
+
+#[test]
+fn ordinary_bootstrap_requires_committed_membership_before_prompt_admission() {
+    for reject in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let client = connect_test_client(&mut h, "bootstrap-ui", tau_proto::ClientKind::Ui);
+        connect_test_tool(&mut h, "bootstrap-gate");
+        h.handle_extension_event(
+            "bootstrap-gate",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::SESSION_AGENT_LOADED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("hold membership");
+        bootstrap(&mut h, "v1");
+        let agent = h
+            .bootstrap_agent_for_id("v1")
+            .expect("live scan")
+            .expect("pending agent");
+        assert!(
+            !h.agent_runtime
+                .agent_registry
+                .roster_loaded
+                .contains(&agent)
+        );
+        assert!(client.lock().expect("client").iter().all(|frame| !matches!(
+            peel_inner_event(&frame.frame),
+            Some(Event::UiCreateAgentResult(_))
+        )));
+        if reject {
+            reject_next_semantic_admission(&h);
+        }
+        h.handle_extension_event(
+            "bootstrap-gate",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release membership");
+        let results = client
+            .lock()
+            .expect("client")
+            .iter()
+            .filter_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::UiCreateAgentResult(result)) => Some(result.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].request_id, "bootstrap-v1");
+        assert_eq!(
+            h.agent_runtime
+                .agent_registry
+                .roster_loaded
+                .contains(&agent),
+            !reject
+        );
+        let events = event_log_events(&h);
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::SessionAgentLoaded(_))),
+            !reject
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AgentUserInteractionRecorded(_))),
+            !reject
+        );
+        if reject {
+            assert!(matches!(&results[0].outcome,
+                tau_proto::UiCreateAgentOutcome::Rejected {
+                    reason: tau_proto::UiCreateAgentRejection::InitialPromptFailed,
+                    agent_id: Some(id), ..
+                } if id == &agent));
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                Event::AgentPromptQueued(_) | Event::AgentPromptSubmitted(_)
+            )));
+        } else {
+            assert!(matches!(&results[0].outcome,
+                tau_proto::UiCreateAgentOutcome::Created {
+                    agent_id: id, initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Queued
+                } if id == &agent));
+        }
+        h.shutdown().expect("shutdown");
+        drop(h);
+        let resumed = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("resume");
+        assert_eq!(
+            resumed.bootstrap_agent_for_id("v1").expect("cold scan"),
+            (!reject).then_some(agent)
+        );
+    }
+}
+
+#[test]
+fn bootstrap_checks_committed_members_missing_from_partial_restore() {
+    for (with_main, unload) in [(false, false), (true, false), (false, true)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        bootstrap(&mut h, "v1");
+        let agent = h
+            .bootstrap_agent_for_id("v1")
+            .expect("live scan")
+            .expect("ordinary bootstrap");
+        let journal = h
+            .session_runtime
+            .agent_store
+            .agents_dir()
+            .join(agent.as_str())
+            .join("events.cbor");
+        if with_main {
+            configure_main_role(&mut h, "engineer");
+            h.prepare_serve_main().expect("install main");
+        }
+        if unload {
+            h.publish_event(
+                None,
+                Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    agent_id: agent.clone(),
+                }),
+            );
+        }
+        h.shutdown().expect("shutdown");
+        drop(h);
+        // Removing the file entirely already invalidates the accounting
+        // snapshot. An empty leased journal leaves the roster valid but
+        // offers no creation record. Keep unloaded history intact.
+        if !unload {
+            std::fs::write(&journal, []).expect("empty ordinary journal");
+        }
+        let mut resumed = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("partial resume");
+        resumed
+            .prepare_serve_main()
+            .expect("serve without bootstrap");
+        assert_eq!(resumed.main_agent_id().is_some(), with_main);
+        let registry = &resumed.agent_runtime.agent_registry;
+        assert!(registry.roster_valid);
+        assert_eq!(registry.roster_loaded.contains(&agent), !unload);
+        assert!(!registry.session_loaded.contains(&agent));
+        if unload {
+            assert_eq!(
+                resumed
+                    .bootstrap_agent_for_id("v1")
+                    .expect("unloaded member excluded"),
+                None
+            );
+            continue;
+        }
+        for generation in ["v1", "v2"] {
+            let result = crate::daemon::spawn_bootstrap_client(
+                &mut resumed,
+                td.path().join("socket"),
+                crate::daemon::BootstrapPromptOptions {
+                    prompt_file: &td.path().join("missing-prompt"),
+                    id: &generation.parse().expect("bootstrap id"),
+                },
+            );
+            let err = result.expect_err("must fail synchronously before reading prompt");
+            assert!(err.to_string().contains(agent.as_str()), "{err}");
+            assert!(resumed.ui_runtime.pending_bootstrap_creates.is_empty());
+            assert_eq!(
+                resumed.agent_runtime.agent_registry.agents.len(),
+                usize::from(with_main)
+            );
+        }
+    }
+}
+
+#[test]
+fn bootstrap_rejects_mixed_legacy_and_main_owners() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    bootstrap(&mut h, "v1");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("ensure").expect("main");
+    h.publish_event(
+        None,
+        Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
+            agent_id: main,
+            key: tau_proto::AgentMetadataKey::new("tau.bootstrap_prompt.v1"),
+            value: CborValue::Bool(true),
+            inheritable: false,
+            mutation_id: None,
+        }),
+    );
+    assert!(h.bootstrap_agent_for_id("v1").is_err());
 }
