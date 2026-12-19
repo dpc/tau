@@ -157,6 +157,15 @@ through the existing `message` tool. They exist only for the connection lifetime
 and are not restored from journal facts. A reply does not fabricate a sender fact
 targeting a nonexistent agent; the ordinary tool arguments and result record it.
 
+Canonical main can explicitly forward a pending final-response address once,
+from the consuming turn, to a loaded local worker. When the worker commits the
+receive, Tau adds one independent CLI occurrence with the same sender, body,
+schema and reply address, plus immediate delivery advice. That commit transfers
+the outstanding reminder from main to the worker, which arms it only at its
+consuming checkpoint. If publication fails, the obligation stays with main.
+Forwarding creates no rule, ACK, new correction budget or replayable socket
+authority.
+
 Once a dispatch checkpoint consumes a waiting request, its first successful
 ordinary no-tool final in that outer turn with the address still open triggers
 a same-turn reminder. The harness challenges that candidate and groups all

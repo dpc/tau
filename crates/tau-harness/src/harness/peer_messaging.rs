@@ -121,9 +121,8 @@ pub(crate) struct PendingExternalReceiveAck {
 pub(crate) enum PendingPeerReceiveCompletion {
     /// One local unsent draft; never resumes a send.
     Draft(Box<super::channel_route::DraftCompletion>),
-    /// Local assignment is already committed; only its worker receipt is
-    /// pending.
-    RouteNotice(Box<super::channel_route::NoticeCompletion>),
+    /// A local assignment notice or a forwarded input.
+    RouteWorker(super::channel_route::WorkerReceive),
     /// Separate guidance must commit before the reviewed message is released.
     ReviewNotice {
         /// Owning retained review and live decision continuation.

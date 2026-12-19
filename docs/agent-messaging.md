@@ -150,6 +150,23 @@ starts sooner. One-shot `!cli-...` replies go straight to the caller without
 waking an agent. See [source delivery](source-delivery.md) for scheduling rules
 for lower-level message sources.
 
+### Delegate a waiting CLI request
+
+As main, use `route` to hand a one-shot CLI request to a local worker. Use
+the current CLI message's reply address as `source`:
+
+```python
+await tools.route(operation="forward", source="!cli-...", target="@worker",
+                  purpose="Handle the request and reply directly")
+```
+
+If needed, start the worker first and tell it to wait for the forwarded request.
+Tau wakes the worker with the original request, including its schema and reply
+instructions. You don't need to send the task or schema separately. Once forwarding
+succeeds, the worker takes over the reply reminder and main can finish. The
+worker uses `message` to reply to the original address, which expires when the
+caller disconnects. The forward applies only to this request.
+
 ## Send a message to another active session
 
 Use `&<session-id>` to send a message to another session:

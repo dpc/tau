@@ -155,6 +155,13 @@ impl Harness {
         if let Some(address) = &source
             && address.starts_with('!')
         {
+            if super::cli::is_cli_source(address) {
+                if op != "forward" || retry || tau_proto::cbor_field(args, "current").is_some() {
+                    return Err("use forward with CLI source, @worker and purpose only");
+                }
+                self.start_cli_forward(owner, address, call, visible, display)?;
+                return Ok(None);
+            }
             // Validate before unwrapping so an explicit native address cannot
             // be reinterpreted by current-message or peer routing.
             source = Some(RouteLocator::parse_tool_address(address)?.to_string());

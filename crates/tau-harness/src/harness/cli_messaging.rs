@@ -24,7 +24,16 @@ pub(super) struct CliReplyEndpoint {
     /// Schema compiled before recipient admission, for this socket only.
     validator: Option<ResponseValidator>,
     /// Exact agent and outer turn that consumed this request at dispatch.
-    reminder_for: Option<(AgentId, tau_proto::AgentOuterTurnId)>,
+    consumed_by: Option<(
+        AgentId,
+        tau_proto::AgentOuterTurnId,
+        tau_core::PersistedAgentEventSeq,
+    )>,
+    /// Challenging a final spends this address's reminder, not its reply or
+    /// handoff.
+    reminded: bool,
+    /// An explicit handoff is one-shot even if the worker later becomes main.
+    forwarded: bool,
     /// Invalid submissions so far.
     failures: u8,
 }
@@ -103,7 +112,8 @@ impl super::peer_messaging::PeerMessagingState {
                 }) = tree.node(node).map(|node| &node.entry)
                 && let Some(endpoint) = self.cli_replies.get_mut(recipient)
             {
-                endpoint.reminder_for = Some((cid.clone(), turn.clone()));
+                endpoint.consumed_by =
+                    Some((cid.clone(), turn.clone(), wake.source.durable_event_seq()));
             }
         }
     }
@@ -215,7 +225,9 @@ impl Harness {
                     acknowledged: false,
                     response: None,
                     validator,
-                    reminder_for: None,
+                    consumed_by: None,
+                    reminded: false,
+                    forwarded: false,
                     failures: 0,
                 },
             );
@@ -266,34 +278,57 @@ impl Harness {
         Ok(())
     }
 
+    /// Only main's original consuming turn can forward a live request.
+    pub(super) fn cli_forward_source(&self, cid: &AgentId, address: &str) -> Option<u64> {
+        let endpoint = self.peer_messaging.cli_replies.get(address)?;
+        if endpoint.forwarded {
+            return None;
+        }
+        self.pending_cli_occurrence(cid, endpoint)
+    }
+
+    /// Resolve only the exact occurrence exposed to this still-live turn.
+    fn pending_cli_occurrence(&self, cid: &AgentId, endpoint: &CliReplyEndpoint) -> Option<u64> {
+        let (owner, turn, seq) = endpoint.consumed_by.as_ref()?;
+        (endpoint.response.is_none()
+            && owner == cid
+            && self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)?
+                .turn
+                .outer_turn
+                .active_id()
+                == Some(turn)
+            && self
+                .peer_messaging
+                .cli_connections
+                .get(&endpoint.connection)
+                == Some(&self.session_runtime.current_session_generation))
+        .then_some(seq.get())
+    }
+
+    /// Worker admission transfers the obligation. Its own dispatch arms it.
+    pub(super) fn transfer_cli_reply(&mut self, address: &str, main: &AgentId) {
+        if let Some(endpoint) = self.peer_messaging.cli_replies.get_mut(address) {
+            endpoint.forwarded = true;
+            endpoint.consumed_by.take_if(|(owner, _, _)| owner == main);
+        }
+    }
+
+    fn owes_cli_reminder(&self, cid: &AgentId, endpoint: &CliReplyEndpoint) -> bool {
+        !endpoint.reminded && self.pending_cli_occurrence(cid, endpoint).is_some()
+    }
+
     /// Capture only requests exposed to this turn, including earlier tool
     /// rounds.
     pub(super) fn pending_cli_replies(&self, cid: &AgentId) -> Vec<String> {
-        let Some(turn) = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .and_then(|agent| agent.turn.outer_turn.active_id())
-        else {
-            return Vec::new();
-        };
         let mut addresses: Vec<_> = self
             .peer_messaging
             .cli_replies
             .iter()
-            .filter(|(_, endpoint)| {
-                endpoint.response.is_none()
-                    && endpoint
-                        .reminder_for
-                        .as_ref()
-                        .is_some_and(|(owner, id)| owner == cid && id == turn)
-                    && self
-                        .peer_messaging
-                        .cli_connections
-                        .get(&endpoint.connection)
-                        == Some(&self.session_runtime.current_session_generation)
-            })
+            .filter(|(_, endpoint)| self.owes_cli_reminder(cid, endpoint))
             .map(|(address, _)| address.clone())
             .collect();
         addresses.sort_unstable();
@@ -304,16 +339,26 @@ impl Harness {
     /// interception holds the challenged response; it still needs a successor.
     pub(super) fn cli_reply_reminder(
         &mut self,
+        cid: &AgentId,
         mut addresses: Vec<String>,
         status: bool,
     ) -> Option<PendingPrompt> {
         addresses.retain(|address| {
-            self.peer_messaging
+            if self
+                .peer_messaging
                 .cli_replies
-                .get_mut(address)
-                .is_some_and(|endpoint| {
-                    endpoint.response.is_none() && endpoint.reminder_for.take().is_some()
-                })
+                .get(address)
+                .is_some_and(|e| self.owes_cli_reminder(cid, e))
+            {
+                self.peer_messaging
+                    .cli_replies
+                    .get_mut(address)
+                    .expect("checked endpoint")
+                    .reminded = true;
+                true
+            } else {
+                false
+            }
         });
         let text = if addresses.is_empty() {
             if status {

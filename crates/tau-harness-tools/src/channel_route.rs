@@ -38,10 +38,10 @@ pub(super) fn tool_spec() -> ToolSpec {
         "additionalProperties": false
     });
     ToolSpec {
-        exec_signature: Some("(*, operation: 'list' | 'assign' | 'forward' | 'deny' | 'delete' | 'clear' | 'notify' = ..., source: str = ..., target: str = ..., purpose: str = ..., current: str = ..., generation: str = ...) -> dict | str; main manages bridge and peer routes; include purpose for new assignments, forwards and targeted denials".into()),
+        exec_signature: Some("(*, operation: 'list' | 'assign' | 'forward' | 'deny' | 'delete' | 'clear' | 'notify' = ..., source: str = ..., target: str = ..., purpose: str = ..., current: str = ..., generation: str = ...) -> dict | str; main manages bridge and peer routes; include purpose for new assignments, forwards and targeted denials; forward !cli-… to @worker once to delegate request, schema and reply together".into()),
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List routes (default; stats count native denials and committed peer and reconciled bridge ingress since restart or rule change). Forward a source to a loaded local target with a purpose. Use !bridge/room, &B/@bob for two-way access to Bob, or &B for all B senders (send access only to B's main). Most specific source wins. Deny blocks inbound messages; deny with target blocks that worker sending to an exact peer actor. Delete one source rule with optional generation, clear by generation, or retry a worker notice with notify. Clear conflicting rules first.".into()),
+        description: Some("List routes (default; stats count native denials and committed peer and reconciled bridge ingress since restart or rule change). Forward a source to a loaded local target with a purpose. Use !bridge/room, &B/@bob for two-way access to Bob, or &B for all B senders (send access only to B's main). Most specific source wins. Deny blocks inbound messages; deny with target blocks that worker sending to an exact peer actor. Delete one source rule with optional generation, clear by generation, or retry a worker notice with notify. Clear conflicting rules first. For a pending !cli-… address, forward with target @worker and purpose only. This sends the original request and schema and transfers the reply reminder. Do not send the task separately.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

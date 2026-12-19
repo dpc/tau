@@ -33,6 +33,9 @@ impl ControlDisplay {
             _ => "",
         };
         let source = match cbor_field(args, "source") {
+            Some(CborValue::Text(source)) if super::cli::is_cli_source(source) => {
+                Some("CLI reply".into())
+            }
             Some(CborValue::Text(source)) if source.starts_with('&') => {
                 parse_peer_source(source).ok().map(|_| source.clone())
             }

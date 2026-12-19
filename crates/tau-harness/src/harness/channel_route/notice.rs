@@ -260,20 +260,29 @@ impl Harness {
         n: NoticeCompletion,
         received: tau_proto::AgentMessageReceived,
     ) {
-        let a = &n.note.route.assignment;
+        self.publish_worker_receive(received, WorkerReceive::Notice(Box::new(n)));
+    }
+
+    /// All route deliveries share the same bounded admission and commit cut.
+    pub(super) fn publish_worker_receive(
+        &mut self,
+        received: tau_proto::AgentMessageReceived,
+        completion: WorkerReceive,
+    ) {
+        let target = &received.recipient_id;
         let pending = &self.peer_messaging.pending_external_receive_acks;
         if pending.len() >= subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS
             || pending.contains_key(&received.message_id)
         {
-            return self.finish_route_notice(n, Some("worker receipt queue busy"));
+            return completion.finish(self, Some("worker receipt queue busy"));
         }
         let rate_admitted_at = match self.admit_peer_input(
-            &a.target.agent,
+            target,
             subagents_tool::external_agent_message_admission_bytes(&received),
         ) {
             Ok(t) => t,
             Err(e) => {
-                self.finish_route_notice(n, Some(&e));
+                completion.finish(self, Some(&e));
                 return;
             }
         };
@@ -281,13 +290,13 @@ impl Harness {
             received.message_id.clone(),
             PendingExternalReceiveAck {
                 session_generation: self.session_runtime.current_session_generation,
-                recipient_id: a.target.agent.clone(),
-                recipient: tau_proto::ExternalAgentMessageRecipient::Exact(a.target.agent.clone()),
+                recipient_id: target.clone(),
+                recipient: tau_proto::ExternalAgentMessageRecipient::Exact(target.clone()),
                 expected_receive: received.clone(),
                 canceled: false,
                 started: false,
                 rate_admitted_at,
-                completion: PendingPeerReceiveCompletion::RouteNotice(Box::new(n)),
+                completion: PendingPeerReceiveCompletion::RouteWorker(completion),
             },
         );
         self.publish_agent_receive_at(received, Instant::now());

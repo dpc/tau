@@ -968,3 +968,62 @@ fn direct_message_bridge_rechecks_an_intercepted_start() {
         h.shutdown().expect("shutdown");
     }
 }
+
+#[test]
+fn cli_forward_delegates_once_through_exec() {
+    let td = TempDir::new().expect("state");
+    let mut h = messaging(&td);
+    let main = h.main_agent_id().expect("main").clone();
+    let role = h.config.selected_role.clone();
+    let worker = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let (connection, mut reader) = cli::caller(&mut h);
+    cli::deliver_with_schema(
+        &mut h,
+        &connection,
+        main,
+        true,
+        Some(r#"{"type":"integer"}"#.into()),
+    );
+    let address = h
+        .peer_messaging
+        .cli_replies
+        .keys()
+        .next()
+        .expect("address")
+        .clone();
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert_snippet(
+        &mut h,
+        &prompt,
+        &format!(
+            r#"
+result = await tools.route(operation="forward", source={address:?}, target="@{worker}", purpose="Answer directly")
+assert isinstance(result, str), result
+"ok"
+"#
+        ),
+        "ok",
+    );
+    let prompt = (1..=2)
+        .map(|i| read_nth_prompt_created(&h, i))
+        .find(|p| p.agent_id == worker)
+        .expect("worker");
+    let code = format!(r#"await tools.message(recipient_id={address:?},message="42")"#);
+    batch(&mut h, &prompt, &[("answer", "main", &code)]);
+    assert!(snippet_result_for(&mut h, "answer").as_text().is_some());
+    assert!(matches!(
+        reader.read_message().expect("ack"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Delivered { .. }
+        ))
+    ));
+    assert_eq!(
+        reader.read_message().expect("reply"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Response {
+                message: "42".into()
+            }
+        ))
+    );
+    h.shutdown().expect("shutdown");
+}

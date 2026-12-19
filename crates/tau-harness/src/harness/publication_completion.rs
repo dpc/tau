@@ -1224,7 +1224,8 @@ impl Harness {
                     for trailer in response_trailers {
                         trailer.apply(self, cid);
                     }
-                    let reminder = self.cli_reply_reminder(challenge.replies, challenge.status);
+                    let reminder =
+                        self.cli_reply_reminder(cid, challenge.replies, challenge.status);
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                         agent.dispatch.pending_prompts.extend(reminder);
                         if challenge.status {
@@ -2644,7 +2645,7 @@ impl Harness {
                         .iter()
                         .all(|p| self.peer_member(&p.0.agent).as_ref() == Some(p))
             }
-            PendingPeerReceiveCompletion::RouteNotice(n) => n.recipient_is_current(self),
+            PendingPeerReceiveCompletion::RouteWorker(n) => n.is_current(self),
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 self.review_continuation_is_live(source)
                     && self.review_tool_matches(source, call_id)
@@ -2835,9 +2836,7 @@ impl Harness {
         }
         match pending.completion {
             PendingPeerReceiveCompletion::Draft(n) => self.finish_draft(*n, Some(error)),
-            PendingPeerReceiveCompletion::RouteNotice(n) => {
-                self.finish_route_notice(*n, Some(error));
-            }
+            PendingPeerReceiveCompletion::RouteWorker(n) => n.finish(self, Some(error)),
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 if self.review_tool_matches(&source, &call_id)
                     && self.review_notice_matches(&source, &pending.expected_receive.message_id)
@@ -2945,9 +2944,7 @@ impl Harness {
         };
         match pending.completion {
             PendingPeerReceiveCompletion::Draft(n) => self.finish_draft(*n, None),
-            PendingPeerReceiveCompletion::RouteNotice(n) => {
-                self.finish_route_notice(*n, None);
-            }
+            PendingPeerReceiveCompletion::RouteWorker(n) => n.finish(self, None),
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 if self.review_tool_matches(&source, &call_id)
                     && self.review_notice_matches(&source, &pending.expected_receive.message_id)

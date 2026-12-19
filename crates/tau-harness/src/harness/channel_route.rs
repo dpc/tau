@@ -9,6 +9,8 @@ use super::*;
 
 mod draft;
 pub(super) use draft::DraftCompletion;
+mod cli;
+use cli::CliForward;
 mod control;
 mod current;
 mod display;
@@ -26,6 +28,30 @@ mod outbound;
 pub(super) use outbound::DirectMessage;
 mod reconciliation;
 pub(super) use reconciliation::SelectionAuthority;
+
+/// Two forms of local route delivery share one worker receipt.
+pub(crate) enum WorkerReceive {
+    /// Policy already committed; its worker receipt is pending.
+    Notice(Box<NoticeCompletion>),
+    /// One-shot handoff commits only with this receive.
+    Cli(Box<CliForward>),
+}
+
+impl WorkerReceive {
+    pub(super) fn is_current(&self, h: &Harness) -> bool {
+        match self {
+            Self::Notice(n) => n.recipient_is_current(h),
+            Self::Cli(n) => n.is_current(h),
+        }
+    }
+
+    pub(super) fn finish(self, h: &mut Harness, error: Option<&str>) {
+        match self {
+            Self::Notice(n) => h.finish_route_notice(*n, error),
+            Self::Cli(n) => h.finish_cli_forward(*n, error),
+        }
+    }
+}
 
 /// Parse a peer route source with an optional exact sender.
 pub(super) fn parse_peer_source(

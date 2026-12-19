@@ -978,3 +978,4 @@ fn cli_message_reminder_follows_coalesced_dispatch() {
     );
     h.shutdown().expect("shutdown");
 }
+mod forward;

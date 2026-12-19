@@ -61,7 +61,11 @@ impl Harness {
     }
 
     /// Resolve the original, including hidden branches and deferred entries.
-    fn current_input(&self, owner: &AgentId, seq: u64) -> Result<&AgentEntry, &'static str> {
+    pub(super) fn current_input(
+        &self,
+        owner: &AgentId,
+        seq: u64,
+    ) -> Result<&AgentEntry, &'static str> {
         self.session_runtime
             .agent_store
             .agent(owner.as_str())
