@@ -1,46 +1,86 @@
 use super::*;
 
-/// Ensures the typed counter defaults retain the exact legacy registry schema,
-/// zero values, collection defaults, and compact JSON field order.
 #[test]
-fn semantic_ids_preserve_exact_default_registry_json() {
+fn incompatible_or_corrupt_registry_is_not_reset() {
+    let temp = tempfile::tempdir().expect("state directory");
+    // Keep the original path in the test: a rename would let old and new
+    // processes each grant locks based on a separate registry.
+    let path = temp.path().join("registry.json");
+    let mut valid_cbor = Vec::new();
+    ciborium::into_writer(&FsRegistry::default(), &mut valid_cbor).expect("encode registry");
+    let mut trailing_cbor = valid_cbor.clone();
+    trailing_cbor.push(0);
+    let mut future_cbor = Vec::new();
+    ciborium::into_writer(
+        &FsRegistry {
+            version: FS_REGISTRY_VERSION + 1,
+            ..FsRegistry::default()
+        },
+        &mut future_cbor,
+    )
+    .expect("encode future registry");
+
+    let legacy_json = serde_json::to_vec_pretty(&FsRegistry::default()).expect("encode JSON");
+    for (label, bytes) in [
+        ("legacy JSON", legacy_json.as_slice()),
+        ("empty file", b""),
+        ("truncated CBOR", &valid_cbor[..valid_cbor.len() - 1]),
+        ("trailing data", &trailing_cbor),
+        ("future version", &future_cbor),
+    ] {
+        fs::write(&path, bytes).expect("seed registry");
+        assert!(
+            FsLockBackend::initialize(temp.path(), StateDirSource::Configured).is_err(),
+            "{label} must prevent initialization"
+        );
+        assert_eq!(
+            fs::read(&path).expect("read rejected registry"),
+            bytes,
+            "{label} must remain untouched"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_registry_is_not_treated_as_absent() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().expect("state directory");
+    let path = temp.path().join("registry.json");
+    let target = temp.path().join("missing");
+    symlink(&target, &path).expect("seed dangling symlink");
+    assert!(FsLockBackend::initialize(temp.path(), StateDirSource::Configured).is_err());
     assert_eq!(
-        serde_json::to_string(&FsRegistry::default()).expect("encode default registry"),
-        concat!(
-            r#"{"version":0,"generation":0,"next_waiter_id":0,"next_auto_id":0,"#,
-            r#""manual":[],"automatic":[],"waiters":[]}"#
-        )
+        fs::read_link(path).expect("registry symlink preserved"),
+        target
     );
 }
 
-/// Ensures the private semantic identity wrappers preserve the exact legacy
-/// registry schema, JSON number representation, and full `u64` value range.
 #[test]
-fn semantic_ids_preserve_exact_registry_json_and_full_u64_range() {
-    const RAW_REGISTRY: &str = concat!(
-        r#"{"version":0,"generation":18446744073709551615,"next_waiter_id":42,"#,
-        r#""next_auto_id":18446744073709551615,"manual":[{"owner":{"instance_id":"instance","#,
-        r#""agent_id":"agent"},"dir":"/tmp/locked","acquired_at_ms":1,"last_used_at_ms":2,"#,
-        r#""active_auto_ids":[18446744073709551615]}],"automatic":[{"id":18446744073709551615,"#,
-        r#""owner":{"instance_id":"instance","agent_id":"agent"},"dirs":["/tmp/locked"]}],"#,
-        r#""waiters":[{"id":42,"call_id":"call","owner":{"instance_id":"instance","#,
-        r#""agent_id":"agent"},"dirs":["/tmp/waiting"],"kind":"Manual"}]}"#
-    );
+fn registry_keeps_original_path_and_preserves_full_u64_range() {
+    let temp = tempfile::tempdir().expect("state directory");
+    let mut lock_file = File::create(temp.path().join("registry.lock")).expect("open lock file");
+    let registry = FsRegistry {
+        generation: FsRegistryGeneration::from_raw(u64::MAX),
+        next_waiter_id: DirLockWaiterId::from_raw(u64::MAX),
+        next_auto_id: DirLockAutoId::from_raw(u64::MAX),
+        ..FsRegistry::default()
+    };
+    write_registry(temp.path(), &mut lock_file, &registry).expect("publish registry");
 
-    let registry: FsRegistry = serde_json::from_str(RAW_REGISTRY).expect("decode legacy registry");
-
-    let _: FsRegistryGeneration = registry.generation;
-    let _: DirLockWaiterId = registry.next_waiter_id;
-    let _: DirLockAutoId = registry.next_auto_id;
+    let registry = read_registry(temp.path()).expect("load registry");
+    assert_eq!(registry.version, 0);
     assert_eq!(registry.generation.into_raw(), u64::MAX);
-    assert_eq!(registry.next_waiter_id.0, 42);
+    assert_eq!(registry.next_waiter_id.0, u64::MAX);
     assert_eq!(registry.next_auto_id.0, u64::MAX);
-    assert_eq!(registry.manual[0].active_auto_ids[0].0, u64::MAX);
-    assert_eq!(registry.automatic[0].id.0, u64::MAX);
-    assert_eq!(registry.waiters[0].id.0, 42);
+    // The old backend starts with read_to_string on this same pathname. An
+    // InvalidData error stops it before it can mistake a registry for empty.
     assert_eq!(
-        serde_json::to_string(&registry).expect("encode typed registry"),
-        RAW_REGISTRY
+        fs::read_to_string(temp.path().join("registry.json"))
+            .expect_err("the old reader must reject the CBOR registry")
+            .kind(),
+        path_std_io::ErrorKind::InvalidData
     );
 }
 

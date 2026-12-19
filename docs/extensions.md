@@ -12,6 +12,32 @@ See the [protocol-27 rollout checklist](protocol-27-rollout.md) for the seven
 compatible extension pins in this checkout and the separate downstream
 activation requirements.
 
+## Upgrading the ext-shell filesystem lock backend
+
+For either an upgrade or a downgrade, pause new mutating work and let
+running commands finish before stopping ext-shell. Confirm that any
+detached shell jobs that still write to locked directories have finished
+before removing the old registry or restarting.
+
+The filesystem lock registry switches from JSON to CBOR but keeps the name
+\`registry.json\`. Both versions use the same path and reject each other's
+format. A missing registry starts fresh. The memory backend is unaffected.
+
+For each shared lock state directory:
+
+1. Stop all ext-shell instances that use the directory. Prevent any harness
+   from respawning them during the cutover.
+2. Delete \`registry.json\` if it exists. Keep \`registry.lock\`.
+3. Start only instances running the upgraded version.
+
+To downgrade across the same format change, follow the same steps: stop all
+instances and prevent respawns, delete the CBOR \`registry.json\` while keeping
+\`registry.lock\`, then start only instances running the older version.
+
+Set the directory with \`dir_lock.state_dir\`. On Unix, the default is
+\`$XDG_RUNTIME_DIR/tau/ext-shell-dir-locks\`, or
+\`\${TMPDIR:-/tmp}/tau-ext-shell-dir-locks-$USER\` if \`XDG_RUNTIME_DIR\` is unset.
+
 ## Extension-owned guides
 
 The separately maintained PIM, Rostra, XMPP, Telegram, Discord, standalone

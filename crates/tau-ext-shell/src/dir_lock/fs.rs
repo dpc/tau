@@ -6,7 +6,7 @@ mod tests;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io as path_std_io;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync as path_std_sync;
@@ -26,6 +26,9 @@ use super::{
 
 // Keep at zero per `GATE-no-backward-compatibility`.
 const FS_REGISTRY_VERSION: u32 = 0;
+// All builds must use the same registry path: registry.lock serializes
+// transactions, but does not itself track held directory grants.
+const REGISTRY_FILE_NAME: &str = "registry.json";
 const FS_WAIT_POLL_INITIAL_INTERVAL: Duration = Duration::from_millis(50);
 const FS_WAIT_POLL_MAX_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -1176,29 +1179,38 @@ fn cleanup_waiter_after_backend_error(backend: &FsLockBackend, waiter_id: Option
 }
 
 fn read_registry(state_dir: &Path) -> Result<FsRegistry, String> {
-    let path = state_dir.join("registry.json");
-    match File::open(&path) {
-        Ok(mut file) => {
-            let mut json = String::new();
-            file.read_to_string(&mut json)
-                .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-            if json.trim().is_empty() {
+    let path = state_dir.join(REGISTRY_FILE_NAME);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => {
+            // A dangling symlink also yields NotFound on read. Only actual
+            // absence of the registry pathname permits a fresh registry.
+            if let Err(stat_error) = fs::symlink_metadata(&path)
+                && stat_error.kind() == path_std_io::ErrorKind::NotFound
+            {
                 return Ok(FsRegistry::default());
             }
-            let registry: FsRegistry = serde_json::from_str(&json)
-                .map_err(|error| format!("failed to parse {}: {error}", path.display()))?;
-            if registry.version != FS_REGISTRY_VERSION {
-                return Err(format!(
-                    "unsupported dir_lock registry version {} in {}",
-                    registry.version,
-                    path.display()
-                ));
-            }
-            Ok(registry)
+            return Err(format!("failed to read {}: {error}", path.display()));
         }
-        Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => Ok(FsRegistry::default()),
-        Err(error) => Err(format!("failed to open {}: {error}", path.display())),
+        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
+    };
+    let mut remainder = bytes.as_slice();
+    if !matches!(remainder.first(), Some(0xa0..=0xbf)) {
+        return Err(format!("expected a CBOR map in {}", path.display()));
     }
+    let registry: FsRegistry = ciborium::from_reader(&mut remainder)
+        .map_err(|error| format!("failed to parse {}: {error}", path.display()))?;
+    if !remainder.is_empty() {
+        return Err(format!("trailing data in {}", path.display()));
+    }
+    if registry.version != FS_REGISTRY_VERSION {
+        return Err(format!(
+            "unsupported dir_lock registry version {} in {}",
+            registry.version,
+            path.display()
+        ));
+    }
+    Ok(registry)
 }
 
 #[cfg(test)]
@@ -1221,11 +1233,12 @@ fn write_registry(
     lock_file: &mut File,
     registry: &FsRegistry,
 ) -> Result<(), String> {
-    let path = state_dir.join("registry.json");
-    let json = serde_json::to_vec_pretty(registry)
+    let path = state_dir.join(REGISTRY_FILE_NAME);
+    let mut bytes = Vec::new();
+    ciborium::into_writer(registry, &mut bytes)
         .map_err(|error| format!("failed to encode dir_lock registry: {error}"))?;
     let temp_path = state_dir.join(format!(
-        ".registry.json.{}.tmp",
+        ".{REGISTRY_FILE_NAME}.{}.tmp",
         now_ms().saturating_add(registry.generation.into_raw())
     ));
     let mut file = OpenOptions::new()
@@ -1235,8 +1248,7 @@ fn write_registry(
         .truncate(true)
         .open(&temp_path)
         .map_err(|error| format!("failed to open {}: {error}", temp_path.display()))?;
-    file.write_all(&json)
-        .and_then(|()| file.write_all(b"\n"))
+    file.write_all(&bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| format!("failed to write {}: {error}", temp_path.display()))?;
     fs::rename(&temp_path, &path).map_err(|error| {
@@ -1250,7 +1262,7 @@ fn write_registry(
     if let Ok(dir) = File::open(state_dir) {
         let _ = dir.sync_all();
     }
-    // The registry JSON is the source of truth. The marker in `registry.lock`
+    // The registry file is the source of truth. The marker in `registry.lock`
     // is only a human/debugging hint, so it must not turn an already-renamed
     // successful registry update into an apparent operation failure.
     let _ = lock_file
