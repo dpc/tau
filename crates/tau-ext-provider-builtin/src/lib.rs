@@ -3906,8 +3906,11 @@ where
         kind: PendingPromptAdmissionKind,
     ) -> ClientResult<()> {
         let mut receipt_observation = match &kind {
-            PendingPromptAdmissionKind::Forward(_) => None,
-            _ => self.diagnostics.receipt.current_input.take(),
+            PendingPromptAdmissionKind::Preparation(_) => {
+                self.diagnostics.receipt.current_input.take()
+            }
+            PendingPromptAdmissionKind::Forward(_)
+            | PendingPromptAdmissionKind::CacheRefresh { .. } => None,
         };
         if let Some(observation) = receipt_observation.as_mut() {
             observation.handler_dispatched();
@@ -3942,6 +3945,13 @@ where
                 observation.secret_started();
             }
             self.arm_prompt_credential_timeout(request_id.clone());
+        }
+        if let PendingPromptAdmissionKind::CacheRefresh {
+            refresh, deadline, ..
+        } = &kind
+            && let Some(deadlines) = &self.credential_admission.deadlines
+        {
+            deadlines.schedule(format!("cache-refresh:{}", refresh.refresh_id), *deadline);
         }
         self.credential_admission
             .admissions
@@ -6506,74 +6516,20 @@ fn resolve_prompt_backend(
     network: &tau_provider::OutboundNetworkPolicy,
     extension_data_client: Option<&ExtensionDataClient>,
 ) -> Option<PromptBackend> {
-    let credential_reference = profiles
-        .chatgpt_credential_reference(&model.provider)
-        .cloned();
-    let Some(profile) = profiles.providers.get_mut(&model.provider) else {
-        refresh_rejections.clear(&model.provider);
-        return None;
-    };
-    match profile {
-        BuiltinProviderProfile::ChatgptPlan(profile) => {
-            chatgpt_plan::resolve_backend(model, profile)
-        }
-        BuiltinProviderProfile::Grok(profile) => grok::resolve_backend(model, profile),
-        BuiltinProviderProfile::ForwardedChatgpt(profile) => {
-            profile.config(model).map(PromptBackend::ForwardedChatgpt)
-        }
-        BuiltinProviderProfile::Chatgpt(profile) => {
-            let mode = profile.responses_mode(model);
-            let credential_reference = credential_reference?;
-            resolve_chatgpt_backend(
-                model,
-                &credential_reference,
-                &mut profile.auth,
-                mode,
-                refresh_rejections,
-                network,
-                extension_data_client,
-            )
-            .map(|config| {
-                config.with_application_idle_timeout_secs(profile.application_idle_timeout_secs)
-            })
-            .map(PromptBackend::Responses)
-        }
-        BuiltinProviderProfile::ChatCompletions(provider) => {
-            refresh_rejections.clear(&model.provider);
-            let model_index = provider
-                .models
-                .iter()
-                .position(|configured| configured.id == model.model)?;
-            let provider = Arc::new(std::mem::take(provider));
-            Some(PromptBackend::ChatCompletions {
-                provider,
-                model_index,
-            })
-        }
-        BuiltinProviderProfile::OpenRouter(profile) => {
-            refresh_rejections.clear(&model.provider);
-            let provider = std::mem::take(profile).into_chat_completions();
-            let model_index = provider
-                .models
-                .iter()
-                .position(|configured| configured.id == model.model)?;
-            Some(PromptBackend::ChatCompletions {
-                provider: Arc::new(provider),
-                model_index,
-            })
-        }
-        BuiltinProviderProfile::Responses(provider) => {
-            refresh_rejections.clear(&model.provider);
-            let model_index = provider
-                .models
-                .iter()
-                .position(|configured| configured.id == model.model)?;
-            let provider = Arc::new(std::mem::take(provider));
-            Some(PromptBackend::PublicResponses {
-                provider,
-                model_index,
-            })
-        }
+    if matches!(
+        profiles.providers.get(&model.provider),
+        Some(BuiltinProviderProfile::Chatgpt(_))
+    ) {
+        resolve_responses_backend(
+            model,
+            profiles,
+            refresh_rejections,
+            network,
+            extension_data_client,
+        )
+        .map(PromptBackend::Responses)
+    } else {
+        resolve_prompt_backend_without_refresh(model, profiles, refresh_rejections)
     }
 }
 
@@ -7658,41 +7614,6 @@ where
                 tau_proto::ProviderAttempt::ONE,
             );
         }
-        CodexAttemptOutcome::Terminal {
-            error,
-            progress,
-            backend_reached,
-        } if error.repetition().is_some() => {
-            if progress == CodexSemanticProgress::Parsed {
-                emit_chat_completions_partial_clear(
-                    agent_prompt_id,
-                    prompt,
-                    "provider stream ended with an error; discarding partial output",
-                    writer,
-                )?;
-            }
-            let repetition = error.repetition().expect("guarded repetition");
-            emit_repetition_detected_update(
-                agent_prompt_id,
-                &prompt.agent_id,
-                &originator,
-                repetition,
-                writer,
-            );
-            let backend = backend_descriptor(config, transport_taken, false);
-            let observed =
-                observed_backend(backend_reached.then_some(backend), execution.prior_backend);
-            finish_error(
-                agent_prompt_id,
-                prompt,
-                observed.as_ref(),
-                error,
-                ws_pool_delta,
-                execution.debug_provider_requests,
-                execution.logical_attempt.provider_attempt(),
-                writer,
-            )?
-        }
         CodexAttemptOutcome::Retry {
             decision,
             progress,
@@ -7735,6 +7656,15 @@ where
                     "provider stream ended with an error; discarding partial output",
                     writer,
                 )?;
+            }
+            if let Some(repetition) = error.repetition() {
+                emit_repetition_detected_update(
+                    agent_prompt_id,
+                    &prompt.agent_id,
+                    &originator,
+                    repetition,
+                    writer,
+                );
             }
             let backend = backend_descriptor(config, transport_taken, false);
             let observed =

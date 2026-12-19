@@ -1,12 +1,10 @@
 //! Receipt-relative admission and terminal ownership for optional cache
 //! refreshes.
 
-use std::collections::BTreeMap;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tau_client::{ClientHandle, ClientResult};
-use tau_config::provider_settings::ProviderCredential;
 use tau_proto::{ModelId, ProviderName};
 
 use crate::{
@@ -35,45 +33,11 @@ where
                 tau_proto::ProviderCacheRefreshStatus::Unsupported,
             );
         };
-        let mut profiles = (self.load_prompt_profiles)(Some(&model.provider));
-        profiles.apply_codemode(&self.configuration.codemode);
-        let request_id = if let (Some(ProviderCredential::Stored(reference)), Some(client)) = (
-            profiles.credentials.get(&model.provider),
-            self.extension_data_client.as_ref(),
-        ) {
-            Some(client.start_request(
-                tau_proto::ExtensionDataScope::Secret,
-                tau_proto::ExtensionDataRequestOp::ReadFile {
-                    path: reference.path().clone(),
-                },
-            )?)
-        } else {
-            None
-        };
-        if let Some(request_id) = &request_id {
-            self.arm_prompt_credential_timeout(request_id.clone());
-        }
-        if let Some(deadlines) = &self.credential_admission.deadlines {
-            deadlines.schedule(format!("cache-refresh:{}", refresh.refresh_id), deadline);
-        }
-        let ready = request_id.is_none();
-        self.credential_admission
-            .admissions
-            .push_back(PendingPromptAdmission {
-                grok_refresh: None,
-                kind: PendingPromptAdmissionKind::CacheRefresh {
-                    refresh,
-                    model,
-                    deadline,
-                },
-                profiles,
-                request_id,
-                observations: ready.then(BTreeMap::new),
-                oauth_refresh: None,
-                oauth_forced: false,
-                receipt_observation: None,
-            });
-        Ok(())
+        self.start_provider_credential_read(PendingPromptAdmissionKind::CacheRefresh {
+            refresh,
+            model,
+            deadline,
+        })
     }
 
     /// Transfers a ready maintenance admission to its sole worker terminal

@@ -808,3 +808,100 @@ fn delayed_worker_start_and_completion_keep_receipt_budget() {
         assert_eq!(starts.load(Ordering::SeqCst), expected_starts);
     }
 }
+
+/// An idle provider must wake at the refresh budget, well before Secret RPC
+/// expiry.
+#[test]
+fn withheld_secret_wakes_idle_refresh_at_receipt_deadline() {
+    let frames = with_runtime(|runtime| {
+        let mut refresh = cache_refresh("pcr-admission");
+        refresh.stop_after_millis = NonZeroU32::new(20).expect("duration");
+        runtime
+            .dispatch_one(live_event(11, Event::AgentCacheRefreshRequested(refresh)))
+            .expect("dispatch");
+        let handle = runtime.handle();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !runtime.state().credential_admission.admissions.is_empty() {
+            runtime.wait_for_wake_timeout(limit.saturating_duration_since(Instant::now()));
+            assert!(Instant::now() < limit, "missing refresh wake");
+            runtime
+                .state_mut()
+                .drain_workers_and_start_prompts(&handle)
+                .expect("drain");
+        }
+    });
+    assert_eq!(secret_requests(&frames).len(), 1);
+    assert_terminal(
+        &frames,
+        tau_proto::ProviderCacheRefreshStatus::DeadlineExceeded,
+    );
+}
+
+/// Capture the scheduler mailbox without racing the deadline thread.
+fn capture_deadlines(runtime: &mut TestRuntime) -> mpsc::Receiver<PromptCredentialDeadlineCommand> {
+    let (tx, rx) = mpsc::sync_channel(8);
+    runtime.state_mut().credential_admission.deadlines = Some(PromptCredentialDeadlineScheduler {
+        commands: Some(tx),
+        actor: None,
+    });
+    rx
+}
+
+/// A failed read start leaves neither a deadline nor a queued request.
+#[test]
+fn failed_cache_refresh_read_arms_nothing() {
+    let input = BlockingInput::default();
+    input.push(encode_frames(&[]));
+    let mut runtime = runtime(input.clone(), SharedWriter::default());
+    let handle = runtime.handle();
+    let rx = capture_deadlines(&mut runtime);
+    input.close();
+    let mut state = runtime.finish().expect("close writer");
+    assert!(
+        state
+            .cache_refresh_backend(cache_refresh("pcr-admission"), &handle)
+            .is_err()
+    );
+    assert!(state.credential_admission.admissions.is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+/// A keyless refresh still owns a receipt deadline until immediate handoff.
+#[cfg(unix)]
+#[test]
+fn keyless_cache_refresh_hands_off_without_a_secret() {
+    let frames = with_runtime(|runtime| {
+        let rx = capture_deadlines(runtime);
+        let handle = runtime.handle();
+        let state = runtime.state_mut();
+        state.load_prompt_profiles = |_| {
+            let mut profiles = BuiltinProviderProfiles::default();
+            let name = prompt().model.provider;
+            let (profile, credential) = parse_settings_profile(
+                &name,
+                br#"{
+                "kind":"forwarded_chatgpt","credential":{"kind":"none"},
+                "unix_socket":"/local/socket","base_url":"http://localhost/v1",
+                "models":["gpt-5.6-sol"]
+            }"#,
+            )
+            .expect("keyless profile");
+            profiles.providers.insert(name.clone(), profile);
+            profiles.credentials.insert(name, credential);
+            profiles
+        };
+        state.prewarm_executor = Arc::new(|_| tau_proto::ProviderCacheRefreshStatus::Succeeded);
+        state
+            .cache_refresh_backend(cache_refresh("pcr-admission"), &handle)
+            .expect("admit");
+        state.drain_prompt_admissions(&handle).expect("handoff");
+        assert!(!state.prewarm_supervisor.is_empty());
+        let Ok(PromptCredentialDeadlineCommand::Schedule { request_id, .. }) = rx.try_recv() else {
+            panic!("receipt deadline");
+        };
+        assert!(
+            matches!(rx.try_recv(), Ok(PromptCredentialDeadlineCommand::Cancel(id)) if id == request_id)
+        );
+    });
+    assert!(secret_requests(&frames).is_empty());
+}

@@ -1,3 +1,5 @@
+use std::io::BufRead;
+
 use tau_provider::cache_diagnostic::CacheDiagnostics;
 
 use super::*;
@@ -269,15 +271,38 @@ fn run_failure_accounting(
     operation: tau_proto::PromptOperation,
     events: Vec<serde_json::Value>,
 ) -> Vec<Event> {
-    let expected_attempts = events.len();
+    run_codex_failures(
+        operation,
+        events.into_iter().map(|event| vec![event]).collect(),
+        None,
+    )
+    .0
+}
+
+/// An empty stream rejects the upgrade before dispatch.
+fn run_codex_failures(
+    operation: tau_proto::PromptOperation,
+    streams: Vec<Vec<serde_json::Value>>,
+    prior: Option<ProviderBackend>,
+) -> (Vec<Event>, Vec<HarnessInputMessage>) {
+    let expected_attempts = streams.len();
     let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = listener.local_addr().expect("address");
     let server = thread::spawn(move || {
-        for event in events {
+        for events in streams {
             let (socket, _) = listener.accept().expect("accept");
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("timeout");
+            if events.is_empty() {
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                while socket.read_line(&mut line).expect("header") > 2 {
+                    line.clear();
+                }
+                socket.get_mut().write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("reject");
+                continue;
+            }
             let mut socket = tungstenite::accept(socket).expect("upgrade");
             let tungstenite::Message::Text(request) = socket.read().expect("request") else {
                 panic!("response.create");
@@ -288,9 +313,11 @@ fn run_failure_accounting(
                 request.get("previous_response_id").is_none(),
                 "failed IDs cannot chain"
             );
-            socket
-                .send(tungstenite::Message::Text(event.to_string().into()))
-                .expect("failure");
+            for event in events {
+                socket
+                    .send(tungstenite::Message::Text(event.to_string().into()))
+                    .expect("failure");
+            }
         }
     });
     let mut created = prompt();
@@ -308,6 +335,9 @@ fn run_failure_accounting(
     let attempts = Arc::new(AtomicUsize::new(0));
     let executor_attempts = Arc::clone(&attempts);
     let executor: PromptExecutor = Arc::new(move |mut execution| {
+        if prior.is_some() {
+            execution.job.observed_backend.clone_from(&prior);
+        }
         executor_attempts.fetch_add(1, Ordering::SeqCst);
         let PromptBackend::Responses(config) = &mut execution.job.backend else {
             panic!("Codex route");
@@ -356,7 +386,71 @@ fn run_failure_accounting(
         expected_attempts,
         "one outcome per finite attempt"
     );
-    outcomes
+    (outcomes, frames)
+}
+
+/// A parsed Codex failure clears partial output before the optional repetition
+/// status. A rejected upgrade retains the backend seen by the prior attempt.
+#[test]
+fn codex_terminal_status_order_and_backend() {
+    for reason in [
+        ProviderStopReason::RepetitionDetected,
+        ProviderStopReason::Error,
+    ] {
+        let last = if reason == ProviderStopReason::RepetitionDetected {
+            serde_json::json!({"type":"response.output_text.delta","output_index":0,"delta":".".repeat(1024)})
+        } else {
+            serde_json::json!({"type":"response.failed","response":{"error":{"code":"invalid_prompt"}}})
+        };
+        let (_, frames) = run_codex_failures(
+            tau_proto::PromptOperation::Inference,
+            vec![vec![
+                serde_json::json!({"type":"response.output_text.delta","output_index":0,"delta":"partial"}),
+                last,
+            ]],
+            None,
+        );
+        let reports = frames
+            .iter()
+            .filter_map(input_event)
+            .filter_map(|event| match event {
+                Event::ProviderResponseUpdatedReported(update) => update
+                    .status
+                    .as_ref()
+                    .filter(|s| s.clear_response)
+                    .map(|s| s.text.as_str()),
+                Event::ProviderResponseFinishedReported(finished) => {
+                    assert_eq!(finished.stop_reason, reason);
+                    assert!(finished.error.as_deref().expect("terminal error").len() <= 520);
+                    assert!(finished.output_items.is_empty());
+                    Some("finished")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(reports[0].contains("discarding partial output"));
+        if reason == ProviderStopReason::RepetitionDetected {
+            assert!(reports[1].contains("repetition detected"));
+            assert_eq!(&reports[2..], ["finished"]);
+        } else {
+            assert_eq!(&reports[1..], ["finished"]);
+        }
+    }
+
+    let prior = ProviderBackend {
+        kind: ProviderBackendKind::Responses,
+        base_url: "https://prior.invalid".to_owned(),
+        transport: ProviderBackendTransport::Websocket,
+        stale_chain_fallback: false,
+    };
+    let (outcomes, _) = run_codex_failures(
+        tau_proto::PromptOperation::Inference,
+        vec![vec![]],
+        Some(prior.clone()),
+    );
+    assert!(
+        matches!(outcomes.as_slice(), [Event::ProviderResponseFinishedReported(report)] if report.backend.as_ref() == Some(&prior))
+    );
 }
 
 /// Failed and incomplete envelopes retain final accounting through the actual
