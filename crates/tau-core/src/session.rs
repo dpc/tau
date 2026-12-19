@@ -4795,14 +4795,10 @@ impl AgentTree {
                 &error.tool_name,
                 &[],
                 error.captured_output.clone().unwrap_or_else(|| {
-                    tau_proto::ToolFinalOutput::capture(
-                        error
-                            .details
-                            .as_ref()
-                            .unwrap_or(&tau_proto::CborValue::Null),
-                        tau_proto::ProviderToolResultStatus::Error {
-                            message: &error.message,
-                        },
+                    tau_proto::ToolFinalOutput::capture_error(
+                        error.outcome,
+                        &error.message,
+                        error.details.as_ref(),
                     )
                 }),
             ),

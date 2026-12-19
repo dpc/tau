@@ -36,6 +36,31 @@ pub struct ToolFinalOutput {
 }
 
 impl ToolFinalOutput {
+    /// Capture an uncaptured failure using its logical outcome, independently
+    /// of terminal causality. Only missing cancellation output needs a reason.
+    #[must_use]
+    pub fn capture_error(
+        outcome: crate::ToolBackgroundErrorOutcome,
+        message: &str,
+        details: Option<&CborValue>,
+    ) -> Self {
+        let status = match outcome {
+            crate::ToolBackgroundErrorOutcome::Error => {
+                crate::ProviderToolResultStatus::Error { message }
+            }
+            crate::ToolBackgroundErrorOutcome::Cancelled => {
+                crate::ProviderToolResultStatus::Cancelled {
+                    reason: if message.trim().is_empty() {
+                        "final capture unavailable"
+                    } else {
+                        message
+                    },
+                }
+            }
+        };
+        Self::capture(details.unwrap_or(&CborValue::Null), status)
+    }
+
     /// Capture foreground cancellation with its available tail and one status
     /// header. Other outcomes use the same bounded rendering as background
     /// capture; no accepted incremental bytes consume this final allowance.

@@ -775,7 +775,7 @@ impl Harness {
 
     /// Preserve observed cancellation independently of whether its request was
     /// seen by this harness.
-    fn handle_background_tool_error_with_outcome(
+    pub(super) fn handle_background_tool_error_with_outcome(
         &mut self,
         source: Option<&tau_proto::ConnectionId>,
         mut error: ToolError,

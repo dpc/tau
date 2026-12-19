@@ -746,6 +746,7 @@ impl Harness {
                         error.captured_output.is_some(),
                     );
                     capture_error(
+                        tau_proto::ToolBackgroundErrorOutcome::Error,
                         &mut error.message,
                         &mut error.details,
                         &mut error.captured_output,
@@ -778,6 +779,7 @@ impl Harness {
             Event::ToolBackgroundError(error) => {
                 if self.tool_call_streams_output(cid, &error.call_id) {
                     capture_error(
+                        error.outcome,
                         &mut error.message,
                         &mut error.details,
                         &mut error.captured_output,
@@ -931,15 +933,17 @@ fn capture_result(
 }
 
 fn capture_error(
+    outcome: tau_proto::ToolBackgroundErrorOutcome,
     message: &mut String,
     details: &mut Option<CborValue>,
     captured: &mut Option<tau_proto::ToolFinalOutput>,
     display: &mut Option<tau_proto::ToolUseState>,
 ) {
     if captured.is_none() {
-        *captured = Some(tau_proto::ToolFinalOutput::capture(
-            details.as_ref().unwrap_or(&CborValue::Null),
-            tau_proto::ProviderToolResultStatus::Error { message },
+        *captured = Some(tau_proto::ToolFinalOutput::capture_error(
+            outcome,
+            message,
+            details.as_ref(),
         ));
         *details = details
             .as_ref()

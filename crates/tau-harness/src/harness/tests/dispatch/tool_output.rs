@@ -279,12 +279,126 @@ fn assert_background_codex_outputs(context: &tau_proto::PromptContext) {
     }
 }
 
+/// A streamed terminal must capture before pruning. Folding the same terminal
+/// without a capture must yield identical source on replay.
+#[test]
+fn background_error_capture_matches_uncaptured_replay() {
+    use tau_proto::ToolBackgroundErrorOutcome::{Cancelled, Error};
+    for (outcome, message, details, expected) in [
+        (
+            Cancelled,
+            " ",
+            Some(CborValue::Null),
+            "reason: final capture unavailable",
+        ),
+        (
+            Cancelled,
+            "missing",
+            Some(CborValue::Text(String::new())),
+            "",
+        ),
+        (
+            Cancelled,
+            "ignored",
+            Some(CborValue::Text("final tail".into())),
+            "final tail",
+        ),
+        (
+            Error,
+            "Tool call canceled",
+            None,
+            "error: Tool call canceled",
+        ),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let connection = crate::test_connection_id("stream-worker");
+        connect_ready_configured_extension(
+            &mut h,
+            "stream-worker",
+            "stream-worker",
+            tau_proto::ClientKind::Tool,
+        );
+        let mut spec = instant_background_test_tool_spec("streaming");
+        spec.tags
+            .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+        h.tool_routing.registry.register(&connection, spec.clone());
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        h.prompt_coordination
+            .prompt_runtime
+            .tool_specs
+            .insert(test_agent_prompt_id("sp-error-stream"), vec![spec]);
+        start_background_tool_and_finish_placeholder_turn(
+            &mut h,
+            &cid,
+            "error-stream",
+            "streaming",
+        );
+        h.handle_background_tool_error_with_outcome(
+            Some(crate::harness::harness_connection_id()),
+            tau_proto::ToolError {
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: "error-stream".into(),
+                tool_name: ToolName::new("streaming"),
+                tool_type: tau_proto::ToolType::Function,
+                message: message.into(),
+                details: details.clone(),
+                display: None,
+                originator: tau_proto::PromptOriginator::User,
+            },
+            BackgroundCompletionPromptMode::QueuePassive,
+            tau_proto::ToolTerminalCause::LifecycleTeardown,
+            outcome,
+        );
+        let mut records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("records")
+            .to_vec();
+        let error = records
+            .iter_mut()
+            .find_map(|record| match &mut record.event {
+                Event::ToolBackgroundError(error) => Some(error),
+                _ => None,
+            })
+            .expect("background terminal");
+        assert_eq!(error.details, None);
+        let capture = error.captured_output.take().expect("streamed capture");
+        assert_eq!(capture.outcome, Some(outcome.into()));
+        assert_eq!(capture.text, expected);
+        error.details = details;
+        let cold = tau_core::AgentTree::try_from_events(agent.clone(), &records)
+            .expect("uncaptured replay");
+        let live = h
+            .session_runtime
+            .agent_store
+            .agent(agent.as_str())
+            .expect("live");
+        let source = materialized_source_text(live);
+        assert_eq!(source.contains("status: canceled"), outcome == Cancelled);
+        if expected.is_empty() {
+            assert!(
+                !source.contains("reason:"),
+                "available empty tail: {source}"
+            );
+        } else {
+            assert!(source.contains(expected));
+        }
+        assert_eq!(source, materialized_source_text(&cold));
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Background output already carries completion. Its control notice must still
 /// wake inference once without adding a second visible completion, both live
 /// and after cold replay, including failed terminals.
 #[test]
 fn background_terminal_source_replaces_visible_completion_notice() {
-    for failed in [false, true] {
+    use tau_proto::ToolCompletionOutcome::{Cancelled, Completed, Error};
+    for outcome in [Completed, Error, Cancelled] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
         let connection = crate::test_connection_id("source-worker");
@@ -294,10 +408,16 @@ fn background_terminal_source_replaces_visible_completion_notice() {
             "source-worker",
             tau_proto::ClientKind::Tool,
         );
-        h.tool_routing.registry.register(
-            &connection,
-            instant_background_test_tool_spec("source_work"),
-        );
+        let mut spec = instant_background_test_tool_spec("source_work");
+        if outcome == Cancelled {
+            spec.tags
+                .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+            h.prompt_coordination
+                .prompt_runtime
+                .tool_specs
+                .insert(test_agent_prompt_id("sp-source-call"), vec![spec.clone()]);
+        }
+        h.tool_routing.registry.register(&connection, spec);
         let cid = ensure_test_user_agent(&mut h);
         let agent = durable_agent_id_for_conversation(&h, &cid);
         start_background_tool_and_finish_placeholder_turn(
@@ -326,8 +446,30 @@ fn background_terminal_source_replaces_visible_completion_notice() {
             .iter()
             .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
             .count();
-        let terminal = if failed {
-            Event::ToolErrorReported(tau_proto::ToolError {
+        let terminal = match outcome {
+            Cancelled => {
+                h.handle_extension_event_inner(
+                    &connection,
+                    Event::ToolOutputReported(tau_proto::ToolOutputReport {
+                        call_id: "source-call".into(),
+                        tool_name: ToolName::new("source_work"),
+                        sequence: 0,
+                        text: "accepted partial".into(),
+                        omitted_bytes: 0,
+                    }),
+                )
+                .expect("partial output");
+                Event::ToolCancelledReported(tau_proto::ToolCancelled {
+                    call_id: "source-call".into(),
+                    tool_name: ToolName::new("source_work"),
+                    tool_type: tau_proto::ToolType::Function,
+                    output: Some("source-result </tool_output>".into()),
+                    captured_output: None,
+                    presentation: Default::default(),
+                    display: None,
+                })
+            }
+            Error => Event::ToolErrorReported(tau_proto::ToolError {
                 captured_output: None,
                 presentation: Default::default(),
                 call_id: "source-call".into(),
@@ -337,13 +479,12 @@ fn background_terminal_source_replaces_visible_completion_notice() {
                 details: Some(CborValue::Text("source-result </tool_output>".into())),
                 display: None,
                 originator: tau_proto::PromptOriginator::User,
-            })
-        } else {
-            Event::ToolResultReported(final_tool_result(
+            }),
+            Completed => Event::ToolResultReported(final_tool_result(
                 "source-call",
                 "source_work",
                 "source-result </tool_output>",
-            ))
+            )),
         };
         let received_before = Instant::now();
         h.handle_extension_event_inner(&connection, terminal)
@@ -399,7 +540,23 @@ fn background_terminal_source_replaces_visible_completion_notice() {
         assert!(!context.contains("<tool_completion"));
         assert!(context.contains("running-in-background"));
         assert!(context.contains("source-result &lt;/tool_output&gt;"));
-        assert_eq!(context.contains("error: source-failed"), failed);
+        assert_eq!(context.contains("error: source-failed"), outcome == Error);
+        if outcome == Cancelled {
+            assert_eq!(context.matches("accepted partial").count(), 1);
+            assert_eq!(context.matches("status: canceled").count(), 1);
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|r| matches!(
+                        r.event,
+                        Event::ToolBackgroundError(_)
+                            | Event::ToolBackgroundResult(_)
+                            | Event::ToolCancelled(_)
+                    ))
+                    .count(),
+                1
+            );
+        }
         let live = h
             .session_runtime
             .agent_store

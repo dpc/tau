@@ -1522,45 +1522,24 @@ fn live_cancel_backgrounded_tool_queues_completion_notice_without_advancing() {
     h.config.selected_model = Some("test/model".into());
 
     let cid = ensure_test_user_agent(&mut h);
-    publish_test_tool_declaration(&mut h, &cid, "live-cancel-bg-call");
-    let target_agent_id = h.agent_runtime.agent_registry.agents[&cid]
-        .identity
-        .agent_id
-        .clone()
-        .expect("agent id");
+    let target_agent_id = durable_agent_id_for_conversation(&h, &cid);
     let call_id: ToolCallId = "live-cancel-bg-call".into();
-    h.tool_routing.tool_runtime.pending_tools.insert(
-        call_id.clone(),
-        PendingTool {
-            cancellable: true,
-            name: ToolName::new("live_cancel_bg_tool"),
-            internal_name: ToolName::new("live_cancel_bg_tool"),
-            tool_type: tau_proto::ToolType::Function,
-            provider_media: None,
-            image_storage: Default::default(),
-        },
+    connect_ready_configured_extension(
+        &mut h,
+        "live-worker",
+        "live-worker",
+        tau_proto::ClientKind::Tool,
     );
-    h.tool_routing
-        .tool_runtime
-        .tool_agents
-        .insert(call_id.clone(), cid.clone());
-    h.tool_routing
-        .tool_runtime
-        .tool_turn
-        .record_unqueued_in_flight(cid.clone(), call_id.clone(), ToolTurnCategories::default());
-    assert!(
-        h.tool_routing
-            .tool_runtime
-            .tool_turn
-            .begin_backgrounding(&call_id)
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("live-worker"),
+        instant_background_test_tool_spec("live_cancel_bg_tool"),
     );
-    assert!(
-        h.tool_routing
-            .tool_runtime
-            .tool_turn
-            .mark_backgrounded(&call_id)
+    start_background_tool_and_finish_placeholder_turn(
+        &mut h,
+        &cid,
+        call_id.as_str(),
+        "live_cancel_bg_tool",
     );
-    h.publish_synthetic_background_result(&call_id);
     seed_tools_running(&mut h, &cid, vec![call_id.clone()]);
     h.agent_runtime
         .agent_registry
@@ -1678,6 +1657,44 @@ fn live_cancel_backgrounded_tool_queues_completion_notice_without_advancing() {
             .tool_agents
             .contains_key(&call_id)
     );
+
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(target_agent_id.as_str())
+        .expect("records");
+    let terminal = records
+        .iter()
+        .find(|r| {
+            matches!(&r.event,
+                Event::ToolBackgroundError(error) if error.call_id == call_id
+                    && error.outcome == tau_proto::ToolBackgroundErrorOutcome::Cancelled
+                    && error.captured_output.is_none()
+            )
+        })
+        .expect("uncaptured cancellation");
+    assert!(records.iter().any(|r| matches!(&r.event,
+        Event::AgentToolTerminalClassified(classified) if classified.terminal == terminal.observation_id
+            && classified.cause == tau_proto::ToolTerminalCause::LifecycleTeardown
+    )));
+    let cold =
+        tau_core::AgentTree::try_from_events(target_agent_id, &records).expect("cold replay");
+    let context = crate::prompt::assemble_prompt_context_from(&cold, cold.head()).context;
+    let live = read_nth_prompt_created(&h, 1);
+    for items in [&live.context, &context] {
+        let text = serde_json::to_string(items).expect("context");
+        assert_eq!(text.matches("status: canceled").count(), 1, "{text}");
+        assert!(text.contains("reason: Tool call canceled"));
+        assert!(!text.contains("<tool_completion"));
+    }
+
+    let wait = wait_no_args_call("read-live-cancel");
+    h.handle_wait_tool_call(&cid, &wait, ToolName::new("wait"))
+        .expect("consume cancellation");
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id == wait.id
+            && completion_receipt_matches(&result.result, call_id.as_str(), "canceled")
+    )));
 
     h.shutdown().expect("shutdown");
 }

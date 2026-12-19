@@ -1600,11 +1600,12 @@ impl Harness {
             display: None,
             originator: PromptOriginator::User,
         };
-        self.handle_background_tool_error_inner(
+        self.handle_background_tool_error_with_outcome(
             Some(crate::harness::harness_connection_id()),
             error,
             completion_prompt_mode,
             tau_proto::ToolTerminalCause::LifecycleTeardown,
+            BackgroundErrorOutcome::Cancelled,
         );
     }
 
