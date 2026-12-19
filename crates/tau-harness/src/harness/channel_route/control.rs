@@ -14,7 +14,7 @@ pub(super) struct PendingMutation {
     /// Displaced policy, retained until the mutation commits.
     old: Option<Forwarding>,
     /// Loaded worker at assign time, absent when clearing an existing rule.
-    target: Option<RouteEndpoint>,
+    pub(super) target: Option<RouteEndpoint>,
     /// Exact current catalog binding; only assignment requires it.
     resource: Option<(ConnectionId, RouteResource)>,
     /// Exact original sender, which may be narrower than the assignment.

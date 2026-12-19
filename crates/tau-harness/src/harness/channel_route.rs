@@ -168,6 +168,11 @@ impl Harness {
                     || cat.handoffs.values().any(|slot| slot.involves(id))
                     || cat.resources.values().any(|r| &r.ordinary == id)
             })
+            || routes
+                .pending
+                .as_ref()
+                .and_then(|p| p.target.as_ref())
+                .is_some_and(|target| &target.member.agent == id)
             || self.has_pending_handoff(id)
     }
 

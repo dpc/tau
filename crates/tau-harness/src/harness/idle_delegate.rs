@@ -131,7 +131,6 @@ impl Harness {
             return false;
         };
         matches!(records.first().map(|r| &r.event), Some(Event::AgentStarted(start)) if start.parent_agent.is_some())
-            && !records.iter().any(|record| human_adoption(&record.event))
             && Self::settled_worker_history(tree, &records)
     }
 
@@ -356,6 +355,7 @@ impl Harness {
                 .values()
                 .any(|l| l.is_busy())
             || self.owns_channel_route(id)
+            || self.has_peer_lane_obligation(id)
             || self
                 .main_agent_id()
                 .and_then(|main| store.agent(main.as_str()))

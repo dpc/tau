@@ -3670,6 +3670,9 @@ impl Harness {
             })
             .collect();
         let mut outstanding_message_nodes = HashSet::new();
+        // A message can wake a detached worker without a submitted prompt.
+        // Only the historical owner can establish the initial detachment.
+        let mut detached = false;
         let mut completed = false;
         for (index, record) in events.iter().enumerate() {
             match &record.event {
@@ -3692,7 +3695,8 @@ impl Harness {
                     completed = outstanding_message_nodes.is_empty();
                 }
                 Event::ProviderResponseFinished(finished)
-                    if finished.originator == *historical_originator
+                    if (finished.originator == *historical_originator
+                        || (detached && finished.originator.is_user()))
                         && !finished.interrupted_retry
                         && finished.final_status_disposition
                             == tau_proto::FinalStatusDisposition::Accepted
@@ -3716,6 +3720,7 @@ impl Harness {
                 }
                 _ => {}
             }
+            detached |= completed;
         }
         completed
     }

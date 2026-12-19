@@ -2398,15 +2398,107 @@ fn operator_reload_failed_discovery_reports_runtime_unavailable_after_commit() {
     assert_eq!(seen, ["started", "unavailable", "result"]);
 }
 
+fn finish_message_wake(h: &mut Harness, id: &AgentId) {
+    let cid = &h.agent_runtime.agent_registry.agent_routes[id];
+    let prompt = h
+        .prompt_coordination
+        .prompt_runtime
+        .agents
+        .iter()
+        .find_map(|(prompt, agent)| (agent == cid).then_some(prompt.clone()))
+        .expect("message wake");
+    h.handle_provider_response_finished(provider_text_response(&prompt, id.clone(), "reply"))
+        .expect("finish message");
+}
+
+fn complete_delegate_message(h: &mut Harness, id: &AgentId) {
+    use super::super::cli_messaging::{caller, deliver};
+    let (connection, _reader) = caller(h);
+    deliver(h, &connection, id.clone(), false);
+    finish_message_wake(h, id);
+    h.handle_disconnect(&connection);
+    let mut events = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let Event::AgentStarted(started) = events[0].event.clone() else {
+        panic!("creation")
+    };
+    let initial = events
+        .iter_mut()
+        .find_map(|record| match &mut record.event {
+            Event::ProviderResponseFinished(response) => Some(response),
+            _ => None,
+        })
+        .expect("initial response");
+    let owner = std::mem::replace(&mut initial.originator, tau_proto::PromptOriginator::User);
+    assert!(!Harness::journal_proves_completed_start_agent_worker(
+        &events,
+        Some(&started),
+        &owner
+    ));
+}
+
+#[test]
+fn idle_delegate_reload_distinguishes_steering_from_internal_notices() {
+    for steered in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path()).expect("start");
+        let id = finish_delegate(&mut h, steered);
+        if !steered {
+            let cid = h.agent_runtime.agent_registry.agent_routes[&id].clone();
+            h.publish_for_agent(
+                &cid,
+                Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                    internal_content: None,
+                    delayed: false,
+                    inference_activation: false,
+                    agent_id: id.clone(),
+                    text: "passive notice".into(),
+                    trusted_internal_spans: Vec::new(),
+                    message_class: tau_proto::PromptMessageClass::Internal,
+                    internal_kind: None,
+                    originator: tau_proto::PromptOriginator::User,
+                    submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
+                    display_name: None,
+                    ctx_id: None,
+                }),
+            );
+        }
+        let frames = connect_operator(&mut h);
+        let unload = request(id.clone());
+        request_unload(&mut h, &unload);
+        assert_eq!(
+            directed_outcome(&frames, &unload),
+            Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+        );
+        request_load(&mut h, &id, "load");
+        drive_storage_until(&mut h, |_| load_result(&frames, "load").is_some());
+        assert_eq!(
+            load_result(&frames, "load"),
+            Some(if steered {
+                Loaded::Unsettled
+            } else {
+                Loaded::Loaded
+            })
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Exercise the actual journal reader, durable membership and explicit
 /// load path; no sleeping through an artificial grace interval.
 #[test]
 fn idle_delegate_warm_and_restored_retire_only_after_fresh_grace() {
-    for restart in [false, true] {
+    for (restart, message) in [(false, false), (true, false), (false, true), (true, true)] {
         let td = TempDir::new().expect("tempdir");
         let sp = td.path().join("state");
         let mut h = echo_harness(&sp).expect("start");
         let id = completed_delegate(&mut h);
+        if message {
+            complete_delegate_message(&mut h, &id);
+        }
         if restart {
             h.shutdown().expect("shutdown");
             drop(h);
@@ -2567,7 +2659,102 @@ fn idle_delegate_ignores_stale_expiry_and_respects_live_obligations() {
             .expected_unloads
             .contains(id.as_str())
     );
+    now += path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(now);
+    h.maintain_idle_delegates(now + grace - path_std_time::Duration::from_millis(1));
     assert_eq!(h.runtime_io.delegates.next(), Some(now + grace));
+    h.shutdown().expect("shutdown");
+}
+
+fn park_delegate_event(h: &mut Harness, event: tau_proto::EventName) {
+    connect_ready_configured_extension(
+        h,
+        "interceptor",
+        "interceptor",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(event)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interceptor");
+}
+
+fn release_delegate_event(h: &mut Harness) {
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release event");
+}
+
+#[test]
+fn idle_delegate_respects_parked_and_committed_peer_lanes() {
+    use super::super::channel_route::control;
+    use super::super::main_agent::seed_test_peer;
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let id = completed_delegate(&mut h);
+    let mut now = path_std_time::Instant::now();
+    let grace = h
+        .config
+        .accepted_harness_settings
+        .agent_idle_unload()
+        .expect("enabled");
+    h.maintain_idle_delegates(now);
+    park_delegate_event(&mut h, tau_proto::EventName::SESSION_PEER_LANE_CHANGED);
+    control(
+        &mut h,
+        &main,
+        serde_json::json!({
+            "operation":"deny", "source":"&reports/@owner", "target":id, "purpose":"No sends"
+        }),
+    );
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    now += grace;
+    h.maintain_idle_delegates(now);
+    assert!(!h.delegate_history_pending());
+    now += path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(now);
+    assert!(
+        h.agent_runtime
+            .agent_registry
+            .pending_operator_unloads
+            .is_empty()
+    );
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    release_delegate_event(&mut h);
+    assert!(h.peer_lanes()[0].denied());
+    finish_message_wake(&mut h, &id);
+
+    // Committed denial releases the target. Positive delegation must
+    // still win even when the history reader already finished.
+    now += grace;
+    h.maintain_idle_delegates(now);
+    now += grace;
+    h.maintain_idle_delegates(now);
+    drive_harness_until_history_complete(&mut h);
+    assert!(
+        h.runtime_io.delegates.next().expect("ready")
+            <= now + path_std_time::Duration::from_secs(1)
+    );
+    seed_test_peer(&mut h, &"other".parse().expect("peer"), Some(&id), true);
+    now += path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(now);
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    assert!(
+        h.agent_runtime
+            .agent_registry
+            .pending_operator_unloads
+            .is_empty()
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -2577,17 +2764,7 @@ fn idle_delegate_reservation_blocks_racing_operator() {
     let mut h = echo_harness(td.path()).expect("start");
     let id = completed_delegate(&mut h);
     let frames = connect_operator(&mut h);
-    connect_test_tool(&mut h, "interceptor");
-    h.handle_extension_event(
-        "interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::SESSION_AGENT_UNLOADED,
-            )],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("register interceptor");
+    park_delegate_event(&mut h, tau_proto::EventName::SESSION_AGENT_UNLOADED);
     let now = path_std_time::Instant::now();
     let grace = h
         .config
@@ -2605,13 +2782,27 @@ fn idle_delegate_reservation_blocks_racing_operator() {
         directed_outcome(&frames, &unload),
         Some(tau_proto::UnloadSessionAgentOutcome::AlreadyUnloading)
     );
-    h.handle_extension_event(
-        "interceptor",
-        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-            action: InterceptAction::Pass(None),
-        })),
-    )
-    .expect("release unload");
+    let held = now + grace * 2 + path_std_time::Duration::from_secs(2);
+    h.maintain_idle_delegates(held);
+    reject_next_semantic_admission(&h);
+    release_delegate_event(&mut h);
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    let observed = held + path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(observed);
+    let expiry = observed + grace;
+    h.maintain_idle_delegates(expiry - path_std_time::Duration::from_millis(1));
+    assert_eq!(h.runtime_io.delegates.next(), Some(expiry));
+    assert!(
+        h.agent_runtime
+            .agent_registry
+            .pending_operator_unloads
+            .is_empty()
+    );
+    h.maintain_idle_delegates(expiry);
+    drive_harness_until_history_complete(&mut h);
+    h.maintain_idle_delegates(expiry + path_std_time::Duration::from_secs(1));
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    release_delegate_event(&mut h);
     assert!(!h.agent_runtime.agent_registry.roster_loaded.contains(&id));
     h.shutdown().expect("shutdown");
 }

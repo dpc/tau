@@ -77,6 +77,23 @@ enum LookupOutcome {
 }
 
 impl Harness {
+    /// Even a denial must revalidate its target at publication, but only
+    /// forwarding lanes need a live target after commit.
+    pub(super) fn has_peer_lane_obligation(&self, id: &AgentId) -> bool {
+        self.peer_lanes()
+            .iter()
+            .any(|lane| !lane.denied() && &lane.assignment.target.agent == id)
+            || match &self.peer_messaging.consent_control {
+                Some(Pending::Lookup(_, Operation::Assign(_, target, ..), ..)) => {
+                    &target.agent == id
+                }
+                Some(Pending::Lane(_, SessionPeerLaneChanged::Assign(lane), _)) => {
+                    &lane.assignment.target.agent == id
+                }
+                _ => false,
+            }
+    }
+
     pub(super) fn peer_intents(&self) -> &[PeerConsent] {
         self.session_runtime
             .store

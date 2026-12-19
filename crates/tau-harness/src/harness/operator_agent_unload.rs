@@ -367,6 +367,10 @@ impl Harness {
             .filter(|agent| agent.identity.runtime_incarnation == pending.incarnation)
         {
             agent.dispatch.terminating = false;
+            if matches!(pending.origin, Origin::Idle) {
+                // Interception can outlast the original grace period.
+                self.runtime_io.delegates.reset(&pending.cid);
+            }
         }
         if !pending.watch_was_expected {
             self.agent_runtime

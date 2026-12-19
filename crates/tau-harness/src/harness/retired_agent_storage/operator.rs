@@ -213,16 +213,27 @@ impl Harness {
         let Some(node) = tree.assistant_response_node_for_durable_event_seq(seq) else {
             return false;
         };
-        tree.is_ancestor_head(tau_proto::AgentHead::Node(node),tree.head().map_or(tau_proto::AgentHead::Root,tau_proto::AgentHead::Node))
-            && response.stop_reason == tau_proto::ProviderStopReason::EndTurn
+        tree.is_ancestor_head(
+            tau_proto::AgentHead::Node(node),
+            tree.head()
+                .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
+        ) && response.stop_reason == tau_proto::ProviderStopReason::EndTurn
             && response.error.is_none()
             && response.failure_kind.is_none()
             && !response.interrupted_retry
             && response.final_status_disposition == tau_proto::FinalStatusDisposition::Accepted
             && response.recovery_disposition == tau_proto::ContextRecoveryDisposition::None
-            && !response.output_items.iter().any(|item| matches!(item, ContextItem::ToolCall(_)))
-            && !records.iter().any(|record| matches!(&record.event, Event::AgentPromptSubmitted(prompt) if prompt.originator.is_user()))
-            && matches!(tree.inference_dispatch_recovery(), Some(tau_core::InferenceDispatchRecovery::CompletedThrough(_)))
+            && !response
+                .output_items
+                .iter()
+                .any(|item| matches!(item, ContextItem::ToolCall(_)))
+            && !records
+                .iter()
+                .any(|record| idle_delegate::human_adoption(&record.event))
+            && matches!(
+                tree.inference_dispatch_recovery(),
+                Some(tau_core::InferenceDispatchRecovery::CompletedThrough(_))
+            )
             && tree.pending_interrupted_inference().is_none()
             && tree.standalone_compaction_recovery().is_none()
             && tree.manual_compaction_recoveries().is_empty()
@@ -231,7 +242,9 @@ impl Harness {
             && tree.output_length_terminal_incomplete().is_none()
             && tree.output_length_dormant_repair().is_none()
             && tree.unresolved_foreground_tool_calls().is_empty()
-            && tree.unresolved_background_tool_calls_from(tree.head(), records).is_empty()
+            && tree
+                .unresolved_background_tool_calls_from(tree.head(), records)
+                .is_empty()
     }
 
     pub(in crate::harness) fn complete_operator_load(
