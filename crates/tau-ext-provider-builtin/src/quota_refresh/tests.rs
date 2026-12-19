@@ -188,7 +188,7 @@ fn quota_expiry_waits_for_same_identity_but_retires_replacement_or_missing_crede
                         request_id: id,
                         result: tau_proto::ExtensionDataResultPayload::Ok {
                             value: tau_proto::ExtensionDataValue::ReadFile {
-                                contents: serde_json::to_vec(
+                                contents: tau_provider::credential_codec::encode(
                                     &credential_record::ChatGptOAuthCredential::from(auth),
                                 )
                                 .expect("credential"),

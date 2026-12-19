@@ -140,6 +140,7 @@ use tau_proto::{
     ProviderResponseStats, ProviderResponseStatusUpdate, ProviderResponseUpdated,
     ProviderStopReason, SecretValue, ServerOffsetMillis, UnixMillis,
 };
+use tau_provider::credential_codec;
 use tau_provider::local_summary_compaction::ConfigError as SummaryCompactionConfigError;
 mod compact_progress;
 mod compact_route;
@@ -1249,7 +1250,7 @@ fn offer_login_for_existing_config_profile_in(
         .credentials
         .get(&(reference.identity().clone(), ProviderCredentialSlot::OAuth))
         .and_then(|bytes| {
-            serde_json::from_slice::<credential_record::ChatGptOAuthCredential>(bytes).ok()
+            credential_codec::inspect::<credential_record::ChatGptOAuthCredential>(bytes).ok()
         })
         .is_some_and(|record| record.is_unexpired(now_ms()));
     if !needs_login {
@@ -1375,7 +1376,7 @@ fn login_profile(
             (
                 setup_store::SecretWrite {
                     path: reference.path().clone(),
-                    contents: setup_store::SecretBytes::new(serde_json::to_vec(
+                    contents: setup_store::SecretBytes::new(credential_codec::encode(
                         &ChatGptOAuthCredential::from(auth),
                     )?),
                 },
@@ -1425,7 +1426,7 @@ fn prepare_api_key_login(
     };
     let secret = setup_store::SecretWrite {
         path: reference.path().clone(),
-        contents: setup_store::SecretBytes::new(serde_json::to_vec(
+        contents: setup_store::SecretBytes::new(credential_codec::encode(
             &credential_record::ApiKeyCredential::new(value),
         )?),
     };
@@ -1643,7 +1644,7 @@ fn cmd_list_from_store(
                         reference.identity().clone(),
                         ProviderCredentialSlot::GrokOAuth,
                     ))
-                    .and_then(|bytes| GrokCredential::decode(bytes).ok())
+                    .and_then(|bytes| GrokCredential::inspect(bytes).ok())
                 {
                     Some(record) if record.is_expired(now_ms()) => "expired",
                     Some(_) => "logged-in",
@@ -1666,8 +1667,10 @@ fn cmd_list_from_store(
                 let status = match credentials
                     .get(&(reference.identity().clone(), ProviderCredentialSlot::OAuth))
                     .and_then(|bytes| {
-                        serde_json::from_slice::<credential_record::ChatGptOAuthCredential>(bytes)
-                            .ok()
+                        credential_codec::inspect::<credential_record::ChatGptOAuthCredential>(
+                            bytes,
+                        )
+                        .ok()
                     }) {
                     Some(record) if record.is_unexpired(now_ms()) => "logged-in",
                     Some(_) => "expired",
@@ -1787,8 +1790,9 @@ fn setup_api_key_status(
     };
     match credentials
         .get(&(reference.identity().clone(), ProviderCredentialSlot::ApiKey))
-        .and_then(|bytes| serde_json::from_slice::<credential_record::ApiKeyCredential>(bytes).ok())
-    {
+        .and_then(|bytes| {
+            credential_codec::inspect::<credential_record::ApiKeyCredential>(bytes).ok()
+        }) {
         Some(record) if record.has_value() => "api-key",
         _ => "no-api-key",
     }
@@ -2159,7 +2163,7 @@ fn provider_setup_payload(
             object.remove("auth");
             (
                 ProviderCredentialSlot::OAuth,
-                Some(serde_json::to_vec(&ChatGptOAuthCredential::from(
+                Some(credential_codec::encode(&ChatGptOAuthCredential::from(
                     profile.auth.clone(),
                 ))?),
             )
@@ -2265,11 +2269,11 @@ fn provider_setup_payload(
 fn api_key_record(
     value: String,
     source: Option<&ApiKeySource>,
-) -> Result<Option<Vec<u8>>, serde_json::Error> {
+) -> Result<Option<Vec<u8>>, path_std_io::Error> {
     if matches!(source, Some(ApiKeySource::DeferredNamed { .. })) {
         Ok(None)
     } else {
-        serde_json::to_vec(&credential_record::ApiKeyCredential::new(value)).map(Some)
+        credential_codec::encode(&credential_record::ApiKeyCredential::new(value)).map(Some)
     }
 }
 
@@ -2437,11 +2441,10 @@ fn hydrate_profile_credentials(
     client: &ExtensionDataClient,
     profiles: &mut BuiltinProviderProfiles,
 ) -> BTreeMap<ProviderName, CredentialObservation> {
-    hydrate_profile_credentials_with(profiles, |path| {
-        client.request(
-            tau_proto::ExtensionDataScope::Secret,
-            tau_proto::ExtensionDataRequestOp::ReadFile { path },
-        )
+    hydrate_profile_credentials_with(profiles, |reference| {
+        credential_record::read_for_hydration(reference, |op| {
+            client.request(tau_proto::ExtensionDataScope::Secret, op)
+        })
     })
 }
 
@@ -2477,7 +2480,7 @@ fn hydrate_selected_reply(
 fn hydrate_profile_credentials_with(
     profiles: &mut BuiltinProviderProfiles,
     mut read_secret: impl FnMut(
-        tau_proto::ExtensionDataPath,
+        &ProviderCredentialReference,
     ) -> Result<
         tau_proto::ExtensionDataValue,
         tau_client::ExtensionDataRpcError,
@@ -2493,8 +2496,7 @@ fn hydrate_profile_credentials_with(
         let ProviderCredential::Stored(ref reference) = credential else {
             continue;
         };
-        let path = reference.path().clone();
-        let result = read_secret(path);
+        let result = read_secret(reference);
         let tau_proto::ExtensionDataValue::ReadFile { contents } = (match result {
             Ok(value) => value,
             Err(error) => {
@@ -2549,27 +2551,27 @@ fn hydrate_profile_credentials_with(
                 .map_err(|_| ())
                 .map(|credential| profile.credential = Some(credential)),
             Some(BuiltinProviderProfile::Chatgpt(profile)) => {
-                serde_json::from_slice::<credential_record::ChatGptOAuthCredential>(&contents)
+                credential_codec::decode::<credential_record::ChatGptOAuthCredential>(&contents)
                     .map_err(|_| ())
                     .map(credential_record::ChatGptOAuthCredential::into_auth)
                     .map(|auth| profile.auth = auth)
             }
             Some(BuiltinProviderProfile::ChatCompletions(profile)) => {
-                serde_json::from_slice::<credential_record::ApiKeyCredential>(&contents)
+                credential_codec::decode::<credential_record::ApiKeyCredential>(&contents)
                     .map_err(|_| ())
                     .map(credential_record::ApiKeyCredential::into_value)
                     .and_then(|value| (!value.trim().is_empty()).then_some(value).ok_or(()))
                     .map(|value| profile.api_key = value)
             }
             Some(BuiltinProviderProfile::OpenRouter(profile)) => {
-                serde_json::from_slice::<credential_record::ApiKeyCredential>(&contents)
+                credential_codec::decode::<credential_record::ApiKeyCredential>(&contents)
                     .map_err(|_| ())
                     .map(credential_record::ApiKeyCredential::into_value)
                     .and_then(|value| (!value.trim().is_empty()).then_some(value).ok_or(()))
                     .map(|value| profile.api_key = value)
             }
             Some(BuiltinProviderProfile::Responses(profile)) => {
-                serde_json::from_slice::<credential_record::ApiKeyCredential>(&contents)
+                credential_codec::decode::<credential_record::ApiKeyCredential>(&contents)
                     .map_err(|_| ())
                     .map(credential_record::ApiKeyCredential::into_value)
                     .and_then(|value| (!value.trim().is_empty()).then_some(value).ok_or(()))
@@ -2620,11 +2622,11 @@ fn credential_error_means_logged_out(
     ) || matches!((profile, credential),
         (Some(BuiltinProviderProfile::Grok(_)), ProviderCredential::Stored(reference))
             if reference.slot() == ProviderCredentialSlot::GrokOAuth
-    )) && oauth_record_is_missing(error)
+    )) && credential_record_is_missing(error)
 }
 
 /// Missing OAuth records alone authorize the local-login remediation.
-fn oauth_record_is_missing(error: &tau_client::ExtensionDataRpcError) -> bool {
+fn credential_record_is_missing(error: &tau_client::ExtensionDataRpcError) -> bool {
     matches!(
         error,
         tau_client::ExtensionDataRpcError::Harness {
@@ -4247,7 +4249,7 @@ where
                     tau_proto::ExtensionDataResultPayload::Ok {
                         value: tau_proto::ExtensionDataValue::ReadFile { contents },
                     } => (
-                        serde_json::from_slice::<credential_record::ChatGptOAuthCredential>(
+                        credential_codec::decode::<credential_record::ChatGptOAuthCredential>(
                             &contents,
                         )
                         .ok()
@@ -4509,7 +4511,7 @@ where
         match result {
             Ok(tokens) => match merge_chatgpt_refresh(&current, tokens) {
                 Ok(refreshed) => {
-                    let contents = serde_json::to_vec(
+                    let contents = credential_codec::encode(
                         &credential_record::ChatGptOAuthCredential::from(refreshed.clone()),
                     )
                     .map_err(|_| {
@@ -6942,7 +6944,7 @@ fn refresh_chatgpt_credentials_with(
             "unexpected OAuth credential read result",
         )));
     };
-    let record: credential_record::ChatGptOAuthCredential = serde_json::from_slice(&contents)
+    let record: credential_record::ChatGptOAuthCredential = credential_codec::decode(&contents)
         .map_err(|_| {
             RefreshCredentialsError::Storage(path_std_io::Error::new(
                 path_std_io::ErrorKind::InvalidData,
@@ -6971,7 +6973,7 @@ fn refresh_chatgpt_credentials_with(
         }
     };
     let refreshed = merge_chatgpt_refresh(&current, tokens)?;
-    let replacement = serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
+    let replacement = credential_codec::encode(&credential_record::ChatGptOAuthCredential::from(
         refreshed.clone(),
     ))
     .map_err(|_| {
@@ -7011,7 +7013,7 @@ fn refresh_chatgpt_credentials_with(
                 )));
             };
             let record: credential_record::ChatGptOAuthCredential =
-                serde_json::from_slice(&contents).map_err(|_| {
+                credential_codec::decode(&contents).map_err(|_| {
                     RefreshCredentialsError::Storage(path_std_io::Error::new(
                         path_std_io::ErrorKind::InvalidData,
                         "invalid reloaded version-zero OAuth credential",

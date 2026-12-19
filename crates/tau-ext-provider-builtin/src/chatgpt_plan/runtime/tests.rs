@@ -101,13 +101,13 @@ fn lock_rejects_symlink_and_cancellation() {
 /// Synthetic protected records exercise production storage logic without OAuth.
 fn credential(subject: &str, token: &str, expires_at_ms: u64) -> Credential {
     Credential::decode(
-        &serde_json::to_vec(&serde_json::json!({
+        &tau_provider::credential_codec::encode(&serde_json::json!({
             "version":0, "client_id":"oaiapp_fixture", "subject":subject,
             "email":null, "scopes":[tau_provider_chatgpt::PLAN_SCOPE],
             "access_token":token, "refresh_token":format!("refresh-{token}"),
             "id_token":null, "expires_at_ms":expires_at_ms
         }))
-        .expect("fixture JSON"),
+        .expect("fixture CBOR"),
     )
     .expect("fixture credential")
 }

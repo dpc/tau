@@ -12,7 +12,7 @@ use crate::oauth::{self, TokenResponse};
 /// Construct an offline renewable generation with optional known expiry.
 fn credential(access: &str, expiry: Option<u64>) -> Credential {
     Credential::decode(
-        &serde_json::to_vec(&json!({
+        &tau_provider::credential_codec::encode(&json!({
             "version": 0, "kind": "grok_oauth",
             "access_token": access, "refresh_token": "single-use",
             "expires_at_ms": expiry, "subject": "account-one"
@@ -38,11 +38,12 @@ fn closed_record_preserves_unknown_expiry_and_redacts_invalid_fields() {
         ("expires_at_ms", json!(-1)),
         ("unknown", json!("secret-marker")),
     ] {
-        let mut wire: Value = serde_json::from_slice(&record.encode()).expect("wire");
+        let mut wire: Value = serde_json::to_value(&record).expect("wire");
         wire[field] = value;
-        let error = Credential::decode(&serde_json::to_vec(&wire).expect("wire"))
-            .err()
-            .expect("reject");
+        let error =
+            Credential::decode(&tau_provider::credential_codec::encode(&wire).expect("wire"))
+                .err()
+                .expect("reject");
         assert_eq!(error, Error::InvalidRecord);
         assert!(!format!("{error:?} {error}").contains("secret-marker"));
     }

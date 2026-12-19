@@ -6,6 +6,7 @@
 //! assistant output.
 
 pub mod cache_diagnostic;
+pub mod credential_codec;
 pub mod debug_capture_writer;
 pub mod forwarding;
 #[doc(hidden)]

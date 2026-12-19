@@ -328,7 +328,7 @@ fn credential_permission_rotation_and_logout_are_separate_from_identity() {
     assert_eq!(roundtrip.client_id(), "oaiapp_test");
     assert_eq!(roundtrip.subject(), "subject");
     assert!(roundtrip.access_token().is_err());
-    let encoded = String::from_utf8(roundtrip.encode().expect("encoded")).expect("UTF8");
+    let encoded = String::from_utf8_lossy(&roundtrip.encode().expect("encoded")).into_owned();
     assert!(!encoded.contains("second"));
     assert!(!encoded.contains("signed-token"));
     assert!(!format!("{credential:?}").contains("second"));

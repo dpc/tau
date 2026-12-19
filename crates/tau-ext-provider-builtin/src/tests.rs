@@ -13,6 +13,7 @@ use crate::openai_tests::finite_attempt::FiniteProvider;
 use crate::provider_images::ProviderImages;
 
 mod compatibility;
+mod credential_conversion;
 pub(crate) mod grok;
 mod image_references;
 
@@ -431,8 +432,10 @@ fn cli_setup_plan(name: &str) -> setup_store::ProviderSetupPlan {
             secret: setup_store::SecretWrite {
                 path: ProviderCredentialSlot::ApiKey.path(&identity),
                 contents: setup_store::SecretBytes::new(
-                    serde_json::to_vec(&credential_record::ApiKeyCredential::new("key".to_owned()))
-                        .expect("credential"),
+                    credential_codec::encode(&credential_record::ApiKeyCredential::new(
+                        "key".to_owned(),
+                    ))
+                    .expect("credential"),
                 ),
             },
             named_source: None,
@@ -1746,7 +1749,7 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
         }
     }
     for request_id in requests.into_iter().rev() {
-        let secret = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+        let secret = credential_codec::encode(&credential_record::ApiKeyCredential::new(
             "secret-value-canary".to_owned(),
         ))
         .expect("valid Secret record");
@@ -1861,9 +1864,9 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
         .filter(|line| line.contains("provider receipt observation"))
         .collect::<Vec<_>>();
     assert_eq!(receipt_lines.len(), 2, "{receipt_trace}");
-    let expected_secret_bytes = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
-        "secret-value-canary".to_owned(),
-    ))
+    let expected_secret_bytes = credential_codec::encode(
+        &credential_record::ApiKeyCredential::new("secret-value-canary".to_owned()),
+    )
     .expect("Secret record")
     .len();
     for receipt in receipt_lines {
@@ -1972,14 +1975,14 @@ fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rota
 
     let oauth_reply = |auth| {
         ProductionCredentialReply::Contents(
-            serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(auth))
+            credential_codec::encode(&credential_record::ChatGptOAuthCredential::from(auth))
                 .expect("synthetic OAuth record"),
         )
     };
     let sibling_reply = |available| {
         if available {
             ProductionCredentialReply::Contents(
-                serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+                credential_codec::encode(&credential_record::ApiKeyCredential::new(
                     "synthetic-key".to_owned(),
                 ))
                 .expect("synthetic API key record"),
@@ -2128,7 +2131,7 @@ fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rota
 #[test]
 fn production_credential_hydration_and_replacement_preserve_wire_order() {
     let credential_record = |value: &str| {
-        serde_json::to_vec(&credential_record::ApiKeyCredential::new(value.to_owned()))
+        credential_codec::encode(&credential_record::ApiKeyCredential::new(value.to_owned()))
             .expect("credential record")
     };
     let trace = run_production_credential_scenario(vec![
@@ -2163,7 +2166,7 @@ fn production_credential_hydration_and_replacement_preserve_wire_order() {
 #[test]
 fn production_oauth_resolution_publishes_authoritative_generation() {
     let oauth_record = |account: &str| {
-        serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
+        credential_codec::encode(&credential_record::ChatGptOAuthCredential::from(
             OpenAiAuth {
                 access_token: oauth_test_jwt(account),
                 refresh_token: format!("{account}-refresh"),
@@ -2258,7 +2261,7 @@ fn production_missing_credential_is_excluded_before_ready() {
 /// redundant replacement declaration.
 #[test]
 fn production_unchanged_credential_observation_deduplicates_declaration() {
-    let record = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+    let record = credential_codec::encode(&credential_record::ApiKeyCredential::new(
         "same-generation".to_owned(),
     ))
     .expect("credential record");
@@ -2270,7 +2273,7 @@ fn production_unchanged_credential_observation_deduplicates_declaration() {
         (vec![ProductionCredentialReply::Contents(record)], false),
         (
             vec![ProductionCredentialReply::Contents(
-                serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+                credential_codec::encode(&credential_record::ApiKeyCredential::new(
                     "barrier-generation".to_owned(),
                 ))
                 .expect("barrier credential record"),
@@ -2657,7 +2660,7 @@ fn credential_hydration_requires_local_usability_not_remote_authentication() {
     ));
 
     let empty_record =
-        serde_json::to_vec(&credential_record::ApiKeyCredential::new(" \t".to_owned()))
+        credential_codec::encode(&credential_record::ApiKeyCredential::new(" \t".to_owned()))
             .expect("empty credential record");
     let mut empty = configured();
     hydrate_profile_credentials_with(&mut empty, |_| {
@@ -2670,7 +2673,7 @@ fn credential_hydration_requires_local_usability_not_remote_authentication() {
         "stored whitespace is not an implicit keyless credential"
     );
 
-    let record = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+    let record = credential_codec::encode(&credential_record::ApiKeyCredential::new(
         "locally-parseable-but-not-remotely-verified".to_owned(),
     ))
     .expect("credential record");
@@ -2722,15 +2725,15 @@ fn large_profile_prompt_selection_clones_and_reads_only_selected_credential() {
 
     let mut selected = load(Some(&target));
     let selected_secret = "selected-api-key-privacy-canary";
-    let credential_record = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+    let credential_record = credential_codec::encode(&credential_record::ApiKeyCredential::new(
         selected_secret.to_owned(),
     ))
     .expect("selected credential record");
     let mut secret_reads = 0_usize;
-    let observations = hydrate_profile_credentials_with(&mut selected, |path| {
+    let observations = hydrate_profile_credentials_with(&mut selected, |reference| {
         secret_reads += 1;
         assert_eq!(
-            path.as_str(),
+            reference.path().as_str(),
             "providers/00000000000000000000000000000400/api-key.json"
         );
         Ok(tau_proto::ExtensionDataValue::ReadFile {
@@ -2791,7 +2794,7 @@ fn benchmark_selected_profile_credential_resolution_scaling() {
         }
         let selected_elapsed = selected_started.elapsed();
 
-        let record = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+        let record = credential_codec::encode(&credential_record::ApiKeyCredential::new(
             "benchmark-key".to_owned(),
         ))
         .expect("benchmark credential");
@@ -3685,11 +3688,25 @@ fn oauth_refresh_cas_and_reload_follow_credential_identity() {
     let mut winner = current.clone();
     winner.access_token = format!("{}-winner", oauth_test_jwt("account-a"));
     winner.refresh_token = "refresh-winner".to_owned();
-    let current_record = serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
+    let mut current_record = serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
         current.clone(),
     ))
-    .expect("encode current credential");
-    let winner_record = serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
+    .expect("legacy credential");
+    credential_record::read_for_hydration(&credential_reference, |op| match op {
+        tau_proto::ExtensionDataRequestOp::ReadFile { .. } => {
+            Ok(tau_proto::ExtensionDataValue::ReadFile {
+                contents: current_record.clone(),
+            })
+        }
+        tau_proto::ExtensionDataRequestOp::CompareAndSwapFile { contents, .. } => {
+            current_record = contents;
+            Ok(tau_proto::ExtensionDataValue::CompareAndSwapFile)
+        }
+        _ => panic!("unexpected storage operation"),
+    })
+    .expect("convert before rotation");
+    let converted_generation = blake3::hash(&current_record).to_hex().to_string();
+    let winner_record = credential_codec::encode(&credential_record::ChatGptOAuthCredential::from(
         winner.clone(),
     ))
     .expect("encode winning credential");
@@ -3726,6 +3743,9 @@ fn oauth_refresh_cas_and_reload_follow_credential_identity() {
     )
     .expect("losing CAS adopts same-account winner");
 
+    assert!(
+        matches!(&operations[1], tau_proto::ExtensionDataRequestOp::CompareAndSwapFile {expected_generation, ..} if expected_generation == &converted_generation)
+    );
     assert_eq!(refreshed, winner);
     assert!(results.is_empty(), "all expected Secret RPC operations ran");
     let paths = operations
@@ -4079,7 +4099,7 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
                         tau_proto::ExtensionDataRequestOp::ReadFile { .. }
                     ));
                     Ok(tau_proto::ExtensionDataValue::ReadFile {
-                        contents: serde_json::to_vec(
+                        contents: credential_codec::encode(
                             &credential_record::ChatGptOAuthCredential::from(original.clone()),
                         )
                         .expect("credential"),
@@ -4109,9 +4129,9 @@ fn maintenance_refresh_rejections_are_generation_scoped() {
             false,
             |_| {
                 Ok(tau_proto::ExtensionDataValue::ReadFile {
-                    contents: serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
-                        replacement.clone(),
-                    ))
+                    contents: credential_codec::encode(
+                        &credential_record::ChatGptOAuthCredential::from(replacement.clone()),
+                    )
                     .expect("replacement credential"),
                 })
             },

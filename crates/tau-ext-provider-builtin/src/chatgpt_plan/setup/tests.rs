@@ -9,13 +9,13 @@ use crate::chatgpt_plan::runtime::lock;
 /// Synthetic protected credential; no production issuer or token is involved.
 fn credential(token: &str) -> Credential {
     Credential::decode(
-        &serde_json::to_vec(&serde_json::json!({
+        &tau_provider::credential_codec::encode(&serde_json::json!({
             "version":0, "client_id":"oaiapp_fixture", "subject":"fixture",
             "email":null, "scopes":[tau_provider_chatgpt::PLAN_SCOPE],
             "access_token":token, "refresh_token":format!("refresh-{token}"),
             "id_token":null, "expires_at_ms":crate::now_ms()+3_600_000
         }))
-        .expect("fixture JSON"),
+        .expect("fixture CBOR"),
     )
     .expect("fixture credential")
 }

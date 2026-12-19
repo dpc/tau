@@ -666,8 +666,9 @@ impl SetupStore {
                 format!("configured named secret '{}' is unavailable", source.name),
             )
         })?;
-        serde_json::to_vec(&ApiKeyCredential::new(value.expose_secret().to_owned()))
-            .map_err(path_std_io::Error::other)
+        tau_provider::credential_codec::encode(&ApiKeyCredential::new(
+            value.expose_secret().to_owned(),
+        ))
     }
 
     /// Writes one Secret record while preserving the no-symlink private-tree

@@ -126,9 +126,9 @@ pub(crate) fn reply(request_id: String, due: bool) -> tau_proto::ExtensionDataRe
         request_id,
         result: tau_proto::ExtensionDataResultPayload::Ok {
             value: tau_proto::ExtensionDataValue::ReadFile {
-                contents: serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
-                    auth,
-                ))
+                contents: tau_provider::credential_codec::encode(
+                    &credential_record::ChatGptOAuthCredential::from(auth),
+                )
                 .expect("credential"),
             },
         },

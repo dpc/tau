@@ -1606,6 +1606,12 @@ identity keeps the existing host-local credential usable after the rename.
 The command rejects a missing, duplicated, or colliding profile name before
 renaming anything.
 
+Before upgrading, stop older Tau processes that share the same state directory.
+The built-in provider converts credentials from JSON to CBOR in place as it
+loads them, so you keep your logins and settings. Leave the Secret files where
+they are and keep their `.json` suffix. Older versions cannot read converted
+records.
+
 Settings contain backend and model metadata plus either a stable opaque
 credential identity and a closed credential-slot kind or, for supported local-compatible profiles, the exact
 explicit marker `"credential": {"kind": "none"}`. They never contain OAuth

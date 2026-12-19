@@ -405,10 +405,16 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
                     break;
                 }
             };
-            let record = serde_json::to_vec(&serde_json::json!({
-                "version": 0, "kind": "api_key", "value": value,
-            }))
-            .map_err(|error| HarnessError::Participant(error.to_string()))?;
+            let mut record = Vec::new();
+            ciborium::into_writer(
+                &serde_json::json!({
+                    "version": 0, "kind": "api_key", "value": value,
+                }),
+                &mut record,
+            )
+            .map_err(|_| {
+                HarnessError::Participant("could not encode named provider credential".into())
+            })?;
             publications.push((reference.path().as_str().to_owned(), record));
             if value.is_empty() {
                 diagnostics.push(ExtensionStartupDiagnostic {

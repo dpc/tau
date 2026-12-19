@@ -1372,7 +1372,7 @@ fn publish_credential_materializes_named_source_before_replacement() {
         )
         .expect("materialized credential");
     let parsed: crate::credential_record::ApiKeyCredential =
-        serde_json::from_slice(&before).expect("typed credential");
+        tau_provider::credential_codec::decode(&before).expect("typed credential");
     assert_eq!(parsed.into_value(), "resolved-value");
 
     std::fs::remove_file(source_path).expect("remove source");
@@ -1469,9 +1469,13 @@ fn publish_credential_enforces_materialized_named_secret_file_limit() {
     let settings = std::fs::read(config_path).expect("settings");
     std::fs::create_dir_all(temp.path().join("secrets")).expect("source root");
     let source_path = temp.path().join("secrets/setup_key.yaml");
-    let serialized_overhead = serde_json::to_vec(&ApiKeyCredential::new(String::new()))
-        .expect("empty typed credential")
-        .len();
+    // Use the same CBOR text length width as the near-limit key.
+    let sample = "x".repeat(65536);
+    let serialized_overhead =
+        tau_provider::credential_codec::encode(&ApiKeyCredential::new(sample.clone()))
+            .expect("typed credential")
+            .len()
+            - sample.len();
     let secret_limit =
         usize::try_from(MAX_SECRET_DATA_FILE_BYTES).expect("Secret limit fits usize");
     let exact_value = "x".repeat(secret_limit - serialized_overhead);
@@ -1641,7 +1645,7 @@ fn named_apply_blocks_on_instance_lock_and_publishes_coherent_pair() {
         ))
         .expect("credential");
     let credential: crate::credential_record::ApiKeyCredential =
-        serde_json::from_slice(&credential).expect("typed credential");
+        tau_provider::credential_codec::decode(&credential).expect("typed credential");
     assert_eq!(credential.into_value(), "named-value");
     assert!(
         temp.path()

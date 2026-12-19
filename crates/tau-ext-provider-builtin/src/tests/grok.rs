@@ -380,12 +380,17 @@ fn grok_automatic_retry_keeps_subject_and_registration_pin() {
         grok: RetryIdentity::from_backend(&initial),
     };
     assert!(pins.matches(&backend(credential("rotated", now_ms()))));
-    let other_subject = String::from_utf8(credential("other-login", now_ms()).encode())
-        .expect("UTF-8")
-        .replace("subject-a", "subject-b");
-    assert!(!pins.matches(&backend(
-        Credential::decode(other_subject.as_bytes()).expect("other subject")
-    )));
+    let mut other_subject =
+        serde_json::to_value(credential("other-login", now_ms())).expect("record");
+    other_subject["subject"] = serde_json::json!("subject-b");
+    assert!(
+        !pins.matches(&backend(
+            Credential::decode(
+                &tau_provider::credential_codec::encode(&other_subject).expect("bytes")
+            )
+            .expect("other subject")
+        ))
+    );
     let mut other_registration = profiles(&credential("same-subject", now_ms()));
     let BuiltinProviderProfile::Grok(profile) = other_registration
         .providers
@@ -428,7 +433,7 @@ fn grok_generation_handoff_preserves_only_unchanged_bearer_refresh_authority() {
         if !same_bearer {
             next["access_token"] = serde_json::json!("new-access");
         }
-        let bytes = serde_json::to_vec(&next).expect("bytes");
+        let bytes = tau_provider::credential_codec::encode(&next).expect("bytes");
         runtime.finish_grok_generation_changed(
             key,
             Credential::decode(&bytes).expect("new generation"),

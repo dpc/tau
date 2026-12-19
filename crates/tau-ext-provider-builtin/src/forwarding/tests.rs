@@ -143,9 +143,10 @@ impl Peer {
                 Input::Socket(r) => return *r,
                 Input::ExtensionDataRequest(req) => {
                     assert_eq!(req.scope, tau_proto::ExtensionDataScope::Secret);
-                    let contents = json!({"version":0,"kind":"api_key","value":self.key})
-                        .to_string()
-                        .into_bytes();
+                    let contents = tau_provider::credential_codec::encode(
+                        &json!({"version":0,"kind":"api_key","value":self.key}),
+                    )
+                    .expect("credential");
                     self.send(Output::ExtensionDataResult(Box::new(
                         tau_proto::ExtensionDataResult {
                             request_id: req.request_id,

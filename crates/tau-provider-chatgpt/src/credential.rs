@@ -79,7 +79,19 @@ impl Credential {
 
     /// Parse a protected record without granting authority to malformed state.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let credential: Self = serde_json::from_slice(bytes).map_err(|_| Error::InvalidResponse)?;
+        Self::validated(
+            tau_provider::credential_codec::decode(bytes).map_err(|_| Error::InvalidResponse)?,
+        )
+    }
+
+    /// Read only for setup or one-way conversion before runtime admission.
+    pub fn inspect(bytes: &[u8]) -> Result<Self, Error> {
+        Self::validated(
+            tau_provider::credential_codec::inspect(bytes).map_err(|_| Error::InvalidResponse)?,
+        )
+    }
+
+    fn validated(credential: Self) -> Result<Self, Error> {
         if credential.version != 0
             || !valid_client(&credential.client_id)
             || !valid_opaque(&credential.subject)
@@ -100,7 +112,7 @@ impl Credential {
 
     /// Serialize only for a protected atomic credential publication.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        serde_json::to_vec(self).map_err(|_| Error::InvalidResponse)
+        tau_provider::credential_codec::encode(self).map_err(|_| Error::InvalidResponse)
     }
 
     /// Issued client retained across expiry, revocation and local logout.

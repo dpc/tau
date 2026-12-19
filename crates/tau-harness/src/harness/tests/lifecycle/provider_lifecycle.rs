@@ -856,11 +856,12 @@ fn provider_startup_retains_materialized_settings_snapshot() {
     );
     assert!(bound_names["provider-work"].contains("provider_key"));
     assert!(diagnostics.is_empty());
-    let record: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(state.join(
+    let record: serde_json::Value = ciborium::from_reader(
+        std::fs::read(state.join(
             "secrets/ext/provider-work/providers/0123456789abcdef0123456789abcdef/api-key.json",
         ))
-        .expect("materialized record"),
+        .expect("materialized record")
+        .as_slice(),
     )
     .expect("typed record");
     assert_eq!(record["value"], "first-key");
@@ -1174,7 +1175,7 @@ fn provider_startup_missing_declaration_suppresses_stale_credential() {
     .expect("startup snapshot");
 
     let record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&credential).expect("credential"))
+        ciborium::from_reader(std::fs::read(&credential).expect("credential").as_slice())
             .expect("typed record");
     assert_eq!(record["value"], "");
     assert!(bound_names["provider-work"].contains("provider_key"));

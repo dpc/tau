@@ -204,7 +204,7 @@ fn publish_registration(
                 ProviderCredentialSlot::ChatGptPlan,
             ))
             .ok_or("existing registration missing")?;
-        selected = Some((reference.clone(), Credential::decode(bytes)?));
+        selected = Some((reference.clone(), Credential::inspect(bytes)?));
         let mut settings: serde_json::Value = serde_json::from_slice(&payload.settings)?;
         settings["credential"] = reference.to_value();
         payload.settings = serde_json::to_vec_pretty(&settings)?;
@@ -358,7 +358,7 @@ fn saved(
             ProviderCredentialSlot::ChatGptPlan,
         ))
         .ok_or("ChatGPT registration is missing; add a new chatgpt-plan provider")?;
-    Ok(Credential::decode(bytes)?)
+    Ok(Credential::inspect(bytes)?)
 }
 
 /// The runtime and setup resolve to the same state-root/instance lock domain.

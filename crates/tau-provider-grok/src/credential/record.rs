@@ -80,8 +80,22 @@ impl Credential {
         if 384 * 1024 < bytes.len() {
             return Err(Error::InvalidRecord);
         }
-        let wire: WireCredential =
-            serde_json::from_slice(bytes).map_err(|_| Error::InvalidRecord)?;
+        Self::validated(
+            tau_provider::credential_codec::decode(bytes).map_err(|_| Error::InvalidRecord)?,
+        )
+    }
+
+    /// Read only for setup or one-way conversion before runtime admission.
+    pub fn inspect(bytes: &[u8]) -> Result<Self, Error> {
+        if 384 * 1024 < bytes.len() {
+            return Err(Error::InvalidRecord);
+        }
+        Self::validated(
+            tau_provider::credential_codec::inspect(bytes).map_err(|_| Error::InvalidRecord)?,
+        )
+    }
+
+    fn validated(wire: WireCredential) -> Result<Self, Error> {
         let record = Self {
             version: wire.version,
             kind: wire.kind,
@@ -97,7 +111,7 @@ impl Credential {
     /// Encode exclusively for Secret storage, never diagnostics or journals.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        serde_json::to_vec(self).expect("validated Grok credentials serialize")
+        tau_provider::credential_codec::encode(self).expect("validated Grok credentials serialize")
     }
 
     /// Borrow the current bearer token without copying it into diagnostics.

@@ -83,9 +83,19 @@ limit below the protocol frame maximum. Each reader validates the opened
 descriptor as a regular file; on Unix a raced FIFO or special-file target is
 opened nonblocking and rejected.
 
-Version-zero credential records use a typed `kind`: `chatgpt_oauth` contains
-complete access token, refresh token, expiry, and account id; `api_key` contains
-the complete API-key value. Authenticated provider settings contain a typed
+Provider credentials are version-zero CBOR maps. The four slots (ChatGPT
+OAuth, ChatGPT plan registration, Grok OAuth, and API key) retain their
+opaque Secret paths, including the `.json` suffix. Setup can inspect existing
+JSON records without writing. During synchronous hydration, the
+provider converts a referenced, slot-validated JSON record in place using
+exact-byte compare-and-swap. If the bytes don't match, the provider reads the
+slot once more to honor a concurrent login or deletion. An unconfirmed
+conversion does not authorize use. Runtime readers and refresh
+accept only CBOR generations, so conversion never competes with publication
+after a single-use token exchange. See
+[GATE-no-backward-compatibility](GATE-no-backward-compatibility.md).
+
+Authenticated provider settings contain a typed
 credential reference into `providers/<provider>/`. Supported local-compatible
 profiles may instead select the exact `credential: {"kind":"none"}` form. That
 form authorizes unauthenticated requests without creating or reading a Secret
@@ -164,9 +174,10 @@ policy. Rejection does not mutate or migrate the persisted settings.
 An actually unavailable or undeclared bound source replaces the old materialization with
 an empty API-key record, suppresses that profile, and produces a mandatory
 source-name-only warning. Direct-entry records and explicit keyless settings
-have no binding and are never changed by startup refresh. Source I/O and decoding failures do not
-overwrite an older record: they fail a required provider or skip an optional
-provider with a redacted warning. Settings snapshot/materialization failures
+have no binding. Startup leaves their values unchanged. During hydration, the
+provider may change only the encoding of a direct-entry record. Source I/O and
+decoding failures do not overwrite an older record: they fail a required
+provider or skip an optional provider with a redacted warning. Settings snapshot/materialization failures
 follow the same required/optional policy. Memory-only harnesses take the same
 immutable credential-free settings snapshot for model advertisement, but
 perform no source resolution or credential materialization and omit all

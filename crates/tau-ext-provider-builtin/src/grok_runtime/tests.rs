@@ -146,7 +146,9 @@ fn grok_worker_secret_callbacks_suppress_exchanged_generation_not_readback() {
         let a = credential("admitted-a", 0);
         let b = credential("authoritative-b", 0);
         let c = credential("readback-c", 0);
-        let c_bytes = serde_json::to_vec_pretty(&c).expect("noncanonical C");
+        let reordered: std::collections::BTreeMap<String, serde_json::Value> =
+            tau_provider::credential_codec::decode(&c.encode()).expect("fields");
+        let c_bytes = tau_provider::credential_codec::encode(&reordered).expect("noncanonical C");
         let c_generation = blake3::hash(&c_bytes);
         assert_ne!(c_generation, blake3::hash(&c.encode()));
         let key_a = stage(runtime.state_mut(), "initial", &a).expect("initial flight");

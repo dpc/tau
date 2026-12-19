@@ -268,9 +268,11 @@ impl Secret {
             return None;
         }
         Some(
-            serde_json::from_slice::<crate::credential_record::ApiKeyCredential>(&contents)
-                .ok()?
-                .into_value(),
+            tau_provider::credential_codec::decode::<crate::credential_record::ApiKeyCredential>(
+                &contents,
+            )
+            .ok()?
+            .into_value(),
         )
     }
 }
