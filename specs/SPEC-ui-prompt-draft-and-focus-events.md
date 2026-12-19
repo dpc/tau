@@ -48,6 +48,8 @@ escaped forms, it publishes the canonical command text with `<redacted>` in
 place of the arguments. If edits make the command unrecognizable, snapshots
 of that protected draft omit text until the draft is reset or submitted.
 Retargeting the draft or clearing it with Ctrl-C preserves its protection.
+When a rejected submission is restored to the editor, its draft protection
+is restored too.
 `None` is omitted from the wire representation rather than
 serialized as `null`. Modern producers use `Some(agent_id)` for an existing
 viewed transcript and `None` for an unscoped or new-agent draft. Absence must

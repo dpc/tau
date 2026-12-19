@@ -3879,13 +3879,22 @@ fn rejected_create_midpoint_buffer_mutation_blocks_draft_restore() {
 /// the exact text only while the created-agent epoch still owns the editor.
 #[test]
 fn created_initial_prompt_failure_restores_owned_draft() {
-    let (_term, handle, _vt) = Term::new_virtual(
+    const SECRET: &str = "PRIVATE_INITIAL_PROMPT";
+    let (term, handle, _input) = Term::new_virtual(
         80,
         24,
         "> ",
         Box::new(std::io::sink()),
         tau_cli_term::CursorShape::Bar,
     );
+    handle.set_sensitive_prompt_policy(crate::chat::redact_sensitive_draft);
+    handle.set_buffer(format!(":email auth google finish {SECRET}"), 0);
+    handle.set_buffer(SECRET.to_owned(), SECRET.len());
+    assert!(matches!(
+        term.trigger_submit_or_accept_completion(),
+        tau_cli_term_raw::Event::Line(line, _) if line == SECRET
+    ));
+    let editor_revision = handle.last_submitted_buffer_revision().expect("submission");
     let mut renderer = super::EventRenderer::new(
         handle.clone(),
         tau_cli_term::CompletionData::new(),
@@ -3895,15 +3904,26 @@ fn created_initial_prompt_failure_restores_owned_draft() {
     let request = crate::ui_prompt::create_user_agent_prompt(
         &"s1".parse().expect("valid session id"),
         "engineer",
-        "retry me",
+        SECRET,
         CreateUserAgentPromptOptions::default(),
     );
     let request_id = request.request_id.clone();
     let ctx_id = request.ctx_id.clone().expect("create prompt context");
     {
         let mut intent = selected.lock().expect("selection intent");
-        *intent = SelectionIntent::test_creating(3, request.clone(), 3, 0);
+        *intent = SelectionIntent::test_creating(3, request.clone(), 3, editor_revision);
     }
+    let drafts = path_std_sync::Arc::new((
+        path_std_sync::Mutex::new(DraftSlot {
+            send_content: true,
+            ..Default::default()
+        }),
+        path_std_sync::Condvar::new(),
+    ));
+    renderer.set_draft_retargeter(
+        drafts.clone(),
+        path_std_sync::Arc::new(path_std_sync::Mutex::new("s1".parse().expect("session"))),
+    );
     renderer.handle(&tau_proto::Event::UiCreateAgentResult(
         tau_proto::UiCreateAgentResult {
             request_id: request.request_id,
@@ -3925,10 +3945,14 @@ fn created_initial_prompt_failure_restores_owned_draft() {
         },
     ));
 
-    assert_eq!(handle.get_buffer(), "retry me");
+    assert_eq!(handle.get_buffer(), SECRET);
     let intent = selected.lock().expect("selection intent");
-    assert_eq!(intent.editable_draft(), "retry me");
+    assert_eq!(intent.editable_draft(), SECRET);
     assert!(!intent.has_pending_initial_prompt());
+    let slot = drafts.0.lock().expect("drafts");
+    let (_, draft) = slot.pending.as_ref().expect("recovered draft snapshot");
+    assert_eq!(draft.target_agent_id, Some(agent_id("created-agent")));
+    assert_eq!(draft.text, None);
 }
 
 /// A raw editor mutation between initial-prompt failure claiming and

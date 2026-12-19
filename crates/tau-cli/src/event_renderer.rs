@@ -4590,7 +4590,7 @@ impl EventRenderer {
                 self.resources
                     .handle
                     .terminal_handle()
-                    .set_buffer_if_revision(editor_revision, text.to_owned(), text.len())
+                    .restore_submitted_buffer(editor_revision, text.to_owned())
             });
         if !restored {
             return false;

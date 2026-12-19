@@ -41,8 +41,8 @@ pub(super) struct PromptEditorState {
     pub(super) completion_generation: u64,
     /// Interaction in which a preview was asynchronously restored.
     pub(super) retired_preview: Option<u64>,
-    /// Exact post-clear revision captured for the most recently submitted line.
-    pub(super) last_submitted_revision: Option<u64>,
+    /// Exact post-clear revision and pre-clear protection of the latest line.
+    pub(super) last_submission: Option<(u64, bool)>,
     /// Byte offset of the input cursor.
     pub(super) cursor: usize,
     /// Visual column the cursor "wants" to be on for vertical motion
@@ -126,7 +126,7 @@ impl PromptEditorState {
             revision: 0,
             completion_generation: 0,
             retired_preview: None,
-            last_submitted_revision: None,
+            last_submission: None,
             cursor: 0,
             sticky_col: None,
             input_history: Vec::new(),

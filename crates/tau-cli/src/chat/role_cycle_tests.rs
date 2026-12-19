@@ -471,6 +471,92 @@ fn empty_submit_in_create_composer_does_not_stage_request() {
     assert!(routing.has_pending_create());
 }
 
+/// Local routing refusals return the text to the editor without publishing it.
+#[test]
+fn local_submission_rejection_keeps_recovered_draft_private() {
+    const SECRET: &str = "PRIVATE_RECOVERED_DRAFT";
+    let (term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
+        80,
+        24,
+        "> ",
+        Box::new(std::io::sink()),
+        tau_cli_term::CursorShape::Bar,
+    );
+    handle.set_sensitive_prompt_policy(redact_sensitive_draft);
+    let routing = routing_state(
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Default::default())),
+        Arc::new(Mutex::new(Default::default())),
+    );
+    let session: tau_proto::SessionId = "s1".parse().expect("session");
+    let slot = (
+        Mutex::new(DraftSlot {
+            send_content: true,
+            ..Default::default()
+        }),
+        Condvar::new(),
+    );
+    for target in [
+        UiTarget::Overview,
+        UiTarget::Viewing(agent_id("gone")),
+        UiTarget::Creating,
+    ] {
+        routing.set_target(target.clone());
+        if target == UiTarget::Creating {
+            routing
+                .stage_create(
+                    create_user_agent_prompt(&session, "engineer", "pending", Default::default()),
+                    0,
+                    None,
+                )
+                .expect("pending create");
+        }
+        handle.set_buffer(format!(":gccp connect {SECRET}"), 0);
+        handle.set_buffer(SECRET.to_owned(), SECRET.len());
+        let tau_cli_term_raw::Event::Line(line, submission) =
+            term.trigger_submit_or_accept_completion()
+        else {
+            panic!("expected submitted line");
+        };
+        assert_eq!(line, SECRET);
+        assert_eq!(handle.draft_snapshot(), (String::new(), false));
+        if target == UiTarget::Creating {
+            assert!(
+                route_create_submission(&routing, &handle, &line, None, || {
+                    panic!("a second create must not be constructed");
+                })
+                .is_err()
+            );
+        } else {
+            assert!(
+                route_prompt_submission(
+                    &routing,
+                    target,
+                    &handle,
+                    &session,
+                    &line,
+                    PromptCommandHandling::Interpret,
+                    submission,
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(handle.get_buffer(), SECRET);
+        queue_prompt_draft_snapshot(&slot, session.clone(), None, handle.draft_snapshot());
+        assert_eq!(
+            slot.0
+                .lock()
+                .expect("draft")
+                .pending
+                .as_ref()
+                .expect("published draft")
+                .1
+                .text,
+            None
+        );
+    }
+}
+
 /// Production create routing stages the exact post-submit revision, suppresses
 /// repeated pending submissions, and preserves both recovery owners.
 #[test]

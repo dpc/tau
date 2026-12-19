@@ -3813,9 +3813,11 @@ impl<'a> TerminalInputSession<'a> {
         let Some(message) = message else {
             return false;
         };
-        self.term.handle().set_buffer(text.to_owned(), text.len());
+        let restored = restore_submitted_input(self.term.handle(), text);
         self.output.command_feedback(&message);
-        self.update_draft();
+        if restored {
+            self.update_draft();
+        }
         true
     }
 
@@ -4752,12 +4754,7 @@ impl<'a> TerminalInputSession<'a> {
         let submission = match self.ctx.shell_admission.reserve(command) {
             Ok(submission) => submission,
             Err(error) => {
-                let handle = self.term.handle();
-                if handle.set_buffer_if_revision(
-                    submitted_editor_revision(handle),
-                    text.to_owned(),
-                    text.len(),
-                ) {
+                if restore_submitted_input(self.term.handle(), text) {
                     self.update_draft();
                 }
                 self.output.command_feedback(error);
@@ -5620,6 +5617,11 @@ fn submitted_editor_revision(handle: &tau_cli_term::TermHandle) -> u64 {
         .unwrap_or_else(|| handle.get_buffer_revision())
 }
 
+/// Returns a locally refused line to the draft that owned the submission.
+fn restore_submitted_input(handle: &tau_cli_term::TermHandle, text: &str) -> bool {
+    handle.restore_submitted_buffer(submitted_editor_revision(handle), text.to_owned())
+}
+
 /// Resolve one prompt against the current input target. Only creation mode
 /// delegates to staged creation; overview and stale views retain the draft.
 fn route_prompt_submission(
@@ -5634,13 +5636,13 @@ fn route_prompt_submission(
     let target_agent_id = match target {
         UiTarget::Creating => return Ok(None),
         UiTarget::InitialOverview | UiTarget::Overview => {
-            handle.set_buffer(text.to_owned(), text.len());
+            restore_submitted_input(handle, text);
             return Err("Select an existing agent or use :agent new.".into());
         }
         UiTarget::Viewing(id) => id,
     };
     if !locked(&routing.agent_navigation).is_live(&target_agent_id) {
-        handle.set_buffer(text.to_owned(), text.len());
+        restore_submitted_input(handle, text);
         return Err(format!(
             "Agent {target_agent_id} is unavailable. For a completed delegate, use :agent load {target_agent_id}, then submit again."
         ));
@@ -5680,13 +5682,13 @@ fn route_create_submission(
         return Ok(None);
     }
     if routing.has_pending_create() {
-        handle.set_buffer(text.to_owned(), text.len());
+        restore_submitted_input(handle, text);
         return Err("Agent creation is already pending.");
     }
     let request = make_request();
     let editor_revision = submitted_editor_revision(handle);
     if let Err(message) = routing.stage_create(request.clone(), editor_revision, shell) {
-        handle.set_buffer(text.to_owned(), text.len());
+        restore_submitted_input(handle, text);
         return Err(message);
     }
     Ok(Some(request))

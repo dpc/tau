@@ -599,6 +599,23 @@ impl SharedState {
         self.editor.current_redo.clear();
     }
 
+    /// Installs a replacement buffer after its caller verifies editor
+    /// ownership.
+    fn replace_buffer(&mut self, text: String, cursor: usize) {
+        self.editor.revision = self.editor.revision.wrapping_add(1);
+        self.advance_completion_generation();
+        let new_cursor = clamp_cursor_to_grapheme_boundary(&text, cursor);
+        self.editor.buffer = text;
+        let abandoned_history_nav = self.editor.history_nav.take().is_some();
+        self.editor.completion = None;
+        self.editor.current_undo.clear();
+        self.editor.current_redo.clear();
+        self.write_cursor(new_cursor);
+        if abandoned_history_nav {
+            self.limit_input_history();
+        }
+    }
+
     /// Retire the previous token range under the same lock as the edit
     /// so concurrent retirement cannot restore over it.
     fn finish_buffer_edit(&mut self) {
@@ -2411,7 +2428,10 @@ impl TermHandle {
     /// Returns the exact editor revision captured after the most recent raw
     /// line submission cleared the prompt.
     pub fn last_submitted_buffer_revision(&self) -> Option<u64> {
-        self.lock().editor.last_submitted_revision
+        self.lock()
+            .editor
+            .last_submission
+            .map(|(revision, _)| revision)
     }
 
     /// Replaces the input buffer and cursor position. Also clears
@@ -2423,18 +2443,7 @@ impl TermHandle {
         if st.editor.pending_paste.is_some() || st.editor.clipboard.busy() {
             return;
         }
-        st.editor.revision = st.editor.revision.wrapping_add(1);
-        st.advance_completion_generation();
-        let new_cursor = clamp_cursor_to_grapheme_boundary(&text, cursor);
-        st.editor.buffer = text;
-        let abandoned_history_nav = st.editor.history_nav.take().is_some();
-        st.editor.completion = None;
-        st.editor.current_undo.clear();
-        st.editor.current_redo.clear();
-        st.write_cursor(new_cursor);
-        if abandoned_history_nav {
-            st.limit_input_history();
-        }
+        st.replace_buffer(text, cursor);
     }
 
     /// Replaces the input buffer only if no raw or external editor mutation has
@@ -2445,6 +2454,23 @@ impl TermHandle {
         text: String,
         cursor: usize,
     ) -> bool {
+        self.replace_buffer_if_revision(expected_revision, text, cursor, false)
+    }
+
+    /// Restores a rejected submission without overwriting newer edits and
+    /// reinstates the protection captured for that exact submission.
+    pub fn restore_submitted_buffer(&self, expected_revision: u64, text: String) -> bool {
+        let cursor = text.len();
+        self.replace_buffer_if_revision(expected_revision, text, cursor, true)
+    }
+
+    fn replace_buffer_if_revision(
+        &self,
+        expected_revision: u64,
+        text: String,
+        cursor: usize,
+        restoring_submission: bool,
+    ) -> bool {
         let mut st = self.lock();
         if st.editor.pending_paste.is_some()
             || st.editor.clipboard.busy()
@@ -2452,18 +2478,10 @@ impl TermHandle {
         {
             return false;
         }
-        st.editor.revision = st.editor.revision.wrapping_add(1);
-        st.advance_completion_generation();
-        let new_cursor = clamp_cursor_to_grapheme_boundary(&text, cursor);
-        st.editor.buffer = text;
-        let abandoned_history_nav = st.editor.history_nav.take().is_some();
-        st.editor.completion = None;
-        st.editor.current_undo.clear();
-        st.editor.current_redo.clear();
-        st.write_cursor(new_cursor);
-        if abandoned_history_nav {
-            st.limit_input_history();
+        if restoring_submission && st.editor.last_submission == Some((expected_revision, true)) {
+            st.editor.modal.copy_blocked = true;
         }
+        st.replace_buffer(text, cursor);
         true
     }
 
@@ -4603,6 +4621,7 @@ impl Term {
                 });
             st.editor.history_nav = None;
             let line = st.editor.buffer.clone();
+            let copy_blocked = st.editor.modal.copy_blocked;
             st.push_current_as_history_entry(!self.defer_submitted_input_history_limit);
             // Empty submissions skip history and retain undo by default. A
             // protected draft must not carry those snapshots across the reset.
@@ -4617,7 +4636,7 @@ impl Term {
                 .input_history
                 .last()
                 .is_some_and(|draft| draft.buffer == line);
-            st.editor.last_submitted_revision = Some(st.editor.revision);
+            st.editor.last_submission = Some((st.editor.revision, copy_blocked));
             line
         };
         tracing::trace!(
