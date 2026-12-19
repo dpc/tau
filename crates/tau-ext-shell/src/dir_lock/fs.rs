@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 use tau_proto::{AgentId, ToolCallId};
 
 use super::{
-    AbandonedLock, AutoDirLockGuard, AutoLockToken, DirLockAutoId, DirLockManager, DirLockWaiterId,
-    DirLockWakeGeneration, ForceUnlockedLock, FsRegistryGeneration, LockAcquireError,
-    LockWaitPolicy, ManualLockAcquireError, UnlockOwnerScope, WaitKind, dirs_overlap,
-    normalize_lock_dirs, paths_overlap,
+    AbandonedLock, AutoDirLockGuard, AutoLockToken, BlockerKind, DirLockAutoId, DirLockManager,
+    DirLockWaiterId, DirLockWakeGeneration, ForceUnlockedLock, FsRegistryGeneration,
+    LockAcquireError, LockWaitPolicy, ManualLockAcquireError, UnlockOwnerScope, WaitKind,
+    dirs_overlap, normalize_lock_dirs, paths_overlap,
 };
 
 // Keep at zero per `GATE-no-backward-compatibility`.
@@ -797,12 +797,13 @@ enum FsManualOutcome {
 impl FsRegistry {
     /// Describe one actual admission blocker using full instance-aware
     /// ownership.
-    fn wait_blocker(&self, pos: usize) -> Option<super::WaitBlocker> {
-        let waiter = self.waiters.get(pos)?;
-        let owner = &waiter.owner;
-        let dirs = &waiter.dirs;
-        let kind = waiter.kind;
-        let reentry = kind == WaitKind::Automatic && self.manual_covers(owner, dirs);
+    fn active_conflict(
+        &self,
+        owner: &FsOwner,
+        dirs: &[PathBuf],
+        kind: WaitKind,
+        reentry: bool,
+    ) -> Option<(&AgentId, BlockerKind, &Path)> {
         for lock in &self.automatic {
             if reentry && &lock.owner == owner && self.manual_covers(owner, &lock.dirs) {
                 continue;
@@ -812,11 +813,7 @@ impl FsRegistry {
                 .iter()
                 .find(|active| dirs.iter().any(|dir| paths_overlap(active, dir)))
             {
-                return Some(super::WaitBlocker::new(
-                    &lock.owner.agent_id,
-                    super::BlockerKind::Automatic,
-                    dir,
-                ));
+                return Some((&lock.owner.agent_id, BlockerKind::Automatic, dir));
             }
         }
         for lock in &self.manual {
@@ -824,12 +821,20 @@ impl FsRegistry {
                 continue;
             }
             if dirs.iter().any(|dir| paths_overlap(&lock.dir, dir)) {
-                return Some(super::WaitBlocker::new(
-                    &lock.owner.agent_id,
-                    super::BlockerKind::Manual,
-                    &lock.dir,
-                ));
+                return Some((&lock.owner.agent_id, BlockerKind::Manual, &lock.dir));
             }
+        }
+        None
+    }
+
+    fn wait_blocker(&self, pos: usize) -> Option<super::WaitBlocker> {
+        let waiter = self.waiters.get(pos)?;
+        let owner = &waiter.owner;
+        let dirs = &waiter.dirs;
+        let kind = waiter.kind;
+        let reentry = self.manual_reentry(owner, dirs, kind);
+        if let Some((agent, blocker, dir)) = self.active_conflict(owner, dirs, kind, reentry) {
+            return Some(super::WaitBlocker::new(agent, blocker, dir));
         }
         if !reentry {
             for earlier in self.waiters.iter().take(pos) {
@@ -840,7 +845,7 @@ impl FsRegistry {
                 {
                     return Some(super::WaitBlocker::new(
                         &earlier.owner.agent_id,
-                        super::BlockerKind::EarlierQueued,
+                        BlockerKind::EarlierQueued,
                         dir,
                     ));
                 }
@@ -891,9 +896,13 @@ impl FsRegistry {
     }
 
     fn can_grant_now(&self, owner: &FsOwner, dirs: &[PathBuf], kind: WaitKind) -> bool {
-        let bypass_queue = kind == WaitKind::Automatic && self.manual_covers(owner, dirs);
-        (bypass_queue || !self.has_overlapping_waiter(dirs))
-            && !self.has_conflict(owner, dirs, kind)
+        let reentry = self.manual_reentry(owner, dirs, kind);
+        (reentry || !self.has_overlapping_waiter(dirs))
+            && self.active_conflict(owner, dirs, kind, reentry).is_none()
+    }
+
+    fn manual_reentry(&self, owner: &FsOwner, dirs: &[PathBuf], kind: WaitKind) -> bool {
+        kind == WaitKind::Automatic && self.manual_covers(owner, dirs)
     }
 
     fn manual_covers(&self, owner: &FsOwner, dirs: &[PathBuf]) -> bool {
@@ -911,10 +920,11 @@ impl FsRegistry {
         let Some(waiter) = self.waiters.get(pos) else {
             return false;
         };
-        let bypass_queue =
-            waiter.kind == WaitKind::Automatic && self.manual_covers(&waiter.owner, &waiter.dirs);
-        (bypass_queue || !self.has_earlier_overlapping_waiter(pos))
-            && !self.has_conflict(&waiter.owner, &waiter.dirs, waiter.kind)
+        let reentry = self.manual_reentry(&waiter.owner, &waiter.dirs, waiter.kind);
+        (reentry || !self.has_earlier_overlapping_waiter(pos))
+            && self
+                .active_conflict(&waiter.owner, &waiter.dirs, waiter.kind, reentry)
+                .is_none()
     }
 
     fn has_overlapping_waiter(&self, dirs: &[PathBuf]) -> bool {
@@ -931,29 +941,6 @@ impl FsRegistry {
             .iter()
             .take(pos)
             .any(|earlier| dirs_overlap(&earlier.dirs, &waiter.dirs))
-    }
-
-    fn has_conflict(&self, owner: &FsOwner, dirs: &[PathBuf], kind: WaitKind) -> bool {
-        let manual_reentry = kind == WaitKind::Automatic && self.manual_covers(owner, dirs);
-        if self.automatic.iter().any(|lock| {
-            let same_owner_reentry =
-                manual_reentry && &lock.owner == owner && self.manual_covers(owner, &lock.dirs);
-            !same_owner_reentry
-                && lock
-                    .dirs
-                    .iter()
-                    .any(|active| dirs.iter().any(|dir| paths_overlap(active, dir)))
-        }) {
-            return true;
-        }
-        self.manual.iter().any(|lock| {
-            let same_owner_reentry =
-                &lock.owner == owner && kind == WaitKind::Automatic && manual_reentry;
-            if &lock.owner == owner && (kind == WaitKind::Manual || same_owner_reentry) {
-                return false;
-            }
-            dirs.iter().any(|dir| paths_overlap(&lock.dir, dir))
-        })
     }
 
     fn abandoned_blocker(

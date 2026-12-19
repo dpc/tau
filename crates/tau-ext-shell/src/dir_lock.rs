@@ -967,7 +967,7 @@ impl DirLockManager {
         let cancelled = state.waiters.len();
         state.manual.clear();
         state.waiters.clear();
-        if 0 < removed + cancelled {
+        if removed != 0 || cancelled != 0 {
             state.record_wake();
             self.inner.changed.notify_all();
         }
@@ -1066,37 +1066,13 @@ impl DirLockManager {
             self.notify_lock_waiters();
             return result;
         }
-        let mut state = self.inner.state.lock().expect("dir lock state poisoned");
-        let removed = state.manual.len();
-        let cancelled = state.waiters.len();
-        state.manual.clear();
-        state.waiters.clear();
-        if 0 < removed + cancelled {
-            state.record_wake();
-            self.inner.changed.notify_all();
-        }
-        (removed, cancelled)
+        self.clear_memory_locks_and_waiters()
     }
 
     /// Disable directory locking by releasing manual locks and cancelling
     /// queued waiters.
     pub(crate) fn disable(&self) -> (usize, usize) {
-        let _admission = self.backend_admission_gate();
-        if let Some(backend) = self.fs_backend() {
-            let result = backend.shutdown();
-            self.notify_lock_waiters();
-            return result;
-        }
-        let mut state = self.inner.state.lock().expect("dir lock state poisoned");
-        let removed_manual = state.manual.len();
-        let cancelled_waiters = state.waiters.len();
-        state.manual.clear();
-        state.waiters.clear();
-        if 0 < removed_manual || 0 < cancelled_waiters {
-            state.record_wake();
-            self.inner.changed.notify_all();
-        }
-        (removed_manual, cancelled_waiters)
+        self.shutdown()
     }
 
     fn release_auto(&self, token: &AutoLockToken) {
@@ -1121,12 +1097,13 @@ impl DirLockManager {
 
 impl LockState {
     /// Describe one actual admission blocker, preferring a current holder.
-    fn wait_blocker(&self, pos: usize) -> Option<WaitBlocker> {
-        let waiter = self.waiters.get(pos)?;
-        let owner = &waiter.owner;
-        let dirs = &waiter.dirs;
-        let kind = waiter.kind;
-        let reentry = kind == WaitKind::Automatic && self.manual_covers(owner, dirs);
+    fn active_conflict(
+        &self,
+        owner: &AgentId,
+        dirs: &[PathBuf],
+        kind: WaitKind,
+        reentry: bool,
+    ) -> Option<(&AgentId, BlockerKind, &Path)> {
         for lock in &self.automatic {
             if reentry && &lock.owner == owner && self.manual_covers(owner, &lock.dirs) {
                 continue;
@@ -1136,7 +1113,7 @@ impl LockState {
                 .iter()
                 .find(|active| dirs.iter().any(|dir| paths_overlap(active, dir)))
             {
-                return Some(WaitBlocker::new(&lock.owner, BlockerKind::Automatic, dir));
+                return Some((&lock.owner, BlockerKind::Automatic, dir));
             }
         }
         for lock in &self.manual {
@@ -1144,12 +1121,20 @@ impl LockState {
                 continue;
             }
             if dirs.iter().any(|dir| paths_overlap(&lock.dir, dir)) {
-                return Some(WaitBlocker::new(
-                    &lock.owner,
-                    BlockerKind::Manual,
-                    &lock.dir,
-                ));
+                return Some((&lock.owner, BlockerKind::Manual, &lock.dir));
             }
+        }
+        None
+    }
+
+    fn wait_blocker(&self, pos: usize) -> Option<WaitBlocker> {
+        let waiter = self.waiters.get(pos)?;
+        let owner = &waiter.owner;
+        let dirs = &waiter.dirs;
+        let kind = waiter.kind;
+        let reentry = self.manual_reentry(owner, dirs, kind);
+        if let Some((agent, blocker, dir)) = self.active_conflict(owner, dirs, kind, reentry) {
+            return Some(WaitBlocker::new(agent, blocker, dir));
         }
         if !reentry {
             for earlier in self.waiters.iter().take(pos) {
@@ -1234,16 +1219,13 @@ impl LockState {
     }
 
     fn can_grant_now(&self, owner: &AgentId, dirs: &[PathBuf], kind: WaitKind) -> bool {
-        let bypass_queue = self.can_bypass_queue(owner, dirs, kind);
-        (bypass_queue || !self.has_overlapping_waiter(dirs))
-            && !self.has_conflict(owner, dirs, kind)
+        let reentry = self.manual_reentry(owner, dirs, kind);
+        (reentry || !self.has_overlapping_waiter(dirs))
+            && self.active_conflict(owner, dirs, kind, reentry).is_none()
     }
 
-    fn can_bypass_queue(&self, owner: &AgentId, dirs: &[PathBuf], kind: WaitKind) -> bool {
-        match kind {
-            WaitKind::Manual => false,
-            WaitKind::Automatic => self.manual_covers(owner, dirs),
-        }
+    fn manual_reentry(&self, owner: &AgentId, dirs: &[PathBuf], kind: WaitKind) -> bool {
+        kind == WaitKind::Automatic && self.manual_covers(owner, dirs)
     }
 
     fn manual_covers(&self, owner: &AgentId, dirs: &[PathBuf]) -> bool {
@@ -1261,9 +1243,11 @@ impl LockState {
         let Some(waiter) = self.waiters.get(pos) else {
             return false;
         };
-        (self.can_bypass_queue(&waiter.owner, &waiter.dirs, waiter.kind)
-            || !self.has_earlier_overlapping_waiter(pos))
-            && !self.has_conflict(&waiter.owner, &waiter.dirs, waiter.kind)
+        let reentry = self.manual_reentry(&waiter.owner, &waiter.dirs, waiter.kind);
+        (reentry || !self.has_earlier_overlapping_waiter(pos))
+            && self
+                .active_conflict(&waiter.owner, &waiter.dirs, waiter.kind, reentry)
+                .is_none()
     }
 
     fn has_overlapping_waiter(&self, dirs: &[PathBuf]) -> bool {
@@ -1280,34 +1264,6 @@ impl LockState {
             .iter()
             .take(pos)
             .any(|earlier| dirs_overlap(&earlier.dirs, &waiter.dirs))
-    }
-
-    fn has_conflict(&self, owner: &AgentId, dirs: &[PathBuf], kind: WaitKind) -> bool {
-        let manual_reentry = kind == WaitKind::Automatic && self.manual_covers(owner, dirs);
-        if self.automatic.iter().any(|lock| {
-            let same_owner_reentry =
-                manual_reentry && &lock.owner == owner && self.manual_covers(owner, &lock.dirs);
-            !same_owner_reentry
-                && lock
-                    .dirs
-                    .iter()
-                    .any(|active| dirs.iter().any(|dir| paths_overlap(active, dir)))
-        }) {
-            return true;
-        }
-
-        self.manual.iter().any(|lock| {
-            let same_owner_reentry =
-                &lock.owner == owner && kind == WaitKind::Automatic && manual_reentry;
-            if &lock.owner == owner && (kind == WaitKind::Manual || same_owner_reentry) {
-                return false;
-            }
-            match kind {
-                WaitKind::Manual | WaitKind::Automatic => {
-                    dirs.iter().any(|dir| paths_overlap(&lock.dir, dir))
-                }
-            }
-        })
     }
 
     fn abandoned_blocker(

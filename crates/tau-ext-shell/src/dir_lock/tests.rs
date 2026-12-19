@@ -328,8 +328,8 @@ fn wait_diagnostics_identify_holders_and_preserve_cancellation() {
     }
 }
 
-/// A queued parent can block a child after the active holder leaves; report the
-/// queued owner rather than inventing a current lock holder.
+/// Prefer the automatic child guard, then the manual parent lock, then the
+/// earlier queued parent request once both holders leave.
 #[test]
 fn wait_diagnostics_identify_earlier_overlapping_request() {
     for filesystem in [false, true] {
@@ -339,10 +339,25 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
         } else {
             DirLockManager::default()
         };
-        let guard = manager
+        // The same visible agent in a different FS instance is still an
+        // outsider.
+        let (holder, owner) = if filesystem {
+            (filesystem_lock_manager(tempdir.path()), agent_id("later"))
+        } else {
+            (manager.clone(), agent_id("holder"))
+        };
+        holder
+            .acquire_manual(
+                "parent".into(),
+                owner.clone(),
+                path("/diagnostic/parent"),
+                || {},
+            )
+            .expect("manual");
+        let guard = holder
             .acquire_auto(
                 ToolCallId::new("holder"),
-                agent_id("holder"),
+                owner.clone(),
                 vec![path("/diagnostic/parent/child")],
                 || {},
             )
@@ -366,7 +381,6 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
         ready_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("queued");
-        drop(guard);
         let invoke = ToolStarted {
             model_visible_name: None,
             parent_call_id: None,
@@ -377,6 +391,37 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
             agent_id: agent_id("later"),
             originator: tau_proto::PromptOriginator::User,
         };
+        let child = path("/diagnostic/parent/child/deeper");
+        let (mut progress, dirs) = waiting_progress(&invoke, std::slice::from_ref(&child), None);
+        let probe = manager.acquire_auto(
+            invoke.call_id.clone(),
+            invoke.agent_id.clone(),
+            vec![child],
+            || {
+                manager.annotate_wait_progress(&mut progress, &dirs);
+                assert!(
+                    progress
+                        .message
+                        .as_deref()
+                        .expect("auto blocker")
+                        .contains("automatic lock, directory /diagnostic/parent/child;")
+                );
+                drop(guard);
+                manager.annotate_wait_progress(&mut progress, &dirs);
+                assert!(
+                    progress
+                        .message
+                        .as_deref()
+                        .expect("manual blocker")
+                        .contains("manual lock, directory /diagnostic/parent;")
+                );
+                assert!(manager.cancel_waiting_call(&invoke.call_id));
+            },
+        );
+        assert!(matches!(probe, Err(LockAcquireError::Cancelled)));
+        holder
+            .unlock_manual(&owner, Path::new("/diagnostic/parent"))
+            .expect("unlock");
         let requested = path("/diagnostic/parent/other");
         let (mut progress, dirs) =
             waiting_progress(&invoke, std::slice::from_ref(&requested), None);
