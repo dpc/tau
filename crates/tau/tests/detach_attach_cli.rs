@@ -121,8 +121,12 @@ impl TestEnvironment {
 
     /// Returns the sole runtime claim path once the harness publishes it.
     fn wait_for_metadata(&self) -> PathBuf {
+        self.wait_for_metadata_until(Instant::now() + Duration::from_secs(10))
+    }
+
+    /// Share the startup deadline with checks that require a published claim.
+    fn wait_for_metadata_until(&self, deadline: Instant) -> PathBuf {
         let harnesses = self.runtime_dir.join("tau/harnesses/claims");
-        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let metadata = std::fs::read_dir(&harnesses).ok().and_then(|entries| {
                 entries
@@ -2522,7 +2526,8 @@ fn assert_created_session_server_handles_stock_attach_signal_and_strict_resume(s
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn foreground server");
-    let metadata = environment.wait_for_metadata();
+    let startup_deadline = Instant::now() + Duration::from_secs(10);
+    let metadata = environment.wait_for_metadata_until(startup_deadline);
     let socket = environment.socket_for_claim(&metadata);
     let children_path = PathBuf::from(format!(
         "/proc/{}/task/{}/children",
@@ -2539,13 +2544,35 @@ fn assert_created_session_server_handles_stock_attach_signal_and_strict_resume(s
         "serve acceptance must exercise supervised extension teardown"
     );
 
-    let listed = environment
-        .command()
-        .args(["session", "list", "--json"])
-        .output()
-        .expect("list served session");
-    assert!(listed.status.success(), "session list failed");
-    assert!(String::from_utf8_lossy(&listed.stdout).contains(&session_id));
+    // A published claim can outpace the first 250 ms admission probe. Only
+    // retry a snapshot that explicitly reports our sole claim as incomplete.
+    loop {
+        let listed = environment
+            .command()
+            .args(["session", "list", "--json"])
+            .output()
+            .expect("list served session");
+        assert!(listed.status.success(), "session list failed: {listed:?}");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&listed.stdout).expect("session list JSON");
+        if rows.is_empty()
+            && listed
+                .stderr
+                .starts_with(b"warning: omitted 1 contended runtime claim")
+        {
+            assert!(
+                Instant::now() < startup_deadline,
+                "incomplete session list: {listed:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        assert!(
+            rows.iter().any(|row| row["session_id"] == session_id),
+            "missing served session: {listed:?}"
+        );
+        break;
+    }
 
     let mut attach = environment.command();
     attach.args(["attach", &session_id]);
