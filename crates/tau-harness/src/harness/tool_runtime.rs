@@ -685,7 +685,7 @@ impl Harness {
                 Some(source_id),
                 Event::ToolBackgroundResult(background.clone()),
             );
-            self.record_wait_background_result(&cid, background, None);
+            self.record_wait_background_result(&cid, &background, None);
             self.finish_harness_owned_tool_tracking(&call_id);
             return;
         }
@@ -831,7 +831,7 @@ impl Harness {
             // Settle ownerless runtime/wait state without creating transcript
             // or background-completion-prompt ownership.
             self.publish_event(source, Event::ToolBackgroundError(background.clone()));
-            self.record_wait_background_error(&cid, background, None, error_outcome);
+            self.record_wait_background_error(&cid, &background, None, error_outcome);
             self.finish_harness_owned_tool_tracking(&call_id);
             return;
         }

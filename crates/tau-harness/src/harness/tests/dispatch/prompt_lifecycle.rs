@@ -2657,7 +2657,7 @@ fn queued_other_completion_preempts_exact_wait_but_remains_waitable() {
         .insert(call_b.clone(), cid.clone());
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: call_b.clone(),
@@ -2733,7 +2733,7 @@ fn distinct_queued_completion_preempts_wait_with_consumable_candidate() {
                 .insert(call_id.clone(), cid.clone());
             h.record_wait_background_result(
                 &cid,
-                tau_proto::ToolBackgroundResult {
+                &tau_proto::ToolBackgroundResult {
                     provider_content: Vec::new(),
                     captured_output: None,
                     call_id: call_id.clone(),

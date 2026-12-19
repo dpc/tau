@@ -3335,11 +3335,7 @@ impl Harness {
                     result,
                 )),
             );
-            self.record_wait_background_result(
-                &cid,
-                result.clone(),
-                Some(append_outcome.observation_id),
-            );
+            self.record_wait_background_result(&cid, result, Some(append_outcome.observation_id));
             let self_compaction_without_progress = self
                 .tool_routing
                 .tool_runtime
@@ -3391,7 +3387,7 @@ impl Harness {
             }
             self.record_wait_background_error(
                 &cid,
-                error.clone(),
+                error,
                 Some(append_outcome.observation_id),
                 match pending.terminal_kind {
                     PendingBackgroundTerminalKind::Error(outcome) => outcome,

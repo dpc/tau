@@ -2888,7 +2888,7 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
     );
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: call_id.clone(),
@@ -2962,7 +2962,7 @@ fn wait_after_notice_publication_transfer_remains_receipt_only() {
     );
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: call_id.clone(),
@@ -3034,7 +3034,7 @@ fn passive_completion_notices_do_not_copy_payload_into_provider_context() {
         h.record_wait_tool_call_ref(&cid, call_id.clone(), call_ref);
         h.record_wait_background_result(
             &cid,
-            tau_proto::ToolBackgroundResult {
+            &tau_proto::ToolBackgroundResult {
                 provider_content: Vec::new(),
                 captured_output: None,
                 call_id: call_id.clone(),
@@ -3183,7 +3183,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
     let terminal_b = tau_proto::ObservationId::from_bytes([32; 16]);
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: source_a.clone(),
@@ -3200,7 +3200,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
     );
     h.record_wait_background_error(
         &cid,
-        tau_proto::ToolBackgroundError {
+        &tau_proto::ToolBackgroundError {
             restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
@@ -3409,7 +3409,7 @@ fn plural_wait_terminal_append_retries_before_atomic_consumption() {
     h.record_wait_tool_request(&source);
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: source.clone(),
@@ -3551,7 +3551,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
     }
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: completed.clone(),
@@ -3673,7 +3673,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
     }
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -3722,7 +3722,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
     h.record_wait_tool_request(&reused);
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -3847,7 +3847,7 @@ fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
     }
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -3943,7 +3943,7 @@ fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
 
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -4017,7 +4017,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     let notice = background_completion_prompt(&reused);
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -4076,7 +4076,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     );
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -4188,7 +4188,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     h.record_wait_tool_request(&reused);
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: reused.clone(),
@@ -4333,7 +4333,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         }
         h.record_wait_background_result(
             &cid,
-            tau_proto::ToolBackgroundResult {
+            &tau_proto::ToolBackgroundResult {
                 provider_content: Vec::new(),
                 captured_output: None,
                 call_id: reused.clone(),
@@ -4402,7 +4402,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
 
         h.record_wait_background_result(
             &cid,
-            tau_proto::ToolBackgroundResult {
+            &tau_proto::ToolBackgroundResult {
                 provider_content: Vec::new(),
                 captured_output: None,
                 call_id: reused.clone(),
@@ -4501,7 +4501,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         if plural {
             h.record_wait_background_result(
                 &cid,
-                tau_proto::ToolBackgroundResult {
+                &tau_proto::ToolBackgroundResult {
                     provider_content: Vec::new(),
                     captured_output: None,
                     call_id: other.clone(),
@@ -6740,7 +6740,7 @@ fn background_wait_rejections_do_not_count_as_input_timeouts() {
     );
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: background_id,
@@ -6950,7 +6950,7 @@ fn background_completion_wakes_input_wait_without_consuming_result() {
         .insert(background_id.clone(), cid.clone());
     h.record_wait_background_result(
         &cid,
-        tau_proto::ToolBackgroundResult {
+        &tau_proto::ToolBackgroundResult {
             provider_content: Vec::new(),
             captured_output: None,
             call_id: background_id.clone(),
@@ -7869,7 +7869,7 @@ fn bare_wait_limit_never_consumes_a_partial_set() {
         );
         h.record_wait_background_result(
             &cid,
-            tau_proto::ToolBackgroundResult {
+            &tau_proto::ToolBackgroundResult {
                 provider_content: Vec::new(),
                 captured_output: None,
                 call_id: id,
@@ -8908,7 +8908,7 @@ fn plural_wait_direct_peer_commits_only_at_runtime_publication() {
         let finish = |h: &mut Harness, id: &str| {
             h.record_wait_background_result(
                 &cid,
-                tau_proto::ToolBackgroundResult {
+                &tau_proto::ToolBackgroundResult {
                     provider_content: Vec::new(),
                     captured_output: None,
                     call_id: id.into(),

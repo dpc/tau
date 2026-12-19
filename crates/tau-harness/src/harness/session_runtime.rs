@@ -1238,7 +1238,7 @@ impl Harness {
                     Some(tau_core::BackgroundToolCompletion::Result(result)) => {
                         self.record_wait_background_result(
                             &cid,
-                            result,
+                            &result,
                             state.terminal_observation,
                         );
                     }
@@ -1254,7 +1254,7 @@ impl Harness {
                         let outcome = error.outcome;
                         self.record_wait_background_error(
                             &cid,
-                            error,
+                            &error,
                             state.terminal_observation,
                             outcome,
                         );

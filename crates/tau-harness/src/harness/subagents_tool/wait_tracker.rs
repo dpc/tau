@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use tau_config::settings::WaitTimeoutBounds;
 use tau_proto::{
     AgentId, CborValue, ToolBackgroundError, ToolBackgroundResult, ToolCallId, ToolCallRef,
-    ToolError, ToolName, ToolResult, ToolResultKind, ToolType, ToolUseState, ToolUseStatus,
+    ToolCompletionOutcome, ToolError, ToolName, ToolResult, ToolResultKind, ToolSourcePhase,
+    ToolUseState, ToolUseStatus,
 };
 
 use super::wait_activation::WaitActivation;
@@ -24,7 +25,6 @@ use crate::background_completion_outcome::BackgroundErrorOutcome;
 /// Bound retained terminal tombstones while preserving recent duplicate-wait
 /// diagnostics and call-ID reuse behavior.
 const MAX_WAIT_TERMINAL_TOMBSTONES: usize = 1024;
-const ORIGINAL_TOOL_CALL_ID_HEADER: &str = "cause";
 const NO_BACKGROUND_WAIT_CANDIDATES: &str = "no background tool calls are running or completed in this conversation; use `wait({\"timeout_minutes\": N})` with a positive integer N to wait for new activating input";
 
 /// Generation of one completion queue entry for a potentially reused call ID.
@@ -123,30 +123,13 @@ enum WaitCallState {
     Backgrounded,
     /// Completed in the foreground before any waiter consumed it.
     NormalReturned,
-    /// Unconsumed background success.
-    BackgroundResult(
-        /// Retained source result.
-        ToolBackgroundResult,
-    ),
-    /// Unconsumed background failure or cancellation.
-    BackgroundError(
-        /// Retained source error.
-        ToolBackgroundError,
-        /// Typed outcome retained even without durable correlation.
-        BackgroundErrorOutcome,
-    ),
-    /// Foreground success retained after a plural reservation was released.
-    ReservedResult(
-        /// Retained source result.
-        ToolBackgroundResult,
-    ),
-    /// Foreground failure retained after a plural reservation was released.
-    ReservedError(
-        /// Retained source error.
-        ToolBackgroundError,
-        /// Typed outcome of this reserved generation.
-        BackgroundErrorOutcome,
-    ),
+    /// An unconsumed background terminal or a released foreground reservation.
+    Completed {
+        /// Only background completions participate in the current-call FIFO.
+        phase: ToolSourcePhase,
+        /// Receipt outcome, even when terminal correlation is unavailable.
+        outcome: ToolCompletionOutcome,
+    },
     /// Terminal was delivered or deliberately retired.
     Consumed,
 }
@@ -186,42 +169,14 @@ struct InputWaitRequest {
 }
 
 /// One terminal retained inside an exact-all reservation.
-#[derive(Clone, Debug, PartialEq)]
-enum ExactAllCompletion {
-    /// Successful source terminal.
-    Result {
-        /// Original typed source payload.
-        output: CborValue,
-        /// Source terminal display.
-        display: Option<ToolUseState>,
-        /// Source terminal phase.
-        phase: tau_proto::ToolSourcePhase,
-        /// Canonical source terminal observation.
-        terminal: tau_proto::ObservationId,
-    },
-    /// Failed or cancelled source terminal.
-    Error {
-        /// Original source error message.
-        message: String,
-        /// Original typed source error details.
-        details: Option<CborValue>,
-        /// Source terminal display.
-        display: Option<ToolUseState>,
-        /// Source terminal phase.
-        phase: tau_proto::ToolSourcePhase,
-        /// Canonical source terminal observation.
-        terminal: tau_proto::ObservationId,
-        /// Typed logical error outcome owned by this exact terminal generation.
-        outcome: BackgroundErrorOutcome,
-    },
-}
-
-impl ExactAllCompletion {
-    fn terminal(&self) -> tau_proto::ObservationId {
-        match self {
-            Self::Result { terminal, .. } | Self::Error { terminal, .. } => *terminal,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ExactAllCompletion {
+    /// Source terminal phase.
+    phase: ToolSourcePhase,
+    /// Canonical source terminal observation.
+    terminal: tau_proto::ObservationId,
+    /// Logical outcome owned by this exact terminal generation.
+    outcome: ToolCompletionOutcome,
 }
 
 /// One exact target reserved by a transactional plural wait.
@@ -759,23 +714,23 @@ impl WaitTracker {
         self.call_tool_names.get(call_id).cloned()
     }
 
-    fn attach_completion_settlement(
+    fn completion_settlement_reply(
         &self,
-        mut reply: WaitReply,
         wait: &WaitRequest,
         source_call_id: &ToolCallId,
-        source_phase: tau_proto::ToolSourcePhase,
-        target_outcome: tau_proto::ToolCompletionOutcome,
+        source_phase: ToolSourcePhase,
+        target_outcome: ToolCompletionOutcome,
     ) -> WaitReply {
-        reply.kind = WaitReplyKind::Result {
-            result: tau_proto::tool_completion_receipt(source_call_id, target_outcome),
-            display: Some(wait_display_from_source(
-                self.call_tool_names.get(source_call_id).cloned(),
-                None,
+        let reply = wait_result_reply(
+            wait.call_id.clone(),
+            wait.tool_name.clone(),
+            tau_proto::tool_completion_receipt(source_call_id, target_outcome),
+            wait_display_from_source(
+                self.call_tool_name(source_call_id),
                 ToolUseStatus::Success,
                 target_outcome.as_str().to_owned(),
-            )),
-        };
+            ),
+        );
         let Some(source_call) = self.call_refs.get(source_call_id).copied() else {
             return reply;
         };
@@ -819,26 +774,11 @@ impl WaitTracker {
         let mut result_members = Vec::with_capacity(wait.members.len());
         let mut sources = Vec::with_capacity(wait.members.len());
         for member in &wait.members {
-            let completion = member
-                .completion
-                .as_ref()
-                .expect("all exact-all members completed");
-            let (terminal, phase) = match completion {
-                ExactAllCompletion::Result {
-                    phase, terminal, ..
-                }
-                | ExactAllCompletion::Error {
-                    phase, terminal, ..
-                } => (*terminal, *phase),
-            };
-            let target_outcome = match completion {
-                ExactAllCompletion::Result { .. } => tau_proto::ToolCompletionOutcome::Completed,
-                ExactAllCompletion::Error {
-                    outcome: BackgroundErrorOutcome::Cancelled,
-                    ..
-                } => tau_proto::ToolCompletionOutcome::Cancelled,
-                ExactAllCompletion::Error { .. } => tau_proto::ToolCompletionOutcome::Error,
-            };
+            let ExactAllCompletion {
+                terminal,
+                phase,
+                outcome: target_outcome,
+            } = member.completion.expect("all exact-all members completed");
             result_members.push(tau_proto::tool_completion_receipt(
                 &member.call_id,
                 target_outcome,
@@ -853,12 +793,11 @@ impl WaitTracker {
         let reply = wait_result_reply(
             wait.request.call_id.clone(),
             wait.request.tool_name.clone(),
-            None,
             CborValue::Map(vec![(
                 CborValue::Text("results".to_owned()),
                 CborValue::Array(result_members),
             )]),
-            None,
+            wait_display_from_source(None, ToolUseStatus::Success, "ok".to_owned()),
         )
         .with_settlement(
             &wait.request,
@@ -907,7 +846,7 @@ impl WaitTracker {
                 self.exact_all_reservations.remove(&member.call_ref);
             }
             if self.call_refs.get(&member.call_id) != Some(&member.call_ref) {
-                if let Some(completion) = member.completion.clone() {
+                if let Some(completion) = member.completion {
                     let generation = member.completion_generation.unwrap_or_else(|| {
                         let generation = self.next_completion_generation;
                         self.next_completion_generation =
@@ -935,65 +874,19 @@ impl WaitTracker {
                 }
                 continue;
             }
-            match member.completion.as_ref() {
-                Some(ExactAllCompletion::Result {
-                    output,
-                    display,
-                    phase: tau_proto::ToolSourcePhase::Foreground,
-                    terminal: _,
-                }) => {
-                    self.calls.insert(
-                        member.call_id.clone(),
-                        WaitCallState::ReservedResult(ToolBackgroundResult {
-                            provider_content: Vec::new(),
-                            captured_output: None,
-                            call_id: member.call_id.clone(),
-                            tool_name: member.tool_name.clone(),
-                            tool_type: ToolType::Function,
-                            result: output.clone(),
-                            display: display.clone(),
-                            originator: tau_proto::PromptOriginator::User,
-                        }),
-                    );
-                }
-                Some(ExactAllCompletion::Error {
-                    message,
-                    details,
-                    display,
-                    phase: tau_proto::ToolSourcePhase::Foreground,
-                    terminal: _,
-                    outcome,
-                }) => {
-                    self.calls.insert(
-                        member.call_id.clone(),
-                        WaitCallState::ReservedError(
-                            ToolBackgroundError {
-                                restart_repair: false,
-                                outcome: Default::default(),
-                                captured_output: None,
-                                call_id: member.call_id.clone(),
-                                tool_name: member.tool_name.clone(),
-                                tool_type: ToolType::Function,
-                                message: message.clone(),
-                                details: details.clone(),
-                                display: display.clone(),
-                                originator: tau_proto::PromptOriginator::User,
-                            },
-                            *outcome,
-                        ),
-                    );
-                }
-                Some(
-                    ExactAllCompletion::Result {
-                        phase: tau_proto::ToolSourcePhase::Background,
-                        ..
-                    }
-                    | ExactAllCompletion::Error {
-                        phase: tau_proto::ToolSourcePhase::Background,
-                        ..
+            if let Some(ExactAllCompletion {
+                phase: ToolSourcePhase::Foreground,
+                outcome,
+                ..
+            }) = member.completion
+            {
+                self.calls.insert(
+                    member.call_id.clone(),
+                    WaitCallState::Completed {
+                        phase: ToolSourcePhase::Foreground,
+                        outcome,
                     },
-                )
-                | None => {}
+                );
             }
         }
         Some(wait)
@@ -1009,7 +902,7 @@ impl WaitTracker {
             if let Some(class) = member.restore_notice
                 && let Some(completion) = &member.completion
             {
-                let source_terminal = completion.terminal();
+                let source_terminal = completion.terminal;
                 restore.push(CompletionNotice {
                     class,
                     call_id: member.call_id.clone(),
@@ -1130,12 +1023,14 @@ impl WaitTracker {
             let current = match state {
                 WaitCallState::Pending | WaitCallState::Backgrounded => true,
                 WaitCallState::NormalReturned | WaitCallState::Consumed => false,
-                WaitCallState::BackgroundResult(_) | WaitCallState::BackgroundError(..) => {
-                    self.completed_membership.contains_key(id)
-                }
-                WaitCallState::ReservedResult(_) | WaitCallState::ReservedError(..) => {
-                    self.terminal_observations.contains_key(id)
-                }
+                WaitCallState::Completed {
+                    phase: ToolSourcePhase::Background,
+                    ..
+                } => self.completed_membership.contains_key(id),
+                WaitCallState::Completed {
+                    phase: ToolSourcePhase::Foreground,
+                    ..
+                } => self.terminal_observations.contains_key(id),
             };
             if !current || !self.call_is_owned_by(id, owner) || peer_calls.contains_key(id) {
                 continue;
@@ -1156,8 +1051,10 @@ impl WaitTracker {
                 // Foreground receipts released by an interrupted join are
                 // retained by the transaction, not the background FIFO.
                 WaitCallState::Pending
-                | WaitCallState::ReservedResult(_)
-                | WaitCallState::ReservedError(..) => true,
+                | WaitCallState::Completed {
+                    phase: ToolSourcePhase::Foreground,
+                    ..
+                } => true,
                 WaitCallState::Backgrounded => self
                     .released_completions
                     .values()
@@ -1327,7 +1224,7 @@ impl WaitTracker {
                     format!("Tool call {target} returned normally, not backgrounded"),
                     None,
                 )
-                .with_source_display(source_tool_name, None)
+                .with_source_display(source_tool_name)
                 .with_settlement(
                     &wait,
                     tau_proto::ToolWaitOutcome::Rejected {
@@ -1336,85 +1233,19 @@ impl WaitTracker {
                 );
                 WaitStart::reply(reply)
             }
-            Some(WaitCallState::BackgroundResult(result)) => {
+            Some(WaitCallState::Completed { phase, outcome }) => {
                 self.record_terminal_state(target.clone(), WaitCallState::Consumed);
-                self.remove_completed(&target);
-                let source_tool_name = Some(result.tool_name.clone());
-                let reply = wait_result_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    source_tool_name,
-                    result.result,
-                    result.display,
-                );
-                let reply = self.attach_completion_settlement(
-                    reply,
-                    &wait,
-                    &target,
-                    tau_proto::ToolSourcePhase::Background,
-                    tau_proto::ToolCompletionOutcome::Completed,
-                );
-                let reply = reply.with_release_suppression(target.clone());
-                WaitStart::reply_with_suppress(reply, target)
-            }
-            Some(WaitCallState::BackgroundError(error, outcome)) => {
-                self.record_terminal_state(target.clone(), WaitCallState::Consumed);
-                self.remove_completed(&target);
-                let source_tool_name = Some(error.tool_name.clone());
-                let reply = wait_source_error_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    error.message,
-                    error.details,
-                )
-                .with_source_display(source_tool_name, error.display);
-                let reply = self.attach_completion_settlement(
-                    reply,
-                    &wait,
-                    &target,
-                    tau_proto::ToolSourcePhase::Background,
-                    outcome.into(),
-                );
-                let reply = reply.with_release_suppression(target.clone());
-                WaitStart::reply_with_suppress(reply, target)
-            }
-            Some(WaitCallState::ReservedResult(result)) => {
-                self.record_terminal_state(target.clone(), WaitCallState::Consumed);
-                let source_tool_name = Some(result.tool_name.clone());
-                let reply = wait_result_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    source_tool_name,
-                    result.result,
-                    result.display,
-                );
-                let reply = self.attach_completion_settlement(
-                    reply,
-                    &wait,
-                    &target,
-                    tau_proto::ToolSourcePhase::Foreground,
-                    tau_proto::ToolCompletionOutcome::Completed,
-                );
-                WaitStart::reply(reply)
-            }
-            Some(WaitCallState::ReservedError(error, outcome)) => {
-                self.record_terminal_state(target.clone(), WaitCallState::Consumed);
-                let source_tool_name = Some(error.tool_name.clone());
-                let reply = wait_source_error_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    error.message,
-                    error.details,
-                )
-                .with_source_display(source_tool_name, error.display);
-                let reply = self.attach_completion_settlement(
-                    reply,
-                    &wait,
-                    &target,
-                    tau_proto::ToolSourcePhase::Foreground,
-                    outcome.into(),
-                );
-                WaitStart::reply(reply)
+                let reply = self.completion_settlement_reply(&wait, &target, phase, outcome);
+                match phase {
+                    ToolSourcePhase::Background => {
+                        self.remove_completed(&target);
+                        WaitStart::reply_with_suppress(
+                            reply.with_release_suppression(target.clone()),
+                            target,
+                        )
+                    }
+                    ToolSourcePhase::Foreground => WaitStart::reply(reply),
+                }
             }
             Some(WaitCallState::Consumed) => {
                 let source_tool_name = self.call_tool_names.get(&target).cloned();
@@ -1424,7 +1255,7 @@ impl WaitTracker {
                     "already-consumed".to_owned(),
                     None,
                 )
-                .with_source_display(source_tool_name, None)
+                .with_source_display(source_tool_name)
                 .with_settlement(
                     &wait,
                     tau_proto::ToolWaitOutcome::Rejected {
@@ -1534,7 +1365,7 @@ impl WaitTracker {
                             format!("Tool call {target} returned normally, not backgrounded"),
                             None,
                         )
-                        .with_source_display(self.call_tool_names.get(target).cloned(), None)
+                        .with_source_display(self.call_tool_names.get(target).cloned())
                         .with_settlement(
                             &wait,
                             tau_proto::ToolWaitOutcome::Rejected {
@@ -1555,7 +1386,7 @@ impl WaitTracker {
                                 CborValue::Text(target.to_string()),
                             )])),
                         )
-                        .with_source_display(self.call_tool_names.get(target).cloned(), None)
+                        .with_source_display(self.call_tool_names.get(target).cloned())
                         .with_settlement(
                             &wait,
                             tau_proto::ToolWaitOutcome::Rejected {
@@ -1564,7 +1395,7 @@ impl WaitTracker {
                         ),
                     );
                 }
-                WaitCallState::BackgroundResult(result) => {
+                WaitCallState::Completed { phase, outcome } => {
                     let Some(terminal) = self.terminal_observations.get(target).copied() else {
                         return WaitStart::reply(wait_error_reply(
                             wait.call_id.clone(),
@@ -1573,61 +1404,8 @@ impl WaitTracker {
                             None,
                         ));
                     };
-                    Some(ExactAllCompletion::Result {
-                        output: result.result.clone(),
-                        display: result.display.clone(),
-                        phase: tau_proto::ToolSourcePhase::Background,
-                        terminal,
-                    })
-                }
-                WaitCallState::BackgroundError(error, outcome) => {
-                    let Some(terminal) = self.terminal_observations.get(target).copied() else {
-                        return WaitStart::reply(wait_error_reply(
-                            wait.call_id.clone(),
-                            wait.tool_name.clone(),
-                            format!("tool call `{target}` terminal correlation is unavailable"),
-                            None,
-                        ));
-                    };
-                    Some(ExactAllCompletion::Error {
-                        message: error.message.clone(),
-                        details: error.details.clone(),
-                        display: error.display.clone(),
-                        phase: tau_proto::ToolSourcePhase::Background,
-                        terminal,
-                        outcome: *outcome,
-                    })
-                }
-                WaitCallState::ReservedResult(result) => {
-                    let Some(terminal) = self.terminal_observations.get(target).copied() else {
-                        return WaitStart::reply(wait_error_reply(
-                            wait.call_id.clone(),
-                            wait.tool_name.clone(),
-                            format!("tool call `{target}` terminal correlation is unavailable"),
-                            None,
-                        ));
-                    };
-                    Some(ExactAllCompletion::Result {
-                        output: result.result.clone(),
-                        display: result.display.clone(),
-                        phase: tau_proto::ToolSourcePhase::Foreground,
-                        terminal,
-                    })
-                }
-                WaitCallState::ReservedError(error, outcome) => {
-                    let Some(terminal) = self.terminal_observations.get(target).copied() else {
-                        return WaitStart::reply(wait_error_reply(
-                            wait.call_id.clone(),
-                            wait.tool_name.clone(),
-                            format!("tool call `{target}` terminal correlation is unavailable"),
-                            None,
-                        ));
-                    };
-                    Some(ExactAllCompletion::Error {
-                        message: error.message.clone(),
-                        details: error.details.clone(),
-                        display: error.display.clone(),
-                        phase: tau_proto::ToolSourcePhase::Foreground,
+                    Some(ExactAllCompletion {
+                        phase: *phase,
                         terminal,
                         outcome: *outcome,
                     })
@@ -1721,10 +1499,7 @@ impl WaitTracker {
                     .is_none_or(|call_ref| !self.exact_all_reservations.contains_key(call_ref))
                 && self.calls.get(target).is_some_and(|state| match state {
                     WaitCallState::Pending | WaitCallState::Backgrounded => true,
-                    WaitCallState::BackgroundResult(_)
-                    | WaitCallState::BackgroundError(..)
-                    | WaitCallState::ReservedResult(_)
-                    | WaitCallState::ReservedError(..) => {
+                    WaitCallState::Completed { .. } => {
                         self.terminal_observations.contains_key(target)
                     }
                     WaitCallState::NormalReturned | WaitCallState::Consumed => false,
@@ -1846,7 +1621,10 @@ impl WaitTracker {
             .is_some()
             && matches!(
                 self.calls.get(call_id),
-                Some(WaitCallState::BackgroundResult(_) | WaitCallState::BackgroundError(..))
+                Some(WaitCallState::Completed {
+                    phase: ToolSourcePhase::Background,
+                    ..
+                })
             )
             && !self
                 .released_completions
@@ -1883,7 +1661,7 @@ impl WaitTracker {
     ) -> Option<(ToolCallRef, tau_proto::ObservationId)> {
         let selection = self.oldest_completion_for_owner(owner)?;
         if let Some(released) = self.released_completions.get(&selection.generation) {
-            return Some((released.call_ref, released.completion.terminal()));
+            return Some((released.call_ref, released.completion.terminal));
         }
         self.completed_call_identity_if_owned(&selection.call_id, owner)
     }
@@ -2080,32 +1858,20 @@ impl WaitTracker {
         if let Some(released) = self.released_completions.remove(&selection.generation) {
             let source_call = released.call_ref;
             let restore_notice = released.restore_notice;
-            let (terminal, phase, outcome) = match released.completion {
-                ExactAllCompletion::Result {
-                    phase, terminal, ..
-                } => (terminal, phase, tau_proto::ToolCompletionOutcome::Completed),
-                ExactAllCompletion::Error {
-                    phase,
-                    terminal,
-                    outcome,
-                    ..
-                } => (
-                    terminal,
-                    phase,
-                    match outcome {
-                        BackgroundErrorOutcome::Error => tau_proto::ToolCompletionOutcome::Error,
-                        BackgroundErrorOutcome::Cancelled => {
-                            tau_proto::ToolCompletionOutcome::Cancelled
-                        }
-                    },
-                ),
-            };
+            let ExactAllCompletion {
+                terminal,
+                phase,
+                outcome,
+            } = released.completion;
             let mut reply = wait_result_reply(
                 wait.call_id.clone(),
                 wait.tool_name.clone(),
-                Some(released.tool_name),
                 tau_proto::tool_completion_receipt(&target, outcome),
-                None,
+                wait_display_from_source(
+                    Some(released.tool_name),
+                    ToolUseStatus::Success,
+                    "ok".to_owned(),
+                ),
             )
             .with_settlement(
                 &wait,
@@ -2143,41 +1909,16 @@ impl WaitTracker {
         };
         self.remove_completed(&target);
         match state {
-            WaitCallState::BackgroundResult(result) => {
+            WaitCallState::Completed {
+                phase: ToolSourcePhase::Background,
+                outcome,
+            } => {
                 self.record_terminal_state(target.clone(), WaitCallState::Consumed);
-                let source_tool_name = Some(result.tool_name.clone());
-                let reply = wait_result_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    source_tool_name,
-                    result_with_original_tool_call_id(&target, result.result),
-                    result.display,
-                );
-                let reply = self.attach_completion_settlement(
-                    reply,
+                let reply = self.completion_settlement_reply(
                     &wait,
                     &target,
-                    tau_proto::ToolSourcePhase::Background,
-                    tau_proto::ToolCompletionOutcome::Completed,
-                );
-                WaitStart::reply_with_suppress(reply, target)
-            }
-            WaitCallState::BackgroundError(error, outcome) => {
-                self.record_terminal_state(target.clone(), WaitCallState::Consumed);
-                let source_tool_name = Some(error.tool_name.clone());
-                let reply = wait_source_error_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    error.message,
-                    details_with_original_tool_call_id(&target, error.details),
-                )
-                .with_source_display(source_tool_name, error.display);
-                let reply = self.attach_completion_settlement(
-                    reply,
-                    &wait,
-                    &target,
-                    tau_proto::ToolSourcePhase::Background,
-                    outcome.into(),
+                    ToolSourcePhase::Background,
+                    outcome,
                 );
                 WaitStart::reply_with_suppress(reply, target)
             }
@@ -2191,7 +1932,7 @@ impl WaitTracker {
                         format!("tool call `{target}` has no completed background result"),
                         None,
                     )
-                    .with_source_display(source_tool_name, None),
+                    .with_source_display(source_tool_name),
                 )
             }
         }
@@ -2205,57 +1946,15 @@ impl WaitTracker {
         owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> Vec<WaitReply> {
-        if result.tool_name.as_str() == WAIT_TOOL_NAME {
-            return Vec::new();
-        }
-        let call_id = result.call_id.clone();
-        if let Some(terminal) = terminal {
-            self.terminal_observations.insert(call_id.clone(), terminal);
-        }
-        self.call_tool_names
-            .insert(call_id.clone(), result.tool_name.clone());
-        self.call_owners.insert(call_id.clone(), owner);
-        if self.is_consumed(&call_id) || self.is_backgrounded(&call_id) {
+        let id = &result.call_id;
+        if !self.record_source(id, &result.tool_name, owner, terminal) || self.is_backgrounded(id) {
             return Vec::new();
         }
         if result.kind == ToolResultKind::BackgroundPlaceholder {
-            self.calls.insert(call_id, WaitCallState::Backgrounded);
+            self.calls.insert(id.clone(), WaitCallState::Backgrounded);
             return Vec::new();
         }
-        if let Some(terminal) = terminal
-            && self.exact_all_reservation_for_current(&call_id).is_some()
-        {
-            let completion = ExactAllCompletion::Result {
-                output: CborValue::Null,
-                display: None,
-                phase: tau_proto::ToolSourcePhase::Foreground,
-                terminal,
-            };
-            return self
-                .record_exact_all_completion(&call_id, completion)
-                .into_iter()
-                .collect();
-        }
-        if let Some(wait) = self.waiters.remove(&call_id) {
-            self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
-            let source_tool_name = Some(result.tool_name.clone());
-            let reply = wait_result_reply(
-                wait.call_id.clone(),
-                wait.tool_name.clone(),
-                source_tool_name,
-                result.result.clone(),
-                result.display.clone(),
-            );
-            return vec![self.attach_completion_settlement(
-                reply,
-                &wait,
-                &call_id,
-                tau_proto::ToolSourcePhase::Foreground,
-                tau_proto::ToolCompletionOutcome::Completed,
-            )];
-        }
-        self.record_terminal_state(call_id, WaitCallState::NormalReturned);
-        Vec::new()
+        self.record_foreground_terminal(id, terminal, ToolCompletionOutcome::Completed)
     }
 
     /// Record a foreground error and resolve any exact waiter with available
@@ -2266,54 +1965,60 @@ impl WaitTracker {
         owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> Vec<WaitReply> {
-        if error.tool_name.as_str() == WAIT_TOOL_NAME {
+        if !self.record_source(&error.call_id, &error.tool_name, owner, terminal) {
             return Vec::new();
         }
-        let call_id = error.call_id.clone();
+        self.record_foreground_terminal(&error.call_id, terminal, ToolCompletionOutcome::Error)
+    }
+
+    /// Retain synchronization metadata and report whether this source is still
+    /// eligible. Recovery reads the accepted payload from the canonical tree.
+    fn record_source(
+        &mut self,
+        call_id: &ToolCallId,
+        tool_name: &ToolName,
+        owner: AgentId,
+        terminal: Option<tau_proto::ObservationId>,
+    ) -> bool {
+        if tool_name.as_str() == WAIT_TOOL_NAME {
+            return false;
+        }
         if let Some(terminal) = terminal {
             self.terminal_observations.insert(call_id.clone(), terminal);
         }
         self.call_tool_names
-            .insert(call_id.clone(), error.tool_name.clone());
+            .insert(call_id.clone(), tool_name.clone());
         self.call_owners.insert(call_id.clone(), owner);
-        if self.is_consumed(&call_id) {
-            return Vec::new();
-        }
+        !self.is_consumed(call_id)
+    }
+
+    fn record_foreground_terminal(
+        &mut self,
+        call_id: &ToolCallId,
+        terminal: Option<tau_proto::ObservationId>,
+        outcome: ToolCompletionOutcome,
+    ) -> Vec<WaitReply> {
+        let phase = ToolSourcePhase::Foreground;
         if let Some(terminal) = terminal
-            && self.exact_all_reservation_for_current(&call_id).is_some()
+            && self.exact_all_reservation_for_current(call_id).is_some()
         {
-            let completion = ExactAllCompletion::Error {
-                message: String::new(),
-                details: None,
-                display: None,
-                phase: tau_proto::ToolSourcePhase::Foreground,
-                terminal,
-                outcome: BackgroundErrorOutcome::Error,
-            };
             return self
-                .record_exact_all_completion(&call_id, completion)
+                .record_exact_all_completion(
+                    call_id,
+                    ExactAllCompletion {
+                        phase,
+                        terminal,
+                        outcome,
+                    },
+                )
                 .into_iter()
                 .collect();
         }
-        if let Some(wait) = self.waiters.remove(&call_id) {
+        if let Some(wait) = self.waiters.remove(call_id) {
             self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
-            let source_tool_name = Some(error.tool_name.clone());
-            let reply = wait_source_error_reply(
-                wait.call_id.clone(),
-                wait.tool_name.clone(),
-                error.message.clone(),
-                error.details.clone(),
-            )
-            .with_source_display(source_tool_name, error.display.clone());
-            return vec![self.attach_completion_settlement(
-                reply,
-                &wait,
-                &call_id,
-                tau_proto::ToolSourcePhase::Foreground,
-                tau_proto::ToolCompletionOutcome::Error,
-            )];
+            return vec![self.completion_settlement_reply(&wait, call_id, phase, outcome)];
         }
-        self.record_terminal_state(call_id, WaitCallState::NormalReturned);
+        self.record_terminal_state(call_id.clone(), WaitCallState::NormalReturned);
         Vec::new()
     }
 
@@ -2321,194 +2026,98 @@ impl WaitTracker {
     /// waiter.
     pub(super) fn record_background_result(
         &mut self,
-        mut result: ToolBackgroundResult,
+        result: &ToolBackgroundResult,
         owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> Vec<WaitReply> {
-        if result.tool_name.as_str() == WAIT_TOOL_NAME {
-            return Vec::new();
-        }
-        // Completion custody owns synchronization metadata only. Recovery reads
-        // accepted source from the canonical tree, including after restart.
-        result.result = CborValue::Null;
-        result.provider_content.clear();
-        result.captured_output = None;
-        result.display = None;
-        let call_id = result.call_id.clone();
-        if let Some(terminal) = terminal {
-            self.terminal_observations.insert(call_id.clone(), terminal);
-        }
-        self.call_tool_names
-            .insert(call_id.clone(), result.tool_name.clone());
-        self.call_owners.insert(call_id.clone(), owner.clone());
-        if self.is_consumed(&call_id) {
-            return Vec::new();
-        }
-        if self.exact_all_reservation_for_current(&call_id).is_some() {
-            let Some(terminal) = terminal else {
-                return Vec::new();
-            };
-            let completion = ExactAllCompletion::Result {
-                output: result.result.clone(),
-                display: result.display.clone(),
-                phase: tau_proto::ToolSourcePhase::Background,
-                terminal,
-            };
-            self.calls
-                .insert(call_id.clone(), WaitCallState::BackgroundResult(result));
-            self.push_completed(call_id.clone());
-            return self
-                .record_exact_all_completion(&call_id, completion)
-                .into_iter()
-                .collect();
-        }
-        if let Some(wait) = self.waiters.remove(&call_id) {
-            self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
-            self.remove_completed(&call_id);
-            let source_tool_name = Some(result.tool_name.clone());
-            let reply = wait_result_reply(
-                wait.call_id.clone(),
-                wait.tool_name.clone(),
-                source_tool_name,
-                result.result,
-                result.display,
-            )
-            .with_suppress(call_id.clone());
-            let reply = self.attach_completion_settlement(
-                reply,
-                &wait,
-                &call_id,
-                tau_proto::ToolSourcePhase::Background,
-                tau_proto::ToolCompletionOutcome::Completed,
-            );
-            let mut replies = vec![reply];
-            replies.extend(self.finish_any_waiter_if_no_candidates(&owner));
-            return replies;
-        }
-        if let Some(wait) = self.any_waiters.remove(&owner) {
-            self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
-            self.remove_completed(&call_id);
-            let reply = wait_result_reply(
-                wait.call_id.clone(),
-                wait.tool_name.clone(),
-                Some(result.tool_name.clone()),
-                result_with_original_tool_call_id(&call_id, result.result),
-                result.display,
-            )
-            .with_suppress(call_id.clone());
-            return vec![self.attach_completion_settlement(
-                reply,
-                &wait,
-                &call_id,
-                tau_proto::ToolSourcePhase::Background,
-                tau_proto::ToolCompletionOutcome::Completed,
-            )];
-        }
-        self.calls
-            .insert(call_id.clone(), WaitCallState::BackgroundResult(result));
-        self.push_completed(call_id.clone());
-        self.note_claimed_completion(&owner, &call_id);
-        Vec::new()
+        self.record_background_terminal(
+            &result.call_id,
+            &result.tool_name,
+            owner,
+            terminal,
+            ToolCompletionOutcome::Completed,
+        )
     }
 
     /// Record a background error, then resolve the winning exact or bare
     /// waiter.
     pub(super) fn record_background_error(
         &mut self,
-        mut error: ToolBackgroundError,
+        error: &ToolBackgroundError,
         owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
         outcome: BackgroundErrorOutcome,
     ) -> Vec<WaitReply> {
-        if error.tool_name.as_str() == WAIT_TOOL_NAME {
+        self.record_background_terminal(
+            &error.call_id,
+            &error.tool_name,
+            owner,
+            terminal,
+            outcome.into(),
+        )
+    }
+
+    fn record_background_terminal(
+        &mut self,
+        call_id: &ToolCallId,
+        tool_name: &ToolName,
+        owner: AgentId,
+        terminal: Option<tau_proto::ObservationId>,
+        outcome: ToolCompletionOutcome,
+    ) -> Vec<WaitReply> {
+        if !self.record_source(call_id, tool_name, owner.clone(), terminal) {
             return Vec::new();
         }
-        error.message.clear();
-        error.details = None;
-        error.captured_output = None;
-        error.display = None;
-        let call_id = error.call_id.clone();
-        if let Some(terminal) = terminal {
-            self.terminal_observations.insert(call_id.clone(), terminal);
-        }
-        self.call_tool_names
-            .insert(call_id.clone(), error.tool_name.clone());
-        self.call_owners.insert(call_id.clone(), owner.clone());
-        if self.is_consumed(&call_id) {
-            return Vec::new();
-        }
-        if self.exact_all_reservation_for_current(&call_id).is_some() {
+        let phase = ToolSourcePhase::Background;
+        if self.exact_all_reservation_for_current(call_id).is_some() {
             let Some(terminal) = terminal else {
                 return Vec::new();
             };
-            let completion = ExactAllCompletion::Error {
-                message: error.message.clone(),
-                details: error.details.clone(),
-                display: error.display.clone(),
-                phase: tau_proto::ToolSourcePhase::Background,
-                terminal,
-                outcome,
-            };
-            self.calls.insert(
-                call_id.clone(),
-                WaitCallState::BackgroundError(error, outcome),
-            );
-            self.push_completed(call_id.clone());
+            self.retain_background_completion(call_id, outcome);
             return self
-                .record_exact_all_completion(&call_id, completion)
+                .record_exact_all_completion(
+                    call_id,
+                    ExactAllCompletion {
+                        phase,
+                        terminal,
+                        outcome,
+                    },
+                )
                 .into_iter()
                 .collect();
         }
-        if let Some(wait) = self.waiters.remove(&call_id) {
+        let exact = self.waiters.remove(call_id);
+        let is_exact = exact.is_some();
+        if let Some(wait) = exact.or_else(|| self.any_waiters.remove(&owner)) {
             self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
-            self.remove_completed(&call_id);
-            let source_tool_name = Some(error.tool_name.clone());
-            let reply = wait_source_error_reply(
-                wait.call_id.clone(),
-                wait.tool_name.clone(),
-                error.message,
-                error.details,
-            )
-            .with_source_display(source_tool_name, error.display)
-            .with_suppress(call_id.clone());
-            let reply = self.attach_completion_settlement(
-                reply,
-                &wait,
-                &call_id,
-                tau_proto::ToolSourcePhase::Background,
-                outcome.into(),
-            );
+            self.remove_completed(call_id);
+            let reply = self
+                .completion_settlement_reply(&wait, call_id, phase, outcome)
+                .with_suppress(call_id.clone());
             let mut replies = vec![reply];
-            replies.extend(self.finish_any_waiter_if_no_candidates(&owner));
+            if is_exact {
+                replies.extend(self.finish_any_waiter_if_no_candidates(&owner));
+            }
             return replies;
         }
-        if let Some(wait) = self.any_waiters.remove(&owner) {
-            self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
-            self.remove_completed(&call_id);
-            let source_tool_name = Some(error.tool_name.clone());
-            let reply = wait_source_error_reply(
-                wait.call_id.clone(),
-                wait.tool_name.clone(),
-                error.message,
-                details_with_original_tool_call_id(&call_id, error.details),
-            )
-            .with_source_display(source_tool_name, error.display)
-            .with_suppress(call_id.clone());
-            return vec![self.attach_completion_settlement(
-                reply,
-                &wait,
-                &call_id,
-                tau_proto::ToolSourcePhase::Background,
-                outcome.into(),
-            )];
-        }
+        self.retain_background_completion(call_id, outcome);
+        self.note_claimed_completion(&owner, call_id);
+        Vec::new()
+    }
+
+    fn retain_background_completion(
+        &mut self,
+        call_id: &ToolCallId,
+        outcome: ToolCompletionOutcome,
+    ) {
         self.calls.insert(
             call_id.clone(),
-            WaitCallState::BackgroundError(error, outcome),
+            WaitCallState::Completed {
+                phase: ToolSourcePhase::Background,
+                outcome,
+            },
         );
         self.push_completed(call_id.clone());
-        self.note_claimed_completion(&owner, &call_id);
-        Vec::new()
     }
 
     /// Retain the first completion that would settle a currently claimed wait.
@@ -2552,20 +2161,21 @@ impl WaitTracker {
         owner: &AgentId,
         target: &ToolCallId,
     ) -> Vec<WaitReply> {
-        match self.calls.get(target).cloned() {
-            Some(WaitCallState::BackgroundResult(result)) => self.record_background_result(
-                result,
-                owner.clone(),
-                self.terminal_observations.get(target).copied(),
-            ),
-            Some(WaitCallState::BackgroundError(error, outcome)) => self.record_background_error(
-                error,
-                owner.clone(),
-                self.terminal_observations.get(target).copied(),
-                outcome,
-            ),
-            _ => Vec::new(),
-        }
+        let Some(WaitCallState::Completed {
+            phase: ToolSourcePhase::Background,
+            outcome,
+        }) = self.calls.get(target)
+        else {
+            return Vec::new();
+        };
+        let tool_name = self.call_tool_names[target].clone();
+        self.record_background_terminal(
+            target,
+            &tool_name,
+            owner.clone(),
+            self.terminal_observations.get(target).copied(),
+            *outcome,
+        )
     }
 
     /// Settle the input timeout retained as the first rollback winner.
@@ -2664,28 +2274,19 @@ impl WaitTracker {
                 continue;
             }
             if target_cancelled {
-                let source_tool_name = self.call_tool_names.get(&target).cloned();
-                let mut reply = wait_error_reply(
-                    wait.call_id.clone(),
-                    wait.tool_name.clone(),
-                    format!("Tool call `{target}` was cancelled"),
-                    None,
-                )
-                .with_source_display(source_tool_name, None);
-                if target_was_backgrounded {
-                    reply = reply.with_unsuppress(target.clone());
-                }
-                reply = self.attach_completion_settlement(
-                    reply,
+                let mut reply = self.completion_settlement_reply(
                     &wait,
                     &target,
                     if target_was_backgrounded {
-                        tau_proto::ToolSourcePhase::Background
+                        ToolSourcePhase::Background
                     } else {
-                        tau_proto::ToolSourcePhase::Foreground
+                        ToolSourcePhase::Foreground
                     },
-                    tau_proto::ToolCompletionOutcome::Cancelled,
+                    ToolCompletionOutcome::Cancelled,
                 );
+                if target_was_backgrounded {
+                    reply = reply.with_unsuppress(target.clone());
+                }
                 exact_consumed_cancelled.insert(target.clone());
                 cancelled.replies.push(reply);
             } else {
@@ -2722,17 +2323,14 @@ impl WaitTracker {
                 exact_all_member_cancelled.insert(member_id.clone());
                 if let Some(reply) = self.record_exact_all_completion(
                     &member_id,
-                    ExactAllCompletion::Error {
-                        message: format!("Tool call `{member_id}` was cancelled"),
-                        details: None,
-                        display: None,
+                    ExactAllCompletion {
                         phase: if self.is_backgrounded(&member_id) {
-                            tau_proto::ToolSourcePhase::Background
+                            ToolSourcePhase::Background
                         } else {
-                            tau_proto::ToolSourcePhase::Foreground
+                            ToolSourcePhase::Foreground
                         },
                         terminal: member_terminal,
-                        outcome: BackgroundErrorOutcome::Cancelled,
+                        outcome: ToolCompletionOutcome::Cancelled,
                     },
                 ) {
                     cancelled.replies.push(reply);
@@ -2744,58 +2342,11 @@ impl WaitTracker {
             if exact_consumed_cancelled.contains(call_id) {
                 self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
                 self.remove_completed(call_id);
-            } else if exact_all_member_cancelled.contains(call_id) {
-                if self.is_backgrounded(call_id) {
-                    self.calls.insert(
-                        call_id.clone(),
-                        WaitCallState::BackgroundError(
-                            ToolBackgroundError {
-                                restart_repair: false,
-                                outcome: Default::default(),
-                                captured_output: None,
-                                call_id: call_id.clone(),
-                                tool_name: self
-                                    .call_tool_names
-                                    .get(call_id)
-                                    .cloned()
-                                    .unwrap_or_else(|| ToolName::new("cancelled")),
-                                tool_type: ToolType::Function,
-                                message: "Tool call canceled".to_owned(),
-                                details: None,
-                                originator: tau_proto::PromptOriginator::User,
-                                display: None,
-                            },
-                            BackgroundErrorOutcome::Cancelled,
-                        ),
-                    );
-                    self.push_completed(call_id.clone());
-                }
             } else if self.is_backgrounded(call_id) {
-                self.calls.insert(
-                    call_id.clone(),
-                    WaitCallState::BackgroundError(
-                        ToolBackgroundError {
-                            restart_repair: false,
-                            outcome: Default::default(),
-                            captured_output: None,
-                            call_id: call_id.clone(),
-                            tool_name: self
-                                .call_tool_names
-                                .get(call_id)
-                                .cloned()
-                                .unwrap_or_else(|| ToolName::new("cancelled")),
-                            tool_type: ToolType::Function,
-                            message: "Tool call canceled".to_owned(),
-                            details: None,
-                            originator: tau_proto::PromptOriginator::User,
-
-                            display: None,
-                        },
-                        BackgroundErrorOutcome::Cancelled,
-                    ),
-                );
-                self.push_completed(call_id.clone());
-            } else {
+                self.retain_background_completion(call_id, ToolCompletionOutcome::Cancelled);
+            } else if !exact_all_member_cancelled.contains(call_id) {
+                // A cancelled foreground member stays reserved until settlement
+                // or release.
                 self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
                 self.remove_completed(call_id);
             }
@@ -2831,7 +2382,7 @@ impl WaitTracker {
                         "background tool call in this conversation was cancelled".to_owned(),
                         None,
                     )
-                    .with_source_display(source_tool_name, None)
+                    .with_source_display(source_tool_name)
                     .with_settlement(
                         &wait,
                         tau_proto::ToolWaitOutcome::Rejected {
@@ -3263,7 +2814,10 @@ impl WaitTracker {
         self.calls.get(call_id).is_some_and(|state| {
             matches!(
                 state,
-                WaitCallState::BackgroundResult(_) | WaitCallState::BackgroundError(..)
+                WaitCallState::Completed {
+                    phase: ToolSourcePhase::Background,
+                    ..
+                }
             )
         })
     }
@@ -3325,11 +2879,7 @@ impl WaitReply {
                 });
         self
     }
-    fn with_source_display(
-        mut self,
-        source_tool_name: Option<ToolName>,
-        display: Option<ToolUseState>,
-    ) -> Self {
+    fn with_source_display(mut self, source_tool_name: Option<ToolName>) -> Self {
         if let WaitReplyKind::Error {
             message,
             display: dst,
@@ -3338,7 +2888,6 @@ impl WaitReply {
         {
             *dst = Some(wait_display_from_source(
                 source_tool_name,
-                display,
                 ToolUseStatus::Error,
                 wait_error_status_text(message),
             ));
@@ -3386,21 +2935,15 @@ impl WaitStart {
 fn wait_result_reply(
     wait_call_id: ToolCallId,
     wait_tool_name: ToolName,
-    source_tool_name: Option<ToolName>,
     result: CborValue,
-    display: Option<ToolUseState>,
+    display: ToolUseState,
 ) -> WaitReply {
     WaitReply {
         wait_call_id,
         wait_tool_name,
         kind: WaitReplyKind::Result {
             result,
-            display: Some(wait_display_from_source(
-                source_tool_name,
-                display,
-                ToolUseStatus::Success,
-                "ok".to_owned(),
-            )),
+            display: Some(display),
         },
         suppress_call_ids: Vec::new(),
         suppress_call_id: None,
@@ -3415,40 +2958,19 @@ fn wait_result_reply(
 
 fn wait_display_from_source(
     source_tool_name: Option<ToolName>,
-    display: Option<ToolUseState>,
-    default_status: ToolUseStatus,
-    default_status_text: String,
+    status: ToolUseStatus,
+    status_text: String,
 ) -> ToolUseState {
-    // The waited tool's descriptor describes the payload returned to the model.
-    // Rendering that descriptor under the `wait` tool makes the UI surface
-    // arbitrary command/path labels when the source tool happened to provide
-    // them. Keep the source tool name plus completion severity for the `wait`
-    // call itself.
-    let (display_args, status, status_text) = display
-        .map(|display| (display.args, display.status, display.status_text))
-        .unwrap_or((String::new(), default_status, default_status_text));
+    // Show the source name, never its command/path descriptor.
     ToolUseState {
         args: source_tool_name
-            .map(|tool_name| tool_name.to_string())
-            .unwrap_or(display_args),
+            .map(|name| name.to_string())
+            .unwrap_or_default(),
         status,
-        status_text: wait_display_status_text(status, status_text),
+        status_text,
         ..Default::default()
     }
 }
-
-fn wait_display_status_text(status: ToolUseStatus, status_text: String) -> String {
-    if !status_text.trim().is_empty() {
-        return status_text;
-    }
-    match status {
-        ToolUseStatus::Success => "ok".to_owned(),
-        ToolUseStatus::Warning => "warning".to_owned(),
-        ToolUseStatus::Error => "err".to_owned(),
-        ToolUseStatus::InProgress => tau_proto::PROGRESS_INDICATOR_TEXT.to_owned(),
-    }
-}
-
 fn wait_error_status_text(message: &str) -> String {
     message
         .lines()
@@ -3562,27 +3084,19 @@ fn interrupted_wait_reply(
     source: Option<ToolName>,
     mode: InterruptedWaitMode,
 ) -> WaitReply {
-    let mut reply = wait_result_reply(
+    let mut display =
+        wait_display_from_source(source, ToolUseStatus::Success, "interrupted".to_owned());
+    display.mode = mode.as_header_value().to_owned();
+    wait_result_reply(
         call_id,
         tool_name,
-        source,
         tau_proto::ToolOutput::new()
             .custom_header("interrupted", "other")
             .custom_header("cause", "unavailable")
             .into_cbor()
             .expect("valid interrupted wait metadata"),
-        None,
-    );
-    if let WaitReplyKind::Result {
-        display: Some(display),
-        ..
-    } = &mut reply.kind
-    {
-        display.mode = mode.as_header_value().to_owned();
-        display.status_text = "interrupted".to_owned();
-        display.payload = None;
-    }
-    reply
+        display,
+    )
 }
 
 impl InterruptedWaitMode {
@@ -3594,63 +3108,6 @@ impl InterruptedWaitMode {
             Self::AnyBackground => "any_background",
         }
     }
-}
-
-fn result_with_original_tool_call_id(
-    original_call_id: &ToolCallId,
-    result: CborValue,
-) -> CborValue {
-    if let Ok(output) = tau_proto::ToolOutput::from_cbor(&result) {
-        return output
-            .custom_header(ORIGINAL_TOOL_CALL_ID_HEADER, original_call_id.to_string())
-            .into_cbor()
-            .expect("valid correlated tool output");
-    }
-    let header = original_tool_call_id_entry(original_call_id);
-    match result {
-        CborValue::Map(mut entries) => {
-            entries.insert(0, header);
-            CborValue::Map(entries)
-        }
-        other => tau_proto::ToolOutput::new()
-            .custom_header(ORIGINAL_TOOL_CALL_ID_HEADER, original_call_id.to_string())
-            .body(tau_proto::ToolResponse::from_cbor(&other).render())
-            .data(other)
-            .into_cbor()
-            .expect("valid correlated arbitrary output"),
-    }
-}
-
-fn details_with_original_tool_call_id(
-    original_call_id: &ToolCallId,
-    details: Option<CborValue>,
-) -> Option<CborValue> {
-    if let Some(value) = &details
-        && let Ok(output) = tau_proto::ToolOutput::from_cbor(value)
-    {
-        return Some(
-            output
-                .custom_header(ORIGINAL_TOOL_CALL_ID_HEADER, original_call_id.to_string())
-                .into_cbor()
-                .expect("valid correlated diagnostic"),
-        );
-    }
-    let header = original_tool_call_id_entry(original_call_id);
-    Some(match details {
-        Some(CborValue::Map(mut entries)) => {
-            entries.insert(0, header);
-            CborValue::Map(entries)
-        }
-        Some(other) => CborValue::Map(vec![header, (CborValue::Text("details".to_owned()), other)]),
-        None => CborValue::Map(vec![header]),
-    })
-}
-
-fn original_tool_call_id_entry(original_call_id: &ToolCallId) -> (CborValue, CborValue) {
-    (
-        CborValue::Text(ORIGINAL_TOOL_CALL_ID_HEADER.to_owned()),
-        CborValue::Text(original_call_id.to_string()),
-    )
 }
 
 /// Parse mutually exclusive exact, plural exact, bare-background, or
@@ -3824,17 +3281,16 @@ pub(super) fn wait_input_available_reply(
     wait_result_reply(
         call_id,
         tool_name,
-        None,
         CborValue::Map(vec![(
             CborValue::Text("input_available".to_owned()),
             CborValue::Bool(true),
         )]),
-        Some(ToolUseState {
+        ToolUseState {
             args: display_args,
             status: ToolUseStatus::Success,
             status_text: "ok".to_owned(),
             ..Default::default()
-        }),
+        },
     )
 }
 
@@ -3843,35 +3299,20 @@ fn wait_timed_out_reply(
     tool_name: ToolName,
     display_args: String,
 ) -> WaitReply {
-    WaitReply {
-        wait_call_id: call_id,
-        wait_tool_name: tool_name,
-        kind: WaitReplyKind::Result {
-            result: CborValue::Map(vec![(
-                CborValue::Text("timed_out".to_owned()),
-                CborValue::Bool(true),
-            )]),
-            display: Some(wait_display_from_source(
-                None,
-                Some(ToolUseState {
-                    args: display_args,
-                    status: ToolUseStatus::Warning,
-                    status_text: "timeout".to_owned(),
-                    ..Default::default()
-                }),
-                ToolUseStatus::Warning,
-                "timeout".to_owned(),
-            )),
+    wait_result_reply(
+        call_id,
+        tool_name,
+        CborValue::Map(vec![(
+            CborValue::Text("timed_out".to_owned()),
+            CborValue::Bool(true),
+        )]),
+        ToolUseState {
+            args: display_args,
+            status: ToolUseStatus::Warning,
+            status_text: "timeout".to_owned(),
+            ..Default::default()
         },
-        suppress_call_ids: Vec::new(),
-        suppress_call_id: None,
-        unsuppress_call_ids: Vec::new(),
-        unsuppress_notices: Vec::new(),
-        release_suppression_call_ids: Vec::new(),
-        remove_pending_notices: Vec::new(),
-        unsuppress_call_id: None,
-        settlement: None,
-    }
+    )
 }
 
 #[cfg(test)]

@@ -715,7 +715,7 @@ impl Harness {
     pub(crate) fn record_wait_background_result(
         &mut self,
         owner: &AgentId,
-        result: ToolBackgroundResult,
+        result: &ToolBackgroundResult,
         terminal: Option<tau_proto::ObservationId>,
     ) {
         let replies = self
@@ -731,7 +731,7 @@ impl Harness {
     pub(crate) fn record_wait_background_error(
         &mut self,
         owner: &AgentId,
-        error: ToolBackgroundError,
+        error: &ToolBackgroundError,
         terminal: Option<tau_proto::ObservationId>,
         outcome: BackgroundErrorOutcome,
     ) {
