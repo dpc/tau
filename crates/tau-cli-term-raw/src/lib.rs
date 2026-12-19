@@ -3069,9 +3069,14 @@ impl Term {
                         let busy = st.editor.pending_paste.is_some()
                             || st.terminal.clipboard_export.is_some()
                             || st.terminal.clipboard_export_inflight;
-                        st.editor
-                            .clipboard
-                            .receive(&body, path_std_time::Instant::now(), busy)
+                        let effects =
+                            st.editor
+                                .clipboard
+                                .receive(&body, path_std_time::Instant::now(), busy);
+                        if st.editor.clipboard.busy() {
+                            st.editor.ctrl_c_cancel_armed = false;
+                        }
+                        effects
                     };
                     if let Some(event) = self.apply_clipboard_effects(effects)? {
                         return Ok(event);
@@ -3105,6 +3110,7 @@ impl Term {
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                         && self.handle.cancel_clipboard_export()
                     {
+                        self.handle.lock().editor.ctrl_c_cancel_armed = false;
                         continue;
                     }
                     {
@@ -3536,6 +3542,7 @@ impl Term {
                     "Paste busy; wait or press Ctrl-C to discard it before pasting again.".into(),
                 ));
             }
+            st.editor.ctrl_c_cancel_armed = false;
             if st
                 .editor
                 .paste_upload_threshold

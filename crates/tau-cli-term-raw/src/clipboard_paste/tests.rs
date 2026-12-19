@@ -495,6 +495,68 @@ fn begin_read(
     read_id(&handle.lock().editor.clipboard)
 }
 
+/// Discarding clipboard work must not count toward canceling a response.
+#[test]
+fn ctrl_c_requires_fresh_confirmation_after_clipboard_discard() {
+    use crate::{
+        ClipboardExportLimit, CursorShape, Event, KeyCode, KeyEvent, KeyModifiers, RawEvent, Term,
+    };
+
+    for action in ["upload", "acquire", "export"] {
+        let (term, handle, input) =
+            Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+        let press = || {
+            input
+                .send(RawEvent::Key(KeyEvent::new(
+                    KeyCode::Char('c'),
+                    KeyModifiers::CONTROL,
+                )))
+                .expect("ctrl-c")
+        };
+        let next = || loop {
+            let event = term.get_next_event().expect("clipboard event");
+            if !matches!(event, Event::CompletionRefresh) {
+                break event;
+            }
+        };
+        press();
+        assert!(matches!(next(), Event::Notice(_)));
+        match action {
+            "upload" => {
+                handle.enable_paste_uploads(1);
+                input.send(RawEvent::Paste("large".into())).expect("paste");
+                assert!(matches!(next(), Event::PasteUpload { .. }));
+                press();
+                assert!(matches!(next(), Event::PasteCancelled { .. }));
+            }
+            "acquire" => {
+                begin_read(&term, &handle, &input, "image/png");
+                press();
+                assert!(matches!(next(), Event::Notice(message) if message.contains("discarded")));
+            }
+            _ => {
+                let now = Instant::now();
+                handle.lock().editor.clipboard.probe(now);
+                handle.lock().editor.clipboard.mode_report(true, now);
+                let token = handle
+                    .reserve_clipboard_export(ClipboardExportLimit::default())
+                    .expect("reserve");
+                press();
+                assert!(matches!(next(), Event::Notice(_)));
+                assert!(!handle.clipboard_export_live(token));
+            }
+        }
+        assert_eq!(handle.get_buffer(), "");
+        press();
+        assert!(
+            matches!(next(), Event::Notice(message) if message.contains("Ctrl-C again")),
+            "{action}"
+        );
+        press();
+        assert!(matches!(next(), Event::CancelPrompt));
+    }
+}
+
 /// Real input-owner plumbing freezes acquisition and PNG upload, retries only
 /// captured upload bytes, rejects stale completions, and never submits a
 /// prompt.

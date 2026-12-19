@@ -279,7 +279,7 @@ fn paste_reference_at(
             })
             .collect();
         format!("{reference} (size: {size}, filename: {filename})")
-    } else if let Some(mime_type) = blob.mime_type {
+    } else if let Some(mime_type) = blob.mime_type.map(tau_proto::bounded_blob_metadata) {
         format!("{reference} (size: {size}, mime_type: {mime_type})")
     } else {
         format!("{reference} (size: {size})")

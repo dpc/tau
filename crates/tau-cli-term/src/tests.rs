@@ -266,6 +266,19 @@ fn send_key_with_modifiers(
         .expect("send key");
 }
 
+/// Local cancellation guidance should not cause a draft broadcast.
+#[test]
+fn ctrl_c_notice_does_not_report_a_buffer_change() {
+    let (mut term, _handle, input) = new_test_term(vec![]);
+    for _ in 0..2 {
+        send_key_with_modifiers(&input, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    }
+    assert!(matches!(
+        term.get_next_event().expect("cancel"),
+        Event::CancelPrompt
+    ));
+}
+
 /// Replacing a submitted prompt must rewrite both history owners and discard
 /// the submitted draft's old undo state so navigation, search, previews, and
 /// undo cannot recover the original text.

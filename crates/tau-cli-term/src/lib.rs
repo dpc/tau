@@ -921,7 +921,7 @@ impl HighTerm {
         self.sync_menu_block();
         self.print_local(message);
         self.handle.redraw_sync();
-        NextEventStep::Return(Event::BufferChanged)
+        NextEventStep::Continue
     }
 
     fn handle_external_editor_event(&mut self) -> NextEventStep {

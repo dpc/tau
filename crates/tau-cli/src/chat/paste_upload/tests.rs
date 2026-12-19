@@ -14,25 +14,40 @@ fn opaque_audio_uses_existing_original_upload_and_safe_hint() {
     let writer = Arc::new(Mutex::new(UiWriter::new(ui, UiIoMeter::default())));
     let (control, worker) = PasteUpload::spawn(writer);
     let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(peer));
-    let (_term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
+    let (term, handle, input) = tau_cli_term_raw::Term::new_virtual(
         80,
         24,
         "> ",
         Box::new(std::io::sink()),
         tau_cli_term_raw::CursorShape::Bar,
     );
+    handle.enable_paste_uploads(1);
+    input
+        .send(tau_cli_term_raw::RawEvent::Paste("freeze".into()))
+        .expect("freeze editor");
+    let tau_cli_term_raw::Event::PasteUpload { id, .. } =
+        term.get_next_event().expect("pending paste")
+    else {
+        panic!("pending paste");
+    };
+    let mime = format!("audio/{}", "x".repeat(20_000));
     let content = tau_cli_term::PasteContent::Opaque {
         bytes: Arc::from(&b"\0\xffMP3"[..]),
-        mime_type: Arc::from("audio/mpeg"),
+        mime_type: Arc::from(mime.as_str()),
     };
-    control.start_content("s1".parse().expect("session"), 1, content.clone(), handle);
+    control.start_content("s1".parse().expect("session"), id, content, handle.clone());
     reply(&control, read_request(&mut reader), Ok(BlobValue::Done));
     let key = finish_original(&control, &mut reader, b"\0\xffMP3", "audio");
+    assert!(matches!(
+        term.get_next_event().expect("uploaded"),
+        tau_cli_term_raw::Event::BufferChanged
+    ));
     assert_eq!(
-        paste_reference(&key, &content),
+        handle.get_buffer(),
         format!(
-            "{} (size: 5 B, mime_type: audio/mpeg)",
-            tau_proto::blob_reference(&key)
+            "{} (size: 5 B, mime_type: {})",
+            tau_proto::blob_reference(&key),
+            &mime[..255]
         )
     );
     control.stop();
@@ -115,6 +130,17 @@ fn finish_original(
 /// file-specific acquisition/source retention has its own raw-input oracle.
 #[test]
 fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion() {
+    retry_second_file("s1", tau_proto::BlobError::Busy);
+}
+
+/// A new session must restart the group rather than reuse the previous
+/// session's unfinished upload or privately accumulated references.
+#[test]
+fn copied_files_restart_after_session_mismatch() {
+    retry_second_file("s2", tau_proto::BlobError::SessionMismatch);
+}
+
+fn retry_second_file(retry_session: &str, failure: tau_proto::BlobError) {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tau_cli_term_raw::{Event, RawEvent};
     let (ui, peer) = UnixStream::pair().expect("socket pair");
@@ -165,11 +191,7 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
     );
     let first_write = read_request(&mut reader);
     assert!(matches!(first_write.op, BlobOp::Write { ref bytes, .. } if bytes == b"second"));
-    reply(
-        &control,
-        first_write.clone(),
-        Err(tau_proto::BlobError::Busy),
-    );
+    reply(&control, first_write.clone(), Err(failure));
     assert!(matches!(
         term.get_next_event().expect("failure"),
         Event::Notice(_)
@@ -185,11 +207,29 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
         panic!("explicit retry");
     };
     control.start_content(
-        "s1".parse().expect("session"),
+        retry_session.parse().expect("session"),
         retry_id,
-        content.clone(),
+        content,
         handle.clone(),
     );
+    if retry_session != "s1" {
+        let abort = read_request(&mut reader);
+        assert_eq!(abort.expected_session_id.as_str(), "s1");
+        assert!(matches!(abort.op, BlobOp::Abort { upload } if upload.as_str() == "second-file"));
+        let available = read_request(&mut reader);
+        assert_eq!(available.expected_session_id.as_str(), retry_session);
+        assert!(matches!(available.op, BlobOp::Available));
+        reply(&control, available, Ok(BlobValue::Done));
+        let begin = read_request(&mut reader);
+        assert_eq!(begin.expected_session_id.as_str(), retry_session);
+        assert!(
+            matches!(begin.op, BlobOp::Begin { size, identity, .. } if size.get() == 5 && identity.mime_type() == Some("audio/mpeg"))
+        );
+        assert_eq!(handle.get_buffer(), "draft: ");
+        control.stop();
+        worker.join().expect("worker exit");
+        return;
+    }
     let retry = read_request(&mut reader);
     assert_eq!(
         retry.op, first_write.op,
