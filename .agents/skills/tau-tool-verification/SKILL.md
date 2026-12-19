@@ -363,14 +363,18 @@ endings, relaxed Unicode and whitespace matching, trailing blank lines, and
 overlapping EOF chunks. Check the resulting file bytes. Verify that rejecting
 a chunk leaves all edits in that Update File hunk unapplied and that writes
 from earlier file operations can persist. Verify that Add File and Move to
-refuse to overwrite existing paths.
+reject occupied destinations, including dangling symlinks, without reading
+the target (`entry_exists` in VCR).
 
 For `apply_patch` success, verify that the explicit output has the header
 `format: status path...` and escaped `A`/`M`/`D` path records grouped in that
 order in the body.
 The rendering has a blank line after the format header and no prose preamble or
 redundant success header. Errors and partial-mutation recovery retain their
-existing structured details and UI-only diffs.
+existing structured details and UI-only diffs. Check that partial summaries
+and `partial_changes` follow execution order even for delete then add on the
+same path. Only completed moves include `from` and render as `M <from> -> <dest>`;
+a failed source removal leaves `A <dest>`.
 
 For complete terminal-frame budgeting, verify an oversized `view_image` result
 fails as typed content without base64/text fallback. For an oversized

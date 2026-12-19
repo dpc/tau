@@ -1,7 +1,6 @@
 //! `apply_patch` custom tool: parse Codex-style patch text and apply it.
 
 use std::collections::HashSet;
-use std::io as path_std_io;
 use std::path::{Path, PathBuf};
 
 use tau_proto::{CborValue, ToolUsePayload};
@@ -152,7 +151,8 @@ impl ChangeStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct AppliedChange {
     display_path: String,
-    path: PathBuf,
+    /// Escaped patch source, present only after a successful move.
+    moved_from: Option<String>,
     status: ChangeStatus,
     old_content: String,
     new_content: Option<String>,
@@ -251,7 +251,7 @@ impl<'world> HunkApplier<'world> {
 
     fn apply_add(&mut self, path: &Path, contents: &str) -> Result<(), ApplyPatchFailure> {
         let abs = resolve_path(&self.cwd, path);
-        if self.read_optional_file(&abs)?.is_some() {
+        if self.destination_exists(&abs)? {
             let mut failure = self.failure("patch-target-exists".to_owned());
             failure.kind = FailureKind::TargetExists {
                 path: render_path(&abs),
@@ -267,7 +267,7 @@ impl<'world> HunkApplier<'world> {
         })?;
         self.changes.push(AppliedChange {
             display_path: render_path(path),
-            path: abs,
+            moved_from: None,
             status: ChangeStatus::Add,
             old_content: String::new(),
             new_content: Some(contents.to_owned()),
@@ -282,7 +282,7 @@ impl<'world> HunkApplier<'world> {
         self.remove_file_to_delete(&abs)?;
         self.changes.push(AppliedChange {
             display_path: render_path(path),
-            path: abs,
+            moved_from: None,
             status: ChangeStatus::Delete,
             old_content,
             new_content: None,
@@ -308,7 +308,7 @@ impl<'world> HunkApplier<'world> {
             })?;
 
         if let Some(move_path) = move_path {
-            self.apply_move_update(&abs, move_path, old_content, new_content)
+            self.apply_move_update(path, &abs, move_path, old_content, new_content)
         } else {
             self.apply_in_place_update(path, abs, old_content, new_content)
         }
@@ -332,7 +332,7 @@ impl<'world> HunkApplier<'world> {
             })?;
         self.changes.push(AppliedChange {
             display_path: render_path(path),
-            path: abs,
+            moved_from: None,
             status: ChangeStatus::Modify,
             old_content,
             new_content: Some(new_content),
@@ -342,13 +342,14 @@ impl<'world> HunkApplier<'world> {
 
     fn apply_move_update(
         &mut self,
+        source_path: &Path,
         source_abs: &Path,
         move_path: &Path,
         old_content: String,
         new_content: String,
     ) -> Result<(), ApplyPatchFailure> {
         let dest_abs = resolve_path(&self.cwd, move_path);
-        if self.read_optional_file(&dest_abs)?.is_some() {
+        if self.destination_exists(&dest_abs)? {
             return Err(self.failure(format!(
                 "Move destination already exists: {}",
                 render_path(&dest_abs)
@@ -362,7 +363,7 @@ impl<'world> HunkApplier<'world> {
         // is summarized as one Modify of the original file.
         self.changes[dest_write_change_index] = AppliedChange {
             display_path: render_path(move_path),
-            path: source_abs.to_path_buf(),
+            moved_from: Some(render_path(source_path)),
             status: ChangeStatus::Modify,
             old_content,
             new_content: Some(new_content),
@@ -386,7 +387,7 @@ impl<'world> HunkApplier<'world> {
         let change_index = self.changes.len();
         self.changes.push(AppliedChange {
             display_path: render_path(move_path),
-            path: dest_abs.to_path_buf(),
+            moved_from: None,
             status: ChangeStatus::Add,
             old_content: String::new(),
             new_content: Some(new_content.to_owned()),
@@ -443,8 +444,14 @@ impl<'world> HunkApplier<'world> {
             .map_err(|_| self.failure(message()))
     }
 
-    fn read_optional_file(&mut self, path: &Path) -> Result<Option<String>, ApplyPatchFailure> {
-        read_optional_file(path, self.world).map_err(|message| self.failure(message))
+    fn destination_exists(&mut self, path: &Path) -> Result<bool, ApplyPatchFailure> {
+        self.world.entry_exists(path).map_err(|error| {
+            self.failure(format!(
+                "Failed to check destination {}: {}",
+                render_path(path),
+                render_diagnostic(error)
+            ))
+        })
     }
 
     fn failure(&self, message: impl Into<String>) -> ApplyPatchFailure {
@@ -517,16 +524,14 @@ fn failure_details(failure: &ApplyPatchFailure) -> Option<CborValue> {
         .changes
         .iter()
         .map(|change| {
-            CborValue::Map(vec![
-                (
-                    CborValue::Text("status".to_owned()),
-                    CborValue::Text(change.status.short_name().to_owned()),
-                ),
-                (
-                    CborValue::Text("path".to_owned()),
-                    CborValue::Text(change.display_path.clone()),
-                ),
-            ])
+            let mut fields = vec![
+                ("status".into(), change.status.short_name().into()),
+                ("path".into(), change.display_path.clone().into()),
+            ];
+            if let Some(from) = &change.moved_from {
+                fields.push(("from".into(), from.clone().into()));
+            }
+            CborValue::Map(fields)
         })
         .collect();
     if !failure.changes.is_empty() {
@@ -549,18 +554,13 @@ fn failure_details(failure: &ApplyPatchFailure) -> Option<CborValue> {
 
 fn format_partial_summary(changes: &[AppliedChange]) -> String {
     let mut lines = vec!["Partial changes applied before failure:".to_owned()];
-    for status in [
-        ChangeStatus::Add,
-        ChangeStatus::Modify,
-        ChangeStatus::Delete,
-    ] {
-        for change in changes.iter().filter(|change| change.status == status) {
-            lines.push(format!(
-                "{} {}",
-                change.status.short_name(),
-                change.display_path
-            ));
-        }
+    for change in changes {
+        let status = change.status.short_name();
+        let path = &change.display_path;
+        lines.push(match &change.moved_from {
+            Some(from) => format!("{status} {from} -> {path}"),
+            None => format!("{status} {path}"),
+        });
     }
     lines.join("\n")
 }
@@ -589,14 +589,6 @@ fn render_path(path: &Path) -> String {
 
 fn render_diagnostic(error: impl std::fmt::Display) -> String {
     escape_path_text(&error.to_string())
-}
-
-fn read_optional_file(path: &Path, world: &mut ShellWorld) -> Result<Option<String>, String> {
-    match world.read_to_string_limited(path, MAX_SAFE_FILE_READ_BYTES) {
-        Ok(content) => Ok(Some(content)),
-        Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(render_diagnostic(error)),
-    }
 }
 
 fn write_file_creating_parent(

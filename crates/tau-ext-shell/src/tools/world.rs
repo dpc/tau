@@ -405,6 +405,43 @@ impl ShellWorld {
         }
     }
 
+    /// Check for a destination entry without following a final symlink.
+    pub(crate) fn entry_exists(&mut self, path: &Path) -> io::Result<bool> {
+        let probe = || match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+        match &mut self.mode {
+            WorldMode::Real => probe(),
+            WorldMode::Recording { cassette, .. } => {
+                let result = probe();
+                cassette.ops.push(WorldOp::EntryExists {
+                    path: cassette_path(path),
+                    result: OpResult::from_io_result_ref(&result),
+                });
+                result
+            }
+            WorldMode::Replay {
+                key,
+                cassette,
+                next_op,
+                ..
+            } => {
+                let op = next_replay_op(key, cassette, next_op, "entry_exists", path)?;
+                let WorldOp::EntryExists {
+                    path: expected_path,
+                    result,
+                } = op
+                else {
+                    return Err(unexpected_replay_op(key, "entry_exists", path));
+                };
+                check_replay_path(key, "entry_exists", expected_path, path)?;
+                result.clone().into_io_result()
+            }
+        }
+    }
+
     pub(crate) fn path_exists(&mut self, path: &Path) -> io::Result<bool> {
         match &mut self.mode {
             WorldMode::Real => match std::fs::metadata(path) {
@@ -1155,6 +1192,10 @@ enum WorldOp {
         path: String,
         bytes: tau_vcr::EscapedBytes,
         result: OpResult<()>,
+    },
+    EntryExists {
+        path: String,
+        result: OpResult<bool>,
     },
     PathExists {
         path: String,

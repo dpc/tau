@@ -392,7 +392,8 @@ fn apply_patch_vcr_replay_asserts_move_write_and_remove_without_mutating_live_fi
     );
     let cassette = std::fs::read_to_string(cassette_dir.path().join("call_patch.yaml"))
         .expect("read cassette");
-    assert!(cassette.contains("op: read_file"));
+    assert_eq!(cassette.matches("op: read_file").count(), 1);
+    assert!(cassette.contains("op: entry_exists"));
     assert!(cassette.contains("op: create_dir_all"));
     assert!(cassette.contains("op: write_file"));
     assert!(cassette.contains("op: is_dir"));

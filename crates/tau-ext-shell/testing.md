@@ -95,8 +95,10 @@ patches Tau and `codex-cli 0.174.0 --codex-run-as-apply-patch` accept or reject
 and what bytes they leave on disk. These fixtures test the raw handler, where
 Codex accepts forms outside the generation grammar, including a literal EOF
 heredoc and an empty Add File. To protect existing files, Tau rejects Add File
-and Move to when the destination already exists, including self-moves. Tau
-rejects Environment ID because it targets a single environment.
+and Move to when the destination already exists, including self-moves. The
+VCR-backed `entry_exists` probe checks metadata without reading the target
+or following a final symlink, so even a dangling link counts as occupied.
+Tau rejects Environment ID because it targets a single environment.
 Harness worker tests call the same patch handler through `tools.apply_patch(patch=...)`.
 They cover alias routing, partial changes, manual locks, and intercepted starts.
 `apply_patch` tests retain path-labelled UI-only diffs for every changed file,
@@ -305,7 +307,10 @@ VCR replay checks unavailable metadata when a recorded side file is missing.
 `apply_patch` regressions keep expected-context mismatch headers single-line,
 place bounded multiline recovery in `details.output`, and combine that recovery
 with truthful `partial_changes` plus UI-only diffs when a later hunk fails after
-an earlier mutation. Display-state coverage requires successful and partially
+an earlier mutation. Partial summaries, structured changes and diffs follow
+execution order. Only completed moves include a source (`from` in the data,
+`M <from> -> <dest>` in the summary). A failed source removal leaves an
+`A <dest>` entry instead. Display-state coverage requires successful and partially
 successful patches to name the first changed path, append `,…` for multiple
 distinct paths, and report the distinct count as `NF`; failures before any
 filesystem effect leave both fields absent.

@@ -1,3 +1,7 @@
+use std::fs::File;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
 use super::*;
 
 /// Ensures the parser keeps the Codex add-file format strict: every add-file
@@ -64,7 +68,18 @@ fn implicit_first_chunk_before_later_context_and_eof() {
             source.display()
         ));
 
-        apply_patch(&patch, &mut ShellWorld::real()).expect("apply raw patch");
+        let result = apply_patch(&patch, &mut ShellWorld::real()).expect("apply raw patch");
+        if moved {
+            let path = render_path(&destination);
+            let summary = tau_proto::ToolOutput::from_cbor(&result.result).expect("summary");
+            assert_eq!(summary.body_text(), format!("M {path}"));
+            assert_eq!(result.display.info_chips, ["1F"]);
+            let Some(ToolUsePayload::Diffs { files }) = result.display.payload else {
+                panic!("diffs")
+            };
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, path);
+        }
 
         let output = if moved { &destination } else { &source };
         assert_eq!(
@@ -221,7 +236,7 @@ fn context_only_chunk_can_position_later_update_chunk() {
 fn single_file_diff_payload_keeps_the_escaped_file_path() {
     let changes = [AppliedChange {
         display_path: "line\\tbreak.txt".to_owned(),
-        path: PathBuf::from("file.txt"),
+        moved_from: None,
         status: ChangeStatus::Modify,
         old_content: "before\n".to_owned(),
         new_content: Some("after\n".to_owned()),
@@ -243,7 +258,7 @@ fn single_file_diff_payload_keeps_the_escaped_file_path() {
 fn single_file_display_names_the_changed_path() {
     let changes = [AppliedChange {
         display_path: "line\\tbreak.txt".to_owned(),
-        path: PathBuf::from("file.txt"),
+        moved_from: None,
         status: ChangeStatus::Modify,
         old_content: "before\n".to_owned(),
         new_content: Some("after\n".to_owned()),
@@ -263,21 +278,21 @@ fn multi_file_display_summarizes_distinct_paths() {
     let changes = [
         AppliedChange {
             display_path: "first.rs".to_owned(),
-            path: PathBuf::from("first.rs"),
+            moved_from: None,
             status: ChangeStatus::Modify,
             old_content: "old\n".to_owned(),
             new_content: Some("new\n".to_owned()),
         },
         AppliedChange {
             display_path: "second.rs".to_owned(),
-            path: PathBuf::from("second.rs"),
+            moved_from: None,
             status: ChangeStatus::Add,
             old_content: String::new(),
             new_content: Some("new\n".to_owned()),
         },
         AppliedChange {
             display_path: "first.rs".to_owned(),
-            path: PathBuf::from("first.rs"),
+            moved_from: None,
             status: ChangeStatus::Modify,
             old_content: "new\n".to_owned(),
             new_content: Some("newer\n".to_owned()),
@@ -345,58 +360,178 @@ fn add_file_rejects_existing_target() {
     );
 }
 
-/// Ensures a failed move after destination write reports the destination as a
-/// partial Add and does not claim the full move/update succeeded.
+fn patch_world(dir: &Path) -> ShellWorld {
+    ShellWorld::for_tool_in_dir(
+        "apply_patch",
+        "test",
+        &CborValue::Null,
+        None,
+        dir.to_owned(),
+        false,
+    )
+    .expect("world")
+}
+
+fn patch_failure(
+    world: &mut ShellWorld,
+    hunks: &str,
+) -> (String, serde_json::Value, Box<tau_proto::ToolUseState>) {
+    let patch = format!("*** Begin Patch\n{hunks}\n*** End Patch");
+    let err = apply_patch(&patch.into(), world).expect_err("patch should fail");
+    let details = err.details.expect("details");
+    let mut rendered = String::new();
+    tau_proto::write_provider_tool_result_text(
+        &details,
+        tau_proto::ProviderToolResultStatus::Error {
+            message: &err.message,
+        },
+        &mut rendered,
+    )
+    .expect("render");
+    let output = tau_proto::ToolOutput::from_cbor(&details).expect("output");
+    let data = serde_json::to_value(output.machine_data().expect("data")).expect("text fields");
+    (rendered, data, err.display)
+}
+
 #[test]
-fn move_update_remove_failure_records_destination_as_partial_add() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let source_dir = temp.path().join("source");
-    let dest_dir = temp.path().join("writable-dest");
-    std::fs::create_dir_all(&source_dir).expect("create source dir");
-    std::fs::create_dir_all(&dest_dir).expect("create destination dir");
-    let source = source_dir.join("source.txt");
-    let destination = dest_dir.join("destination.txt");
-    std::fs::write(&source, "old\n").expect("write source");
+fn occupied_destinations_reject_add_and_move_after_prior_change() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    std::fs::write(root.join("src"), "old\n").expect("source");
+    std::fs::write(root.join("binary"), [0xff]).expect("binary");
+    std::fs::create_dir(root.join("directory")).expect("directory");
+    let oversized = MAX_SAFE_FILE_READ_BYTES as u64 + 1;
+    File::create(root.join("large"))
+        .expect("file")
+        .set_len(oversized)
+        .expect("sparse");
+    #[cfg(unix)]
+    symlink("missing", root.join("link")).expect("link");
 
-    let mut world = ShellWorld::real();
-    world.fail_next_remove_file_for(source.clone());
-    let result = apply_hunks(
-        &[Hunk::Update {
-            path: source.clone(),
-            move_path: Some(destination.clone()),
-            chunks: vec![UpdateChunk {
-                change_context: None,
-                old_lines: vec!["old".to_owned()],
-                new_lines: vec!["new".to_owned()],
-                ..Default::default()
-            }],
-        }],
+    for name in [
+        "binary",
+        "directory",
+        "large",
+        #[cfg(unix)]
+        "link",
+    ] {
+        let path = render_path(&root.join(name));
+        for moved in [false, true] {
+            let hunk = if moved {
+                format!("*** Update File: src\n*** Move to: {name}\n-old\n+new")
+            } else {
+                format!("*** Add File: {name}\n+new")
+            };
+            let (rendered, data, _) = patch_failure(
+                &mut patch_world(root),
+                &format!("*** Add File: prior\n+first\n{hunk}"),
+            );
+            let diagnostic = if moved {
+                format!("error: shell-tool-failed\n\nMove destination already exists: {path}")
+            } else {
+                assert_eq!(data["path"], path);
+                format!("error: patch-target-exists\npath: {path}")
+            };
+            assert_eq!(
+                rendered,
+                format!("{diagnostic}\n\nPartial changes applied before failure:\nA prior")
+            );
+            assert_eq!(
+                data["partial_changes"],
+                serde_json::json!([{"status":"A","path":"prior"}])
+            );
+            assert_eq!(
+                std::fs::read(root.join("prior")).expect("prior"),
+                b"first\n"
+            );
+            std::fs::remove_file(root.join("prior")).expect("reset");
+            assert_eq!(std::fs::read(root.join("src")).expect("source"), b"old\n");
+        }
+    }
+    assert_eq!(std::fs::read(root.join("binary")).expect("binary"), [0xff]);
+    assert!(root.join("directory").is_dir());
+    assert_eq!(
+        std::fs::metadata(root.join("large")).expect("large").len(),
+        oversized
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_link(root.join("link")).expect("link"),
+        Path::new("missing")
+    );
+    assert!(!root.join("missing").exists());
+}
+
+#[test]
+fn replacement_and_failed_move_report_delete_before_add() {
+    for moved in [false, true] {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let mut world = patch_world(root);
+        std::fs::write(root.join("dest"), "previous\n").expect("destination");
+        let next = if moved {
+            std::fs::write(root.join("src"), "old\n").expect("source");
+            world.fail_next_remove_file_for(root.join("src"));
+            "*** Update File: src\n*** Move to: dest\n-old\n+new"
+        } else {
+            "*** Add File: dest\n+new\n*** Update File: missing\n-x\n+y"
+        };
+        let (rendered, data, display) =
+            patch_failure(&mut world, &format!("*** Delete File: dest\n{next}"));
+        if moved {
+            assert_eq!(std::fs::read(root.join("src")).expect("source"), b"old\n");
+            assert!(rendered.contains("Failed to remove original"));
+        } else {
+            assert!(rendered.contains("Failed to read file to update"));
+        }
+        assert_eq!(
+            std::fs::read(root.join("dest")).expect("destination"),
+            b"new\n"
+        );
+        assert_eq!(
+            rendered
+                .split_once("Partial changes applied before failure:\n")
+                .expect("partial summary")
+                .1,
+            "D dest\nA dest"
+        );
+        assert_eq!(
+            data["partial_changes"],
+            serde_json::json!([{"status":"D","path":"dest"},{"status":"A","path":"dest"}])
+        );
+        assert_eq!(display.args, "dest");
+        assert_eq!(display.info_chips, ["1F"]);
+        let Some(ToolUsePayload::Diffs { files }) = display.payload else {
+            panic!("diffs")
+        };
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|file| file.path == "dest"));
+        assert_eq!(files[0].diff, compute_diff("previous\n", ""));
+        assert_eq!(files[1].diff, compute_diff("", "new\n"));
+    }
+}
+
+#[test]
+fn only_completed_moves_name_the_source_in_recovery() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let mut world = patch_world(root);
+    let (rendered, data, _) = patch_failure(
         &mut world,
+        "*** Add File: old\tfile\n+one\n*** Update File: old\tfile\n*** Move to: new\tfile\n-one\n+two\n*** Update File: new\tfile\n-two\n+three\n*** Update File: missing\n-x\n+y",
     );
-
-    let err = result.expect_err("source removal should fail after writing destination");
-
-    assert!(
-        err.message.contains("Failed to remove original"),
-        "unexpected error: {}",
-        err.message
+    assert!(!root.join("old\tfile").exists());
+    assert_eq!(
+        std::fs::read(root.join("new\tfile")).expect("destination"),
+        b"three\n"
     );
     assert_eq!(
-        std::fs::read_to_string(&destination).expect("read destination"),
-        "new\n"
+        data["partial_changes"],
+        serde_json::json!([
+            {"status":"A","path":"old\\tfile"},
+            {"status":"M","path":"new\\tfile","from":"old\\tfile"},
+            {"status":"M","path":"new\\tfile"}
+        ])
     );
-    assert_eq!(
-        std::fs::read_to_string(&source).expect("read source"),
-        "old\n"
-    );
-    assert_eq!(
-        err.changes,
-        vec![AppliedChange {
-            display_path: render_path(&destination),
-            path: destination,
-            status: ChangeStatus::Add,
-            old_content: String::new(),
-            new_content: Some("new\n".to_owned()),
-        }]
-    );
+    assert!(rendered.ends_with("\nA old\\tfile\nM old\\tfile -> new\\tfile\nM new\\tfile"));
 }
