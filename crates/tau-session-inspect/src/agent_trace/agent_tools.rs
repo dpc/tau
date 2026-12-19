@@ -1124,14 +1124,8 @@ fn project_keyed_facts(
                 );
             }
             Event::AgentToolWaitSettled(e) => {
-                let common_endpoints_local = if matches!(
-                    e.outcome,
-                    tau_proto::ToolWaitOutcome::CompletionsDelivered { .. }
-                ) {
-                    settlement_common_endpoints_are_local(fact, e, &by_id, &calls)
-                } else {
-                    settlement_is_fully_local(fact, e, &by_id, &calls)
-                };
+                let common_endpoints_local =
+                    settlement_has_validatable_control_endpoints(fact, e, &by_id, &calls);
                 let registration = match (common_endpoints_local, e.registration) {
                     (false, Some(_)) => RegistrationState::Unresolved,
                     (false, None) => RegistrationState::Immediate,
@@ -1326,28 +1320,12 @@ fn validate_observation_integrity(
                     by_id,
                     calls,
                 )?;
-                validate_selected_settlement_consistency(fact, e, by_id, calls)?;
+                validate_selected_settlement_consistency(fact, e, by_id)?;
                 if !settlements.insert(e.wait_call) {
                     return projection_error(format!(
                         "duplicate wait settlement for {:?}",
                         e.wait_call
                     ));
-                }
-                if let Some(registration) = e.registration {
-                    match by_id
-                        .get(&registration)
-                        .filter(|registration| registration.agent_id == fact.agent_id)
-                        .map(|fact| &fact.event)
-                    {
-                        Some(Event::AgentToolWaitRegistered(registered))
-                            if registered.wait_call == e.wait_call => {}
-                        Some(_) => {
-                            return projection_error(format!(
-                                "wait settlement references contradictory registration `{registration}`"
-                            ));
-                        }
-                        None => {}
-                    }
                 }
                 if let Some(terminal) = by_id
                     .get(&e.wait_terminal)
@@ -1528,24 +1506,27 @@ fn wait_registration_has_local_control(
         && observation_is_selected_local(fact, registration.wait_observation, by_id)
 }
 
-fn settlement_is_fully_local(
+/// Plural waits resolve sources independently, so only their shared control
+/// endpoints need to be selected. Other waits require the full relationship.
+/// Check locality here and leave contradictions to validation.
+fn settlement_has_validatable_control_endpoints(
     fact: &Fact,
     settlement: &tau_proto::AgentToolWaitSettled,
     by_id: &HashMap<ObservationId, &Fact>,
     calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
 ) -> bool {
-    settlement_endpoints_are_local(fact, settlement, by_id, calls)
-}
+    if matches!(
+        settlement.outcome,
+        tau_proto::ToolWaitOutcome::CompletionsDelivered { .. }
+    ) {
+        return call_is_selected_local(fact, settlement.wait_call, calls)
+            && observation_is_selected_local(fact, settlement.wait_observation, by_id)
+            && settlement
+                .registration
+                .is_none_or(|id| observation_is_selected_local(fact, id, by_id))
+            && observation_is_selected_local(fact, settlement.wait_terminal, by_id);
+    }
 
-/// Return whether every endpoint needed to validate or project a settlement is
-/// present in the selected journal. This deliberately does not test semantic
-/// agreement: callers validate contradictions only after this predicate holds.
-fn settlement_endpoints_are_local(
-    fact: &Fact,
-    settlement: &tau_proto::AgentToolWaitSettled,
-    by_id: &HashMap<ObservationId, &Fact>,
-    calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
-) -> bool {
     call_is_selected_local(fact, settlement.wait_call, calls)
         && wait_observation_is_fully_local(
             fact,
@@ -1574,52 +1555,12 @@ fn settlement_endpoints_are_local(
                 call_is_selected_local(fact, *source_call, calls)
                     && observation_is_selected_local(fact, *source_terminal, by_id)
             }
-            tau_proto::ToolWaitOutcome::CompletionsDelivered { sources } => {
-                sources.iter().all(|source| {
-                    call_is_selected_local(fact, source.source_call, calls)
-                        && observation_is_selected_local(fact, source.source_terminal, by_id)
-                })
-            }
             tau_proto::ToolWaitOutcome::InterruptedByActivation { activation }
             | tau_proto::ToolWaitOutcome::InputAvailable { activation } => {
                 observation_is_selected_local(fact, *activation, by_id)
             }
             _ => true,
         }
-}
-
-fn settlement_common_endpoints_are_local(
-    fact: &Fact,
-    settlement: &tau_proto::AgentToolWaitSettled,
-    by_id: &HashMap<ObservationId, &Fact>,
-    calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
-) -> bool {
-    call_is_selected_local(fact, settlement.wait_call, calls)
-        && wait_observation_common_is_local(fact, settlement.wait_observation, by_id, calls)
-        && settlement.registration.is_none_or(|id| {
-            wait_registration_common_is_local(fact, id, settlement.wait_observation, by_id, calls)
-        })
-        && observation_is_selected_local(fact, settlement.wait_terminal, by_id)
-}
-
-fn wait_observation_common_is_local(
-    fact: &Fact,
-    observation: ObservationId,
-    by_id: &HashMap<ObservationId, &Fact>,
-    _calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
-) -> bool {
-    observation_is_selected_local(fact, observation, by_id)
-}
-
-fn wait_registration_common_is_local(
-    fact: &Fact,
-    registration: ObservationId,
-    wait_observation: ObservationId,
-    by_id: &HashMap<ObservationId, &Fact>,
-    _calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
-) -> bool {
-    observation_is_selected_local(fact, registration, by_id)
-        && observation_is_selected_local(fact, wait_observation, by_id)
 }
 
 fn classification_is_fully_local(
@@ -1669,9 +1610,6 @@ fn validate_wait_outcome(
     by_id: &HashMap<ObservationId, &Fact>,
     calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
 ) -> Result<(), InspectError> {
-    if !settlement_has_validatable_control_endpoints(settlement_fact, settlement, by_id, calls) {
-        return Ok(());
-    }
     let observed_mode = by_id
         .get(&settlement.wait_observation)
         .and_then(|fact| match &fact.event {
@@ -1805,11 +1743,7 @@ fn validate_selected_settlement_consistency(
     fact: &Fact,
     settlement: &tau_proto::AgentToolWaitSettled,
     by_id: &HashMap<ObservationId, &Fact>,
-    calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
 ) -> Result<(), InspectError> {
-    if !settlement_has_validatable_control_endpoints(fact, settlement, by_id, calls) {
-        return Ok(());
-    }
     let observed = by_id
         .get(&settlement.wait_observation)
         .filter(|observed| observed.agent_id == fact.agent_id)
@@ -1857,22 +1791,6 @@ fn validate_selected_settlement_consistency(
         );
     }
     Ok(())
-}
-
-fn settlement_has_validatable_control_endpoints(
-    fact: &Fact,
-    settlement: &tau_proto::AgentToolWaitSettled,
-    by_id: &HashMap<ObservationId, &Fact>,
-    calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
-) -> bool {
-    if matches!(
-        settlement.outcome,
-        tau_proto::ToolWaitOutcome::CompletionsDelivered { .. }
-    ) {
-        settlement_common_endpoints_are_local(fact, settlement, by_id, calls)
-    } else {
-        settlement_endpoints_are_local(fact, settlement, by_id, calls)
-    }
 }
 
 /// Reject a selected wait-observation reference that resolves to another call
