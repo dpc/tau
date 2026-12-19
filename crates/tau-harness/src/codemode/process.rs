@@ -125,6 +125,7 @@ impl Process {
                         || matches!(
                             host,
                             super::bridge::Request::Wait { .. }
+                                | super::bridge::Request::Peek { .. }
                                 | super::bridge::Request::Select { .. }
                         );
                     let mut value = exchange(host, &mut self.child)?;

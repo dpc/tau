@@ -135,6 +135,12 @@ enum Request<'a> {
     Wait {
         handle: u64,
     },
+    Peek {
+        handle: u64,
+    },
+    Consume {
+        handles: Vec<u64>,
+    },
     Select {
         handles: Vec<u64>,
     },
@@ -176,14 +182,53 @@ impl Bridge<'_, '_> {
             return Err("expected at most 1024 handles".into());
         }
         let ids = handles(group)?;
-        let mut results = Vec::with_capacity(ids.len());
-        for id in ids {
-            results.push(self.terminal(id, &mut budget)?);
+        if let [id] = ids.as_slice() {
+            return Value::list(vec![self.terminal(*id, &mut budget)?]);
         }
-        Value::list(results)
+
+        // A failed later read must not consume a ready prefix. Keep the
+        // synthetic value for duplicates, even if retention changes mid-wait.
+        let consumed = Value::failure("tool result already consumed".into(), Json::Null, false)?;
+        let mut duplicates = BTreeMap::<u64, Value>::new();
+        let mut results = Vec::with_capacity(ids.len());
+        let mut consume = Vec::new();
+        for handle in ids {
+            if let Some(value) = duplicates.get(&handle) {
+                results.push(value.clone());
+                continue;
+            }
+            let Json::Array(mut pair) =
+                self.exchange(Request::Peek { handle }, Some(&mut budget))?
+            else {
+                protocol_error()
+            };
+            let [Json::Bool(retained), _] = pair.as_slice() else {
+                protocol_error()
+            };
+            let retained = *retained;
+            let value = Self::decode_terminal(pair.pop().expect("event"))?;
+            // Only the host can distinguish actual tool errors from missing
+            // handles. A retained error still consumes the handle once.
+            let duplicate = if retained {
+                consume.push(handle);
+                consumed.clone()
+            } else {
+                value.clone()
+            };
+            duplicates.insert(handle, duplicate);
+            results.push(value);
+        }
+        let list = Value::list(results)?;
+        if !consume.is_empty() {
+            self.exchange(Request::Consume { handles: consume }, None)?;
+        }
+        Ok(list)
     }
     fn terminal(&mut self, handle: u64, budget: &mut ReplyBudget) -> Eval<Value> {
-        let Json::Object(mut event) = self.exchange(Request::Wait { handle }, Some(budget))? else {
+        Self::decode_terminal(self.exchange(Request::Wait { handle }, Some(budget))?)
+    }
+    fn decode_terminal(event: Json) -> Eval<Value> {
+        let Json::Object(mut event) = event else {
             protocol_error()
         };
         match (
@@ -284,8 +329,9 @@ impl Host for Bridge<'_, '_> {
             return Ok(value.clone());
         }
         value.read_terminal(|id| {
+            let result = self.terminal(id, &mut ReplyBudget::new())?;
             self.implicit_wait = true;
-            self.terminal(id, &mut ReplyBudget::new())
+            Ok(result)
         })
     }
     fn invoke(&mut self, namespace: &str, name: &str, args: &[Value]) -> Eval<Value> {

@@ -371,11 +371,17 @@ pub(crate) struct Completed {
     outcome: Option<process::Outcome>,
 }
 
+enum ImplicitWaitNotice {
+    Pending,
+    Warned,
+}
+
 /// Central-loop-owned admission and FIFO state. Never persisted or replayed.
 #[derive(Default)]
 pub(crate) struct Runtime {
-    /// Advisory already attached to a live result for this loaded agent.
-    implicit_wait_warned: HashSet<AgentId>,
+    /// Cancellation hides the result, so defer its advisory until the
+    /// loaded agent receives another Scheme outcome.
+    implicit_wait_notices: HashMap<AgentId, ImplicitWaitNotice>,
     /// Coalesce losses until the owner's next passive notice commits.
     resets: HashMap<AgentId, BTreeSet<(Interpreter, String)>>,
     /// Exercise real transfers without spawning hundreds of processes.
@@ -513,7 +519,7 @@ impl Runtime {
 
     pub(crate) fn clear(&mut self) {
         self.resets.clear();
-        self.implicit_wait_warned.clear();
+        self.implicit_wait_notices.clear();
         self.vms.clear();
     }
 
@@ -529,7 +535,7 @@ impl Runtime {
 
     pub(crate) fn retire_agent(&mut self, agent: &AgentId) {
         self.resets.remove(agent);
-        self.implicit_wait_warned.remove(agent);
+        self.implicit_wait_notices.remove(agent);
         self.vms.retain(|(owner, ..), _| owner != agent);
     }
 
@@ -910,7 +916,8 @@ impl Vm {
 pub(crate) struct Delivery {
     finish: Option<(FinishText, Arc<AtomicBool>)>,
     print_user: Option<FinishText>,
-    implicit_wait: bool,
+    /// None for other languages and jobs without a worker outcome.
+    scheme_implicit_wait: Option<bool>,
 }
 
 impl crate::Harness {
@@ -936,8 +943,11 @@ impl crate::Harness {
             lost = std::mem::take(&mut vm.queue);
             runtime.vms.remove(&done.key);
         }
-        let implicit_wait = done.key.1 == Interpreter::Scheme
-            && done.outcome.as_ref().is_some_and(|v| v.implicit_wait);
+        let scheme_implicit_wait = done
+            .outcome
+            .as_ref()
+            .filter(|_| done.key.1 == Interpreter::Scheme)
+            .map(|v| v.implicit_wait);
         let print_user = done.outcome.as_ref().and_then(|v| v.print_user.clone());
         let finish = done
             .outcome
@@ -965,7 +975,7 @@ impl crate::Harness {
                 Delivery {
                     finish,
                     print_user,
-                    implicit_wait,
+                    scheme_implicit_wait,
                 },
             );
         }
@@ -989,7 +999,7 @@ impl crate::Harness {
         Delivery {
             finish,
             print_user,
-            implicit_wait,
+            scheme_implicit_wait,
         }: Delivery,
     ) {
         let cid = owner.conversation_id();
@@ -1006,6 +1016,13 @@ impl crate::Harness {
             }
             text
         };
+        if scheme_implicit_wait == Some(true) {
+            self.runtime_io
+                .codemode
+                .implicit_wait_notices
+                .entry(cid.clone())
+                .or_insert(ImplicitWaitNotice::Pending);
+        }
         if cancelled {
             let output = omitted(result.unwrap_or_else(|error| error));
             self.publish_internal_tool_cancellation_output(
@@ -1025,13 +1042,11 @@ impl crate::Harness {
             );
             result = Err(text);
         }
-        let advisory = if implicit_wait
-            && self
-                .runtime_io
-                .codemode
-                .implicit_wait_warned
-                .insert(cid.clone())
+        let advisory = if scheme_implicit_wait.is_some()
+            && let Some(notice @ ImplicitWaitNotice::Pending) =
+                self.runtime_io.codemode.implicit_wait_notices.get_mut(cid)
         {
+            *notice = ImplicitWaitNotice::Warned;
             "Scheme waited implicitly. Retrieved results are cached on the handle; another explicit wait cannot consume them again. Use (define r (wait h)) for new calls.\n"
         } else {
             ""

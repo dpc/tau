@@ -54,6 +54,12 @@ pub(super) enum Request {
     Wait {
         handle: u64,
     },
+    Peek {
+        handle: u64,
+    },
+    Consume {
+        handles: Vec<u64>,
+    },
     Select {
         handles: Vec<u64>,
     },
@@ -89,9 +95,11 @@ impl Request {
     fn supports(&self, interpreter: super::Interpreter) -> bool {
         use super::Interpreter;
         match self {
-            Self::Call { .. } | Self::Wait { .. } | Self::Select { .. } => {
-                interpreter == Interpreter::Scheme
-            }
+            Self::Call { .. }
+            | Self::Wait { .. }
+            | Self::Peek { .. }
+            | Self::Consume { .. }
+            | Self::Select { .. } => interpreter == Interpreter::Scheme,
             Self::Notify { .. }
             | Self::AsyncCall { .. }
             | Self::Resolve { .. }
@@ -357,6 +365,14 @@ impl Harness {
             }
             Request::Wait { handle } => {
                 vm.events.wait(handle, reply);
+                return;
+            }
+            Request::Peek { handle } => {
+                vm.events.peek(handle, reply);
+                return;
+            }
+            Request::Consume { handles } => {
+                vm.events.consume(handles, reply);
                 return;
             }
             Request::Select { handles } => {

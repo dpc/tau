@@ -412,3 +412,96 @@ fn inventory_only_lists_live_and_retained_once() {
     resolve(&mut ev, &[a], &[]).try_recv().expect("terminal");
     assert_eq!(ev.pending_calls(), BTreeSet::from([b]));
 }
+
+#[test]
+fn parked_select_forgets_consumed_handles_even_after_expiry_history_spills() {
+    let mut ev = start(4, 1, 100);
+    let consumed = admit(&mut ev);
+    let live = admit(&mut ev);
+    ev.arrive(consumed, Some(json!({"result":0})), true);
+    wait(&mut ev, consumed).try_recv().expect("consume");
+    let parked = select(&mut ev, &[consumed, live]);
+    for _ in 0..5 {
+        let unrelated = admit(&mut ev);
+        ev.arrive(unrelated, Some(json!({"result":1})), true);
+        assert_eq!(parked.try_recv(), Err(TryRecvError::Empty));
+    }
+    ev.arrive(live, Some(json!({"result":2})), true);
+    assert_eq!(
+        parked.try_recv().expect("ready"),
+        json!({"ok":[live,{"result":2}]})
+    );
+}
+
+#[test]
+fn fresh_select_distinguishes_consumed_from_out_of_order_byte_eviction() {
+    let mut ev = start(4, 4, 8 * 1024 * 1024);
+    let consumed = admit(&mut ev);
+    let slow = admit(&mut ev);
+    let expired = admit(&mut ev);
+    ev.arrive(consumed, Some(json!({"result":0})), true);
+    wait(&mut ev, consumed).try_recv().expect("consume");
+    for h in [expired, slow] {
+        ev.arrive(h, Some(json!({"result":"\u{1}".repeat(1024*1024)})), true);
+    }
+    assert!(select(&mut ev, &[expired]).try_recv().expect("expired")["error"].is_string());
+    assert_eq!(
+        wait(&mut ev, consumed).try_recv().expect("consumed")["ok"]["error"],
+        "tool result already consumed"
+    );
+    assert_eq!(
+        select(&mut ev, &[consumed, slow])
+            .try_recv()
+            .expect("ready")["ok"][0],
+        slow
+    );
+    assert_eq!(
+        select(&mut ev, &[consumed, slow])
+            .try_recv()
+            .expect("drained"),
+        json!({"ok":null})
+    );
+    for (entries, bytes) in [(0, 128), (2, 1)] {
+        let mut disabled = start(1, entries, bytes);
+        let id = admit(&mut disabled);
+        disabled.arrive(id, Some(json!({"result":0})), true);
+        assert!(select(&mut disabled, &[id]).try_recv().expect("expired")["error"].is_string());
+    }
+}
+
+#[test]
+fn group_commit_respects_cancellation_and_fifo_eviction_during_preview() {
+    let mut ev = start(3, 2, 128);
+    let a = admit(&mut ev);
+    let b = admit(&mut ev);
+    let c = admit(&mut ev);
+    for h in [a, b] {
+        let (tx, rx) = sync_channel(1);
+        ev.peek(h, tx);
+        ev.arrive(h, Some(json!({"result":h})), true);
+        assert_eq!(
+            rx.try_recv().expect("preview"),
+            json!({"ok":[true,{"result":h}]})
+        );
+    }
+    let pending = BTreeSet::from([a, b, c]);
+    assert_eq!(ev.pending_calls(), pending);
+    ev.cancel_wait();
+    let (tx, rx) = sync_channel(1);
+    ev.consume(vec![a, b], tx);
+    assert_eq!(rx.try_recv().expect("cancel"), json!({"interrupt":true}));
+    assert_eq!(ev.pending_calls(), pending);
+    ev.handoff();
+    let (tx, rx) = sync_channel(1);
+    ev.consume(vec![a, 999], tx);
+    assert!(rx.try_recv().expect("invalid")["error"].is_string());
+    assert_eq!(ev.pending_calls(), pending);
+    ev.arrive(c, Some(json!({"result":c})), true);
+    assert_eq!(ev.pending_calls(), BTreeSet::from([b, c]));
+    let (tx, rx) = sync_channel(1);
+    ev.consume(vec![a, b], tx);
+    assert_eq!(rx.try_recv().expect("commit"), json!({"ok":null}));
+    assert_eq!(ev.pending_calls(), BTreeSet::from([c]));
+    wait(&mut ev, c).try_recv().expect("unrelated");
+    assert_eq!(ev.bytes, [0; 2]);
+}

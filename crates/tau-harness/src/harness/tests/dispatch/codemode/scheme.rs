@@ -389,3 +389,184 @@ fn scheme_neither_offers_nor_accepts_python_monitors() {
         h.shutdown().expect("shutdown");
     }
 }
+
+fn scheme_fixture(path: &std::path::Path) -> (Harness, AgentId) {
+    let (mut h, python) = setup(path, true);
+    add_scheme(&mut h, false, true);
+    let cid = ensure_test_user_agent(&mut h);
+    pressure::finish(&mut h, python);
+    select(&mut h, &cid, "test/scheme");
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("run".into()))
+        .expect("dispatch");
+    (h, cid)
+}
+
+fn complete_structured(h: &mut Harness, id: &ToolCallId, value: &str) {
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("nested-owner"),
+        Event::ToolResultReported(final_tool_result(id.as_str(), "structured", value)),
+    )
+    .expect("complete");
+}
+
+#[test]
+fn interrupted_group_preserves_results() {
+    check_interrupted("(wait (list a b))", "(wait a b)", r#"["A","B"]"#, false);
+}
+
+#[test]
+fn interrupted_first_read_does_not_warn() {
+    check_interrupted("(display b)", "(wait a)", "A", false);
+}
+
+#[test]
+fn interrupted_after_conversion_defers_warning_to_next_scheme_outcome() {
+    for (read, resume, expected, warn) in [
+        (
+            "(display a) (display b)",
+            "(get (wait a) 'message)",
+            "tool result already consumed",
+            true,
+        ),
+        ("(display a) (display b)", "a", "A", true),
+    ] {
+        check_interrupted(read, resume, expected, warn);
+    }
+}
+
+fn cancel_during_read(path: &std::path::Path, read: &str) -> (Harness, AgentId) {
+    let (mut h, cid) = scheme_fixture(path);
+    let prompt = read_nth_prompt_created(&h, 1);
+    let source = format!(
+        r#"(define f (import-tool "functions" "structured"))
+            (define a (f)) (define b (f)) {read}"#
+    );
+    batch(&mut h, &prompt, &[("active", "main", &source)]);
+    for _ in 0..4 {
+        callback(&mut h);
+    } // import, calls, first read
+    let [a, b]: [_; 2] = nested_calls(&h, "active", "structured")
+        .try_into()
+        .expect("two children");
+    complete_structured(&mut h, &a, "A");
+    if read != "(display b)" {
+        callback(&mut h);
+    }
+    h.publish_tool_cancel_request_for(&cid, None, "active".into())
+        .expect("cancel");
+    h.process_tool_cancellation_deadlines(Instant::now());
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(&h, |e| matches!(e,
+        Event::ToolCancelled(r) if r.call_id.as_str()=="active" &&
+          !r.output.as_deref().unwrap_or_default().contains("Scheme waited implicitly")
+    )));
+    complete_structured(&mut h, &b, "B");
+    (h, cid)
+}
+
+fn check_interrupted(read: &str, resume: &str, expected: &str, warn: bool) {
+    let td = TempDir::new().expect("directory");
+    let (mut h, _) = cancel_during_read(td.path(), read);
+    let prompt = read_nth_prompt_created(&h, 2);
+    let later = if read == "(display b)" { "b" } else { "42" };
+    batch(
+        &mut h,
+        &prompt,
+        &[("resume", "main", resume), ("later", "main", later)],
+    );
+    let result = snippet_result_for(&mut h, "resume");
+    let text = result.as_text().expect("text");
+    assert!(text.ends_with(expected), "{read}: {text}");
+    assert_eq!(text.contains("Scheme waited implicitly"), warn, "{text}");
+    let later_result = snippet_result_for(&mut h, "later");
+    assert_eq!(
+        later_result
+            .as_text()
+            .expect("text")
+            .contains("Scheme waited implicitly"),
+        later == "b"
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn invalid_group_leaves_prefix_available_for_duplicate_wait() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, _) = scheme_fixture(td.path());
+    let prompt = read_nth_prompt_created(&h, 1);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "group",
+            "main",
+            r#"
+        (define a ((import-tool "functions" "structured")))
+        (define err (try (wait a 999) (lambda (e) e)))
+        (define rs (wait (list a a)))
+        (list err (get rs 0) (get (get rs 1) 'message) (select (list a)))"#,
+        )],
+    );
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let [id]: [_; 1] = nested_calls(&h, "group", "structured")
+        .try_into()
+        .expect("child");
+    complete_structured(&mut h, &id, "A");
+    assert_eq!(
+        snippet_result_for(&mut h, "group").as_text(),
+        Some(r#"["unknown tool handle 999","A","tool result already consumed",null]"#)
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn deferred_warning_belongs_to_one_loaded_agent_and_only_scheme() {
+    for retire in [false, true] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, cid) = cancel_during_read(td.path(), "(display a) (display b)");
+        let next = read_nth_prompt_created(&h, 2);
+        pressure::finish(&mut h, next);
+        select(&mut h, &cid, "test/model");
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("Python".into()))
+            .expect("dispatch");
+        let next = read_nth_prompt_created(&h, 3);
+        batch(&mut h, &next, &[("python", "main", "42")]);
+        assert_eq!(snippet_result_for(&mut h, "python").as_text(), Some("42"));
+        let next = read_nth_prompt_created(&h, 4);
+        pressure::finish(&mut h, next);
+
+        let other = h.create_durable_user_agent(
+            h.session_runtime.current_session_id.clone(),
+            &h.config.selected_role.clone(),
+        );
+        finish_test_agent_context_wait(&mut h, &other);
+        select(&mut h, &other, "test/scheme");
+        h.dispatch_prompt_for_agent(&other, PendingPrompt::user("other".into()))
+            .expect("dispatch");
+        let next = read_nth_prompt_created(&h, 5);
+        batch(&mut h, &next, &[("other", "main", "42")]);
+        assert_eq!(snippet_result_for(&mut h, "other").as_text(), Some("42"));
+        let next = read_nth_prompt_created(&h, 6);
+        pressure::finish(&mut h, next);
+
+        if retire {
+            h.runtime_io.codemode.retire_agent(&cid);
+        }
+        select(&mut h, &cid, "test/scheme");
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("Scheme".into()))
+            .expect("dispatch");
+        let next = read_nth_prompt_created(&h, 7);
+        batch(&mut h, &next, &[("back", "main", "42")]);
+        let result = snippet_result_for(&mut h, "back");
+        assert_eq!(
+            result
+                .as_text()
+                .expect("text")
+                .contains("Scheme waited implicitly"),
+            !retire
+        );
+        h.shutdown().expect("shutdown");
+    }
+}

@@ -94,8 +94,15 @@ fn bound_calls_and_grouped_wait_preserve_types() {
         (18, json!({"error":"oops","details":[true]})),
         (19, json!({"cancelled":true})),
     ] {
-        w.exchange(json!({"op":"wait","handle":handle}), json!({"ok":event}));
+        w.exchange(
+            json!({"op":"peek","handle":handle}),
+            json!({"ok":[true,event]}),
+        );
     }
+    w.exchange(
+        json!({"op":"consume","handles":[17,18,19]}),
+        json!({"ok":null}),
+    );
     assert_eq!(
         w.recv()["result"]["Ok"],
         r#"["ordinary","oops","tool call cancelled"]"#
@@ -115,20 +122,30 @@ fn wait_pauses_watchdog_interrupts_and_recovers_from_dense_events() {
     w.explicit("(try (wait 1 2 3) (lambda (e) e))");
     assert_eq!(w.recv()["host"]["handle"], 1);
     thread::sleep(Duration::from_millis(3150));
-    w.reply(&json!({"ok":{"result":42}}));
-    w.exchange(json!({"op":"wait","handle":2}), json!({"interrupt":true}));
+    w.reply(&json!({"ok":[true,{"result":42}]}));
+    w.exchange(json!({"op":"peek","handle":2}), json!({"interrupt":true}));
     assert_eq!(w.recv()["result"]["Ok"], "KeyboardInterrupt");
-    w.explicit("(try (wait 3 4) (lambda (e) e))");
-    w.exchange(
-        json!({"op":"wait","handle":3}),
-        json!({"ok":{"result":vec![0;80000]}}),
-    );
-    assert!(
-        w.recv()["result"]["Ok"]
-            .as_str()
-            .expect("caught")
-            .contains("memory")
-    );
+    for ready_prefix in [false, true] {
+        if ready_prefix {
+            w.explicit("(try (wait 4 3) (lambda (e) e))");
+            w.exchange(
+                json!({"op":"peek","handle":4}),
+                json!({"ok":[true,{"result":"prefix"}]}),
+            );
+        } else {
+            w.explicit("(try (wait 3 4) (lambda (e) e))");
+        }
+        w.exchange(
+            json!({"op":"peek","handle":3}),
+            json!({"ok":[true,{"result":vec![0;80000]}]}),
+        );
+        assert!(
+            w.recv()["result"]["Ok"]
+                .as_str()
+                .expect("caught")
+                .contains("memory")
+        );
+    }
     w.explicit("(define reply (wait 4)) (length (get reply 'stdout))");
     w.exchange(
         json!({"op":"wait","handle":4}),
@@ -279,8 +296,40 @@ fn implicit_reads_consume_once_across_aliases_and_keep_wait_explicit() {
         json!({"ok":3}),
     );
     w.exchange(json!({"op":"wait","handle":3}), json!({"interrupt":true}));
-    assert_eq!(w.recv()["result"]["Ok"], "KeyboardInterrupt");
+    let interrupted = w.recv();
+    assert_eq!(interrupted["result"]["Ok"], "KeyboardInterrupt");
+    assert!(interrupted.get("implicit_wait").is_none(), "{interrupted}");
+    w.implicit("(try (display c) (lambda (e) e))");
+    w.exchange(
+        json!({"op":"wait","handle":3}),
+        json!({"ok":{"result":vec![0;80000]}}),
+    );
+    let dense = w.recv();
+    assert!(
+        dense["result"]["Ok"]
+            .as_str()
+            .expect("caught")
+            .contains("memory")
+    );
+    assert!(dense.get("implicit_wait").is_none());
     w.implicit("c");
     w.exchange(json!({"op":"wait","handle":3}), json!({"ok":{"result":42}}));
     assert_eq!(w.recv()["result"]["Ok"], "42");
+}
+
+#[test]
+fn duplicate_wait_distinguishes_expiry_from_a_real_error_with_identical_text() {
+    let mut w = Session::start();
+    w.explicit("(map (lambda (v) (get v 'message)) (wait 1 1 2 2))");
+    for (handle, retained) in [(1, false), (2, true)] {
+        w.exchange(
+            json!({"op":"peek","handle":handle}),
+            json!({"ok":[retained,{"error":"outside retention window"}]}),
+        );
+    }
+    w.exchange(json!({"op":"consume","handles":[2]}), json!({"ok":null}));
+    assert_eq!(
+        w.recv()["result"]["Ok"],
+        r#"["outside retention window","outside retention window","outside retention window","tool result already consumed"]"#
+    );
 }

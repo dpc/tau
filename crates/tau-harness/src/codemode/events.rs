@@ -36,6 +36,7 @@ struct Item {
 enum Mode {
     Select,
     Wait,
+    Peek,
     /// Python can request both a stream item and a terminal for one call.
     Resolve {
         updates: BTreeSet<u64>,
@@ -52,7 +53,7 @@ impl Wait {
     fn wants_update(&self, handle: u64) -> bool {
         match &self.mode {
             Mode::Select => self.handles.contains(&handle),
-            Mode::Wait => false,
+            Mode::Wait | Mode::Peek => false,
             Mode::Resolve { updates } => updates.contains(&handle),
         }
     }
@@ -65,6 +66,8 @@ pub(super) struct Events {
     /// Missing handles at or below this frontier may have expired rather than
     /// been consumed.
     expired_through: u64,
+    /// Exact evictions until this bounded history spills to the frontier.
+    expired: BTreeSet<u64>,
     live: BTreeSet<u64>,
     queue: VecDeque<Item>,
     /// Account updates and terminals independently, so progress cannot exhaust
@@ -88,6 +91,7 @@ impl Events {
             limits,
             last_handle: 0,
             expired_through: 0,
+            expired: Default::default(),
             live: Default::default(),
             queue: Default::default(),
             entries: [0; 2],
@@ -179,7 +183,7 @@ impl Events {
         let lane = usize::from(terminal);
         if max_bytes < bytes || self.limits.max_entries == 0 {
             if terminal {
-                self.expired_through = self.expired_through.max(handle);
+                self.record_expired(handle);
             }
             return;
         }
@@ -192,8 +196,7 @@ impl Events {
                 .expect("nonempty queue lane");
             let old = self.remove(i);
             if terminal {
-                self.expired_through = self.expired_through.max(old.handle);
-                self.drop_updates(|h| h == old.handle);
+                self.record_expired(old.handle);
             }
         }
         self.entries[lane] += 1;
@@ -203,6 +206,21 @@ impl Events {
             terminal,
             payload,
         });
+    }
+
+    fn record_expired(&mut self, handle: u64) {
+        self.drop_updates(|h| h == handle);
+        if handle > self.expired_through {
+            self.expired.insert(handle);
+            // Spill the smallest ID to keep the conservative range minimal.
+            if self.expired.len() > self.limits.max_entries {
+                self.expired_through = self.expired.pop_first().expect("overflow");
+            }
+        }
+    }
+
+    fn is_expired(&self, h: u64) -> bool {
+        h <= self.expired_through || self.expired.contains(&h)
     }
 
     fn remove(&mut self, i: usize) -> Item {
@@ -243,6 +261,39 @@ impl Events {
     pub(super) fn wait(&mut self, handle: u64, reply: SyncSender<Value>) {
         self.listen(BTreeSet::from([handle]), Mode::Wait, reply);
     }
+    /// Preview a grouped wait member under normal FIFO retention.
+    /// Previews still count against capacity: with C then A filling the
+    /// queue, waiting for [A, B, C] can evict C when B arrives.
+    pub(super) fn peek(&mut self, handle: u64, reply: SyncSender<Value>) {
+        self.listen(BTreeSet::from([handle]), Mode::Peek, reply);
+    }
+
+    /// Commit after the worker has built the entire list. An intervening
+    /// eviction is harmless: IDs never get reused within the VM.
+    pub(super) fn consume(&mut self, handles: Vec<u64>, reply: SyncSender<Value>) {
+        if self.canceled {
+            send(reply, json!({"interrupt":true}));
+        } else if !self.active
+            || self.wait.is_some()
+            || handles.len() > 1024
+            || handles.iter().any(|&h| h == 0 || h > self.last_handle)
+        {
+            send(reply, json!({"error":"invalid wait commit"}));
+        } else {
+            let handles: BTreeSet<_> = handles.into_iter().collect();
+            self.queue.retain(|e| {
+                if e.terminal && handles.contains(&e.handle) {
+                    self.bytes[1] -= e.payload.len();
+                    self.entries[1] -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            send(reply, json!({"ok":null}));
+        }
+    }
+
     /// Wait for one interested future, keyed by handle and lane. Scheme's
     /// wait/select protocol and exhaustion semantics remain unchanged.
     pub(super) fn resolve(
@@ -315,7 +366,7 @@ impl Events {
             let update = wait.wants_update(*h);
             let event = if update {
                 Value::Null
-            } else if *h <= self.expired_through {
+            } else if self.is_expired(*h) {
                 json!({"error":format!("tool handle {h} outside retention window")})
             } else {
                 json!({"error":"tool result already consumed"})
@@ -341,50 +392,58 @@ impl Events {
         }
     }
 
-    fn complete_or_park(&mut self, wait: Wait) {
+    fn complete_or_park(&mut self, mut wait: Wait) {
         if matches!(wait.mode, Mode::Resolve { .. }) {
             return self.resolve_or_park(wait);
         }
-        let terminal_only = matches!(wait.mode, Mode::Wait);
+        let select = matches!(wait.mode, Mode::Select);
         if let Some(i) = self
             .queue
             .iter()
-            .position(|e| wait.handles.contains(&e.handle) && (!terminal_only || e.terminal))
+            .position(|e| wait.handles.contains(&e.handle) && (select || e.terminal))
         {
-            let e = self.remove(i);
-            let event: Value = serde_json::from_slice(&e.payload).expect("retained event JSON");
-            let value = if terminal_only {
-                event
+            let item = &self.queue[i];
+            let event: Value = serde_json::from_slice(&item.payload).expect("retained event JSON");
+            if matches!(wait.mode, Mode::Peek) {
+                send(wait.reply, json!({"ok":[true,event]}));
             } else {
-                json!([e.handle, event])
-            };
-            send(wait.reply, json!({"ok":value}));
-        } else if let Some(h) = wait
+                let handle = self.remove(i).handle;
+                let value = if select {
+                    json!([handle, event])
+                } else {
+                    event
+                };
+                send(wait.reply, json!({"ok":value}));
+            }
+            return;
+        }
+        let expired = wait
             .handles
             .iter()
-            .find(|h| **h <= self.expired_through && !self.live.contains(h))
-        {
-            let error = format!("tool handle {h} outside retention window");
-            send(
-                wait.reply,
-                if terminal_only {
-                    json!({"ok":{"error":error}})
-                } else {
-                    json!({"error":error})
-                },
-            );
-        } else if wait.handles.iter().any(|h| self.live.contains(h)) {
+            .find(|&&h| self.is_expired(h) && !self.live.contains(&h))
+            .copied();
+        // A consumed handle can never become live again. Forget it before
+        // unrelated evictions can move the fallback frontier past it.
+        wait.handles.retain(|h| self.live.contains(h));
+        if expired.is_none() && !wait.handles.is_empty() {
             self.wait = Some(wait);
-        } else {
-            send(
-                wait.reply,
-                if terminal_only {
-                    json!({"ok":{"error":"tool result already consumed"}})
-                } else {
-                    json!({"ok":null})
-                },
-            );
+            return;
         }
+        let error = expired.map(|h| format!("tool handle {h} outside retention window"));
+        let reply = if select {
+            match error {
+                Some(error) => json!({"error":error}),
+                None => json!({"ok":null}),
+            }
+        } else {
+            let event = json!({"error":error.as_deref().unwrap_or("tool result already consumed")});
+            if matches!(wait.mode, Mode::Peek) {
+                json!({"ok":[false,event]})
+            } else {
+                json!({"ok":event})
+            }
+        };
+        send(wait.reply, reply);
     }
 
     /// Interrupt the suspended operation and all later waits in this feed.
