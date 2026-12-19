@@ -167,6 +167,8 @@ pub(super) struct FsAutoAcquireRequest<'a> {
 pub(super) struct FsManualAcquireRequest<'a> {
     /// Bind ordered releases to exactly this grant.
     pub(super) ordered: bool,
+    /// Recheck under the registry lock, which may block after admission.
+    pub(super) lifecycle: Option<&'a super::ToolLifecycle>,
     pub(super) manager: &'a DirLockManager,
     pub(super) call_id: ToolCallId,
     pub(super) agent_id: AgentId,
@@ -425,9 +427,17 @@ impl FsLockBackend {
                     wake_waiters = true;
                     return Ok(FsManualOutcome::Cancelled);
                 }
-                if let Some(held_dir) = registry.manual_lock_owned_overlapping(&owner, &dirs) {
+                if request
+                    .lifecycle
+                    .is_some_and(super::ToolLifecycle::manual_admission_revoked)
+                {
                     registry.remove_waiter(waiter_id);
                     wake_waiters = waiter_id.is_some();
+                    return Ok(FsManualOutcome::Cancelled);
+                }
+                if waiter_id.is_none()
+                    && let Some(held_dir) = registry.manual_lock_owned_overlapping(&owner, &dirs)
+                {
                     return Ok(FsManualOutcome::AlreadyHeld(held_dir));
                 }
                 if waiter_id.is_none() && registry.can_grant_now(&owner, &dirs, WaitKind::Manual) {

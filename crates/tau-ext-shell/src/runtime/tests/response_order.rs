@@ -103,6 +103,9 @@ impl Batch {
                 Event::ToolProgressReported(e) if e.call_id.as_str() == "patch" => {
                     panic!("unexpected patch progress: {e:?}")
                 }
+                Event::AgentMetadataSetRequest(_) if id == "manual" && outcome == "cancel" => {
+                    panic!("unexpected receipt")
+                }
                 Event::ToolResultReported(e) => (e.call_id.as_str(), "ok"),
                 Event::ToolErrorReported(e) => (e.call_id.as_str(), "error"),
                 Event::ToolCancelledReported(e) => (e.call_id.as_str(), "cancel"),
@@ -466,13 +469,7 @@ fn automatic_wait_worker_exits_before_retirement_sweeps_locks() {
 fn unphased_manual_admission_cannot_restore_retired_ownership() {
     for_each_retirement(|mut b, reason, _| {
         let (paused, resume) = b.pause_registration();
-        schedule_runtime_tool(
-            &mut b.runtime,
-            "manual".into(),
-            "dir_lock",
-            tau_proto::json_to_cbor(&serde_json::json!({"command":"update","directory":"."})),
-            b.owner.clone(),
-        );
+        b.manual();
         paused
             .recv_timeout(Duration::from_secs(4))
             .expect("before registration");
@@ -481,6 +478,87 @@ fn unphased_manual_admission_cannot_restore_retired_ownership() {
         b.expect("manual", "cancel");
         assert_eq!(b.runtime.lock_manager.release_agent(&b.owner), 0);
     });
+}
+
+impl Batch {
+    fn manual(&mut self) {
+        // Exercise the production grant receipt path for unphased updates.
+        self.runtime.bound_session_id = Some("session".parse().expect("session"));
+        schedule_runtime_tool(
+            &mut self.runtime,
+            "manual".into(),
+            "dir_lock",
+            tau_proto::json_to_cbor(&serde_json::json!({"command":"update","directory":"."})),
+            self.owner.clone(),
+        );
+    }
+}
+
+#[test]
+fn queued_manual_cannot_grant_between_retirement_and_sweep() {
+    for_each_retirement(|mut b, reason, _| {
+        let locks = b.runtime.lock_manager.clone();
+        let owner = b.owner.clone();
+        let blocker = locks
+            .acquire_auto(
+                "hold".into(),
+                AgentId::parse("other").expect("other"),
+                vec![b.dir.path().canonicalize().expect("root")],
+                || {},
+            )
+            .expect("block");
+        b.manual();
+        wait_for_tool_progress(&b.rx, &"manual".into());
+        b.runtime
+            .cancellation
+            .lifecycles
+            .before_lock_sweep(&"manual".into(), move |done| {
+                drop(blocker);
+                let until = Instant::now() + Duration::from_secs(4);
+                while !done() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(done(), "worker stranded before sweep");
+                assert_eq!(locks.release_agent(&owner), 0);
+            });
+        b.retire(reason);
+        b.expect("manual", "cancel");
+    });
+}
+
+#[test]
+fn unphased_manual_rechecks_cancel_and_disable_before_registration() {
+    for filesystem in [false, true] {
+        for disable in [false, true] {
+            let mut b = Batch::new();
+            if filesystem {
+                b.use_filesystem();
+            }
+            let (paused, resume) = b.pause_registration();
+            b.manual();
+            paused
+                .recv_timeout(Duration::from_secs(4))
+                .expect("before registration");
+            if disable {
+                for enable in [false, true] {
+                    let mut cfg = b.runtime.config.clone();
+                    cfg.dir_lock.enable = enable;
+                    b.runtime
+                        .apply_config("core-shell".parse().expect("instance"), None, cfg)
+                        .expect("toggle");
+                }
+            } else {
+                b.runtime
+                    .handle_tool_cancel_request(tau_proto::ToolCancelRequest {
+                        target_call_id: "manual".into(),
+                    });
+            }
+            resume.send(()).expect("resume");
+            b.expect("manual", "cancel");
+            b.lock("fresh", "update");
+            b.expect("fresh", "ok");
+        }
+    }
 }
 
 fn for_each_retirement(mut check: impl FnMut(Batch, Retirement, bool)) {

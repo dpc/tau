@@ -325,6 +325,7 @@ impl ShellRuntime {
         self.config = cfg;
         if dir_lock_disabling {
             self.orders.revoke_barriers();
+            self.cancellation.lifecycles.revoke_manual_admissions();
             let _ = self.lock_manager.disable();
         }
         if dir_lock_changed || self.ordered_starts {

@@ -50,7 +50,7 @@ use crate::Output;
 use crate::argument::{argument_text, optional_argument_text};
 use crate::config::{DirLockBackendConfig, DirLockConfig};
 use crate::display::{ToolFailure, ok_display};
-use crate::response_order::{Change, Dispatch, Grants};
+use crate::response_order::{Change, Grants};
 use crate::tool_lifecycle::ToolLifecycle;
 #[cfg(test)]
 use crate::tool_started_identity::ownership_probe;
@@ -782,18 +782,17 @@ impl DirLockManager {
     where
         F: FnOnce(Option<WaitBlocker>),
     {
-        let admission_guard = self.backend_admission_gate();
-        // Disable/unload can win even after dequeue and before registration.
-        let dispatch = lifecycle.and_then(ToolLifecycle::response_dispatch);
-        if lifecycle.is_some_and(ToolLifecycle::owner_retired)
-            || dispatch.as_deref().is_some_and(Dispatch::revoked)
-        {
+        if lifecycle.is_some_and(ToolLifecycle::manual_admission_revoked) {
             return Err(ManualLockAcquireError::Cancelled);
         }
+        let admission_guard = self.backend_admission_gate();
         if let Some(backend) = self.fs_backend() {
             return backend.acquire_manual(
                 FsManualAcquireRequest {
-                    ordered: dispatch.is_some(),
+                    ordered: lifecycle
+                        .and_then(ToolLifecycle::response_dispatch)
+                        .is_some(),
+                    lifecycle,
                     manager: self,
                     call_id,
                     agent_id: owner,
@@ -808,6 +807,9 @@ impl DirLockManager {
         let dirs = vec![dir];
         let mut on_wait = Some(on_wait);
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
+        if lifecycle.is_some_and(ToolLifecycle::manual_admission_revoked) {
+            return Err(ManualLockAcquireError::Cancelled);
+        }
         if let Some(held_dir) = state.manual_lock_owned_overlapping(&owner, &dirs) {
             return Err(ManualLockAcquireError::AlreadyHeld { dir: held_dir });
         }
@@ -827,11 +829,18 @@ impl DirLockManager {
             on_wait(blocker);
         }
         let mut next_liveness_check = Instant::now() + policy.liveness_interval;
+        let mut admission = None;
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
         loop {
             let Some(pos) = state.waiters.iter().position(|queued| queued.id == waiter) else {
                 return Err(ManualLockAcquireError::Cancelled);
             };
+            if lifecycle.is_some_and(ToolLifecycle::manual_admission_revoked) {
+                state.waiters.remove(pos);
+                state.record_wake();
+                self.inner.changed.notify_all();
+                return Err(ManualLockAcquireError::Cancelled);
+            }
             if !state.has_earlier_overlapping_waiter(pos) {
                 let queued = state.waiters.get(pos).expect("position says waiter exists");
                 if let Some(held_dir) =
@@ -847,6 +856,13 @@ impl DirLockManager {
                 }
             }
             if state.can_grant_waiter_at(pos) {
+                if admission.is_none() {
+                    // Like automatic grants, revalidate in gate -> state order.
+                    drop(state);
+                    admission = Some(self.backend_admission_gate());
+                    state = self.inner.state.lock().expect("dir lock state poisoned");
+                    continue;
+                }
                 let queued = state
                     .waiters
                     .remove(pos)
@@ -856,6 +872,7 @@ impl DirLockManager {
                 self.inner.changed.notify_all();
                 return Ok(grant);
             }
+            drop(admission.take());
             if !state.has_earlier_overlapping_waiter(pos) {
                 let queued = state.waiters.get(pos).expect("position says waiter exists");
                 let now = Instant::now();
@@ -1538,6 +1555,10 @@ fn dispatch_dir_lock_update(
             invoke.agent_id.clone(),
             request.dir.clone(),
             move |blocker| {
+                if wait_lifecycle.manual_admission_revoked() {
+                    wait_manager.cancel_waiting_call(&wait_call_id);
+                    return;
+                }
                 let mut wait_progress = wait_progress;
                 DirLockManager::annotate_blocker(&mut wait_progress, &requested, blocker.as_ref());
                 let text = blocker.as_ref().map_or_else(

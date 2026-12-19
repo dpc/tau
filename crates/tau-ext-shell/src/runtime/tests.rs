@@ -233,7 +233,23 @@ fn tool_cancel_request_bridges_direct_dir_lock_waiter_registration() {
         target_call_id: call_id.clone(),
     });
     resume_tx.send(()).expect("resume waiter registration");
-    assert_cancelled_report(&rx, &call_id);
+    loop {
+        if let HarnessInputMessage::Emit(emit) = rx
+            .recv_timeout(path_std_time::Duration::from_secs(2))
+            .expect("cancel")
+        {
+            match *emit.event {
+                Event::ToolCancelledReported(cancelled) => {
+                    assert_eq!(cancelled.call_id, call_id);
+                    break;
+                }
+                Event::ToolProgressReported(_) | Event::ToolOutputReported(_) => {
+                    panic!("already cancelled before registration")
+                }
+                _ => {}
+            }
+        }
+    }
     assert_no_second_terminal_for(&rx, &call_id);
     runtime.lock_manager.release_agent(&blocker_id);
     runtime

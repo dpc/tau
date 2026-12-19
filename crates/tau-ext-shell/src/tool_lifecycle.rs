@@ -68,8 +68,9 @@ struct Entry {
     registry: Weak<Mutex<HashMap<ToolCallId, Arc<Entry>>>>,
     /// Atomic lifecycle winner protected by one short critical section.
     state: Mutex<State>,
-    /// Retirement revokes pending manual admission even after effect start.
-    owner_retired: AtomicBool,
+    /// Retirement or disable revokes pending manual admission after effect
+    /// start.
+    manual_admission_revoked: AtomicBool,
     #[cfg(test)]
     /// Registry-scoped deterministic handoff barriers.
     hooks: Arc<Mutex<TestHooks>>,
@@ -130,7 +131,7 @@ impl ToolLifecycleRegistry {
             tx,
             registry: Arc::downgrade(&self.inner),
             state: Mutex::new(State::BeforeEffect),
-            owner_retired: AtomicBool::new(false),
+            manual_admission_revoked: AtomicBool::new(false),
             #[cfg(test)]
             hooks: Arc::clone(&self.hooks),
         });
@@ -269,6 +270,19 @@ impl ToolLifecycleRegistry {
         Some(outcome)
     }
 
+    /// Disable invalidates pending manual updates, even across re-enable.
+    pub(crate) fn revoke_manual_admissions(&self) {
+        let registry = self
+            .inner
+            .lock()
+            .expect("tool lifecycle registry lock poisoned");
+        for entry in registry.values() {
+            entry
+                .manual_admission_revoked
+                .store(true, Ordering::Release);
+        }
+    }
+
     /// Prevent queued or pre-effect work owned by an agent that is leaving.
     ///
     /// Active work retains its entry until its ordinary terminal path because
@@ -285,7 +299,9 @@ impl ToolLifecycleRegistry {
         };
         let mut removed = Vec::new();
         for entry in entries {
-            entry.owner_retired.store(true, Ordering::Release);
+            entry
+                .manual_admission_revoked
+                .store(true, Ordering::Release);
             let mut state = entry.state.lock().expect("tool lifecycle state poisoned");
             if matches!(*state, State::BeforeEffect) {
                 *state = State::Terminal;
@@ -311,7 +327,9 @@ impl ToolLifecycleRegistry {
                 .collect::<Vec<_>>()
         };
         for entry in entries {
-            entry.owner_retired.store(true, Ordering::Release);
+            entry
+                .manual_admission_revoked
+                .store(true, Ordering::Release);
             let remove = {
                 let mut state = entry.state.lock().expect("tool lifecycle state poisoned");
                 match *state {
@@ -337,8 +355,15 @@ impl ToolLifecycleRegistry {
 
 impl ToolLifecycle {
     /// Checked inside manual admission, serialized with owner lock cleanup.
-    pub(crate) fn owner_retired(&self) -> bool {
-        self.entry.owner_retired.load(Ordering::Acquire)
+    pub(crate) fn manual_admission_revoked(&self) -> bool {
+        self.entry.manual_admission_revoked.load(Ordering::Acquire)
+            || self.effect_cancel_requested()
+            || self
+                .entry
+                .tx
+                .dispatch
+                .as_ref()
+                .is_some_and(|dispatch| dispatch.revoked())
     }
 
     /// Order detached progress submission against local cancellation, not

@@ -95,7 +95,9 @@ must release its queue position even if it races waiter registration.
 On both backends, check that a queued shell losing manual coverage falls
 back to read-only, but removing the waiter too cancels it before dispatch.
 Check that partial coverage of a queued patch fails without blocking later
-locks and that a backend swap cancels old automatic waiters.
+locks and that a backend swap cancels old waiters. Verify that a pending
+manual update revoked by owner cleanup or disable cannot report success
+when its blocker releases, even after re-enable.
 
 Your goal is to verify if basic Tau harness tools still work as expected,
 and conform to our standards and guidelines.

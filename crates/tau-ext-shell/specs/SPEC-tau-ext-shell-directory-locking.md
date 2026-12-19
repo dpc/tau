@@ -23,7 +23,8 @@ Unsafe filesystem-backend initialization fails closed.
 Backend reconfiguration initializes the replacement before swapping it in.
 Swaps are rejected while automatic locks are active because those guards must
 release through the backend that granted them. A swap that wins before a
-queued automatic grant cancels the old waiter.
+queued grant cancels the old waiter. Disabling locking revokes pending manual
+updates even if locking is re-enabled before they register.
 
 The top-level `workdir(path)` setter completes only after the matching committed
 per-agent cwd fact. Call-local shell cwd arguments never update that metadata.
@@ -114,7 +115,10 @@ The extension releases manual locks when a tracked delegate or side agent's
 start operation finishes, whether it succeeds or fails. It also releases them
 when the owner unloads or the session ends through shutdown, disconnect, or EOF.
 Cleanup cancels queued waiters and revokes pending manual acquisitions,
-including those outside response ordering. An automatic waiter that registers
+including those outside response ordering. Both backends check for retirement
+and cancellation before initial admission and again before a queued manual
+grant. A removed waiter takes precedence over a same-owner duplicate.
+An automatic waiter that registers
 after cancellation or retirement removes itself without submitting wait
 progress. This orders local submissions, not wire delivery across lanes.
 

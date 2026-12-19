@@ -2297,22 +2297,52 @@ fn filesystem_backend_error_after_enqueue_cleans_up_waiter() {
         .expect("unrelated later acquisition must not be FIFO-blocked by stale waiter");
 }
 
+#[test]
+fn filesystem_removed_waiter_beats_same_owner_duplicate() {
+    let tempdir = tempfile::TempDir::new().expect("tempdir");
+    let manager = filesystem_lock_manager(tempdir.path());
+    manager
+        .acquire_manual("hold".into(), agent_id("holder"), path("/repo"), || {})
+        .expect("hold");
+    let (queued, ready) = path_std_sync::mpsc::channel();
+    let first = std::thread::spawn({
+        let manager = manager.clone();
+        move || {
+            manager.acquire_manual("first".into(), agent_id("owner"), path("/repo"), || {
+                queued.send(()).expect("queued")
+            })
+        }
+    });
+    ready
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first queued");
+    let result = manager.acquire_manual("second".into(), agent_id("owner"), path("/repo"), || {
+        manager
+            .unlock_manual(&agent_id("holder"), Path::new("/repo"))
+            .expect("unlock");
+        first.join().expect("worker").expect("first granted");
+        assert!(manager.cancel_waiting_call(&"second".into()));
+    });
+    assert!(matches!(result, Err(ManualLockAcquireError::Cancelled)));
+}
+
 /// Ensures a queued filesystem automatic waiter cannot become an invisible old
 /// backend lock while a backend reconfiguration is paused after its active-lock
 /// check. The waiter must re-enter the backend admission gate before granting;
 /// if the configure wins, old-backend shutdown cancels the queued waiter.
 #[test]
 fn filesystem_queued_auto_grant_serializes_with_backend_reconfigure() {
-    queued_auto_grant_serializes_with_backend_reconfigure(true);
+    queued_grant_serializes_with_backend_reconfigure(true, false);
 }
 
 /// A queued memory grant must not slip past the active-lock check either.
 #[test]
-fn memory_queued_auto_grant_serializes_with_backend_reconfigure() {
-    queued_auto_grant_serializes_with_backend_reconfigure(false);
+fn memory_queued_grant_serializes_with_backend_reconfigure() {
+    queued_grant_serializes_with_backend_reconfigure(false, false);
+    queued_grant_serializes_with_backend_reconfigure(false, true);
 }
 
-fn queued_auto_grant_serializes_with_backend_reconfigure(from_filesystem: bool) {
+fn queued_grant_serializes_with_backend_reconfigure(from_filesystem: bool, manual: bool) {
     let tempdir = tempfile::TempDir::new().expect("tempdir");
     let (manager, config) = if from_filesystem {
         (
@@ -2342,12 +2372,28 @@ fn queued_auto_grant_serializes_with_backend_reconfigure(from_filesystem: bool) 
     let waiter = std::thread::spawn({
         let manager = manager.clone();
         move || {
-            manager.acquire_auto(
-                "auto-waiter".into(),
-                agent_id("agent-waiter"),
-                vec![path("/repo")],
-                || queued.send(()).expect("queue observer"),
-            )
+            let on_wait = || queued.send(()).expect("queue observer");
+            if manual {
+                assert!(matches!(
+                    manager.acquire_manual(
+                        "manual-waiter".into(),
+                        agent_id("agent-waiter"),
+                        path("/repo"),
+                        on_wait
+                    ),
+                    Err(ManualLockAcquireError::Cancelled)
+                ));
+            } else {
+                assert!(matches!(
+                    manager.acquire_auto(
+                        "auto-waiter".into(),
+                        agent_id("agent-waiter"),
+                        vec![path("/repo")],
+                        on_wait,
+                    ),
+                    Err(LockAcquireError::Cancelled)
+                ));
+            }
         }
     });
     queued_rx.recv_timeout(timeout).expect("queued");
@@ -2376,10 +2422,7 @@ fn queued_auto_grant_serializes_with_backend_reconfigure(from_filesystem: bool) 
 
     resume_tx.send(()).expect("resume configure");
     configure.join().expect("configure").expect("configure");
-    assert!(matches!(
-        waiter.join().expect("waiter"),
-        Err(LockAcquireError::Cancelled)
-    ));
+    waiter.join().expect("waiter");
 
     assert!(
         manager
