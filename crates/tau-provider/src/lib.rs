@@ -8,6 +8,8 @@
 pub mod cache_diagnostic;
 pub mod debug_capture_writer;
 pub mod forwarding;
+#[doc(hidden)]
+pub mod json_span;
 pub mod local_summary_compaction;
 pub mod outbound_network;
 #[doc(hidden)]

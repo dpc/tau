@@ -17,6 +17,7 @@ fn raw_item_index_matches_raw_value_oracle() {
         r#"{"type":"reasoning","n":1.2300}"#,
         r#"{ "nested" : [1, {"escaped":"a\\\"b"}, null] }"#,
         r#"["unknown",{"deep":[[[]]]}]"#,
+        r#"{"雪":"é🌊","text":"\"}"}"#,
     ] {
         for raw in [
             format!(r#"{{"item":{item},"type":"response.output_item.done"}}"#),
@@ -28,6 +29,24 @@ fn raw_item_index_matches_raw_value_oracle() {
             assert_eq!(decoded.raw_item(), oracle.item.map(RawValue::get));
         }
     }
+}
+
+/// The timing probe runs before semantic decoding, including on truncated
+/// frames.
+#[test]
+fn timing_probe_bounds_nested_values() {
+    let timing = "responsesapi.websocket_timing";
+    let frame = |depth| {
+        let open = "[".repeat(depth);
+        let close = "]".repeat(depth);
+        format!(r#"{{"type":"{timing}","data":{open}"雪"{close}}}"#)
+    };
+    assert!(super::has_raw_event_type(&frame(127), timing));
+    assert!(!super::has_raw_event_type(&frame(128), timing));
+    assert!(!super::has_raw_event_type(
+        r#"{"type":"responsesapi.websocket_timing","data":["雪\""#,
+        timing
+    ));
 }
 
 /// Malformed and truncated frames fail semantic decoding and never produce
