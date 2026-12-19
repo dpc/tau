@@ -518,6 +518,32 @@ fn run_loopback_route(
     (outcome, server.join().expect("loopback server"))
 }
 
+#[test]
+fn chatgpt_plan_preserves_local_repetition_stop_without_retry() {
+    let prompt = crate::openai_tests::prompt();
+    let model: ResponsesModel =
+        serde_json::from_value(serde_json::json!({"id":"test-model"})).expect("model");
+    let added = serde_json::json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","content":[]}});
+    let delta = serde_json::json!({"type":"response.output_text.delta","output_index":0,"delta":"x".repeat(2048)});
+    let body = format!("data: {added}\n\ndata: {delta}\n\n");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (outcome, _) =
+        run_loopback_route(&prompt, &model, Route::ChatGptPlan, &response, &mut || {
+            false
+        });
+    let PromptAttemptOutcome::Terminal { finished, .. } = outcome else {
+        panic!("local repetition must terminate this attempt");
+    };
+    assert_eq!(
+        finished.stop_reason,
+        tau_proto::ProviderStopReason::RepetitionDetected
+    );
+    assert!(finished.output_items.is_empty());
+}
+
 /// A plan-sharing response must reach canonical completion; EOF, streamed
 /// failures and incomplete output never authorize retry, fallback or success.
 #[test]

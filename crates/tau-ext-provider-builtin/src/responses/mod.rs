@@ -652,7 +652,9 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
             {
                 failure.failure_kind = Some(tau_proto::ProviderFailureKind::Unknown);
             }
-            if chatgpt_plan {
+            if chatgpt_plan
+                && failure.stop_reason != tau_proto::ProviderStopReason::RepetitionDetected
+            {
                 failure.stop_reason = tau_proto::ProviderStopReason::Error;
             }
             terminal_failure(

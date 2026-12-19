@@ -481,11 +481,7 @@ fn is_wait_preempting_prompt(
     consumable_completions: &HashSet<(ToolCallRef, tau_proto::ObservationId)>,
     deadline_kind: crate::agent::DeliveryDeadlineKind,
 ) -> bool {
-    prompt.creates_inference_activation()
-        && prompt
-            .delivery_schedule
-            .as_ref()
-            .is_none_or(|schedule| schedule.is_ready_at(deadline_kind, Instant::now()))
+    prompt.is_runnable_at(deadline_kind, Instant::now())
         && (!prompt.is_activating_background_completion()
             || prompt
                 .background_completion

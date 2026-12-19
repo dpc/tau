@@ -5,6 +5,131 @@ use super::super::super::{
 };
 use super::*;
 
+fn start_patch_round(h: &mut Harness, repetitive: bool, wait: bool) -> AgentId {
+    let cid = ensure_test_user_agent(h);
+    connect_ready_configured_extension(
+        h,
+        "patch-owner",
+        "patch-owner",
+        tau_proto::ClientKind::Tool,
+    );
+    let spec = scheduled_test_tool_spec("apply_test_patch", tau_proto::BackgroundSupport::Never);
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("patch-owner"), spec);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("apply patch".to_owned()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(h, 0);
+    let patch = if repetitive {
+        "x".repeat(2048)
+    } else {
+        "ordinary".to_owned()
+    };
+    let mut response = provider_tool_response(
+        &prompt,
+        "patch",
+        "apply_test_patch",
+        tau_proto::json_to_cbor(&serde_json::json!({"patch":patch})),
+    );
+    if wait {
+        response
+            .output_items
+            .extend(provider_input_wait_response(&prompt, "sibling", 1).output_items);
+    }
+    h.handle_provider_response_finished(response)
+        .expect("accept tools");
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .pending_tool_providers
+            .contains_key("patch")
+    );
+    assert_eq!(has_patch_advisory(h, &cid), repetitive);
+    cid
+}
+
+fn has_patch_advisory(h: &Harness, cid: &AgentId) -> bool {
+    h.agent_runtime.agent_registry.agents[cid]
+        .dispatch
+        .pending_prompts
+        .iter()
+        .any(|p| p.text.contains("substantial exact repetition"))
+}
+
+fn finish_patch(h: &mut Harness) {
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("patch-owner"),
+        Event::ToolResultReported(final_tool_result(
+            "patch",
+            "apply_test_patch",
+            "patch applied",
+        )),
+    )
+    .expect("result");
+    assert_eq!(tool_result_count(h, "patch"), 1);
+}
+
+#[test]
+fn repetitive_tool_advisory_does_not_wake_sibling_wait() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = start_patch_round(&mut h, true, true);
+    finish_patch(&mut h);
+    assert!(h.input_wait_pending_for(&cid));
+    assert_eq!(tool_result_count(&h, "sibling"), 0);
+    let timeout = h.next_input_wait_deadline().expect("wait deadline");
+    h.process_runtime_deadlines_at(timeout);
+    assert_eq!(tool_result_count(&h, "sibling"), 1);
+    let next = read_nth_prompt_created(&h, 1);
+    let context = serde_json::to_string(&next.context).expect("context");
+    assert_eq!(context.matches("substantial exact repetition").count(), 1);
+    assert!(context.contains("patch applied"));
+}
+
+#[test]
+fn repetitive_tool_advisory_stays_on_original_branch() {
+    for repetitive in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = start_patch_round(&mut h, repetitive, false);
+        let original = h.selected_head_for_agent(&cid).expect("tool round");
+        assert_ne!(original, tau_proto::AgentHead::Root);
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: durable_agent_id_for_conversation(&h, &cid),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+        assert!(!has_patch_advisory(&h, &cid));
+        finish_patch(&mut h);
+        h.drain_publish_idle_dispatches();
+        for event in event_log_events(&h) {
+            match event {
+                Event::AgentPromptSteered(p) => {
+                    assert!(!p.text.contains("substantial exact repetition"))
+                }
+                Event::AgentPromptCreated(p) => {
+                    let context = serde_json::to_string(&p.context).expect("context");
+                    assert!(!context.contains("substantial exact repetition"));
+                    assert!(!context.contains("patch applied"));
+                }
+                _ => {}
+            }
+        }
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(agent_id.as_str())
+            .expect("agent tree");
+        let result = tree
+            .terminal_tool_result_node_id(&"patch".into())
+            .expect("materialized patch result");
+        assert!(tree.contains_head_ancestry(original, tau_proto::AgentHead::Node(result)));
+    }
+}
+
 /// A finite repeated patch follows authenticated dispatch, preserves both real
 /// results, and adds just one separate advisory. Duplicate provider delivery
 /// cannot add another notice, and cold replay keeps only the delivered history.

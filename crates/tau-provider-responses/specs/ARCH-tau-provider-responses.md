@@ -58,9 +58,10 @@ A prepared ChatGPT plan-sharing request additionally requires
 `response.completed`: legacy `response.done` and `[DONE]` aliases reject.
 It also disables transport-level HTTP retries through an explicit prepared
 request policy, without changing other adapters' client defaults.
-The owning extension treats all plan-route failures as Error terminals, while
-generic Responses and other prepared adapters retain their existing terminal
-and retry behavior.
+The owning extension preserves the local guard's `RepetitionDetected` terminal
+and maps all other plan-route failures to `Error`. Neither authorizes a retry
+or billing fallback. Generic Responses and other prepared adapters retain
+their existing terminal and retry behavior.
 
 A prepared-request adapter may additionally select exact nested incomplete
 reasons that terminate with `Error`, retaining only validated assistant prose,

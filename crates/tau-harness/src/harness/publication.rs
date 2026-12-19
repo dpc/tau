@@ -13,7 +13,7 @@ use super::prompt_runtime_state::{
 };
 use super::start_coordinator::StartPhase;
 use super::*;
-use crate::agent::{PendingMessageIdentity, ProviderDispatch};
+use crate::agent::{PendingMessageIdentity, PendingPromptSource, ProviderDispatch};
 use crate::debug_log::DebugEventSensitivity;
 
 impl Harness {
@@ -3257,9 +3257,10 @@ impl Harness {
                     c.execution.result_dedup.invalidate_active_transcript();
                     c.identity.branch_generation = c.identity.branch_generation.saturating_add(1);
                     c.execution.loop_guard.invalidate_branch();
-                    c.dispatch
-                        .pending_prompts
-                        .retain(|prompt| !prompt.is_loop_guard());
+                    c.dispatch.pending_prompts.retain(|prompt| {
+                        !prompt.is_loop_guard()
+                            && prompt.source != PendingPromptSource::TurnAdvisory
+                    });
                 }
                 (_, Some(outcome)) if outcome.folded_node_id.is_some() => {
                     // Only advance the agent's own branch cursor when
