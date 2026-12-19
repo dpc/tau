@@ -2976,12 +2976,6 @@ impl InputRoutingState {
         }
     }
 
-    fn record_editable_draft(&self, text: &str) {
-        if let Ok(mut intent) = self.current_agent_state.lock() {
-            intent.record_editable_draft(text);
-        }
-    }
-
     fn known_agents(&self) -> Vec<String> {
         self.known_agents
             .lock()
@@ -3795,13 +3789,16 @@ impl<'a> TerminalInputSession<'a> {
     }
 
     fn recall_queued_prompt(&self) {
-        let _ = send_event(
-            self.writer,
-            &Event::UiRecallQueuedPrompt(tau_proto::UiRecallQueuedPrompt {
-                session_id: self.session_id.clone(),
-                target_agent_id: self.selected_side_agent_id(),
-            }),
-        );
+        if self.ctx.harness_protocol_version < Some(tau_proto::ProtocolVersion::new(29, 65)) {
+            self.output
+                .command_feedback("Queued prompt recall requires protocol 29.65 or newer.");
+            return;
+        }
+        let request =
+            locked(&self.ctx.routing.current_agent_state).recall_request(self.session_id.clone());
+        if let Some(request) = request {
+            let _ = send_event(self.writer, &Event::UiRecallQueuedPrompt(request));
+        }
     }
 
     /// Preserves the unsubmitted editor text and one-shot options on admission
@@ -4970,9 +4967,10 @@ impl<'a> TerminalInputSession<'a> {
     }
 
     fn retarget_current_draft(&self) {
+        let mut intent = locked(&self.ctx.routing.current_agent_state);
         let text = self.term.handle().get_buffer();
-        self.ctx.routing.record_editable_draft(&text);
-        let target_agent_id = self.selected_side_agent_id();
+        intent.record_editable_draft(&text);
+        let target_agent_id = intent.selected_agent_id().cloned();
         retarget_prompt_draft_snapshot(
             self.ctx.draft_handle.as_ref(),
             self.session_id.clone(),
@@ -5171,12 +5169,15 @@ fn handle_prompt_buffer_changed(
     draft_handle: &(Mutex<DraftSlot>, Condvar),
     session_id: SessionId,
 ) {
+    // Serialize capture through enqueue with renderer-side recall. Otherwise
+    // a pre-recall BufferChanged could publish stale text in the new epoch.
+    let mut intent = locked(&routing.current_agent_state);
     let text = handle.get_buffer();
-    routing.record_editable_draft(&text);
+    intent.record_editable_draft(&text);
     queue_prompt_draft_snapshot(
         draft_handle,
         session_id,
-        routing.selected_side_agent_id(),
+        intent.selected_agent_id().cloned(),
         text,
     );
     tracing::trace!(target: "tau_cli::ui", "prompt draft updated");

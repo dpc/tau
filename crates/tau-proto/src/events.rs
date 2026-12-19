@@ -4750,14 +4750,27 @@ pub struct UiSetAgentNavigationModeResult {
     pub outcome: UiSetAgentNavigationModeOutcome,
 }
 
+/// Attachment-local correlation for editing a recalled prompt, not
+/// authorization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecallIntent {
+    /// Random identity of the requesting UI attachment.
+    pub attachment: [u8; 16],
+    /// Local selection at request time.
+    pub epoch: u64,
+}
+
 /// Request that the harness remove and return the most recently queued user
 /// prompt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UiRecallQueuedPrompt {
+    /// UI intent echoed unchanged by the harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_intent: Option<RecallIntent>,
     /// Session whose conversation queue should be recalled from.
     pub session_id: SessionId,
-    /// Target agent conversation to recall from. `None` leaves selection to the
-    /// harness's current/default conversation state.
+    /// Target agent conversation to recall from. The harness ignores requests
+    /// without a target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_agent_id: Option<AgentId>,
 }
@@ -4954,6 +4967,9 @@ pub struct AgentPromptQueued {
 /// The harness recalled a previously queued user prompt for editing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptRecalled {
+    /// UI intent echoed unchanged by the harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_intent: Option<RecallIntent>,
     /// Agent whose queue the prompt was recalled from.
     pub agent_id: AgentId,
     /// Recalled prompt text.
@@ -6382,6 +6398,9 @@ impl fmt::Display for AgentPromptFailureStage {
 /// produced an [`AgentPromptCreated`] identity.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptFailed {
+    /// A separate recall owns queue removal and editor recovery.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recalled: bool,
     /// Create request that introduced this initial prompt.
     pub request_id: String,
     /// Created agent that owns the prompt.

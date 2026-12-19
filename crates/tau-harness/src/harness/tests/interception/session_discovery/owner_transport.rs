@@ -334,6 +334,46 @@ fn exercise_guide_transport(supported: bool) -> Result<(), Box<dyn std::error::E
             })
             .expect("directed live read")
     };
+    let recall = tau_proto::UiRecallQueuedPrompt {
+        session_id: session_id.clone(),
+        target_agent_id: Some(id.clone()),
+        recall_intent: None,
+    };
+    for resolved in [false, true] {
+        writer.write_message(&HarnessOutputMessage::SkillRead(latest()))?;
+        let reply = reader.read_message()?.expect("owner reply");
+        h.extensions.resolving_initial_collisions = true;
+        if resolved {
+            h.handle_extension_message(&source, reply.clone())?;
+            assert!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_prompts[0]
+                    .text
+                    .contains("edited owner body")
+            );
+        }
+        h.handle_recall_queued_prompt(&recall);
+        h.extensions.resolving_initial_collisions = false;
+        h.handle_extension_message(&source, reply)?;
+        assert_eq!(prompt_created_count(&h), 0);
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .is_empty()
+        );
+        h.submit_prompt_to_agent(session_id.clone(), id.as_str(), pending.clone())?;
+    }
+    assert_eq!(
+        event_log_events(&h)
+            .iter()
+            .filter(|event| matches!(event,
+                Event::AgentPromptRecalled(row) if row.text == ":skill packaged arg"
+            ))
+            .count(),
+        2
+    );
     let canceled = latest();
     h.handle_cancel_prompt(
         &source,

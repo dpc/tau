@@ -51,6 +51,7 @@ fn initial_prompt_failure_is_absent_from_historical_catch_up() {
     h.publish_event(
         None,
         Event::AgentPromptFailed(tau_proto::AgentPromptFailed {
+            recalled: false,
             request_id: "create-transient".to_owned(),
             agent_id: crate::parse_agent_id("agent-transient"),
             ctx_id: "prompt-transient".to_owned(),
@@ -3588,6 +3589,7 @@ fn queued_and_recalled_prompt_lifecycle_is_not_durable() {
     h.publish_event(
         None,
         Event::AgentPromptRecalled(AgentPromptRecalled {
+            recall_intent: None,
             agent_id: crate::parse_agent_id(&agent_id),
             text: "edit me".to_owned(),
         }),

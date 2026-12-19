@@ -4812,6 +4812,9 @@ impl EventRenderer {
             return;
         }
         self.apply_initial_create_prompt_lifecycle(event);
+        if !replay && let Event::AgentPromptRecalled(recalled) = event {
+            self.recover_recalled_prompt(recalled);
+        }
         let deferred_metadata_target = (!matches!(event, Event::HarnessAgentContextInitialized(_)))
             .then(|| self.agent_id_for_event(event))
             .flatten()
@@ -6581,8 +6584,8 @@ impl EventRenderer {
                 self.handle_ui_cancel_prompt(cancel);
                 true
             }
-            Event::AgentPromptRecalled(recalled) => {
-                self.handle_agent_prompt_recalled(recalled);
+            Event::AgentPromptRecalled(_) => {
+                self.remove_recalled_prompt();
                 true
             }
             Event::AgentPromptRejected(rejected) => {
@@ -6905,7 +6908,33 @@ impl EventRenderer {
         );
     }
 
-    fn handle_agent_prompt_recalled(&mut self, recalled: &tau_proto::AgentPromptRecalled) {
+    /// Resolve editor ownership before routing shared projection to a
+    /// potentially detached transcript.
+    fn recover_recalled_prompt(&self, recalled: &tau_proto::AgentPromptRecalled) {
+        let Some(owner) = recalled.recall_intent else {
+            return;
+        };
+        let Ok(mut intent) = self.selection.current_agent_state.lock() else {
+            return;
+        };
+        if !intent.owns_recall(owner) {
+            return;
+        }
+        let terminal = self.resources.handle.terminal_handle();
+        if !intent.matches(
+            owner.epoch,
+            &selection_intent::UiTarget::Viewing(recalled.agent_id.clone()),
+        ) || self.selection.current_agent_id.as_ref() != Some(&recalled.agent_id)
+            || self.selection.displayed_agent_id.as_ref() != Some(&recalled.agent_id)
+        {
+            terminal.preserve_recalled_prompt(recalled.text.clone());
+        } else if terminal.recall_prompt_before_current(recalled.text.clone()) {
+            intent.record_editable_draft(&recalled.text);
+            self.retarget_prompt_draft();
+        }
+    }
+
+    fn remove_recalled_prompt(&mut self) {
         if let Some(index) = self
             .transcript
             .runtime
@@ -6917,9 +6946,6 @@ impl EventRenderer {
         {
             self.resources.handle.remove_block(queued_id);
         }
-        self.resources
-            .handle
-            .recall_prompt_before_current(recalled.text.clone());
         self.resources.handle.redraw();
     }
 
@@ -8976,6 +9002,7 @@ impl EventRenderer {
                 }
                 true
             }
+            Event::AgentPromptFailed(failed) if failed.recalled => true,
             Event::AgentPromptFailed(failed) => {
                 let submitted = self
                     .transcript

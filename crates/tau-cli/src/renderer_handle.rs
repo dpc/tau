@@ -370,11 +370,6 @@ impl RendererHandle {
         self.terminal.set_input_placeholder(text);
     }
 
-    /// Recalls history before the visible terminal's current prompt text.
-    pub(crate) fn recall_prompt_before_current(&self, text: String) {
-        self.terminal.recall_prompt_before_current(text);
-    }
-
     /// Enables or disables the visible prompt's scroll indicator.
     pub(crate) fn set_prompt_scroll_indicator(&self, enabled: bool) {
         self.terminal.set_prompt_scroll_indicator(enabled);

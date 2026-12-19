@@ -1,4 +1,5 @@
 use std::collections as path_std_collections;
+use std::time::Duration;
 
 use tau_config::settings as path_tau_config_settings;
 use tau_proto::{
@@ -1797,6 +1798,36 @@ fn ui_create_agent_expands_initial_skill_from_frozen_agent_snapshot() {
         tau_proto::SkillName::new("same"),
         make_skill(frozen_path, "frozen"),
     );
+
+    // A subsequent delayed UI invocation expands eagerly but Esc must
+    // return its exact input, not the frozen body or trusted spans.
+    let invocation = ":skill same   雪 --flag";
+    h.handle_authenticated_ui_prompt_submitted(
+        crate::harness::harness_connection_id(),
+        tau_proto::UiPromptSubmitted {
+            response_schema: None,
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::MAX)),
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: agent_id.clone(),
+            text: invocation.into(),
+            literal: false,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+    )
+    .expect("queue skill");
+    assert!(event_log_events(&h).iter().any(|event| matches!(event,
+        Event::AgentPromptQueued(row) if row.text.contains("FROZEN BODY")
+    )));
+    h.handle_recall_queued_prompt(&tau_proto::UiRecallQueuedPrompt {
+        session_id: h.session_runtime.current_session_id.clone(),
+        target_agent_id: Some(agent_id.clone()),
+        recall_intent: None,
+    });
+    assert!(event_log_events(&h).iter().any(|event| matches!(event,
+        Event::AgentPromptRecalled(row) if row.text == invocation
+    )));
     h.extensions.resolving_initial_collisions = false;
     h.try_advance_queue();
 

@@ -6178,6 +6178,7 @@ fn interception_cannot_retarget_user_interaction_fact() {
 #[test]
 fn prompt_failed_terminal_is_immutable_and_must_pass() {
     let original = Event::AgentPromptFailed(tau_proto::AgentPromptFailed {
+        recalled: false,
         request_id: "create-1".to_owned(),
         agent_id: crate::parse_agent_id("agent-1"),
         ctx_id: "prompt-1".to_owned(),

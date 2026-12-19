@@ -346,7 +346,10 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
    passively redelivers missing instructions without repeating unchanged skill
    ads. An unchanged soft scan does not append another replacement. Tau still
   decodes legacy `agents_message` but no longer produces or materializes it.
-- **`agent.prompt_recalled`** — A queued prompt was recalled for editing.
+- **`agent.prompt_recalled`** — All subscribers remove the latest queued user prompt.
+  Only the requesting UI uses the echoed `recall_intent` to recover editable
+  text (the original invocation for skills). For initial prompts, the paired
+  `agent.prompt_failed` has `recalled: true` and only settles creation.
 - **`agent.prompt_rejected`** — Harness-authored transient terminal for one
   ordinary queued prompt that cannot dispatch because provider initialization
   settled with no available models. It carries the owning `agent_id`, the
@@ -1210,7 +1213,8 @@ intent.
   optional target agent, and optional prompt id; applies to active or queued
   prompt work when still present.
 - **`ui.recall_queued_prompt`** — User requests removing the most recently queued
-  prompt from the selected or targeted agent so it can be edited/resubmitted.
+  user prompt from the selected or targeted agent. Optional `recall_intent`
+  identifies the attachment and selection epoch for editing.
 - **`ui.set_agent_display_name`** — User requests a durable display-name update
   for a known agent in the session; accepted requests produce
   `agent.display_name_set`.

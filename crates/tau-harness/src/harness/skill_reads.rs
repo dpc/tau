@@ -148,7 +148,7 @@ impl Harness {
                 match outcome {
                     Ok((text, spans)) => {
                         let prompt = &mut queue[index];
-                        prompt.text = text;
+                        prompt.recall_text = Some(std::mem::replace(&mut prompt.text, text));
                         prompt.trusted_internal_spans = spans;
                         prompt.expand_user_skill_on_dispatch = false;
                         // Keep the slot's identity until removal: new

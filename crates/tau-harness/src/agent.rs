@@ -509,6 +509,8 @@ pub(crate) struct PendingPrompt {
     pub(crate) user_response_baseline: Option<u64>,
     /// Optional caller correlation id carried with this exact prompt.
     pub(crate) ctx_id: Option<String>,
+    /// Original editable invocation while dispatch owns expanded skill text.
+    pub(crate) recall_text: Option<String>,
     /// Resolve a non-literal user skill command against the target agent's
     /// frozen discovery snapshot immediately before durable submission.
     pub(crate) expand_user_skill_on_dispatch: bool,
@@ -591,6 +593,7 @@ impl PendingPrompt {
             user_response_baseline: None,
             response_schema: None,
             ctx_id: None,
+            recall_text: None,
             expand_user_skill_on_dispatch: false,
             skill_read_reservation: None,
             activation_observation: None,
@@ -646,6 +649,7 @@ impl PendingPrompt {
             user_response_baseline: None,
             response_schema: None,
             ctx_id: None,
+            recall_text: None,
             expand_user_skill_on_dispatch: false,
             skill_read_reservation: None,
             activation_observation: None,

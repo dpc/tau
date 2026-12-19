@@ -128,6 +128,8 @@ pub(super) struct DraftRecovery {
 pub(crate) struct SelectionIntent {
     /// Retire agent-dependent lookups before publishing a new target.
     pub(crate) on_agent_change: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Lazy attachment identity; empty queues send no response to retire.
+    recall_attachment: Option<[u8; 16]>,
     /// Monotonic local-selection claim epoch.
     epoch: u64,
     /// Explicit input target mode.
@@ -141,6 +143,27 @@ pub(crate) struct SelectionIntent {
 }
 
 impl SelectionIntent {
+    /// Capture target and editor intent under the same selection lock.
+    pub(crate) fn recall_request(
+        &mut self,
+        session_id: tau_proto::SessionId,
+    ) -> Option<tau_proto::UiRecallQueuedPrompt> {
+        let target = self.selected_agent_id()?.clone();
+        Some(tau_proto::UiRecallQueuedPrompt {
+            session_id,
+            target_agent_id: Some(target),
+            recall_intent: Some(tau_proto::RecallIntent {
+                attachment: *self.recall_attachment.get_or_insert_with(rand::random),
+                epoch: self.epoch,
+            }),
+        })
+    }
+
+    /// Whether this attachment initiated a broadcast recall.
+    pub(super) fn owns_recall(&self, intent: tau_proto::RecallIntent) -> bool {
+        self.recall_attachment == Some(intent.attachment)
+    }
+
     /// Returns the selected agent as a borrowed string-like identifier.
     #[cfg(test)]
     pub(crate) fn as_ref(&self) -> Option<&tau_proto::AgentId> {
@@ -415,7 +438,8 @@ impl SelectionIntent {
                     .pending_initial_prompt
                     .take()
                     .expect("matching initial prompt recovery exists");
-                if self.epoch != pending.owned_epoch
+                if failed.recalled
+                    || self.epoch != pending.owned_epoch
                     || self.selected_agent_id() != Some(&pending.agent_id)
                 {
                     return None;
@@ -455,6 +479,7 @@ impl SelectionIntent {
         Self {
             epoch,
             target: UiTarget::Creating,
+            recall_attachment: None,
             on_agent_change: None,
             pending_create: Some(PendingUiCreate {
                 shell: None,
@@ -480,6 +505,7 @@ impl SelectionIntent {
         Self {
             epoch,
             target: UiTarget::Viewing(agent_id),
+            recall_attachment: None,
             on_agent_change: None,
             pending_create: Some(PendingUiCreate {
                 shell: None,
@@ -505,6 +531,7 @@ impl SelectionIntent {
         Self {
             epoch,
             target: UiTarget::Viewing(agent_id.clone()),
+            recall_attachment: None,
             on_agent_change: None,
             pending_create: None,
             pending_initial_prompt: Some(PendingInitialPrompt {

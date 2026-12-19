@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::PendingPrompt;
+use crate::debug_log::DebugEventLog;
 
 /// A worker can predate main, and a second main demand is not another
 /// session start. Cold resume must record the new settings exactly once,
@@ -922,4 +923,36 @@ fn bootstrap_rejects_mixed_legacy_and_main_owners() {
         }),
     );
     assert!(h.bootstrap_agent_for_id("v1").is_err());
+}
+
+/// Editing a recalled bootstrap still returns its literal text to subscribers
+/// without copying the text into debug diagnostics.
+#[test]
+fn queued_recall_redacts_bootstrap_debug_row() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let debug_dir = td.path().join("debug");
+    h.runtime_io.debug_log = Some(DebugEventLog::open(&debug_dir).expect("debug log"));
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("ensure").expect("main");
+    h.dispatch_prompt_for_agent(&main, PendingPrompt::human_ui("existing turn".to_owned()))
+        .expect("existing input");
+    bootstrap(&mut h, "busy");
+    h.handle_recall_queued_prompt(&tau_proto::UiRecallQueuedPrompt {
+        session_id: h.session_runtime.current_session_id.clone(),
+        target_agent_id: Some(durable_agent_id_for_conversation(&h, &main)),
+        recall_intent: None,
+    });
+    assert!(event_log_events(&h).iter().any(|event| matches!(event,
+        Event::AgentPromptRecalled(row) if row.text == "literal bootstrap busy\n"
+    )));
+    let jsonl = std::fs::read_to_string(debug_dir.join("events.jsonl")).expect("debug log");
+    assert!(
+        jsonl
+            .lines()
+            .any(|line| line.contains("agent.prompt_recalled")
+                && line.contains("bootstrap-prompt-redacted"))
+    );
+    assert!(!jsonl.contains("literal bootstrap busy"));
+    h.shutdown().expect("shutdown");
 }

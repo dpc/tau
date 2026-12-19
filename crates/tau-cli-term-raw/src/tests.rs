@@ -8833,3 +8833,87 @@ fn completion_retirement_handles_bound_queue_and_newline() {
         }
     }
 }
+
+/// Each recall keeps the entire interrupted navigation stack, including WIP.
+#[test]
+fn repeated_queued_recall_preserves_wip_and_busy_paste() {
+    let (term, handle, input) =
+        Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    handle.set_buffer("draft".into(), 5);
+    assert!(handle.recall_prompt_before_current("first".into()));
+    assert!(handle.recall_prompt_before_current("second".into()));
+    handle.enable_paste_uploads(8);
+    input
+        .send(RawEvent::Paste("long paste".into()))
+        .expect("paste");
+    let Event::PasteUpload { id, .. } = term.get_next_event().expect("upload") else {
+        panic!("expected upload")
+    };
+    let revision = handle.get_buffer_revision();
+    assert!(!handle.recall_prompt_before_current("busy".into()));
+    assert!(
+        matches!(term.get_next_event().expect("notice"),Event::Notice(s) if s.contains("saved"))
+    );
+    assert_eq!(handle.get_buffer_revision(), revision);
+    handle.finish_paste_upload(id, Ok("!".into()));
+    assert!(matches!(
+        term.get_next_event().expect("paste finished"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), "second!");
+    for (delta, expected) in [(-1, "busy"), (1, "second!"), (1, "first"), (1, "draft")] {
+        term.trigger_history_step(delta);
+        assert_eq!(handle.get_buffer(), expected);
+    }
+    assert!(matches!(
+        term.submit_or_accept_completion(PromptSubmission::Submit),
+        Event::Line(..)
+    ));
+    term.trigger_history_step(-1);
+    term.trigger_history_step(-1);
+    assert_eq!(handle.get_buffer(), "busy");
+}
+
+/// A renderer reply reaching the input queue between submit and redaction
+/// must not become the target of either submission's replacement.
+#[test]
+fn queued_recall_serializes_after_redaction_and_respects_history_limits() {
+    let (mut term, handle, _input) =
+        Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    term.defer_submitted_input_history_limit();
+    handle.lock().input_history_limit_override = Some(InputHistoryLimits {
+        max_entries: 3,
+        max_bytes: 6,
+    });
+    for (secret, safe) in [("secret one", "R1"), ("secret two", "R2")] {
+        handle.set_buffer(secret.into(), secret.len());
+        assert!(matches!(
+            term.submit_or_accept_completion(PromptSubmission::Submit),
+            Event::Line(..)
+        ));
+        if safe == "R1" {
+            handle.preserve_recalled_prompt("Q1".into());
+        }
+        term.replace_last_submitted_input(safe.into());
+        term.finalize_submitted_input_history();
+        if safe == "R1" {
+            assert!(
+                matches!(term.get_next_event().expect("notice"),Event::Notice(s) if s.contains("saved"))
+            );
+        }
+    }
+    for expected in ["R2", "Q1", "R1"] {
+        term.trigger_history_step(-1);
+        assert_eq!(handle.get_buffer(), expected);
+    }
+    handle.set_buffer("wip".into(), 3);
+    handle.preserve_recalled_prompt("oversized".into());
+    assert!(
+        matches!(term.get_next_event().expect("notice"),Event::Notice(s) if s.contains("before submitting"))
+    );
+    assert_eq!(handle.get_buffer(), "wip");
+    term.trigger_history_step(-1);
+    assert_eq!(handle.get_buffer(), "oversized");
+    term.trigger_history_step(1);
+    assert_eq!(handle.get_buffer(), "wip");
+}

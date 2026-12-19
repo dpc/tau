@@ -2152,6 +2152,7 @@ fn representative_events() -> Vec<Event> {
             retain_on_user_cancel: false,
         }),
         Event::AgentPromptRecalled(AgentPromptRecalled {
+            recall_intent: None,
             agent_id: agent_id("engineer_abcd1234"),
             text: "queued".to_owned(),
         }),
@@ -2927,6 +2928,7 @@ fn representative_events() -> Vec<Event> {
             agent_prompt_id: Some(test_agent_prompt_id("sp-1")),
         }),
         Event::UiRecallQueuedPrompt(UiRecallQueuedPrompt {
+            recall_intent: None,
             session_id: test_session_id("s1"),
             target_agent_id: Some(agent_id("agent-1")),
         }),
@@ -3210,6 +3212,7 @@ fn representative_output_messages() -> Vec<HarnessOutputMessage> {
         HarnessOutputMessage::Deliver(EventDelivery::live(
             UnixMicros::new(1_700_000_000_000_001),
             Event::AgentPromptFailed(AgentPromptFailed {
+                recalled: false,
                 request_id: "create-1".to_owned(),
                 agent_id: agent_id("agent-1"),
                 ctx_id: "prompt-1".to_owned(),
@@ -4111,6 +4114,7 @@ fn saved_agent_unload_wire_contract_is_exact() {
 #[test]
 fn initial_prompt_failure_is_transient() {
     let event = Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "create-1".to_owned(),
         agent_id: agent_id("agent-1"),
         ctx_id: "prompt-1".to_owned(),
@@ -6636,6 +6640,7 @@ fn event_defaults_to_persist_separates_live_only_and_durable_kinds() {
             retain_on_user_cancel: false,
         }),
         Event::AgentPromptRecalled(AgentPromptRecalled {
+            recall_intent: None,
             agent_id: agent_id("worker"),
             text: "queued".to_owned(),
         }),

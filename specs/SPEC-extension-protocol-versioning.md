@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.65 adds optional recall intent and a recalled flag on initial
+prompt failures. Older peers may omit or ignore them. The CLI requires 29.65
+before requesting recall so that it can identify its own replies.
+
 Protocol 29.64 adds a directed saved-agent load request and result. UIs must
 check the harness advertises at least 29.64 before sending the request.
 

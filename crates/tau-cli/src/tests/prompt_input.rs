@@ -112,6 +112,7 @@ fn prompt_failure_and_rejection_remove_queued_markers_in_fifo_order() {
     assert!(vt.screen_contains(100, "ordinary B (queued)"));
 
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "create-a".into(),
         agent_id: agent_id("main"),
         ctx_id: "ctx-a".into(),
@@ -1501,6 +1502,7 @@ fn hidden_agent_prompt_failure_preserves_visible_queue() {
     }));
 
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "hidden-create".into(),
         agent_id: agent_id("hidden"),
         ctx_id: "hidden-ctx".into(),
@@ -1526,6 +1528,7 @@ fn broadcast_only_initial_prompt_failure_removes_queue_marker() {
         retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "other-ui-create".into(),
         agent_id: agent_id("main"),
         ctx_id: "other-ui-ctx".into(),
@@ -1581,6 +1584,7 @@ fn submitted_initial_prompt_failure_preserves_newer_queue() {
         retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "create-a".into(),
         agent_id: agent_id("main"),
         ctx_id: "ctx-a".into(),
@@ -1621,6 +1625,7 @@ fn internal_initial_prompt_failure_preserves_visible_queue() {
         retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "create-internal".into(),
         agent_id: agent_id("main"),
         ctx_id: "ctx-internal".into(),

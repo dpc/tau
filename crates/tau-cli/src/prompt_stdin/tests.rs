@@ -705,6 +705,7 @@ fn prompt_stdin_accepts_only_fully_correlated_prompt_failure() {
         ..OneShotOutput::default()
     };
     let failed = tau_proto::AgentPromptFailed {
+        recalled: false,
         request_id: "request-1".to_owned(),
         agent_id: tau_proto::AgentId::parse("other").expect("agent id"),
         ctx_id: "prompt-1".to_owned(),

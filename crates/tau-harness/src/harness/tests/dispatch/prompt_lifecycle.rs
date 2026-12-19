@@ -1790,11 +1790,16 @@ fn parked_recall_preserves_original_editor_text() {
     .expect("register recall interceptor");
 
     let recall = tau_proto::UiRecallQueuedPrompt {
+        recall_intent: Some(tau_proto::RecallIntent {
+            attachment: [3; 16],
+            epoch: 7,
+        }),
         session_id: h.session_runtime.current_session_id.clone(),
         target_agent_id: Some(agent_id.clone()),
     };
     let recalled = |text: &str| {
         Event::AgentPromptRecalled(AgentPromptRecalled {
+            recall_intent: recall.recall_intent,
             agent_id: crate::parse_agent_id(&agent_id),
             text: text.to_owned(),
         })
@@ -1882,6 +1887,7 @@ fn recalled_initial_prompt_publishes_correlated_terminal() {
     let cid = test_user_agent(&h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     h.handle_recall_queued_prompt(&tau_proto::UiRecallQueuedPrompt {
+        recall_intent: None,
         session_id: h.session_runtime.current_session_id.clone(),
         target_agent_id: Some(agent_id.clone()),
     });
@@ -1889,7 +1895,7 @@ fn recalled_initial_prompt_publishes_correlated_terminal() {
     assert!(event_log_events(&h).iter().any(|event| matches!(
         event,
         Event::AgentPromptFailed(failed)
-            if failed.request_id == "create-recalled"
+            if failed.recalled && failed.request_id == "create-recalled"
                 && failed.agent_id == agent_id
                 && failed.ctx_id == "prompt-recalled"
                 && failed.stage == tau_proto::AgentPromptFailureStage::Canceled

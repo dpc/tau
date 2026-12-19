@@ -3830,6 +3830,7 @@ fn created_initial_prompt_failure_restores_owned_draft() {
     ));
     renderer.handle(&tau_proto::Event::AgentPromptFailed(
         tau_proto::AgentPromptFailed {
+            recalled: false,
             request_id,
             agent_id: agent_id("created-agent"),
             ctx_id,
@@ -3874,6 +3875,7 @@ fn initial_prompt_failure_midpoint_buffer_mutation_blocks_draft_restore() {
     }
     let recovery = renderer.claim_initial_create_prompt_lifecycle(
         &tau_proto::Event::AgentPromptFailed(tau_proto::AgentPromptFailed {
+            recalled: false,
             request_id: "create-request".to_owned(),
             agent_id: agent_id("created-agent"),
             ctx_id: "create-ctx".to_owned(),
@@ -6814,4 +6816,135 @@ fn timer_wakeup_ctx_keeps_generation_and_deadline_out_of_timer_id() {
             Some(("wake", tail))
         );
     }
+}
+
+/// Only the live requester can edit. Switching away and back invalidates
+/// even a reply for the same visible agent.
+#[test]
+fn queued_recall_checks_attachment_epoch_and_replay() {
+    let (term, handle, _input) = Term::new_virtual(
+        80,
+        24,
+        "> ",
+        Box::new(std::io::sink()),
+        tau_cli_term::CursorShape::Bar,
+    );
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    let selected = renderer.current_agent_state();
+    renderer.switch_agent(agent_id("main"));
+    let request = || {
+        selected
+            .lock()
+            .expect("selection")
+            .recall_request("s1".parse().expect("session"))
+            .expect("selected")
+    };
+    let recalled = |request: tau_proto::UiRecallQueuedPrompt, text: &str| {
+        tau_proto::Event::AgentPromptRecalled(tau_proto::AgentPromptRecalled {
+            recall_intent: request.recall_intent,
+            agent_id: agent_id("main"),
+            text: text.into(),
+        })
+    };
+    handle.set_buffer("draft".into(), 5);
+    renderer.handle_cold_attach_replay_socket_delivery(
+        &recalled(request(), "replay"),
+        tau_proto::UnixMicros::now(),
+        RendererDeliveryId::new(1),
+    );
+    assert_eq!(handle.get_buffer(), "draft");
+    let stale = request();
+    renderer.switch_agent(agent_id("other"));
+    renderer.handle(&recalled(stale.clone(), "detached"));
+    assert_eq!(handle.get_buffer(), "draft");
+    assert!(matches!(
+        term.get_next_event().expect("history notice"),
+        tau_cli_term_raw::Event::Notice(_)
+    ));
+    renderer.switch_agent(agent_id("main"));
+    renderer.handle(&recalled(stale, "stale"));
+    assert_eq!(handle.get_buffer(), "draft");
+    assert!(matches!(
+        term.get_next_event().expect("history notice"),
+        tau_cli_term_raw::Event::Notice(_)
+    ));
+    term.trigger_history_step(-1);
+    assert_eq!(handle.get_buffer(), "stale");
+    let drafts = path_std_sync::Arc::new((
+        path_std_sync::Mutex::new(DraftSlot {
+            send_content: true,
+            ..Default::default()
+        }),
+        path_std_sync::Condvar::new(),
+    ));
+    renderer.set_draft_retargeter(
+        drafts.clone(),
+        path_std_sync::Arc::new(path_std_sync::Mutex::new("s1".parse().expect("session"))),
+    );
+    renderer.handle(&recalled(request(), "mine"));
+    assert_eq!(handle.get_buffer(), "mine");
+    assert_eq!(selected.lock().expect("intent").editable_draft(), "mine");
+    let slot = drafts.0.lock().expect("draft slot");
+    let (_, draft) = slot.pending.as_ref().expect("queued recall");
+    assert_eq!(draft.target_agent_id, Some(agent_id("main")));
+    assert_eq!(draft.text.as_deref(), Some("mine"));
+}
+
+/// An initial prompt recall settles the creator's pending failure recovery
+/// without restoring foreign input or removing the preceding queued user.
+#[test]
+fn foreign_queued_recall_settles_creator_once() {
+    let (_term, handle, vt) = crate::tests::setup(100, 24);
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    renderer.switch_agent(agent_id("main"));
+    let selected = renderer.current_agent_state();
+    *selected.lock().expect("selection") = SelectionIntent::test_viewing_with_initial_prompt(
+        4,
+        agent_id("main"),
+        "ctx".into(),
+        "create".into(),
+        "initial".into(),
+        0,
+    );
+    for text in ["older", "initial"] {
+        renderer.handle(&tau_proto::Event::AgentPromptQueued(
+            tau_proto::AgentPromptQueued {
+                agent_id: agent_id("main"),
+                text: text.into(),
+                message_class: tau_proto::PromptMessageClass::User,
+                retain_on_user_cancel: false,
+            },
+        ));
+    }
+    renderer.handle(&tau_proto::Event::AgentPromptFailed(
+        tau_proto::AgentPromptFailed {
+            recalled: true,
+            agent_id: agent_id("main"),
+            request_id: "create".into(),
+            ctx_id: "ctx".into(),
+            stage: tau_proto::AgentPromptFailureStage::Canceled,
+            message: "recalled".into(),
+        },
+    ));
+    assert!(
+        !selected
+            .lock()
+            .expect("selection")
+            .has_pending_initial_prompt()
+    );
+    assert_eq!(handle.get_buffer(), "");
+    renderer.handle(&tau_proto::Event::AgentPromptRecalled(
+        tau_proto::AgentPromptRecalled {
+            recall_intent: Some(tau_proto::RecallIntent {
+                attachment: [1; 16],
+                epoch: 4,
+            }),
+            agent_id: agent_id("main"),
+            text: "initial".into(),
+        },
+    ));
+    handle.redraw_sync();
+    assert_eq!(handle.get_buffer(), "");
+    assert!(vt.screen_contains(100, "older (queued)"));
+    assert!(!vt.screen_contains(100, "initial (queued)"));
 }

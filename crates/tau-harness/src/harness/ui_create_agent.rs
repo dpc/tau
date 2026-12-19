@@ -693,6 +693,18 @@ impl Harness {
         stage: tau_proto::AgentPromptFailureStage,
         message: &str,
     ) {
+        self.publish_initial_failure(correlation, stage, message, false);
+    }
+
+    /// A recalled cancellation still settles the creator, but only the
+    /// separate recall event owns draft recovery and removal from the queue.
+    pub(super) fn publish_initial_failure(
+        &mut self,
+        correlation: InitialPromptCorrelation,
+        stage: tau_proto::AgentPromptFailureStage,
+        message: &str,
+        recalled: bool,
+    ) {
         if let Some(cid) = self
             .agent_runtime
             .agent_registry
@@ -711,6 +723,7 @@ impl Harness {
         self.publish_event(
             None,
             Event::AgentPromptFailed(tau_proto::AgentPromptFailed {
+                recalled,
                 request_id: correlation.request_id,
                 agent_id: correlation.agent_id,
                 ctx_id: correlation.ctx_id,

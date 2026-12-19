@@ -897,6 +897,16 @@ impl SharedState {
         if self.editor.input_history.is_empty() {
             return false;
         }
+        let mut nav = self.history_with_wip();
+        nav.index -= 1;
+        self.load_draft(nav.entries[nav.index].draft.clone());
+        let new_cursor = self.cursor_byte_at(self.last_visual_row(), target_col);
+        self.write_cursor_keep_sticky(new_cursor);
+        self.editor.history_nav = Some(nav);
+        true
+    }
+
+    fn history_with_wip(&self) -> HistoryNav {
         let mut entries: Vec<_> = self
             .editor
             .input_history
@@ -912,47 +922,60 @@ impl SharedState {
             draft: self.current_draft(),
             source_index: None,
         });
-        // The WIP buffer sits at `entries.last()`; the previous
-        // history entry is one slot before it.
-        let index = entries.len() - 2;
-        self.load_draft(entries[index].draft.clone());
-        let new_cursor = self.cursor_byte_at(self.last_visual_row(), target_col);
-        self.write_cursor_keep_sticky(new_cursor);
-        self.editor.history_nav = Some(HistoryNav { entries, index });
-        true
+        HistoryNav {
+            index: entries.len() - 1,
+            entries,
+        }
     }
 
-    fn recall_prompt_before_current(&mut self, text: String) {
-        let previous = self.current_draft();
-        let previous_source = self.editor.history_nav.as_ref().and_then(|nav| {
-            nav.entries
-                .get(nav.index)
-                .and_then(|entry| entry.source_index)
-        });
-        let mut entries: Vec<_> = self
+    fn insert_before_current(&mut self, entry: HistoryNavEntry, activate: bool) {
+        let mut nav = self
             .editor
-            .input_history
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(source_index, draft)| HistoryNavEntry {
-                draft,
-                source_index: Some(source_index),
-            })
-            .collect();
-        entries.push(HistoryNavEntry {
-            draft: PromptDraft::submitted(text),
-            source_index: None,
-        });
-        entries.push(HistoryNavEntry {
-            draft: previous,
-            source_index: previous_source,
-        });
-        let index = entries.len() - 2;
-        self.load_draft(entries[index].draft.clone());
-        self.write_cursor(self.editor.buffer.len());
-        self.editor.history_nav = Some(HistoryNav { entries, index });
-        self.editor.completion = None;
+            .history_nav
+            .take()
+            .unwrap_or_else(|| self.history_with_wip());
+        nav.entries[nav.index].draft = self.current_draft();
+        nav.entries.insert(nav.index, entry);
+        if activate {
+            self.load_draft(nav.entries[nav.index].draft.clone());
+            self.write_cursor(self.editor.buffer.len());
+            self.editor.completion = None;
+        } else {
+            nav.index += 1;
+        }
+        self.editor.history_nav = Some(nav);
+    }
+
+    fn preserve_recalled_prompt(&mut self, text: String) -> Event {
+        let limits = self.input_history_limits();
+        let draft = PromptDraft::submitted(text);
+        if draft.buffer.len() > limits.max_bytes || limits.max_entries == 0 {
+            self.insert_before_current(
+                HistoryNavEntry {
+                    draft,
+                    source_index: None,
+                },
+                false,
+            );
+            return Event::Notice("Recalled prompt exceeded history size limit; press Up before submitting to retrieve.".into());
+        }
+        let index = self.editor.input_history.len();
+        self.editor.input_history.push(draft.clone());
+        self.editor.last_submitted_input_retained = false;
+        self.editor.last_submitted_recalled_source = None;
+        if self.editor.history_nav.is_some() {
+            // Active navigation owns indices until it exits and trims history.
+            self.insert_before_current(
+                HistoryNavEntry {
+                    draft,
+                    source_index: Some(index),
+                },
+                false,
+            );
+        } else {
+            self.limit_input_history();
+        }
+        Event::Notice("Recalled prompt saved to input history; press Up to retrieve.".into())
     }
 
     /// Steps within an already-active history navigation. Going past
@@ -2406,14 +2429,31 @@ impl TermHandle {
     /// Recalls a queued prompt before the current draft, matching
     /// prompt-history navigation so pressing Down restores the draft that
     /// was present at recall time.
-    pub fn recall_prompt_before_current(&self, text: String) {
+    pub fn recall_prompt_before_current(&self, text: String) -> bool {
         let mut st = self.lock();
         if st.editor.pending_paste.is_some() || st.editor.clipboard.busy() {
-            return;
+            drop(st);
+            self.preserve_recalled_prompt(text);
+            return false;
         }
         st.editor.revision = st.editor.revision.wrapping_add(1);
         st.advance_completion_generation();
-        st.recall_prompt_before_current(text);
+        st.insert_before_current(
+            HistoryNavEntry {
+                draft: PromptDraft::submitted(text),
+                source_index: None,
+            },
+            true,
+        );
+        true
+    }
+
+    /// Serialize history insertion after any submitted line's canonicalization
+    /// and redaction by the input owner.
+    pub fn preserve_recalled_prompt(&self, text: String) {
+        let _ = self
+            .input_tx
+            .send(InputMessage::Raw(RawEvent::PreserveRecalledPrompt(text)));
     }
 
     /// Replaces the input buffer and cursor position without clearing
@@ -2563,6 +2603,8 @@ fn validate_osc1337_name(name: &str) -> Result<(), &'static str> {
 
 /// Raw terminal events from crossterm or a virtual test input channel.
 pub enum RawEvent {
+    /// Save a stale or busy recall without replacing the editor.
+    PreserveRecalledPrompt(String),
     /// Payload-free export outcome from the bounded writer transaction.
     ClipboardExportNotice(String),
     /// Raw OSC body from the sole terminal reader; never logged.
@@ -3001,6 +3043,12 @@ impl Term {
             };
 
             match raw {
+                RawEvent::PreserveRecalledPrompt(text) => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    return Ok(self.handle.lock().preserve_recalled_prompt(text));
+                }
                 RawEvent::ClipboardExportNotice(notice) => return Ok(Event::Notice(notice)),
                 RawEvent::Osc(body) => {
                     let notice = {
@@ -3931,7 +3979,9 @@ impl Term {
                 let bytes: usize = staged
                     .iter()
                     .map(|event| match event {
-                        RawEvent::Paste(text) => text.len(),
+                        RawEvent::Paste(text) | RawEvent::PreserveRecalledPrompt(text) => {
+                            text.len()
+                        }
                         _ => std::mem::size_of::<RawEvent>(),
                     })
                     .sum();
@@ -4153,7 +4203,7 @@ impl Term {
         let cursor = st.editor.cursor;
         let buffer = &st.editor.buffer;
         let next = match code {
-            KeyCode::Left if cursor > 0 => prev_char_boundary(buffer, cursor),
+            KeyCode::Left if 0 < cursor => prev_char_boundary(buffer, cursor),
             KeyCode::Right if cursor < buffer.len() => next_char_boundary(buffer, cursor),
             KeyCode::Home => 0,
             KeyCode::End => buffer.len(),

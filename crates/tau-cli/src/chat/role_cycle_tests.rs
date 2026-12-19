@@ -578,6 +578,7 @@ fn staged_create_revision_reaches_both_recovery_paths() {
         None
     );
     let failed = Event::AgentPromptFailed(tau_proto::AgentPromptFailed {
+        recalled: false,
         request_id,
         agent_id: created_agent,
         ctx_id,

@@ -199,7 +199,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 64);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 65);
 
 /// Models accepting a Scheme grammar for the harness's Function exec.code.
 pub const SCHEME_EXEC_GRAMMAR_TAG: &str = "tools:scheme-exec-grammar";

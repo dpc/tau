@@ -349,6 +349,7 @@ fn rewritten_submitted_initial_failure_preserves_newer_queue() {
         retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
+        recalled: false,
         request_id: "create-rewritten".into(),
         agent_id: agent_id("main"),
         ctx_id: "ctx-rewritten".into(),

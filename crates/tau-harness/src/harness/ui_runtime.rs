@@ -6,6 +6,7 @@
 use super::start_coordinator::StartPhase;
 use super::ui_interaction::UiInteractionAdmission;
 use super::*;
+use crate::debug_log::DebugEventSensitivity;
 
 /// Exact session binding accepted by a local UI connection's Hello handshake.
 pub(super) struct UiSessionAdmission {
@@ -367,21 +368,28 @@ impl Harness {
         if let Some(token) = reservation {
             self.retire_prompt_reads(&cid, Some(token));
         }
-        if let Some(correlation) = prompt.initial_prompt_correlation.clone() {
-            self.publish_initial_prompt_failed(
+        let mut sensitivity = DebugEventSensitivity::Ordinary;
+        if let Some(correlation) = prompt.initial_prompt_correlation {
+            if correlation.bootstrap_prompt {
+                sensitivity = DebugEventSensitivity::BootstrapPrompt;
+            }
+            self.publish_initial_failure(
                 correlation,
                 tau_proto::AgentPromptFailureStage::Canceled,
                 "initial prompt was recalled",
+                true,
             );
         }
-        self.publish_event(
+        self.publish_event_with_debug_sensitivity(
             None,
             Event::AgentPromptRecalled(AgentPromptRecalled {
+                recall_intent: req.recall_intent,
                 agent_id: self
                     .target_agent_id_for_agent(&cid)
                     .expect("agent has durable id"),
-                text: prompt.text,
+                text: prompt.recall_text.unwrap_or(prompt.text),
             }),
+            sensitivity,
         );
         if reservation.is_some() {
             self.resume_discovery_fold(&cid);
@@ -2346,7 +2354,7 @@ impl Harness {
             if !pending.expand_user_skill_on_dispatch {
                 match self.expand_user_skill_command(agent_id, &prompt.text) {
                     Ok((text, spans)) => {
-                        pending.text = text;
+                        pending.recall_text = Some(std::mem::replace(&mut pending.text, text));
                         pending.trusted_internal_spans = spans;
                     }
                     Err(message) => {
@@ -2515,8 +2523,9 @@ impl Harness {
         let Some(agent_id) = self.target_agent_id_for_agent(cid) else {
             return Err("created agent route is unavailable".to_owned());
         };
-        (prompt.text, prompt.trusted_internal_spans) =
-            self.expand_user_skill_command(&agent_id, &prompt.text)?;
+        let (text, spans) = self.expand_user_skill_command(&agent_id, &prompt.text)?;
+        prompt.recall_text = Some(std::mem::replace(&mut prompt.text, text));
+        prompt.trusted_internal_spans = spans;
         prompt.expand_user_skill_on_dispatch = false;
         Ok(())
     }
