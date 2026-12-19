@@ -474,6 +474,7 @@ fn set_test_agent_context_wait(
                 revision: 0,
                 publishing_revision: None,
                 retained_install: None,
+                pre_binding_mutations: Default::default(),
                 superseded_refreshes: Vec::new(),
                 catalog_ids: Default::default(),
                 workdir_sources: Default::default(),

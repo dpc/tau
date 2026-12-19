@@ -42,6 +42,9 @@ impl Harness {
         }
         for (agent_id, pending) in &mut self.prompt_coordination.context_discovery.pending_agents {
             if pending.workdir_sources.contains_key(&disconnected) {
+                if pending.waiting_on.remove(&disconnected) && pending.inputs_ready() {
+                    finalize.push(agent_id.clone());
+                }
                 continue;
             }
             replace_discovery_source(

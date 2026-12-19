@@ -4110,6 +4110,12 @@ impl Harness {
         mut cursor: Option<InterceptorCursor>,
     ) {
         if cursor.is_none()
+            && let Event::AgentInitializationContextSet(context) = &event
+            && !self.discovery_install_is_current(context)
+        {
+            return;
+        }
+        if cursor.is_none()
             && let Some(sync) = sync_head_for.as_ref()
             && let Some(authority) = sync.prompt_dispatch()
             && self.prompt_dispatch_runtime_matches(
@@ -4711,6 +4717,7 @@ impl Harness {
     /// start commits and acknowledges every covered selected-branch watermark;
     /// a rejected successor therefore remains retryable.
     pub(crate) fn drain_publish_idle_dispatches(&mut self) {
+        self.drain_retry_ready_discovery_installs();
         self.drain_publish_idle_dispatches_for(None);
     }
 

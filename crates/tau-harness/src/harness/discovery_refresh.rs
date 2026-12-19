@@ -178,6 +178,19 @@ impl Harness {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         if sources.is_empty() {
+            // A loaded agent can receive metadata before the shell declares
+            // which key it scanned. Keep only the latest value for each key.
+            if !full_refresh && !state.frozen_agents.contains_key(agent_id) {
+                let dirty = pending
+                    .pre_binding_mutations
+                    .entry(key.clone())
+                    .or_default();
+                if let Some(previous) = dirty.mutation_id.take() {
+                    dirty.superseded.push(previous);
+                }
+                dirty.value = value;
+                dirty.mutation_id = mutation_id;
+            }
             return;
         }
         pending.retained_install = None;
@@ -215,7 +228,6 @@ impl Harness {
                 || !tau_proto::skill_catalog::supported_by(
                     self.runtime_io.bus.protocol_version(&source_id),
                 );
-            pending.waiting_on.insert(source_id);
             requests.push(tau_proto::HarnessAgentDiscoveryRefreshRequested {
                 full_refresh: wire_full,
                 session_id: self.session_runtime.current_session_id.clone(),
@@ -282,6 +294,7 @@ impl Harness {
         if source.full_refresh {
             source.next_scan = Instant::now() + DISCOVERY_REFRESH_TIMEOUT;
         } else {
+            pending.catalog_ids.remove(source_id);
             replace_discovery_source(
                 &mut pending.skill_candidates,
                 &mut pending.skills,
@@ -291,7 +304,6 @@ impl Harness {
                 Vec::new(),
             );
         }
-        pending.waiting_on.remove(source_id);
         if let Err(error) = self.finalize_agent_discovery(agent_id) {
             self.fail_agent_initialization(agent_id, &error.to_string());
         }
@@ -337,27 +349,67 @@ impl Harness {
         }
     }
 
-    /// Retry the exact approved side-state fact, not its scan or interceptor
-    /// chain. New revisions and load lifecycles invalidate the retained owner.
+    /// A newer canonical write may have overtaken a deferred install.
+    pub(super) fn discovery_install_is_current(
+        &self,
+        context: &tau_proto::AgentInitializationContextSet,
+    ) -> bool {
+        context.session_id == self.session_runtime.current_session_id
+            && self
+                .prompt_coordination
+                .context_discovery
+                .pending_agents
+                .get(&context.agent_id)
+                .is_some_and(|pending| {
+                    pending.initialization_id == context.agent_initialization_id
+                        && pending.revision == context.discovery_revision
+                        && pending.inputs_ready()
+                })
+    }
+
+    /// Authorize one attempt per retained owner, even if publication is busy.
     pub(super) fn retry_capacity_rejected_discovery_installs(&mut self) {
-        let contexts = self
-            .prompt_coordination
-            .context_discovery
+        let state = &mut self.prompt_coordination.context_discovery;
+        state.ready_installs = state
             .pending_agents
-            .values_mut()
+            .values()
             .filter_map(|pending| {
-                let context = pending.retained_install.take()?;
-                (pending.initialization_id == context.agent_initialization_id
-                    && pending.revision == context.discovery_revision
-                    && pending.waiting_on.is_empty())
-                .then_some(context)
+                let context = pending.retained_install.as_ref()?;
+                Some((
+                    context.agent_id.clone(),
+                    context.agent_initialization_id.clone(),
+                    context.discovery_revision,
+                ))
             })
-            .collect::<Vec<_>>();
-        for context in contexts {
-            if context.session_id != self.session_runtime.current_session_id
-                || self
-                    .runtime_agent_id_for_target_agent(Some(context.agent_id.as_str()))
-                    .is_none()
+            .collect();
+        self.drain_retry_ready_discovery_installs();
+    }
+
+    /// Retry only after older publications drain. A projection can park a
+    /// new interceptor or reenter idle dispatch, so take one owner at a time.
+    pub(super) fn drain_retry_ready_discovery_installs(&mut self) {
+        let state = &mut self.prompt_coordination.context_discovery;
+        if state.draining_installs || state.ready_installs.is_empty() {
+            return;
+        }
+        state.draining_installs = true;
+        while self.publish_chain_is_idle() {
+            let state = &mut self.prompt_coordination.context_discovery;
+            let Some((id, initialization_id, revision)) = state.ready_installs.pop() else {
+                break;
+            };
+            let Some(pending) = state.pending_agents.get_mut(&id) else {
+                continue;
+            };
+            if pending.initialization_id != initialization_id || pending.revision != revision {
+                continue;
+            }
+            let Some(context) = pending.retained_install.take() else {
+                continue;
+            };
+            if self
+                .runtime_agent_id_for_target_agent(Some(id.as_str()))
+                .is_none()
             {
                 continue;
             }
@@ -374,6 +426,6 @@ impl Harness {
                 },
             );
         }
-        self.drain_deferred_publishes();
+        self.prompt_coordination.context_discovery.draining_installs = false;
     }
 }

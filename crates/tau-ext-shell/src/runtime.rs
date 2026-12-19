@@ -696,10 +696,10 @@ impl ShellRuntime {
                 ),
             ))?;
         }
-        if !self.discovery_sources.contains_key(&agent_id)
-            && let Some(pending) = self
-                .cwd_state
-                .correlated_pending_workdir_result(&agent_id, mutation_id)
+        if let Some(pending) = self
+            .cwd_state
+            .invalid_pending_workdir_result(&agent_id, mutation_id)
+            && !self.discovery_sources.contains_key(&agent_id)
         {
             self.send_pending_workdir_error(
                 pending,
@@ -1111,9 +1111,9 @@ impl ShellRuntime {
             if refresh.metadata_key != self.cwd_state.key() {
                 continue;
             }
-            let Some(pending) = self
+            let Some((pending, committed_cwd)) = self
                 .cwd_state
-                .correlated_pending_workdir_result(&context.agent_id, refresh.mutation_id.as_ref())
+                .installed_pending_workdir_result(&context.agent_id, refresh.mutation_id.as_ref())
             else {
                 continue;
             };
@@ -1122,17 +1122,12 @@ impl ShellRuntime {
                     pending,
                     &format!("cwd metadata committed, but discovery failed: {error}"),
                 )?;
-            } else if let Some(cwd) = self.cwd_state.get(&context.agent_id) {
-                let pending = self.cwd_state.committed_pending_workdir_result(
-                    &context.agent_id,
-                    &cwd,
-                    refresh.mutation_id.as_ref(),
-                );
-                self.complete_pending_workdir_after_text_metadata(pending, &cwd)?;
+            } else if let Some(cwd) = committed_cwd {
+                self.complete_pending_workdir_after_text_metadata(Some(pending), &cwd)?;
             } else {
                 self.send_pending_workdir_error(
                     pending,
-                    "cwd metadata committed, but current cwd is unavailable",
+                    "cwd metadata committed, but the matching committed path is unavailable",
                 )?;
             }
         }

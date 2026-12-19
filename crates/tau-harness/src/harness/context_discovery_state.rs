@@ -27,6 +27,10 @@ pub(crate) struct ContextDiscoveryState {
     pub(crate) session_context_providers: HashSet<tau_proto::ConnectionId>,
     /// Mutable readiness state for current agent load attempts.
     pub(crate) pending_agents: HashMap<tau_proto::AgentId, AgentDiscovery>,
+    /// Exact retained installs authorized by the latest capacity transition.
+    pub(super) ready_installs: Vec<(AgentId, tau_proto::AgentInitializationId, u64)>,
+    /// Keep nested idle drains during projection publication iterative.
+    pub(super) draining_installs: bool,
     /// Installed discovery snapshots, including source inputs for later
     /// refreshes.
     pub(crate) frozen_agents: HashMap<tau_proto::AgentId, AgentDiscovery>,
@@ -90,6 +94,8 @@ impl ContextDiscoveryState {
             agent_context_providers: HashSet::new(),
             session_context_providers: HashSet::new(),
             pending_agents: HashMap::new(),
+            ready_installs: Vec::new(),
+            draining_installs: false,
             frozen_agents: HashMap::new(),
             replacement_sources: HashSet::new(),
             parked_prompts: HashMap::new(),

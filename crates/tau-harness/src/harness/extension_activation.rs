@@ -644,7 +644,37 @@ impl Harness {
             if let Some(old) = pending.workdir_sources.get_mut(source_id) {
                 binding.refresh = old.refresh.take();
             }
+            let key = binding.metadata_key.clone();
             pending.workdir_sources.insert(source_id.clone(), binding);
+            if snapshot.refresh_id.is_none()
+                && let Some(dirty) = pending.pre_binding_mutations.remove(&key)
+            {
+                // The initial snapshot may describe the previous cwd. Accept
+                // only its binding and scan the latest committed value.
+                for mutation_id in dirty.superseded {
+                    pending.revision = pending
+                        .revision
+                        .checked_add(1)
+                        .expect("discovery revision exhausted");
+                    pending
+                        .superseded_refreshes
+                        .push(tau_proto::DiscoveryRefreshOutcome {
+                            metadata_key: key.clone(),
+                            refresh_id: pending.revision,
+                            mutation_id: Some(mutation_id),
+                            error: Some(
+                                "cwd changed again before discovery was installed".to_owned(),
+                            ),
+                        });
+                }
+                self.begin_workdir_discovery_refresh(
+                    &snapshot.agent_id,
+                    &key,
+                    dirty.value,
+                    dirty.mutation_id,
+                );
+                return;
+            }
         }
         if snapshot.discovery_error.is_some() {
             skills.clear();
@@ -662,15 +692,14 @@ impl Harness {
             skills,
             agents_files,
         );
-        if snapshot.refresh_id.is_some() {
-            if let Some(source) = pending.workdir_sources.get_mut(source_id) {
-                source.deadline = None;
-                source.error = snapshot.discovery_error.clone();
-                if let Some(refresh) = &mut source.refresh {
-                    refresh.error = snapshot.discovery_error;
-                }
+        if snapshot.refresh_id.is_some()
+            && let Some(source) = pending.workdir_sources.get_mut(source_id)
+        {
+            source.deadline = None;
+            source.error = snapshot.discovery_error.clone();
+            if let Some(refresh) = &mut source.refresh {
+                refresh.error = snapshot.discovery_error;
             }
-            pending.waiting_on.remove(source_id);
         }
         if snapshot.refresh_id.is_some()
             && let Err(error) = self.finalize_agent_discovery(&snapshot.agent_id)

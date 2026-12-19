@@ -4,6 +4,17 @@ use std::time::Instant;
 
 use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
 
+/// Canonical writes observed while the source's initial scan was in flight.
+#[derive(Clone, Default)]
+pub(crate) struct PreBindingMutation {
+    /// Latest value, including explicit absence after an unset.
+    pub(crate) value: Option<tau_proto::CborValue>,
+    /// Setter for the latest write, if any.
+    pub(crate) mutation_id: Option<tau_proto::AgentMetadataMutationId>,
+    /// Earlier setters still owed a supersession result.
+    pub(crate) superseded: Vec<tau_proto::AgentMetadataMutationId>,
+}
+
 /// Source inputs and effective winners for one agent load.
 ///
 /// Pending discovery replaces the installed snapshot only when it settles.
@@ -20,6 +31,9 @@ pub(crate) struct AgentDiscovery {
     /// Exact interceptor-approved install rejected by definite capacity
     /// pressure.
     pub(crate) retained_install: Option<tau_proto::AgentInitializationContextSet>,
+    /// Writes to as-yet unknown source keys, discarded before freezing.
+    pub(crate) pre_binding_mutations:
+        std::collections::HashMap<tau_proto::AgentMetadataKey, PreBindingMutation>,
     /// Setters superseded before installation, acknowledged as errors with the
     /// next installed view rather than abandoned with a held reservation.
     pub(crate) superseded_refreshes: Vec<tau_proto::DiscoveryRefreshOutcome>,
@@ -46,6 +60,11 @@ pub(crate) struct AgentDiscovery {
 }
 
 impl AgentDiscovery {
+    /// Initial provider readiness and source-local scans settle independently.
+    pub(crate) fn inputs_ready(&self) -> bool {
+        self.waiting_on.is_empty() && self.workdir_sources.values().all(|s| s.deadline.is_none())
+    }
+
     /// Transfer one retained configured source to its authoritative replacement
     /// connection without rescanning user inputs or changing load identity.
     pub(crate) fn rebind_source(

@@ -169,7 +169,12 @@ fn workdir_discovery_scans_explicit_initial_and_committed_paths() {
 /// terminals.
 #[test]
 fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
-    for cancel in [false, true] {
+    for (cancel, committed, later) in [
+        (false, "/tmp", Some("/later")),
+        (false, "/tmp", None),
+        (true, "/tmp", Some("/later")),
+        (false, "/rewritten", Some("/tmp")),
+    ] {
         let (tx, rx) = mpsc::channel();
         let mut runtime = ShellRuntime::new(
             Output::channel(tx),
@@ -200,7 +205,7 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
             .start_pending_workdir_result(
                 agent_id.clone(),
                 PathBuf::from("/tmp"),
-                false,
+                true,
                 invoke.clone(),
                 None,
             )
@@ -219,13 +224,28 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
                 tau_proto::AgentMetadataSet {
                     agent_id: agent_id.clone(),
                     key: runtime.cwd_state.key(),
-                    value: CborValue::Text("/tmp".to_owned()),
+                    value: CborValue::Text(committed.to_owned()),
                     mutation_id: Some(mutation.clone()),
                     inheritable: true,
                 },
                 false,
             )
             .expect("metadata echo");
+        let key = runtime.cwd_state.key();
+        let change = match later {
+            Some(path) => Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
+                agent_id: agent_id.clone(),
+                key,
+                value: CborValue::Text(path.to_owned()),
+                mutation_id: None,
+                inheritable: true,
+            }),
+            None => Event::AgentMetadataUnset(tau_proto::AgentMetadataUnset {
+                agent_id: agent_id.clone(),
+                key,
+            }),
+        };
+        runtime.handle_event(change, false).expect("later write");
         if cancel {
             runtime.handle_tool_cancel_request(tau_proto::ToolCancelRequest {
                 target_call_id: invoke.call_id.clone(),
@@ -253,11 +273,21 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
                             );
                             true
                         }
-                        Event::ToolResultReported(_) => {
+                        Event::ToolResultReported(result) => {
                             assert!(!cancel);
+                            assert_eq!(committed, "/tmp");
+                            assert_eq!(
+                                result.result,
+                                crate::tools::workdir::output(Path::new("/tmp"), true).result
+                            );
                             true
                         }
-                        Event::ToolErrorReported(_) => panic!("unexpected workdir error"),
+                        Event::ToolErrorReported(error) => {
+                            assert_eq!(committed, "/rewritten");
+                            assert_eq!(error.message, "workdir-commit-mismatch");
+                            assert!(format!("{:?}", error.details).contains("/rewritten"));
+                            true
+                        }
                         _ => false,
                     }
                 })
@@ -289,6 +319,7 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
         runtime
             .handle_discovery_installed(ack)
             .expect("duplicate ack");
+        assert_eq!(runtime.cwd_state.get(&agent_id), later.map(PathBuf::from));
         assert_eq!(
             terminal_count(std::iter::from_fn(|| rx.try_recv().ok()).collect()),
             1

@@ -6290,6 +6290,7 @@ fn initialization_payload_envelope_notice_matches_preflight_and_materialization(
     h.config.selected_model = Some("test/model".into());
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    set_test_agent_context_wait(&mut h, agent_id.clone(), Default::default());
     h.publish_for_agent(
         &cid,
         Event::AgentInitializationContextSet(tau_proto::AgentInitializationContextSet {
@@ -6299,10 +6300,8 @@ fn initialization_payload_envelope_notice_matches_preflight_and_materialization(
             discovery_diagnostics: Vec::new(),
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id,
-            agent_initialization_id: tau_proto::AgentInitializationId::parse(
-                "init-envelope-provenance",
-            )
-            .expect("initialization id"),
+            agent_initialization_id: tau_proto::AgentInitializationId::parse("test-init")
+                .expect("initialization id"),
             agents_message: Some("<user>frozen initialization</user>".to_owned()),
             effective_skills: Vec::new(),
             agents_files: Vec::new(),

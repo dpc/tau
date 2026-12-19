@@ -2871,6 +2871,11 @@ impl Harness {
         } else {
             parent_for_fold
         };
+        if let Event::AgentInitializationContextSet(context) = &event
+            && !self.discovery_install_is_current(context)
+        {
+            return;
+        }
         let semantic_persist_started = Instant::now();
         let append_result = self.persist_semantic_event(
             persistence_source,

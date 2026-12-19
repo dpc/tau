@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, hash_map as path_std_collections_hash_map};
 use std::hash::{BuildHasher, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -46,6 +46,8 @@ struct PendingWorkdirResult {
     lock_wait_duration_seconds: Option<u64>,
     /// Whether the metadata request has been emitted.
     awaiting_echo: bool,
+    /// First live matching echo, independent of later cache changes.
+    echo: Option<WorkdirValue>,
     /// Cancellation requested after emission, terminalized only on commit.
     cancel_requested: bool,
 }
@@ -425,6 +427,7 @@ impl CwdState {
                 identity,
                 lock_wait_duration_seconds,
                 awaiting_echo: false,
+                echo: None,
                 cancel_requested: false,
             },
         );
@@ -485,48 +488,68 @@ impl CwdState {
     pub(crate) fn committed_pending_workdir_result(
         &self,
         agent_id: &tau_proto::AgentId,
-        committed_cwd: &PathBuf,
+        committed_cwd: &Path,
         mutation_id: Option<&tau_proto::AgentMetadataMutationId>,
     ) -> Option<CompletedPendingWorkdir> {
-        let pending_by_agent = self
-            .pending_workdir_by_agent
-            .lock()
-            .expect("workdir setter map lock poisoned");
-        let pending = pending_by_agent.get(agent_id)?;
-        if !pending.awaiting_echo || mutation_id != Some(&pending.mutation_id) {
-            return None;
-        }
-        Some(CompletedPendingWorkdir {
-            report_canonical_path: pending.report_canonical_path,
-            matched_request: pending.expected_cwd == *committed_cwd,
-            cancel_requested: pending.cancel_requested,
-            identity: pending.identity.clone(),
-            lock_wait_duration_seconds: pending.lock_wait_duration_seconds,
-        })
+        self.pending_workdir_echo(
+            agent_id,
+            mutation_id,
+            Some(WorkdirValue::Valid(committed_cwd.to_path_buf())),
+        )
+        .map(|(pending, _)| pending)
     }
 
-    /// Snapshot a correlated malformed setter echo without releasing its
-    /// reservation before terminal publication succeeds.
-    pub(crate) fn correlated_pending_workdir_result(
+    /// Remember a malformed live echo even when installation is still pending.
+    pub(crate) fn invalid_pending_workdir_result(
         &self,
         agent_id: &tau_proto::AgentId,
         mutation_id: Option<&tau_proto::AgentMetadataMutationId>,
     ) -> Option<CompletedPendingWorkdir> {
-        let pending_by_agent = self
+        self.pending_workdir_echo(agent_id, mutation_id, Some(WorkdirValue::Invalid))
+            .map(|(pending, _)| pending)
+    }
+
+    /// Read the original commit together with cancellation as of installation.
+    pub(crate) fn installed_pending_workdir_result(
+        &self,
+        agent_id: &tau_proto::AgentId,
+        mutation_id: Option<&tau_proto::AgentMetadataMutationId>,
+    ) -> Option<(CompletedPendingWorkdir, Option<PathBuf>)> {
+        self.pending_workdir_echo(agent_id, mutation_id, None)
+    }
+
+    fn pending_workdir_echo(
+        &self,
+        agent_id: &tau_proto::AgentId,
+        mutation_id: Option<&tau_proto::AgentMetadataMutationId>,
+        echo: Option<WorkdirValue>,
+    ) -> Option<(CompletedPendingWorkdir, Option<PathBuf>)> {
+        let mutation_id = mutation_id?;
+        let mut pending_by_agent = self
             .pending_workdir_by_agent
             .lock()
             .expect("workdir setter map lock poisoned");
-        let pending = pending_by_agent.get(agent_id)?;
-        if !pending.awaiting_echo || mutation_id != Some(&pending.mutation_id) {
+        let pending = pending_by_agent.get_mut(agent_id)?;
+        if !pending.awaiting_echo || mutation_id != &pending.mutation_id {
             return None;
         }
-        Some(CompletedPendingWorkdir {
-            matched_request: false,
-            report_canonical_path: pending.report_canonical_path,
-            cancel_requested: pending.cancel_requested,
-            identity: pending.identity.clone(),
-            lock_wait_duration_seconds: pending.lock_wait_duration_seconds,
-        })
+        if pending.echo.is_none() {
+            pending.echo = echo;
+        }
+        let cwd = match &pending.echo {
+            Some(WorkdirValue::Valid(path)) => Some(path.clone()),
+            _ => None,
+        };
+        Some((
+            CompletedPendingWorkdir {
+                matched_request: cwd.as_ref() == Some(&pending.expected_cwd),
+                report_canonical_path: pending.report_canonical_path,
+                cancel_requested: pending.cancel_requested,
+                identity: pending.identity.clone(),
+                lock_wait_duration_seconds: pending.lock_wait_duration_seconds,
+            },
+            cwd,
+        ))
     }
 
     /// Consume a pending setter because it can no longer complete successfully.

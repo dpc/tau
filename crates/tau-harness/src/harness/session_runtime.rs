@@ -1587,16 +1587,7 @@ impl Harness {
             .pending_agents
             .get_mut(&ready.agent_id)
             .filter(|pending| pending.initialization_id == ready.agent_initialization_id)
-            .is_some_and(|pending| {
-                if pending
-                    .workdir_sources
-                    .get(&source_id)
-                    .is_some_and(|source| source.deadline.is_some())
-                {
-                    return false;
-                }
-                pending.waiting_on.remove(&source_id) && pending.waiting_on.is_empty()
-            });
+            .is_some_and(|pending| pending.waiting_on.remove(&source_id) && pending.inputs_ready());
         if should_finalize && let Err(error) = self.finalize_agent_discovery(&ready.agent_id) {
             self.fail_agent_initialization(&ready.agent_id, &error.to_string());
         }
@@ -1927,7 +1918,7 @@ impl Harness {
         else {
             return Ok(());
         };
-        if !pending.waiting_on.is_empty() || pending.publishing_revision == Some(pending.revision) {
+        if !pending.inputs_ready() || pending.publishing_revision == Some(pending.revision) {
             return Ok(());
         }
         let mut diagnostics = Vec::new();
@@ -2232,12 +2223,13 @@ impl Harness {
         if !current {
             return;
         }
-        let pending = self
+        let mut pending = self
             .prompt_coordination
             .context_discovery
             .pending_agents
             .remove(&context.agent_id)
             .expect("checked current pending revision");
+        pending.pre_binding_mutations = Default::default();
         for (source, catalog) in &pending.catalog_ids {
             let _ = self.runtime_io.bus.send_to(
                 source,

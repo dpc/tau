@@ -6238,8 +6238,8 @@ fn discovery_canonical_events_are_protected() {
     let mut h = echo_harness(tmp.path()).expect("harness");
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
-    let initialization_id =
-        tau_proto::AgentInitializationId::parse("init-1").expect("test identifier must be valid");
+    let initialization_id = tau_proto::AgentInitializationId::parse("test-init")
+        .expect("test identifier must be valid");
     let events = [
         Event::AgentInitializationContextSet(tau_proto::AgentInitializationContextSet {
             discovery_items: Vec::new(),
@@ -6328,20 +6328,20 @@ fn discovery_canonical_events_are_protected() {
     assert!(h.runtime_io.event_log.get_next_from(baseline).is_none());
 
     let interceptor = connect_test_tool(&mut h, "discovery-interceptor");
-    h.handle_extension_event(
-        "discovery-interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: events
-                .iter()
-                .map(|event| EventSelector::Exact(event.name()))
-                .collect(),
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("register discovery interceptor");
-
     for event in events {
+        h.handle_extension_event(
+            "discovery-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(event.name())],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("register discovery interceptor");
+
         let baseline = h.runtime_io.event_log.next_seq();
+        if matches!(event, Event::AgentInitializationContextSet(_)) {
+            set_test_agent_context_wait(&mut h, cid.clone(), Default::default());
+        }
         h.publish_event(None, event.clone());
         let (intercepted, _) = intercepted_payload(&interceptor);
         assert_eq!(intercepted, event);
@@ -6363,6 +6363,9 @@ fn discovery_canonical_events_are_protected() {
 
         interceptor.lock().expect("interceptor frames").clear();
         let baseline = h.runtime_io.event_log.next_seq();
+        if matches!(event, Event::AgentInitializationContextSet(_)) {
+            set_test_agent_context_wait(&mut h, cid.clone(), Default::default());
+        }
         h.publish_event(None, event.clone());
         let _ = intercepted_payload(&interceptor);
         let mut replacement = event.clone();

@@ -2898,6 +2898,7 @@ impl Harness {
                     revision: 0,
                     publishing_revision: None,
                     retained_install: None,
+                    pre_binding_mutations: Default::default(),
                     superseded_refreshes: Vec::new(),
                     catalog_ids: HashMap::new(),
                     workdir_sources: HashMap::new(),

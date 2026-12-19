@@ -51,6 +51,7 @@ fn explicit_compaction_dispatches_full_closed_history() {
         .head
         .expect("incident head");
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    set_test_agent_context_wait(&mut h, agent_id.clone(), Default::default());
     h.publish_for_agent(
         &cid,
         Event::AgentInitializationContextSet(tau_proto::AgentInitializationContextSet {
@@ -60,7 +61,7 @@ fn explicit_compaction_dispatches_full_closed_history() {
             discovery_diagnostics: Vec::new(),
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent_id.clone(),
-            agent_initialization_id: tau_proto::AgentInitializationId::parse("init-byte-fit")
+            agent_initialization_id: tau_proto::AgentInitializationId::parse("test-init")
                 .expect("initialization id"),
             agents_message: Some("a".repeat(1_024)),
             effective_skills: Vec::new(),

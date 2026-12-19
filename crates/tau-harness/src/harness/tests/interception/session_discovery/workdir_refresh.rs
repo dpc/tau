@@ -1,5 +1,7 @@
 //! Source-local refresh, degraded recovery, and stable initialization oracles.
 
+mod ordering;
+
 use tau_config::settings::Codemode;
 
 use super::*;
@@ -751,6 +753,17 @@ pub(super) fn initialize_source(
     user: tau_proto::DiscoverySkillCandidate,
     project: tau_proto::DiscoverySkillCandidate,
 ) {
+    bind_source(h, agent, source, user, project);
+    ready_source(h, agent, source);
+}
+
+fn bind_source(
+    h: &mut Harness,
+    agent: &tau_proto::AgentId,
+    source: &str,
+    user: tau_proto::DiscoverySkillCandidate,
+    project: tau_proto::DiscoverySkillCandidate,
+) {
     h.capture_fixture_user(agent, &user);
     let initialization_id = h.prompt_coordination.context_discovery.pending_agents[agent]
         .initialization_id
@@ -794,6 +807,12 @@ pub(super) fn initialize_source(
             ],
         },
     );
+}
+
+fn ready_source(h: &mut Harness, agent: &tau_proto::AgentId, source: &str) {
+    let initialization_id = h.prompt_coordination.context_discovery.pending_agents[agent]
+        .initialization_id
+        .clone();
     h.handle_extension_event_inner(
         &crate::test_connection_id(source),
         Event::ExtensionContextReady(tau_proto::ExtensionContextReady {
@@ -1781,6 +1800,33 @@ fn workdir_refresh_hard_persistence_failure_never_acknowledges_installation() {
     );
 }
 
+fn resume_with_source(
+    state: &std::path::Path,
+    configure: impl FnOnce(&mut Harness) + 'static,
+) -> Harness {
+    Harness::new_with_provider_and_internal_tools(
+        state,
+        tau_config::settings::TauDirs {
+            config_dir: Some(state.join("config")),
+            state_dir: Some(state.join("runtime")),
+        },
+        echo_runner,
+        Vec::new(),
+        crate::harness::TestProviderHarnessStartup {
+            session_id: "s1",
+            reason: tau_proto::SessionStartReason::Resume,
+            storage_mode: crate::HarnessStorageMode::Durable,
+            internal_tool_handlers: Vec::new(),
+            before_session_init: Some(Box::new(move |h| {
+                configure(h);
+                connect_ready_configured_extension(h, "one", "one", tau_proto::ClientKind::Tool);
+                register_discovery_test_provider(h, "one");
+            })),
+        },
+    )
+    .expect("resume with discovery pending")
+}
+
 /// Cold resume retains roles whose requirements exist only in their restored
 /// project, then degrades an unavailable project without unloading the agent.
 #[test]
@@ -1802,31 +1848,13 @@ fn workdir_refresh_cold_resume_preserves_required_role_and_allows_repair() {
     let restored_role = role.clone();
     // The convenience echo fixture force-finalizes all discovery waits; use its
     // underlying constructor to retain the real restored-source barrier.
-    let mut resumed = Harness::new_with_provider_and_internal_tools(
-        &state,
-        tau_config::settings::TauDirs {
-            config_dir: Some(state.join("config")),
-            state_dir: Some(state.join("runtime")),
-        },
-        echo_runner,
-        Vec::new(),
-        crate::harness::TestProviderHarnessStartup {
-            session_id: "s1",
-            reason: tau_proto::SessionStartReason::Resume,
-            storage_mode: crate::HarnessStorageMode::Durable,
-            internal_tool_handlers: Vec::new(),
-            before_session_init: Some(Box::new(move |h| {
-                h.config
-                    .available_roles
-                    .get_mut(&restored_role)
-                    .expect("role")
-                    .required_skills = vec!["required".into()];
-                connect_ready_configured_extension(h, "one", "one", tau_proto::ClientKind::Tool);
-                register_discovery_test_provider(h, "one");
-            })),
-        },
-    )
-    .expect("resume with session catalog missing required project skill");
+    let mut resumed = resume_with_source(&state, move |h| {
+        h.config
+            .available_roles
+            .get_mut(&restored_role)
+            .expect("role")
+            .required_skills = vec!["required".into()];
+    });
     let restored_cid = resumed
         .runtime_agent_id_for_target_agent(Some(agent.as_str()))
         .expect("restored route");

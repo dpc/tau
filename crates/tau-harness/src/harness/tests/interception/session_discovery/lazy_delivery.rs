@@ -256,6 +256,7 @@ fn discovery_instruction_updates_follow_selected_branch_after_cold_resume() {
     let old_scope = file("AGENTS.scoped.md", "Scoped rule.", Some("/old"));
     let new_scope = file("AGENTS.scoped.md", "Scoped rule.", Some("/new"));
     let publish_snapshot = |h: &mut Harness, cid: &AgentId, files: &[_]| {
+        set_test_agent_context_wait(h, agent.clone(), Default::default());
         h.publish_for_agent(
             cid,
             Event::AgentInitializationContextSet(tau_proto::AgentInitializationContextSet {
@@ -265,7 +266,7 @@ fn discovery_instruction_updates_follow_selected_branch_after_cold_resume() {
                 discovery_diagnostics: Vec::new(),
                 session_id: h.session_runtime.current_session_id.clone(),
                 agent_id: agent.clone(),
-                agent_initialization_id: tau_proto::AgentInitializationId::parse("branch-fixture")
+                agent_initialization_id: tau_proto::AgentInitializationId::parse("test-init")
                     .expect("initialization id"),
                 agents_message: None,
                 effective_skills: Vec::new(),
