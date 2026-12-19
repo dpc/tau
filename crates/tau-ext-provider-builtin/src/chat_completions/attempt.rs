@@ -422,10 +422,12 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
         }
         tau_provider_chat_completions::AttemptOutcome::Retryable {
             decision,
+            live_detail,
             progress,
             facts,
             accounting,
         } => PromptAttemptOutcome::Retry {
+            live_detail,
             accounting,
             decision,
             progress,
@@ -672,6 +674,8 @@ pub enum PromptAttemptOutcome {
     },
     /// The prompt remains pending for extension-owned scheduling.
     Retry {
+        /// Closed diagnosis for live retry status only.
+        live_detail: Option<tau_provider_chat_completions::RetryDetail>,
         /// Scalar evidence from this response, never a continuation anchor.
         accounting: tau_provider_chat_completions::ResponseAccounting,
         /// Structured scheduler facts.

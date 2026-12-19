@@ -76,6 +76,7 @@ where
         }
         ChatCompletionsAttemptOutcome::Retry {
             decision,
+            live_detail,
             progress,
             backend_reached,
             accounting,
@@ -92,6 +93,7 @@ where
                 ),
             )?;
             if let Some(retry) = retry.as_mut() {
+                retry.live_detail = live_detail.map(crate::LiveRetryDetail::ChatCompletions);
                 retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
                     usage: accounting.usage,
                     provider_response_id: accounting.provider_response_id,

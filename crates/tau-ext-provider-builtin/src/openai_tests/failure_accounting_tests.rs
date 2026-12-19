@@ -2,22 +2,30 @@ use tau_provider::cache_diagnostic::CacheDiagnostics;
 
 use super::*;
 
+enum PublicFailure {
+    Stream(Vec<serde_json::Value>),
+    Unavailable(serde_json::Value),
+}
+
 /// Drive real public adapters through the finite wire handshake. Only the test
 /// admits successors; every provider request must replay without a failed ID.
 fn run_public_failure_accounting(
     transport: Option<tau_provider_responses::Transport>,
-    attempts: Vec<Vec<serde_json::Value>>,
+    attempts: Vec<PublicFailure>,
 ) -> Vec<tau_proto::ProviderAttemptFailedReport> {
     let count = attempts.len();
     let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = listener.local_addr().expect("address");
     let server = thread::spawn(move || {
-        for events in attempts {
+        for attempt in attempts {
             let (mut socket, _) = listener.accept().expect("accept");
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("timeout");
             if transport == Some(tau_provider_responses::Transport::Websocket) {
+                let PublicFailure::Stream(events) = attempt else {
+                    panic!("expected websocket frames");
+                };
                 let mut socket = tungstenite::accept(socket).expect("upgrade");
                 let tungstenite::Message::Text(request) = socket.read().expect("request") else {
                     panic!("response.create");
@@ -50,6 +58,16 @@ fn run_public_failure_accounting(
                 socket.read_exact(&mut body).expect("request body");
                 let request: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
                 assert!(request.get("previous_response_id").is_none());
+                let events = match attempt {
+                    PublicFailure::Stream(events) => events,
+                    PublicFailure::Unavailable(error) => {
+                        let body = error.to_string();
+                        write!(socket,
+                            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 30\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()).expect("HTTP error");
+                        continue;
+                    }
+                };
                 let body = events
                     .iter()
                     .map(|event| format!("data: {event}\n\n"))
@@ -131,13 +149,17 @@ fn public_responses_failed_attempt_accounting_is_response_local() {
         let failures = run_public_failure_accounting(
             Some(transport),
             vec![
-                vec![serde_json::json!({"type":"response.failed","response":{
-                    "id":"public-failed","error":{"code":"server_error"},
-                    "usage":{"input_tokens":37,"output_tokens":5}
-                }})],
-                vec![serde_json::json!({"type":"response.failed","response":{
-                    "error":{"code":"server_error"}
-                }})],
+                PublicFailure::Stream(vec![
+                    serde_json::json!({"type":"response.failed","response":{
+                        "id":"public-failed","error":{"code":"server_error"},
+                        "usage":{"input_tokens":37,"output_tokens":5}
+                    }}),
+                ]),
+                PublicFailure::Stream(vec![
+                    serde_json::json!({"type":"response.failed","response":{
+                        "error":{"code":"server_error"}
+                    }}),
+                ]),
             ],
         );
         let usage = failures[0].usage.as_ref().expect("observed usage");
@@ -152,6 +174,52 @@ fn public_responses_failed_attempt_accounting_is_response_local() {
         assert!(failures[1].usage.is_none());
         assert!(failures[1].provider_response_id.is_none());
     }
+}
+
+/// Preserve admission facts without copying prose, changing delay authority,
+/// or carrying a diagnosis over to the next attempt.
+#[test]
+fn chat_gpu_memory_busy_reaches_retry_reports_over_http_and_sse() {
+    let error = serde_json::json!({"error":{
+        "type":"server_error","code":"gpu_vram_busy","message":"private canary",
+        "memory_kind":"vram","free_mib":31232,"required_mib":31932,"headroom_mib":768,
+        "other_vram_mib":1391,"limit_mib":1024
+    }});
+    let failures = run_public_failure_accounting(
+        None,
+        vec![
+            PublicFailure::Unavailable(error),
+            PublicFailure::Stream(vec![serde_json::json!({"error":{
+                "code":"gpu_vram_busy","type":"server_error","message":"private canary",
+                "memory_kind":"visible_vram","free_mib":100,"required_mib":200
+            }})]),
+            PublicFailure::Unavailable(serde_json::json!({"error":{
+                "code":"gpu_vram_busy","message":"private canary","memory_kind":"private canary",
+                "other_vram_mib":"private canary","limit_mib":99,"free_mib":20,"required_mib":30
+            }})),
+            PublicFailure::Unavailable(serde_json::json!({"error":{
+                "code":"unknown","message":"gpu_vram_busy","other_vram_mib":50,"limit_mib":10
+            }})),
+        ],
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|f| f.category == tau_proto::ProviderRetryCategory::Overload)
+    );
+    assert_eq!(failures[0].retry_after_millis, Some(30_000));
+    assert_eq!(
+        failures[0].error.as_deref(),
+        Some(
+            "GPU memory busy: other workloads use 1391 MiB of VRAM (limit 1024 MiB); 31232 MiB VRAM free, 31932 MiB required (including 768 MiB headroom)"
+        )
+    );
+    assert_eq!(
+        failures[1].error.as_deref(),
+        Some("GPU memory busy: 100 MiB visible VRAM free, 200 MiB required")
+    );
+    assert_eq!(failures[2].error.as_deref(), Some("GPU memory busy"));
+    assert_eq!(failures[3].error, None);
 }
 
 /// Usage-only and combined usage/error frames cannot depend on semantic display
@@ -176,7 +244,10 @@ fn chat_failed_attempt_accounting_survives_usage_only_and_error_frames() {
                 failure.clone(),
             ],
             vec![failure],
-        ],
+        ]
+        .into_iter()
+        .map(PublicFailure::Stream)
+        .collect(),
     );
     for (index, input, output, id) in [(0, 41, 7, "chat-usage"), (1, 13, 2, "chat-combined")] {
         let usage = failures[index].usage.as_ref().expect("observed usage");

@@ -325,5 +325,8 @@ unrecognized nested metadata are non-authoritative in those classifications.
 Known accepted transient identifiers override deterministic HTTP status
 classification and remain retryable.
 
-Watcher-visible retry state never includes the upstream body or human error text;
-only the provider's closed structured classification crosses into the harness.
+Only the closed retry classification and trusted delay hints guide scheduling.
+For HTTP and SSE `error.code` equal to `gpu_vram_busy`, the adapter also sends
+the harness a display-only diagnosis built from fixed labels and optional
+unsigned MiB counts. The initiating UI can show this detail; watchers receive
+only structured retry status. Neither receives upstream prose or raw bodies.

@@ -8,6 +8,7 @@ mod canonical_identifier;
 mod capture_correlation;
 mod compact_stream;
 mod response_format;
+mod retry_detail;
 mod route_images;
 
 use std::cell::Cell;
@@ -24,6 +25,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use canonical_identifier::{CanonicalIdentifierFamily, is_context_window_identifier};
 use capture_correlation::CaptureCorrelation;
+pub use retry_detail::RetryDetail;
 pub use route_images::ImageLimits;
 use route_images::RouteImages;
 use serde::Serialize;
@@ -585,6 +587,8 @@ enum LlmError {
 
 #[derive(Debug)]
 struct StreamFailure {
+    /// Display-only diagnosis from the same error envelope.
+    live_detail: Option<RetryDetail>,
     retry: Option<RetryDecision>,
     failure_kind: Option<tau_proto::ProviderFailureKind>,
 }
@@ -663,6 +667,16 @@ impl std::fmt::Display for LlmError {
 }
 
 impl LlmError {
+    fn into_retry_detail(self) -> Option<RetryDetail> {
+        match self {
+            Self::HttpStatus(_, body) | Self::HttpStatusHinted(_, body, _) => {
+                RetryDetail::from_http(&body)
+            }
+            Self::StreamError(failure) => failure.live_detail,
+            _ => None,
+        }
+    }
+
     fn retry_decision(&self) -> Option<RetryDecision> {
         match self {
             Self::RepetitionDetected(_)
@@ -936,6 +950,8 @@ pub enum AttemptOutcome {
     Completed(AttemptSuccess),
     /// The logical prompt remains pending for extension-owned scheduling.
     Retryable {
+        /// Closed diagnosis for live retry status only.
+        live_detail: Option<RetryDetail>,
         /// Response-local scalar evidence, never output or chaining authority.
         accounting: ResponseAccounting,
         /// Structured facts for extension-owned scheduling.
@@ -1244,6 +1260,7 @@ fn finish_attempt_with_facts(
         Err(LlmError::Canceled) => AttemptOutcome::Canceled { progress, facts },
         Err(error) => match error.retry_decision() {
             Some(decision) => AttemptOutcome::Retryable {
+                live_detail: error.into_retry_detail(),
                 accounting: ResponseAccounting::default(),
                 decision,
                 progress,
@@ -3360,10 +3377,7 @@ fn apply_stream_error(event: &serde_json::Value) -> Result<(), LlmError> {
         return Ok(());
     }
     let Some(error) = error.as_object() else {
-        return Err(LlmError::StreamError(StreamFailure {
-            retry: Some(RetryDecision::new(RetryClass::Unknown)),
-            failure_kind: None,
-        }));
+        return Err(LlmError::StreamError(stream_retry(RetryClass::Unknown)));
     };
     Err(LlmError::StreamError(classify_stream_error(error)))
 }
@@ -3384,15 +3398,20 @@ fn classify_stream_error(error: &serde_json::Map<String, serde_json::Value>) -> 
         });
     match classification {
         ErrorClassification::Terminal(failure_kind) => StreamFailure {
+            live_detail: None,
             retry: None,
             failure_kind: Some(failure_kind),
         },
-        ErrorClassification::Retry(class) => stream_retry(class),
+        ErrorClassification::Retry(class) => StreamFailure {
+            live_detail: RetryDetail::from_error(error),
+            ..stream_retry(class)
+        },
     }
 }
 
 fn stream_retry(class: RetryClass) -> StreamFailure {
     StreamFailure {
+        live_detail: None,
         retry: Some(RetryDecision::new(class)),
         failure_kind: None,
     }

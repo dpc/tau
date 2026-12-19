@@ -5965,7 +5965,7 @@ enum WorkerMessage {
         /// Failure category and trusted lower-bound hint; no scheduling policy.
         decision: RetryDecision,
         /// Bounded, redacted provider detail for ordinary live status only.
-        live_detail: Option<tau_provider_codex::RedactedProviderDetail>,
+        live_detail: Option<LiveRetryDetail>,
         /// Whether an exact canonical 401 authorizes forced credential
         /// recovery.
         canonical_unauthorized: bool,
@@ -7325,12 +7325,27 @@ struct ChatGptPromptExecutionContext<'a> {
     compact_route_unavailable: &'a dyn Fn(InferenceProfileIdentity),
 }
 
+/// Only the owning adapter can construct a displayable retry diagnosis.
+enum LiveRetryDetail {
+    Codex(tau_provider_codex::RedactedProviderDetail),
+    ChatCompletions(tau_provider_chat_completions::RetryDetail),
+}
+
+impl LiveRetryDetail {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Codex(detail) => detail.as_str(),
+            Self::ChatCompletions(detail) => detail.as_str(),
+        }
+    }
+}
+
 /// Retry evidence returned by one finite provider attempt.
 struct PromptAttemptRetry {
     /// Closed scheduler decision.
     decision: RetryDecision,
     /// Bounded provider detail for ordinary live status only.
-    live_detail: Option<tau_provider_codex::RedactedProviderDetail>,
+    live_detail: Option<LiveRetryDetail>,
     /// Canonical provider 401 authority for exact-generation credential
     /// recovery.
     canonical_unauthorized: bool,
@@ -7694,7 +7709,7 @@ where
             }
             return Ok(Some(PromptAttemptRetry {
                 decision,
-                live_detail,
+                live_detail: live_detail.map(LiveRetryDetail::Codex),
                 canonical_unauthorized,
                 terminal_accounting: accounting,
                 ws_pool_delta,
