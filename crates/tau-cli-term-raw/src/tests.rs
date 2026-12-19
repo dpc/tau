@@ -2473,6 +2473,46 @@ fn home_clears_sticky_column() {
     assert_eq!(handle.get_cursor(), 11);
 }
 
+/// Returning to an empty draft can leave a column from the previous
+/// history entry. Unbound Home/End must reset it even on a revision-neutral
+/// key.
+#[test]
+fn empty_boundary_cursor_keys_reset_history_column_without_editing() {
+    for boundary in [KeyCode::Home, KeyCode::End] {
+        let (term, handle, tx) = Term::new_virtual(
+            80,
+            24,
+            "> ",
+            Box::new(SharedBuffer::new()),
+            CursorShape::Bar,
+        );
+        let send = |code, modifiers| {
+            tx.send(RawEvent::Key(KeyEvent::new(code, modifiers)))
+                .expect("send key")
+        };
+        handle.set_buffer("abcdef".into(), 6);
+        term.trigger_submit_or_accept_completion();
+        send(KeyCode::Up, KeyModifiers::NONE);
+        term.get_next_event().expect("history");
+        send(KeyCode::End, KeyModifiers::NONE);
+        send(KeyCode::Down, KeyModifiers::NONE);
+        term.get_next_event().expect("draft");
+        assert!(handle.get_buffer().is_empty());
+        let revision = handle.get_buffer_revision();
+        send(boundary, KeyModifiers::SHIFT);
+        tx.send(RawEvent::Resize(81, 24)).expect("resize");
+        assert!(matches!(
+            term.get_next_event().expect("event"),
+            Event::Resize { .. }
+        ));
+        assert_eq!(handle.get_buffer_revision(), revision);
+        send(KeyCode::Up, KeyModifiers::NONE);
+        term.get_next_event().expect("history");
+        assert_eq!(handle.get_buffer(), "abcdef");
+        assert_eq!(handle.get_cursor(), 0);
+    }
+}
+
 /// Home, End, Ctrl-A, and Ctrl-E reset vertical sticky-column state even when
 /// the cursor is already at the requested boundary; this preserves the raw key
 /// path's historical unconditional `write_cursor` side effect.

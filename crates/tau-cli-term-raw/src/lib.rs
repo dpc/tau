@@ -2284,6 +2284,12 @@ impl TermHandle {
         self.lock().editor.cursor
     }
 
+    /// Preserve pending editor recovery across these display-only bindings.
+    /// Their handlers must never mutate the editor or change the input target.
+    pub fn set_display_only_actions(&self, actions: &'static [&'static str]) {
+        self.lock().editor.display_actions = actions;
+    }
+
     /// Returns the current monotonic editor revision.
     pub fn get_buffer_revision(&self) -> u64 {
         self.lock().editor.revision
@@ -3047,8 +3053,21 @@ impl Term {
                             // external editors, and submission alike.
                             continue;
                         }
-                        st.editor.revision = st.editor.revision.wrapping_add(1);
                         st.advance_completion_generation();
+                        if key.code != KeyCode::Char('c')
+                            || !key.modifiers.contains(KeyModifiers::CONTROL)
+                        {
+                            st.editor.ctrl_c_cancel_armed = false;
+                        }
+                        if let Some(event) = self.revision_neutral_key(&mut st, key) {
+                            if let Some(event) = event {
+                                drop(st);
+                                self.handle.redraw();
+                                return Ok(event);
+                            }
+                            continue;
+                        }
+                        st.editor.revision = st.editor.revision.wrapping_add(1);
                     }
                     if let Some(event) = self.handle_key(key)? {
                         self.handle.redraw();
@@ -3956,11 +3975,48 @@ impl Term {
         Ok(Some(Event::BufferChanged))
     }
 
-    fn binding_action(&self, binding: &Option<KeyBinding>) -> Option<String> {
+    /// Resolve proven non-edits under the revision lock. An empty cursor
+    /// motion must be consumed here: forwarding it could move the cursor in
+    /// a draft restored between this check and named-action dispatch.
+    fn revision_neutral_key(&self, st: &mut SharedState, key: KeyEvent) -> Option<Option<Event>> {
+        let editor = &st.editor;
+        if editor.completion.is_some() || !editor.completions_enabled() {
+            return None;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let action = self.binding_action(&key_binding_for_event(key, ctrl));
+        let motion = match action {
+            Some(name) => matches!(
+                name,
+                "cursor-left" | "cursor-right" | "cursor-start" | "cursor-end"
+            ),
+            None => matches!(
+                key.code,
+                KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End
+            ),
+        };
+        let event = if motion && editor.buffer.is_empty() && editor.cursor == 0 {
+            // Unlike named cursor actions, raw Home/End always reset the
+            // sticky column carried over from history, even at the boundary.
+            if action.is_none() && matches!(key.code, KeyCode::Home | KeyCode::End) {
+                st.write_cursor(0);
+            }
+            None
+        } else if let Some(name) = action
+            && editor.display_actions.contains(&name)
+        {
+            Some(Event::Binding(name.to_owned()))
+        } else {
+            return None;
+        };
+        Some(event)
+    }
+
+    fn binding_action(&self, binding: &Option<KeyBinding>) -> Option<&str> {
         binding
             .as_ref()
             .and_then(|key| self.bindings.get(key))
-            .cloned()
+            .map(String::as_str)
     }
 
     /// Handles keys that belong to an open completion menu before any
@@ -4573,11 +4629,6 @@ impl Term {
             "handling key event"
         );
 
-        let ctrl_c = matches!(key.code, KeyCode::Char('c')) && ctrl;
-        if !ctrl_c {
-            self.handle.lock().editor.ctrl_c_cancel_armed = false;
-        }
-
         if let Some(event) = self.handle_completion_key(key, ctrl, shift, alt) {
             return Ok(Some(event));
         }
@@ -4589,7 +4640,7 @@ impl Term {
                 action,
                 "matched configured binding"
             );
-            return Ok(Some(Event::Binding(action)));
+            return Ok(Some(Event::Binding(action.to_owned())));
         }
 
         if !ctrl && let Some(event) = self.modal_key(key.code, alt) {

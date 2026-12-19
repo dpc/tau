@@ -29,7 +29,9 @@ pub(super) struct PromptEditorState {
     pub(super) modal: Modal,
     /// Current editable input.
     pub(super) buffer: String,
-    /// Monotonic revision advanced before every raw key/paste edit attempt and
+    /// Application bindings that cannot change the editor or input target.
+    pub(super) display_actions: &'static [&'static str],
+    /// Monotonic revision advanced before every potential raw edit and
     /// every external buffer replacement.
     pub(super) revision: u64,
     /// Generation guarding asynchronous completion refreshes against stale
@@ -88,6 +90,7 @@ impl PromptEditorState {
             selection_style: None,
             modal: Modal::default(),
             buffer: String::new(),
+            display_actions: &[],
             revision: 0,
             completion_generation: 0,
             last_submitted_revision: None,

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tau_shell_interaction::PreparedExecution;
 
-const SHELL_QUEUE_LIMIT: usize = 32;
+pub(crate) const SHELL_QUEUE_LIMIT: usize = 32;
 
 /// Owns an attachment's undispatched capacity and its local exit fence.
 #[derive(Default, Debug)]

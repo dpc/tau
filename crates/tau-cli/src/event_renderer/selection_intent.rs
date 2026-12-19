@@ -180,9 +180,18 @@ impl SelectionIntent {
         self.pending_create.is_some()
     }
 
+    fn advance_epoch(&mut self) {
+        self.epoch = self.epoch.saturating_add(1);
+        // Return the slot now, but keep the request correlated so another
+        // create cannot overtake its result.
+        if let Some(pending) = &mut self.pending_create {
+            pending.shell = None;
+        }
+    }
+
     /// Advances to one explicit target and returns its claimed epoch.
     pub(crate) fn set_target(&mut self, target: UiTarget) -> u64 {
-        self.epoch = self.epoch.saturating_add(1);
+        self.advance_epoch();
         self.target = target;
         self.epoch
     }
@@ -267,7 +276,7 @@ impl SelectionIntent {
         if (self.pending_create.is_some() || self.pending_initial_prompt.is_some())
             && self.editable_draft != text
         {
-            self.epoch = self.epoch.saturating_add(1);
+            self.advance_epoch();
         }
         text.clone_into(&mut self.editable_draft);
     }

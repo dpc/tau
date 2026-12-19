@@ -962,6 +962,19 @@ pub(crate) fn retarget_prompt_draft_snapshot(
     queue_prompt_draft_snapshot(handle, session_id, target_agent_id, text);
 }
 
+/// Bindings that preserve pending creates and rejected draft recovery.
+pub(crate) const DISPLAY_ONLY_ACTIONS: &[&str] = &["verbose-mode-toggle"];
+
+/// Encode configured prompt bindings for the terminal.
+pub(crate) fn prompt_bindings(
+    settings: &path_tau_config_settings::CliSettings,
+) -> impl Iterator<Item = (String, String)> {
+    settings
+        .bind
+        .iter()
+        .map(|(key, action)| (key.clone(), encode_binding_action(action)))
+}
+
 fn encode_binding_action(action: &CliBindingAction) -> String {
     let Some(command) = action.command.as_deref().filter(|c| !c.is_empty()) else {
         return action.action.clone();
@@ -1447,10 +1460,7 @@ fn run_chat_session(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let completion_rules = tau_cli_term::CompletionRules::new(completions);
-    let bindings = settings
-        .bind
-        .iter()
-        .map(|(key, action)| (key.clone(), encode_binding_action(action)));
+    let bindings = prompt_bindings(&settings);
     let cli_state =
         path_tau_config_settings::CliState::load_with_default(&dirs, settings.default_state());
     let prompt_history = PromptHistoryStore::new(&dirs);
@@ -1467,6 +1477,7 @@ fn run_chat_session(
         completion_data.clone(),
     )?;
     handle.set_prompt_register_policy(prompt_register_allowed);
+    handle.set_display_only_actions(DISPLAY_ONLY_ACTIONS);
     let cold_attach_redraw = attach.then(|| handle.suppress_redraws());
     *input_shutdown_handle.lock().expect(MUTEX_POISONED) = Some(handle.clone());
     if remote_disconnected.load(Ordering::Acquire) {
