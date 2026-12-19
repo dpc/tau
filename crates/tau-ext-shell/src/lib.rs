@@ -1276,6 +1276,9 @@ where
     // shuts down its writer, because active worker jobs may be blocked
     // inside DirLockManager and worker-held output handles must not enqueue
     // after writer shutdown.
+    // Dispatch can also fail with both pipes open and workers waiting
+    // indefinitely for socket activation. Interrupt them before joining.
+    runtime.shutdown_sockets();
     runtime.state_mut().final_shutdown();
     let finish_result = runtime.finish().map(|_| ());
     match (loop_result, finish_result) {

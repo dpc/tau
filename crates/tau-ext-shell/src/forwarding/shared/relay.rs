@@ -1,7 +1,7 @@
 //! One backend connection per accepted client. Both directions keep independent
 //! FINs.
 use std::net::Shutdown;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -50,14 +50,48 @@ pub(super) fn publish(
 /// opens are still in flight.
 pub(super) fn forward(
     listener: UnixListener,
+    stop: UnixStream,
     attachment: Arc<Attachment>,
     streams: Arc<AtomicUsize>,
 ) {
-    let mut fds = [PollFd::new(&listener, PollFlags::IN)];
-    while !attachment.is_closed() {
+    accept_loop(
+        listener,
+        stop,
+        || attachment.is_closed(),
+        |local| {
+            let Some(slot) = Slot::acquire(&streams) else {
+                return;
+            };
+            let route = attachment.clone();
+            let _ = thread::Builder::new()
+                .name("socket-open".into())
+                .spawn(move || {
+                    if local.set_nonblocking(false).is_ok()
+                        && let Ok(stream) = route.open()
+                    {
+                        relay(local.into(), stream, slot);
+                    }
+                });
+        },
+    );
+}
+
+pub(super) fn accept_loop(
+    listener: UnixListener,
+    stop: UnixStream,
+    closed: impl Fn() -> bool,
+    mut dispatch: impl FnMut(UnixStream),
+) {
+    // Local close wakes poll immediately. Remote revocation still needs CHECK.
+    let mut fds = [
+        PollFd::new(&listener, PollFlags::IN),
+        PollFd::new(&stop, PollFlags::IN),
+    ];
+    while !closed() {
         match poll(&mut fds, Some(&CHECK)) {
             Err(Errno::INTR) | Ok(0) => continue,
             Err(_) => break,
+            Ok(_) if !fds[1].revents().is_empty() || closed() => break,
             Ok(_) => {}
         }
         let local = match listener.accept() {
@@ -72,19 +106,7 @@ pub(super) fn forward(
             }
             Err(_) => break,
         };
-        let Some(slot) = Slot::acquire(&streams) else {
-            continue;
-        };
-        let route = attachment.clone();
-        let _ = thread::Builder::new()
-            .name("socket-open".into())
-            .spawn(move || {
-                if local.set_nonblocking(false).is_ok()
-                    && let Ok(stream) = route.open()
-                {
-                    relay(local.into(), stream, slot);
-                }
-            });
+        dispatch(local);
     }
 }
 

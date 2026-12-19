@@ -5,6 +5,8 @@ mod registry;
 mod relay;
 mod setup;
 mod target;
+#[cfg(test)]
+mod tests;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -156,14 +158,7 @@ impl Caller {
             .ok_or("socket tools disabled or owner unavailable")?;
         if invoke.tool_name == "socket_close" {
             let handle = argument_text(&invoke.arguments, "handle")?;
-            let mut guard = owner.lock().expect("socket controls");
-            if lifecycle.effect_cancel_requested() {
-                return Err("cancelled".into());
-            }
-            guard
-                .as_mut()
-                .and_then(|m| m.remove(&handle))
-                .ok_or("unknown socket handle")?;
+            Self::close(&owner, &handle, lifecycle)?;
             return Ok(CborValue::Map(vec![]));
         }
         let slot = Slot::acquire(&self.slots).ok_or("socket control limit reached")?;
@@ -171,6 +166,28 @@ impl Caller {
             return Err("cancelled".into());
         }
         let setup = setup::prepare(invoke, cfg, tx, self.streams.clone())?;
+        self.install(&owner, setup, slot, lifecycle)
+    }
+
+    fn close(owner: &Controls, handle: &str, lifecycle: &ToolLifecycle) -> Result<(), String> {
+        let mut guard = owner.lock().expect("socket controls");
+        if lifecycle.effect_cancel_requested() {
+            return Err("cancelled".into());
+        }
+        guard
+            .as_mut()
+            .and_then(|m| m.remove(handle))
+            .ok_or("unknown socket handle")?;
+        Ok(())
+    }
+
+    fn install(
+        &self,
+        owner: &Controls,
+        setup: setup::Setup,
+        slot: Slot,
+        lifecycle: &ToolLifecycle,
+    ) -> Result<CborValue, String> {
         // Serialize commit with unload. A cancelled/retired setup drops its
         // newly obtained control without ever starting a relay.
         let mut guard = owner.lock().expect("socket controls");
@@ -184,7 +201,6 @@ impl Caller {
         thread::Builder::new()
             .name("socket-control".into())
             .spawn(move || {
-                let _slot = slot;
                 (setup.worker)();
                 if let Some(owner) = weak.upgrade()
                     && let Some(map) = owner.lock().expect("socket controls").as_mut()
@@ -193,7 +209,13 @@ impl Caller {
                 }
             })
             .map_err(|e| e.to_string())?;
-        map.insert(handle.clone(), setup.control);
+        map.insert(
+            handle.clone(),
+            registry::LiveControl {
+                _control: setup.control,
+                _slot: slot,
+            },
+        );
         Ok(CborValue::Map(vec![
             setup.field,
             ("handle".into(), handle.into()),

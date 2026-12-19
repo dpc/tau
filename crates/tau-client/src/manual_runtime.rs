@@ -790,6 +790,14 @@ impl<State> ManualExtensionRuntime<State> {
         dispatch_message(message, &mut self.state, &mut self.builder, &self.handle)
     }
 
+    /// Permanently close this connection's socket lane, discarding queued
+    /// socket requests and waking blocked workers. Use only during terminal
+    /// teardown before joining those workers. Ordinary output stays available
+    /// until [`Self::finish`].
+    pub fn shutdown_sockets(&self) {
+        self.handle.sockets.shutdown();
+    }
+
     /// Gracefully shuts down the writer, waits for observable threads to
     /// finish, and returns extension state.
     ///

@@ -644,3 +644,46 @@ fn shared_socket_default_and_replay_attempt_no_setup() {
         }
     }
 }
+
+#[test]
+fn shared_socket_dispatch_error_interrupts_setup_before_join() {
+    for activate in [false, true] {
+        let (mut reader, mut writer, done) = spawn_configured(
+            None,
+            Some(tau_proto::PROTOCOL_VERSION),
+            cbor_map(vec![("socket_publish", true.into())]),
+        );
+        drain_startup(&mut reader);
+        load_socket_owner(&mut writer, "first");
+        writer
+            .write_event(&tool_started(
+                "pending",
+                "socket_expose",
+                cbor_text_map(vec![("target", "/tmp/test")]),
+                "owner",
+            ))
+            .expect("start");
+        writer.flush().expect("flush");
+        assert_eq!(request(&mut reader).op, Op::Activate);
+        if activate {
+            send(&mut writer, 0, Notice::Active);
+            assert_eq!(request(&mut reader).op, Op::ListenCapability);
+        }
+
+        // Leave both directions open: EOF would independently wake the worker.
+        writer
+            .write_event(&Event::SessionShutdown(tau_proto::SessionShutdown {
+                session_id: "wrong".parse().expect("session"),
+            }))
+            .expect("shutdown");
+        writer.flush().expect("flush");
+        let error = done
+            .recv_timeout(Duration::from_secs(5))
+            .expect("joined pending setup")
+            .expect_err("dispatch failure");
+        assert!(
+            error.contains("session shutdown does not match immutable binding"),
+            "{error}"
+        );
+    }
+}

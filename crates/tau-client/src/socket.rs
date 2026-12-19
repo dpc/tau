@@ -18,6 +18,8 @@ pub use tau_proto::socket::{Change, Registration};
 use crate::ClientHandle;
 use crate::writer_thread::WriterCommand;
 mod stream;
+#[cfg(test)]
+mod tests;
 pub use stream::Stream;
 
 /// One connection's independent bounded lane. Never perform I/O under this
@@ -240,9 +242,18 @@ impl Sockets {
 
     fn setup(&self, op: Op) -> io::Result<Endpoint> {
         let dynamic = matches!(op, Op::ListenCapability | Op::AttachCapability(_));
-        self.setup_with_budget(op, dynamic)
+        let owner = match &op {
+            Op::Attach { watch, .. } => Some(*watch),
+            _ => None,
+        };
+        self.setup_with_budget(op, dynamic, owner)
     }
-    fn setup_with_budget(&self, op: Op, dynamic: bool) -> io::Result<Endpoint> {
+    fn setup_with_budget(
+        &self,
+        op: Op,
+        dynamic: bool,
+        local_owner: Option<u64>,
+    ) -> io::Result<Endpoint> {
         let hub = &self.0.sockets;
         let state = hub.state.lock().expect("socket lock");
 
@@ -272,8 +283,10 @@ impl Sockets {
             return Err(ErrorKind::ConnectionReset.into());
         }
         let deadline = Instant::now() + if dynamic { SETUP * 2 } else { SETUP };
-        if let Op::Attach { watch, .. } = &op {
-            let owner = state.slots.get(watch).ok_or(ErrorKind::ConnectionReset)?;
+        // Serialize admission with local close. Open carries a broker identity
+        // on the wire, not the connection-local key checked here.
+        if let Some(id) = local_owner {
+            let owner = state.slots.get(&id).ok_or(ErrorKind::ConnectionReset)?;
             if let Some(reason) = owner.failure {
                 return Err(error(reason));
             }
@@ -468,6 +481,7 @@ impl Attachment {
                     attachment: self.0.identity,
                 },
                 self.1,
+                Some(self.0.id),
             )
             .map(|e| Stream(Arc::new(e)))
     }

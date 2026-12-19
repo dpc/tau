@@ -1,5 +1,5 @@
 //! Prepare a control on the scheduler, before committing it to the owner.
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -17,9 +17,12 @@ use crate::{ExtConfig, Output, OutputInner};
 /// Shutdown interrupts a blocked offer and invalidates pending opens. The
 /// forward's owned path must be dropped before its containing directory.
 pub(super) enum Control {
+    #[cfg(test)]
+    OnDrop(Box<dyn Fn() + Send>),
     Publish(Arc<CapabilityListener>),
     Forward {
         attachment: Arc<Attachment>,
+        _stop: UnixStream,
         _path: OwnedPath,
         _directory: Directory,
     },
@@ -27,6 +30,8 @@ pub(super) enum Control {
 impl Drop for Control {
     fn drop(&mut self) {
         match self {
+            #[cfg(test)]
+            Self::OnDrop(check) => check(),
             Self::Publish(listener) => listener.close(),
             Self::Forward { attachment, .. } => attachment.close(),
         }
@@ -93,6 +98,7 @@ pub(super) fn prepare(
     }
 }
 fn bind(attachment: Arc<Attachment>, streams: Arc<AtomicUsize>) -> io::Result<Setup> {
+    let (stop, stopped) = UnixStream::pair()?;
     let dir = private_directory()?;
     let path = dir.path().join("socket");
     let listener = UnixListener::bind(&path)?;
@@ -100,10 +106,11 @@ fn bind(attachment: Arc<Attachment>, streams: Arc<AtomicUsize>) -> io::Result<Se
     Ok(Setup {
         control: Control::Forward {
             attachment: attachment.clone(),
+            _stop: stop,
             _path: OwnedPath::new(&path)?,
             _directory: Directory(dir.keep()),
         },
         field: ("path".into(), path.display().to_string().into()),
-        worker: Box::new(move || relay::forward(listener, attachment, streams)),
+        worker: Box::new(move || relay::forward(listener, stopped, attachment, streams)),
     })
 }

@@ -5,10 +5,25 @@ use std::sync::{Arc, Mutex};
 
 use tau_proto::AgentId;
 
-use super::Caller;
 use super::setup::Control;
+use super::{Caller, Slot};
 
-pub(super) type Controls = Mutex<Option<HashMap<String, Control>>>;
+pub(super) type Controls = Mutex<Option<HashMap<String, LiveControl>>>;
+
+/// Field order ensures revocation and path cleanup precede capacity reuse.
+/// Drop individual entries under the owner lock so unload cannot observe
+/// an empty map before capacity returns. Never join a monitor here.
+pub(super) struct LiveControl {
+    /// Dropping the control interrupts the detached monitor.
+    pub(super) _control: Control,
+    /// Reservation transferred from pending setup at commit.
+    pub(super) _slot: Slot,
+}
+
+fn withdraw(owner: &Controls) {
+    let controls = owner.lock().expect("socket controls").take();
+    drop(controls);
+}
 
 /// Strong ownership belongs only to the runtime. Late jobs can't attach to
 /// a successor with the same agent id.
@@ -49,15 +64,17 @@ impl Registry {
 
     /// Withdraw the whole scope including pending commits.
     pub(crate) fn retire(&mut self, id: &AgentId) {
-        if let Some(owner) = self.owners.lock().expect("socket owners").remove(id) {
-            owner.lock().expect("socket controls").take();
+        let owner = self.owners.lock().expect("socket owners").remove(id);
+        if let Some(owner) = owner {
+            withdraw(&owner);
         }
     }
 
     /// Tear down all controls before joining scheduler workers.
     pub(crate) fn clear(&mut self) {
-        for (_, owner) in self.owners.lock().expect("socket owners").drain() {
-            owner.lock().expect("socket controls").take();
+        let owners = std::mem::take(&mut *self.owners.lock().expect("socket owners"));
+        for owner in owners.into_values() {
+            withdraw(&owner);
         }
     }
 }

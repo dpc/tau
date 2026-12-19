@@ -7,6 +7,10 @@ stalls, workers can wait until disconnect. Setup deadlines start after
 activation: twenty seconds for shared listener, attachment, and open calls;
 ten seconds for named operations and publisher acceptance.
 
+During final connection teardown, manual runtimes can call `shutdown_sockets()`
+before joining workers. This permanently closes the socket lane and interrupts
+even pre-activation waits while ordinary output remains available until `finish()`.
+
 A discovery overflow fails and closes the subscription.
 To recover, start a fresh watch for a new snapshot. The writer interleaves socket
 chunks with ordinary commands using an independent bounded FIFO. Neither
