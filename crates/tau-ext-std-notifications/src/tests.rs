@@ -220,7 +220,7 @@ fn startup_uses_exact_notification_subscriptions() {
         tau_proto::EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_UNLOADED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::SESSION_SHUTDOWN),
-        tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_START_ACCEPTED),
+        tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_START_FAILED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::UI_PROMPT_DRAFT),
         tau_proto::EventSelector::Exact(tau_proto::EventName::TOOL_REQUEST),
         tau_proto::EventSelector::Exact(tau_proto::EventName::TOOL_RESULT),
@@ -232,6 +232,18 @@ fn startup_uses_exact_notification_subscriptions() {
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_START_RESULT),
     ];
     assert_eq!(subscribe.live_selectors, expected);
+    use tau_proto::EventName;
+    assert_eq!(
+        subscribe.historical_selectors,
+        [
+            EventName::SESSION_STARTED,
+            EventName::SESSION_AGENT_LOADED,
+            EventName::AGENT_STARTED,
+            EventName::AGENT_DISPLAY_NAME_SET,
+            EventName::AGENT_STATE
+        ]
+        .map(tau_proto::EventSelector::Exact)
+    );
     assert!(
         frames
             .iter()
@@ -546,6 +558,21 @@ fn user_prompt_submitted(
     originator: tau_proto::PromptOriginator,
 ) -> Event {
     user_prompt_submitted_for_agent("main", text, originator)
+}
+
+fn extension_agent(id: &str, name: &str) -> Event {
+    Event::AgentStarted(tau_proto::AgentStarted {
+        agent_id: tau_proto::AgentId::parse(id).expect("agent id"),
+        creator: Some(tau_proto::AgentCreator::Extension {
+            name: test_extension_name(name),
+            instance_id: tau_proto::ExtensionInstanceId::new(42),
+        }),
+        parent_agent: None,
+        role: "assistant".into(),
+        display_name: Some(format!("Original {id}")),
+        metadata: vec![],
+        ephemeral: false,
+    })
 }
 
 fn session_started(session_id: &str) -> Event {
@@ -2462,12 +2489,8 @@ fn agent_idle_all_summary_side_prompt_does_not_cancel_pending_notification() {
     };
 
     writer
-        .write_event(&Event::StartAgentAccepted(tau_proto::StartAgentAccepted {
-            start_id: tau_proto::StartOperationId(1),
-            query_id: query.query_id.clone(),
-            agent_id: tau_proto::AgentId::parse("summary").expect("agent id"),
-        }))
-        .expect("accepted");
+        .write_event(&extension_agent("summary", "test-extension"))
+        .expect("created");
     writer
         .write_event(&session_agent_loaded("s1", "summary"))
         .expect("load summary");
@@ -2501,6 +2524,12 @@ fn agent_idle_all_summary_side_prompt_does_not_cancel_pending_notification() {
         panic!("expected all-idle notification, got {text:?}");
     };
     assert_eq!(osc.value, "agent_idle_all:all done");
+    writer
+        .write_event(&agent_state("summary", tau_proto::AgentRuntimeState::Idle))
+        .expect("summary idle");
+    writer
+        .write_event(&session_agent_unloaded("s1", "summary"))
+        .expect("unload summary");
 
     writer
         .write_frame(&disconnect_frame(None))
@@ -2511,9 +2540,6 @@ fn agent_idle_all_summary_side_prompt_does_not_cancel_pending_notification() {
     handle.join().expect("ext thread");
 }
 
-/// A shutdown for an unrelated session must not remove the ignore entry for an
-/// accepted all-idle summary side agent. This prevents the later side-agent
-/// load and running events from being tracked as real session work and
 /// A shutdown for another session must fail closed without clearing the bound
 /// identity.
 #[test]
@@ -4223,3 +4249,5 @@ fn exec_final_emits_one_end_hook_with_literal_answer() {
     ));
     assert!(reader.read_event().expect("eof").is_none());
 }
+
+mod ownership;

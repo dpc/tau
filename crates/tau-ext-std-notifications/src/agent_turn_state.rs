@@ -106,10 +106,10 @@ impl AgentTurnState {
         };
     }
 
-    /// Clear notification lifecycle state while preserving prompt text and
-    /// blockers.
+    /// Discard canceled turn text while retaining background blockers.
     pub(super) fn terminate_prompt_preserving_backgrounds(&mut self) {
         self.phase = AgentTurnPhase::default();
+        self.last_user_prompt.clear();
     }
 
     /// Cancel a deferred response and return its final prompt id, if present.
@@ -121,7 +121,7 @@ impl AgentTurnState {
             return None;
         };
         let final_prompt_id = final_prompt_id.clone();
-        self.phase = AgentTurnPhase::default();
+        self.terminate_prompt_preserving_backgrounds();
         Some(final_prompt_id)
     }
 
@@ -137,9 +137,13 @@ impl AgentTurnState {
         )
     }
 
-    /// Return whether a completion hook has already been emitted.
-    pub(super) fn is_completed(&self) -> bool {
-        matches!(self.phase, AgentTurnPhase::Completed { .. })
+    /// An accepted final owns the visible turn even while blocked on background
+    /// tools.
+    pub(super) fn has_final_response(&self) -> bool {
+        matches!(
+            self.phase,
+            AgentTurnPhase::Completed { .. } | AgentTurnPhase::DeferredFinal { .. }
+        )
     }
 
     /// Return the current prompt id used by termination mismatch checks.

@@ -376,24 +376,6 @@ impl SessionIdleTracker {
         (was_busy && session_is_idle).then(|| session_id.clone())
     }
 
-    fn shutdown_session(&mut self, session_id: &tau_proto::SessionId) -> Vec<tau_proto::AgentId> {
-        let Some(agents) = self.session_agents.remove(session_id) else {
-            return Vec::new();
-        };
-        let mut removed_agents = Vec::new();
-        for agent_id in agents {
-            if let Some(sessions) = self.agent_sessions.get_mut(&agent_id) {
-                sessions.remove(session_id);
-                if sessions.is_empty() {
-                    self.agent_sessions.remove(&agent_id);
-                    self.busy_agents.remove(&agent_id);
-                    removed_agents.push(agent_id);
-                }
-            }
-        }
-        removed_agents
-    }
-
     fn mark_busy(&mut self, agent_id: tau_proto::AgentId) {
         self.busy_agents.insert(agent_id);
     }
@@ -670,9 +652,23 @@ impl TauExtension for StdNotificationsExtension {
         builder
             .ready_message("std-notifications ready")
             .configure_raw(handle_configure);
-        // Subscribe-time catch-up delivers prior prompts/results as
-        // replay-marked frames; every delivery handler is live-only so
-        // sounds and idle nudges only fire for live activity.
+        // Restore only the facts needed to interpret subsequent live work.
+        for name in [
+            tau_proto::EventName::SESSION_STARTED,
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+            tau_proto::EventName::AGENT_STARTED,
+            tau_proto::EventName::AGENT_DISPLAY_NAME_SET,
+            tau_proto::EventName::AGENT_STATE,
+        ] {
+            builder.on_raw_restore(EventSelector::Exact(name), |cx| {
+                let event = cx.event().clone();
+                cx.state.observe_lifecycle(&event)?;
+                if let Event::AgentState(state) = event {
+                    cx.state.restore_agent_state(state);
+                }
+                Ok(())
+            });
+        }
         for event_name in subscribed_events() {
             builder.on_raw_live(EventSelector::Exact(event_name), handle_live_delivery);
         }
@@ -695,7 +691,7 @@ fn subscribed_events() -> [tau_proto::EventName; 24] {
         tau_proto::EventName::SESSION_AGENT_LOADED,
         tau_proto::EventName::SESSION_AGENT_UNLOADED,
         tau_proto::EventName::SESSION_SHUTDOWN,
-        tau_proto::EventName::AGENT_START_ACCEPTED,
+        tau_proto::EventName::AGENT_START_FAILED,
         // Immediate-then-periodic coalesced typing pings from the UI bump the
         // idle deadline so the desktop notification doesn't fire mid-sentence.
         tau_proto::EventName::UI_PROMPT_DRAFT,
@@ -714,7 +710,9 @@ fn subscribed_events() -> [tau_proto::EventName; 24] {
 
 fn handle_configure(cx: RawConfigureContext<'_, NotificationLoop>) -> tau_client::ClientResult<()> {
     let cfg: ExtConfig = cx.parse_config()?;
-    cx.state.apply_config(cfg)
+    cx.state.apply_config(cfg)?;
+    cx.state.instance_name = Some(cx.instance_name().clone());
+    Ok(())
 }
 
 fn handle_live_delivery(cx: RawEventContext<'_, NotificationLoop>) -> tau_client::ClientResult<()> {
@@ -749,11 +747,11 @@ struct NotificationLoop {
     session_idle: SessionIdleTracker,
     /// Last visible turn text by agent for future all-idle template rendering.
     all_idle_context: HashMap<tau_proto::AgentId, AllIdleTurnContext>,
-    /// Summary side agents by pending idle-summary query id. Entries are added
-    /// on matching `agent.start_accepted` and removed when the matching
-    /// `agent.start_result` arrives, so this extension's own side agents do not
-    /// perturb all-idle membership or busy tracking while producing a summary.
-    ignored_summary_agents: HashMap<String, tau_proto::AgentId>,
+    /// Stable configured extension name, shared across process generations.
+    instance_name: Option<tau_proto::ExtensionName>,
+    /// Our summary agents remain excluded even after their hook or query
+    /// retires.
+    ignored_summary_agents: HashSet<tau_proto::AgentId>,
     /// Durable agent display names used by hook template contexts.
     agent_display_names: HashMap<tau_proto::AgentId, String>,
     /// Per-agent visible-turn state. This is intentionally not global: Tau can
@@ -818,7 +816,8 @@ impl NotificationLoop {
             idle_all: Vec::new(),
             session_idle: SessionIdleTracker::default(),
             all_idle_context: HashMap::new(),
-            ignored_summary_agents: HashMap::new(),
+            instance_name: None,
+            ignored_summary_agents: HashSet::new(),
             agent_display_names: HashMap::new(),
             agent_turns: HashMap::new(),
             tool_call_agents: HashMap::new(),
@@ -914,24 +913,37 @@ impl NotificationLoop {
         event: Event,
         handle: &ClientHandle,
     ) -> tau_client::ClientResult<()> {
-        match &event {
-            Event::AgentAttentionRequested(request) => {
-                if self.config.request_attention.is_empty() {
-                    return Ok(());
-                }
-                let name = display_name_for_agent(&self.agent_display_names, &request.agent_id);
-                let mut ctx = template_context(
-                    NotificationHook::RequestAttention,
-                    &request.agent_id,
-                    &name,
-                    "",
-                    "",
-                    "",
-                );
-                ctx.set_attention(request.session_id.as_str(), &request.reason);
-                return emit_hooks(handle, &self.config.request_attention, &ctx)
-                    .map_err(|error| ClientError::handler(error.to_string()));
+        if let Event::AgentAttentionRequested(request) = &event {
+            if self.config.request_attention.is_empty() {
+                return Ok(());
             }
+            let name = display_name_for_agent(&self.agent_display_names, &request.agent_id);
+            let mut ctx = template_context(
+                NotificationHook::RequestAttention,
+                &request.agent_id,
+                &name,
+                "",
+                "",
+                "",
+            );
+            ctx.set_attention(request.session_id.as_str(), &request.reason);
+            return emit_hooks(handle, &self.config.request_attention, &ctx)
+                .map_err(|error| ClientError::handler(error.to_string()));
+        }
+        self.observe_lifecycle(&event)?;
+        tracing::trace!(target: LOG_TARGET, name = %event.name(), "event received");
+        self.update_all_idle_tracking(&event, self.idle_duration);
+        if is_sub_agent_event(&event) {
+            tracing::trace!(target: LOG_TARGET, name = %event.name(), "skipping sub-agent event");
+            return Ok(());
+        }
+        self.handle_user_event(event, handle)
+            .map_err(|error| ClientError::handler(error.to_string()))
+    }
+
+    /// Shared live and replay facts. Never arm hooks from restored history.
+    fn observe_lifecycle(&mut self, event: &Event) -> tau_client::ClientResult<()> {
+        match event {
             Event::SessionStarted(started) => match self.bound_session_id.as_ref() {
                 Some(bound) if bound != &started.session_id => {
                     return Err(ClientError::handler(format!(
@@ -963,66 +975,78 @@ impl NotificationLoop {
                     "shutdown event does not match immutable session",
                 ));
             }
+            Event::SessionAgentLoaded(loaded) => {
+                if !self.ignored_summary_agents.contains(&loaded.agent_id) {
+                    self.session_idle
+                        .load_agent(loaded.session_id.clone(), loaded.agent_id.clone());
+                }
+            }
+            Event::AgentStarted(started) => self.observe_creation(started),
+            Event::AgentDisplayNameSet(name)
+                if !self.ignored_summary_agents.contains(&name.agent_id) =>
+            {
+                self.set_display_name(name.agent_id.clone(), Some(&name.display_name));
+            }
             _ => {}
         }
-        tracing::trace!(target: LOG_TARGET, name = %event.name(), "event received");
-        self.update_all_idle_tracking(&event, self.idle_duration);
-        if is_sub_agent_event(&event) {
-            tracing::trace!(target: LOG_TARGET, name = %event.name(), "skipping sub-agent event");
-            return Ok(());
+        Ok(())
+    }
+
+    fn observe_creation(&mut self, started: &tau_proto::AgentStarted) {
+        // This extension creates only summaries. Catch-up can deliver
+        // membership before creation, unlike live startup, so undo any
+        // provisional load.
+        if matches!(started.creator.as_ref(), Some(tau_proto::AgentCreator::Extension { name, .. })
+            if self.instance_name.as_ref() == Some(name))
+        {
+            self.ignored_summary_agents.insert(started.agent_id.clone());
+            if let Some(session) = &self.bound_session_id {
+                self.session_idle.unload_agent(session, &started.agent_id);
+            }
+        } else {
+            self.set_display_name(started.agent_id.clone(), started.display_name.as_deref());
         }
-        self.handle_user_event(event, handle)
-            .map_err(|error| ClientError::handler(error.to_string()))
+    }
+
+    fn restore_agent_state(&mut self, state: tau_proto::AgentStateChanged) {
+        if self.ignored_summary_agents.contains(&state.agent_id) {
+            return;
+        }
+        match state.state {
+            tau_proto::AgentRuntimeState::Running => self.session_idle.mark_busy(state.agent_id),
+            tau_proto::AgentRuntimeState::Idle => {
+                self.session_idle.mark_idle(&state.agent_id);
+            }
+        }
     }
 
     fn update_all_idle_tracking(&mut self, event: &Event, idle_duration: Duration) {
         match event {
-            Event::SessionAgentLoaded(loaded) => self.track_loaded_agent(loaded),
             Event::SessionAgentUnloaded(unloaded) => {
                 self.track_unloaded_agent(unloaded, idle_duration);
             }
-            Event::SessionShutdown(shutdown) => {
-                self.track_session_shutdown(&shutdown.session_id);
+            Event::SessionShutdown(_) => self.track_session_shutdown(),
+            Event::AgentState(state) if !self.ignored_summary_agents.contains(&state.agent_id) => {
+                self.track_agent_state(state, idle_duration)
             }
-            Event::AgentState(state) => self.track_agent_state(state, idle_duration),
-            Event::StartAgentAccepted(accepted)
-                if pending_idle_summary_query(&self.idle, &self.idle_all, &accepted.query_id) =>
-            {
-                self.ignored_summary_agents
-                    .insert(accepted.query_id.clone(), accepted.agent_id.clone());
+            Event::AgentStartFailed(failed) => {
+                self.ignored_summary_agents.remove(&failed.agent_id);
             }
             _ => {}
         }
     }
 
-    fn track_session_shutdown(&mut self, session_id: &tau_proto::SessionId) {
-        let removed_agents = self.session_idle.shutdown_session(session_id);
-        let removed_summary_queries: HashSet<_> = self
-            .idle_all
-            .iter()
-            .filter(|pending| pending.target.session_id() == Some(session_id))
-            .filter_map(pending_idle_summary_query_id)
-            .map(str::to_owned)
-            .collect();
-        self.idle_all
-            .retain(|pending| pending.target.session_id() != Some(session_id));
-        for agent_id in removed_agents {
-            self.all_idle_context.remove(&agent_id);
-        }
-        for query_id in removed_summary_queries {
-            self.ignored_summary_agents.remove(&query_id);
-        }
-    }
-
-    fn track_loaded_agent(&mut self, loaded: &tau_proto::SessionAgentLoaded) {
-        if !self
-            .ignored_summary_agents
-            .values()
-            .any(|agent_id| agent_id == &loaded.agent_id)
-        {
-            self.session_idle
-                .load_agent(loaded.session_id.clone(), loaded.agent_id.clone());
-        }
+    fn track_session_shutdown(&mut self) {
+        self.idle.clear();
+        self.idle_all.clear();
+        self.session_idle = SessionIdleTracker::default();
+        self.all_idle_context.clear();
+        self.ignored_summary_agents.clear();
+        self.agent_display_names.clear();
+        self.agent_turns.clear();
+        self.agent_prompt_agents.clear();
+        self.tool_call_agents.clear();
+        self.completed_response_prompts.clear();
     }
 
     fn track_unloaded_agent(
@@ -1030,15 +1054,18 @@ impl NotificationLoop {
         unloaded: &tau_proto::SessionAgentUnloaded,
         idle_duration: Duration,
     ) {
+        let agent_id = &unloaded.agent_id;
+        self.ignored_summary_agents.remove(agent_id);
+        self.idle.retain(|pending| &pending.agent_id != agent_id);
+        self.agent_turns.remove(agent_id);
+        self.agent_prompt_agents
+            .retain(|_, owner| owner != agent_id);
+        self.tool_call_agents.retain(|_, owner| owner != agent_id);
+        let context = self.all_idle_context.remove(agent_id).unwrap_or_default();
         if let Some(session_id) = self
             .session_idle
             .unload_agent(&unloaded.session_id, &unloaded.agent_id)
         {
-            let context = self
-                .all_idle_context
-                .get(&unloaded.agent_id)
-                .cloned()
-                .unwrap_or_default();
             arm_idle_all_hooks(
                 &mut self.idle_all,
                 session_id,
@@ -1048,6 +1075,8 @@ impl NotificationLoop {
                 context.user_prompt,
                 context.agent_response,
             );
+        } else if self.session_idle.session_agents.is_empty() {
+            self.idle_all.clear();
         }
     }
 
@@ -1061,13 +1090,7 @@ impl NotificationLoop {
     }
 
     fn track_running_agent(&mut self, agent_id: &tau_proto::AgentId) {
-        if self
-            .ignored_summary_agents
-            .values()
-            .any(|summary_agent_id| summary_agent_id == agent_id)
-        {
-            return;
-        }
+        self.all_idle_context.remove(agent_id);
         self.session_idle.mark_busy(agent_id.clone());
         let running_sessions = self.session_idle.sessions_for_agent(agent_id);
         self.idle_all.retain(|pending| {
@@ -1103,12 +1126,6 @@ impl NotificationLoop {
         handle: &ClientHandle,
     ) -> Result<(), Box<dyn Error>> {
         match event {
-            Event::AgentStarted(started) => {
-                self.set_display_name(started.agent_id, started.display_name.as_deref());
-            }
-            Event::AgentDisplayNameSet(name) => {
-                self.set_display_name(name.agent_id, Some(&name.display_name));
-            }
             Event::ProviderPromptSubmitted(prompt) => {
                 self.handle_provider_prompt_submitted(prompt);
             }
@@ -1230,6 +1247,7 @@ impl NotificationLoop {
             {
                 return;
             }
+            self.all_idle_context.remove(&terminated.agent_id);
             if turn.deferred_final_matches(&terminated.agent_prompt_id) {
                 let _ = turn.cancel_deferred_final_response();
             } else {
@@ -1291,6 +1309,10 @@ impl NotificationLoop {
         handle: &ClientHandle,
     ) -> Result<(), Box<dyn Error>> {
         let turn = self.agent_turns.entry(agent_id.clone()).or_default();
+        if self.completed_response_prompts.contains(&prompt_id) || turn.has_final_response() {
+            tracing::trace!(target: LOG_TARGET, agent_prompt_id = %prompt_id, "skipping response after accepted final");
+            return Ok(());
+        }
         let user_prompt = turn.last_user_prompt().to_owned();
         self.all_idle_context.insert(
             agent_id.clone(),
@@ -1299,10 +1321,6 @@ impl NotificationLoop {
                 agent_response: agent_response.clone(),
             },
         );
-        if self.completed_response_prompts.contains(&prompt_id) || turn.is_completed() {
-            tracing::trace!(target: LOG_TARGET, agent_prompt_id = %prompt_id, "skipping already-completed response");
-            return Ok(());
-        }
         self.agent_prompt_agents
             .insert(prompt_id.clone(), agent_id.clone());
         if !turn.background_tools_are_empty() {
@@ -1414,7 +1432,6 @@ impl NotificationLoop {
             idle_hooks = self.idle.len(),
             "received StartAgentResult",
         );
-        self.ignored_summary_agents.remove(&result.query_id);
         let Some((is_all_idle, index)) = self.matching_summary_hook(&result.query_id) else {
             return Ok(());
         };
@@ -1777,27 +1794,11 @@ fn arm_idle_all_hooks(
     }
 }
 
-fn pending_idle_summary_query(
-    idle: &[PendingIdleHook],
-    idle_all: &[PendingIdleHook],
-    expected_query_id: &str,
-) -> bool {
-    idle.iter()
-        .chain(idle_all)
-        .any(|pending| idle_summary_query_matches(pending, expected_query_id))
-}
 fn idle_summary_query_matches(pending: &PendingIdleHook, expected_query_id: &str) -> bool {
     matches!(
         &pending.state,
         IdleState::WaitingSummary { query_id, .. } if query_id == expected_query_id
     )
-}
-
-fn pending_idle_summary_query_id(pending: &PendingIdleHook) -> Option<&str> {
-    match &pending.state {
-        IdleState::WaitingSummary { query_id, .. } => Some(query_id),
-        IdleState::WaitingIdle { .. } => None,
-    }
 }
 
 fn configured_idle_hook<'a>(
