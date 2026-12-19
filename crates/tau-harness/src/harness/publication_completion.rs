@@ -5315,6 +5315,7 @@ impl Harness {
             self.retire_abandoned_challenge(&cid);
             self.reproject_idle_output_length_budget(&cid);
             self.retain_current_capacity_rejection(&cid);
+            self.retire_abandoned_response_continuation(&cid);
             self.reconcile_preparation_on_navigation(&cid);
             let dormant_repair = self
                 .session_runtime

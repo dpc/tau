@@ -121,4 +121,47 @@ impl Harness {
             .and_then(tau_core::AgentTree::pending_inference_continuation)
             .is_some()
     }
+
+    /// A queued continuation survives rejected admission, but a committed
+    /// checkpoint or standalone start acknowledges covered entries. Only an
+    /// unclaimed explicit response can therefore end its turn here. A closed
+    /// tool round's boundary is a tool aggregate, not a response node.
+    pub(super) fn retire_abandoned_response_continuation(&mut self, cid: &AgentId) {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return;
+        };
+        let path_crate_agent::OuterTurnRuntimeState::Active(turn) = &agent.turn.outer_turn else {
+            return;
+        };
+        if !matches!(agent.turn.turn_state, AgentTurnState::Idle)
+            || !matches!(
+                agent.dispatch.activation_dispatch,
+                path_crate_agent::ActivationDispatchState::None
+            )
+            || agent.dispatch.in_flight_prompt.is_some()
+        {
+            return;
+        }
+        let queue = &self.runtime_io.publication.idle_dispatches;
+        let Some(index) = queue.iter().position(|entry| {
+            let interception::DeferredActivationObligation::Continuation {
+                prompt,
+                boundary: tau_proto::AgentHead::Node(node),
+                ..
+            } = &entry.obligation
+            else {
+                return false;
+            };
+            &entry.cid == cid
+                && self.owner_node_is_off_branch(cid, |tree| {
+                    (tree.provider_prompt_for_response_node(*node).as_ref() == Some(prompt)
+                        && tree.prompt_started(prompt)?.outer_turn_id.as_ref() == Some(turn))
+                    .then_some(*node)
+                })
+        }) else {
+            return;
+        };
+        self.runtime_io.publication.idle_dispatches.remove(index);
+        self.set_agent_turn_state(cid, AgentTurnState::Idle);
+    }
 }
