@@ -102,10 +102,6 @@ impl Events {
             _ => return None,
         }
         if !event["usage"].is_null() {
-            // Only a terminal sample can release the unused reservation.
-            if self.finished {
-                ticket.usage = Usage::parse(&event["usage"], &model.settings);
-            }
             let usage = &mut event["usage"];
             project(
                 usage,
@@ -120,6 +116,10 @@ impl Events {
                 if !usage[details].is_null() {
                     project(&mut usage[details], &[], &[field], &[])?;
                 }
+            }
+            // A rejected chunk must not replace an earlier terminal sample.
+            if self.finished {
+                ticket.usage = Usage::parse(usage, &model.settings);
             }
         }
         Some((chunk(None, &serde_json::to_vec(&event).ok()?), false))

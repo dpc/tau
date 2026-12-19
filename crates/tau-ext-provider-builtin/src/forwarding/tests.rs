@@ -501,6 +501,62 @@ fn malformed_known_sse_fields_do_not_smuggle_diagnostics_or_synthesize_done() {
     assert_eq!(peer.api("GET", "usage")["totals"]["failed"], 2);
 }
 
+#[test]
+fn rejected_chat_chunks_cannot_supply_or_replace_terminal_usage() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("upstream");
+    let listener = UnixListener::bind(&path).expect("bind");
+    let mut peer = Peer::start(&path);
+    let worker = std::thread::spawn(move || {
+        let stop = json!([{"delta":{},"finish_reason":"stop"}]);
+        let malformed = |choices: Value, output: u64| {
+            json!({
+                "choices": choices,
+                "usage":{"prompt_tokens":10,"completion_tokens":output,"total_tokens":"bad"}
+            })
+        };
+        let valid = json!({"choices":stop,"usage":{"prompt_tokens":10,"completion_tokens":300}});
+        for events in [
+            vec![malformed(stop, 20)],
+            vec![valid, malformed(json!([]), 5)],
+        ] {
+            let (mut conn, _) = receive(&listener, "chat/completions");
+            let mut body = String::new();
+            for event in events {
+                use std::fmt::Write as _;
+                write!(body, "data: {event}\n\n").expect("write to string");
+            }
+            body.push_str("data: [DONE]\n\n");
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",body.len()).expect("reply");
+        }
+    });
+    let body =
+        json!({"model":"public","stream":true,"messages":[{"role":"user","content":"hello"}]})
+            .to_string();
+    let request = |peer: &mut Peer| {
+        let response = peer.request("POST", "v1/chat/completions", &body);
+        assert!(!response.contains("bad"));
+        assert!(!response.contains("[DONE]"));
+    };
+    request(&mut peer);
+    let first = peer.api("GET", "usage");
+    let limits = peer.api("GET", "limits");
+    request(&mut peer);
+    worker.join().expect("fake upstream");
+
+    assert_eq!(first["totals"]["failed"], 1);
+    assert!(first["totals"].get("usage_samples").is_none());
+    assert_eq!(limits["windows"][1]["remaining_output_tokens"], 400);
+    let totals = &peer.api("GET", "usage")["totals"];
+    assert_eq!(totals["failed"], 2);
+    assert_eq!(totals["usage_samples"], 1);
+    assert_eq!(totals["input_tokens"], 10);
+    assert_eq!(totals["output_tokens"], 300);
+    let limits = peer.api("GET", "limits");
+    assert_eq!(limits["windows"][1]["remaining_output_tokens"], 100);
+    assert_eq!(limits["reserved_output_tokens"], 0);
+}
+
 impl Exports {
     /// Observe actual export withdrawal without opening a listener.
     pub(crate) fn watch_test_generation(
