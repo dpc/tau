@@ -8,6 +8,7 @@
 use tau_proto::CliMessageResult;
 
 use super::*;
+use crate::agent::PendingPromptSource;
 use crate::response_schema::{MAX_CORRECTIONS, ResponseValidator};
 
 const CALLER_DISCONNECTED: &str = "CLI caller disconnected; response was not delivered";
@@ -334,30 +335,21 @@ impl Harness {
         addresses
     }
 
-    /// Spend reminder authority only after commit. A socket may close while
-    /// interception holds the challenged response; it still needs a successor.
+    /// Prepare guidance without spending the reminder until its steer commits.
+    /// A challenged response still needs a successor if the socket closes
+    /// during interception.
     pub(super) fn cli_reply_reminder(
-        &mut self,
+        &self,
         cid: &AgentId,
+        owner: tau_proto::AgentHead,
         mut addresses: Vec<String>,
         status: bool,
     ) -> Option<PendingPrompt> {
         addresses.retain(|address| {
-            if self
-                .peer_messaging
+            self.peer_messaging
                 .cli_replies
                 .get(address)
                 .is_some_and(|e| self.owes_cli_reminder(cid, e))
-            {
-                self.peer_messaging
-                    .cli_replies
-                    .get_mut(address)
-                    .expect("checked endpoint")
-                    .reminded = true;
-                true
-            } else {
-                false
-            }
         });
         let text = if addresses.is_empty() {
             if status {
@@ -370,10 +362,21 @@ impl Harness {
                 addresses.join(", ")
             )
         };
-        Some(PendingPrompt::semantic(
-            text,
-            tau_proto::SemanticEnvelope::SessionNotice,
-        ))
+        let mut prompt = PendingPrompt::semantic(text, tau_proto::SemanticEnvelope::SessionNotice);
+        prompt.source = PendingPromptSource::FinalChallenge {
+            owner,
+            replies: Some(addresses),
+        };
+        Some(prompt)
+    }
+
+    /// A committed CLI steer consumes each still-live reminder once.
+    pub(super) fn commit_cli_reminder(&mut self, addresses: &[String]) {
+        for address in addresses {
+            if let Some(endpoint) = self.peer_messaging.cli_replies.get_mut(address) {
+                endpoint.reminded = true;
+            }
+        }
     }
 
     /// Consume a local CLI reply address once, without a fictitious sent fact.

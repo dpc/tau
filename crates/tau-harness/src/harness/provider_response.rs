@@ -4794,6 +4794,7 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         terminal: CommittedGatedFinal,
+        off_branch: bool,
     ) {
         if let CommittedOutputLengthToolEffect::Dispatch(calls) = &terminal.tool_effect {
             for entry in &calls.calls {
@@ -4807,13 +4808,17 @@ impl Harness {
         }
         match terminal.reducer {
             CommittedGatedFinalReducer::Ordinary | CommittedGatedFinalReducer::Shared => {
-                self.complete_committed_gated_final_state(cid, terminal);
+                self.complete_committed_gated_final_state(cid, terminal, off_branch);
             }
             CommittedGatedFinalReducer::AutomaticCompactionOrPendingMessageWake => {
-                self.complete_committed_automatic_compaction_or_pending_message_wake(cid, terminal);
+                self.complete_committed_automatic_compaction_or_pending_message_wake(
+                    cid, terminal, off_branch,
+                );
             }
             CommittedGatedFinalReducer::OutputLengthContinuationTerminal => {
-                self.complete_committed_output_length_continuation_terminal(cid, terminal);
+                self.complete_committed_output_length_continuation_terminal(
+                    cid, terminal, off_branch,
+                );
             }
         }
     }
@@ -4824,8 +4829,9 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         terminal: CommittedGatedFinal,
+        off_branch: bool,
     ) {
-        self.complete_committed_gated_final_state(cid, terminal);
+        self.complete_committed_gated_final_state(cid, terminal, off_branch);
     }
 
     /// Reduce one committed reserved output-length successor through the
@@ -4834,8 +4840,9 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         terminal: CommittedGatedFinal,
+        off_branch: bool,
     ) {
-        self.complete_committed_gated_final_state(cid, terminal);
+        self.complete_committed_gated_final_state(cid, terminal, off_branch);
     }
 
     /// Apply the existing shared committed-terminal projection.
@@ -4843,6 +4850,7 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         terminal: CommittedGatedFinal,
+        off_branch: bool,
     ) {
         let CommittedGatedFinal {
             response,
@@ -4903,7 +4911,11 @@ impl Harness {
         // a final-status challenge, watcher final, or side-conversation result.
         // Publication/cancellation arbitration has already fixed this terminal.
         if response.stop_reason == ProviderStopReason::Continue && !requested_tool_calls {
-            self.continue_after_committed_response(cid);
+            if off_branch {
+                self.finish_abandoned_response(cid);
+            } else {
+                self.continue_after_committed_response(cid);
+            }
             return;
         }
         let assistant_text = assistant_text_from_output_items(&response.output_items);
@@ -4982,6 +4994,13 @@ impl Harness {
         }
     }
 
+    /// Settle the old outer turn before dispatching independent selected input.
+    pub(super) fn finish_abandoned_response(&mut self, cid: &AgentId) {
+        self.set_agent_turn_state(cid, AgentTurnState::Idle);
+        self.drain_publish_idle_dispatches();
+        self.try_advance_queue();
+    }
+
     /// Dispatch a challenged candidate as an inner continuation without closing
     /// its durable outer turn or changing its runtime generation.
     pub(super) fn continue_after_gated_final_challenge(&mut self, cid: &AgentId) {
@@ -4989,7 +5008,9 @@ impl Harness {
             agent.turn.turn_state = AgentTurnState::Idle;
         }
         self.fold_pending_prompts_as_steered(cid);
-        self.dispatch_activation_after_publish_idle(cid);
+        // Only committed guidance can wake this continuation. Never synthesize
+        // a fallback activation on a candidate with an uncommitted steer.
+        self.drain_publish_idle_dispatches();
     }
 
     pub(super) fn notify_work_status_transition(&mut self, cid: &AgentId) {

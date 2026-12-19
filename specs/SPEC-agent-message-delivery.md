@@ -171,7 +171,9 @@ ordinary no-tool final in that outer turn with the address still open triggers
 a same-turn reminder. The harness challenges that candidate and groups all
 such addresses into one reminder after commit. This neither spends a work-status
 challenge nor submits the candidate as a reply. Each live address gets at most
-one reminder, independent of schema corrections.
+one reminder, independent of schema corrections. If navigation abandons
+the challenge, Tau skips any unsent reminder and finishes the turn without
+closing the reply address. See [SPEC-agent-watch](SPEC-agent-watch.md).
 
 A request that includes a JSON Schema must have a final-response address.
 Before recipient admission, the harness compiles the schema and includes its

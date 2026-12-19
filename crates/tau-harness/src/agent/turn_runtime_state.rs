@@ -4,6 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{AgentTurnState, OuterTurnRuntimeState, OutputLengthContinuationState, WorkStatus};
 
+/// Live branch ownership until challenge guidance transfers to a checkpoint.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChallengeBranch {
+    /// Folded response tail shared by all steers in this batch.
+    pub(crate) response: tau_proto::AgentHead,
+    /// Latest committed steer, or the response before the first steer.
+    pub(crate) through: tau_proto::AgentHead,
+}
+
 /// Runtime fanout guard for one watched outer turn.
 #[derive(Debug)]
 pub(crate) struct PromptWatchTurn {
@@ -97,6 +106,8 @@ pub(crate) struct AgentTurnRuntimeState {
     pub(crate) turn_generation: tau_proto::AgentOuterTurnGeneration,
     /// Runtime-only semantic progress reported through status trailers.
     pub(crate) work_status: WorkStatus,
+    /// Branch still owed a same-turn challenge continuation.
+    pub(crate) challenge_branch: Option<ChallengeBranch>,
     /// Whether the final canonical prompt of the current outer turn exposed
     /// status.
     pub(crate) terminal_status_was_available: bool,

@@ -146,7 +146,10 @@ input wakes must settle through the ordinary dispatch pipeline, not create
 duplicate successors.
 
 For explicit ordinary provider response continuation, the harness retains the same
-outer turn without inserting input. After committing the response, it runs ordinary
+outer turn without inserting input. If the committed response and its deferred
+tail are off the selected branch, Tau finishes the abandoned turn instead.
+Returning to that branch does not restart a finished turn.
+After committing a selected response, it runs ordinary
 activation preflight, allowing standalone compaction before the successor
 checkpoint. It does not create a settled-final eager compaction decision. Direct
 successor dispatch retains the source activation cut and captured model. If

@@ -11,6 +11,7 @@ use super::prompt_runtime_state::UncertainSupersessionPhase;
 use super::start_coordinator::StartPhase;
 use super::tool_runtime::PromptFoldDisposition;
 use super::*;
+use crate::agent::PendingPromptSource;
 
 /// Exact persistence failure scope consumed by startup targeting.
 #[derive(Clone, Debug)]
@@ -1219,27 +1220,41 @@ impl Harness {
             self.runtime_io
                 .provider_terminal_timing
                 .start_stage(provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer);
+            let off_branch = self.owner_node_is_off_branch(cid, |_| through.as_option());
             match disposition {
                 GatedFinalDisposition::Challenge { challenge, .. } => {
                     for trailer in response_trailers {
                         trailer.apply(self, cid);
                     }
-                    let reminder =
-                        self.cli_reply_reminder(cid, challenge.replies, challenge.status);
-                    if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-                        agent.dispatch.pending_prompts.extend(reminder);
-                        if challenge.status {
-                            agent.turn.work_status.record_final_challenge();
-                            agent
-                                .dispatch
-                                .pending_prompts
-                                .push_back(PendingPrompt::semantic(
+                    if off_branch {
+                        self.finish_abandoned_response(cid);
+                    } else {
+                        let reminder = self.cli_reply_reminder(
+                            cid,
+                            through,
+                            challenge.replies,
+                            challenge.status,
+                        );
+                        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                            agent.turn.challenge_branch = Some(path_crate_agent::ChallengeBranch {
+                                response: through,
+                                through,
+                            });
+                            agent.dispatch.pending_prompts.extend(reminder);
+                            if challenge.status {
+                                let mut status = PendingPrompt::semantic(
                                     WORKING_FINAL_STATUS_REMINDER.to_owned(),
                                     tau_proto::SemanticEnvelope::StatusReminder,
-                                ));
+                                );
+                                status.source = PendingPromptSource::FinalChallenge {
+                                    owner: through,
+                                    replies: None,
+                                };
+                                agent.dispatch.pending_prompts.push_back(status);
+                            }
                         }
+                        self.continue_after_gated_final_challenge(cid);
                     }
-                    self.continue_after_gated_final_challenge(cid);
                 }
                 GatedFinalDisposition::Accept { mut terminal } => {
                     let cancellation_owns_other_prompt = self
@@ -1261,7 +1276,7 @@ impl Harness {
                     // Navigation can commit before a parked response. Neither
                     // its own usage nor the selected branch's baseline may
                     // activate the abandoned response's alert policy.
-                    if self.owner_node_is_off_branch(cid, |_| through.as_option()) {
+                    if off_branch {
                         terminal.input_tokens = None;
                         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                             agent.turn.terminal_context_size_alerts.clear();
@@ -1304,7 +1319,7 @@ impl Harness {
                     {
                         self.notify_work_status_transition(cid);
                     }
-                    self.complete_committed_gated_final(cid, *terminal);
+                    self.complete_committed_gated_final(cid, *terminal, off_branch);
                 }
             }
             self.runtime_io
@@ -1464,6 +1479,19 @@ impl Harness {
             ..
         } = completion
         {
+            let first = retry_prompts.first().map(|prompt| &prompt.source);
+            if let Some(PendingPromptSource::FinalChallenge { owner, replies }) = first
+                && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+                && let Some(branch) = agent.turn.challenge_branch.as_mut()
+                && branch.response == *owner
+            {
+                branch.through = through;
+                if let Some(addresses) = replies {
+                    self.commit_cli_reminder(addresses);
+                } else {
+                    agent.turn.work_status.record_final_challenge();
+                }
+            }
             if resume_suffix_on_commit && retry_prompts.len() > 1 {
                 self.publish_prompts_as_steered(
                     cid,
@@ -1493,7 +1521,11 @@ impl Harness {
                 return;
             }
             if resume_suffix_on_commit {
-                self.dispatch_activation_after_publish_idle(cid);
+                if matches!(first, Some(PendingPromptSource::FinalChallenge { .. })) {
+                    self.drain_publish_idle_dispatches();
+                } else {
+                    self.dispatch_activation_after_publish_idle(cid);
+                }
             }
             return;
         }
@@ -4008,6 +4040,7 @@ impl Harness {
             && agent.turn.outer_turn.owned_id() == Some(&finished.outer_turn_id)
         {
             agent.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::None;
+            agent.turn.challenge_branch = None;
             advance_queue_after_finish = std::mem::take(&mut agent.turn.advance_queue_after_finish);
 
             agent.turn.finished_normally = agent.turn.terminal_notice_eligible
@@ -5279,6 +5312,7 @@ impl Harness {
         {
             self.reconcile_agent_context_usage_for_selected_branch(&cid);
             self.resolve_materialized_message_wakes(&cid);
+            self.retire_abandoned_challenge(&cid);
             self.reproject_idle_output_length_budget(&cid);
             self.retain_current_capacity_rejection(&cid);
             self.reconcile_preparation_on_navigation(&cid);
@@ -5297,6 +5331,75 @@ impl Harness {
             self.process_notification_delivery_deadlines_at(Instant::now());
             self.try_advance_queue();
         }
+    }
+
+    /// Check before offering a deferred steer to interceptors and again at
+    /// commit, where approved retries bypass interception.
+    pub(super) fn discard_stale_challenge_steer(
+        &mut self,
+        sync: Option<&ConversationHeadSync>,
+    ) -> bool {
+        let Some(sync) = sync else {
+            return false;
+        };
+        let Some(completion @ AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }) =
+            sync.completion()
+        else {
+            return false;
+        };
+        let Some(PendingPromptSource::FinalChallenge { owner, .. }) =
+            retry_prompts.first().map(|prompt| &prompt.source)
+        else {
+            return false;
+        };
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(&sync.cid) else {
+            return true;
+        };
+        if sync.session_generation != self.session_runtime.current_session_generation
+            || agent.dispatch.terminating
+        {
+            return true;
+        }
+        if agent
+            .turn
+            .challenge_branch
+            .is_some_and(|branch| branch.response == *owner)
+        {
+            return false;
+        }
+        // Preserve any unrelated retry suffix or coalesced successor.
+        let through = self
+            .selected_head_for_agent(&sync.cid)
+            .unwrap_or(tau_proto::AgentHead::Root);
+        self.complete_agent_publish(&sync.cid, completion.clone(), through);
+        true
+    }
+
+    /// Navigation can separate a response, its individual steers and the
+    /// successor checkpoint. A committed steer owns a separate activation:
+    /// it stays dormant on its branch, just as it would on cold replay.
+    fn retire_abandoned_challenge(&mut self, cid: &AgentId) {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return;
+        };
+        let Some(branch) = agent.turn.challenge_branch else {
+            return;
+        };
+        if !self.owner_node_is_off_branch(cid, |_| branch.through.as_option()) {
+            return;
+        }
+        let agent = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(cid)
+            .expect("loaded agent");
+        agent
+            .dispatch
+            .pending_prompts
+            .retain(|prompt| !matches!(prompt.source, PendingPromptSource::FinalChallenge { .. }));
+        agent.turn.challenge_branch = None;
+        self.set_agent_turn_state(cid, AgentTurnState::Idle);
     }
 
     /// Project one committed display name into the exact current runtime for

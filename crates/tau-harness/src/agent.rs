@@ -39,7 +39,7 @@ use tau_proto::{
     AgentId, AgentPromptId, ConnectionId, ModelId, PromptMessageClass, PromptOriginator, SessionId,
     ToolUseStats,
 };
-pub(crate) use turn_runtime_state::AgentTurnRuntimeState;
+pub(crate) use turn_runtime_state::{AgentTurnRuntimeState, ChallengeBranch};
 pub use work_status::WorkStatusReport;
 pub(crate) use work_status::{CrossedWaitThresholds, FinalStatusDecision, WorkStatus, WorkWaitCut};
 
@@ -468,6 +468,13 @@ pub(crate) enum PendingPromptSource {
     LoopGuard(std::sync::Arc<tau_proto::ObservationId>),
     /// Advice for the next request, never a reason to start one.
     TurnAdvisory,
+    /// One steer in a challenged response's same-turn continuation.
+    FinalChallenge {
+        /// Folded response tail that authorized this batch.
+        owner: tau_proto::AgentHead,
+        /// CLI addresses to charge on commit; None for the status steer.
+        replies: Option<Vec<String>>,
+    },
     /// Advisory prompt created by a named context-size alert.
     ContextSizeAlert,
     /// Internal prompt emitted by a configured timer extension.
@@ -839,6 +846,7 @@ impl PendingPrompt {
             }
             PendingPromptSource::General
             | PendingPromptSource::WatchNotifiedUser
+            | PendingPromptSource::FinalChallenge { .. }
             | PendingPromptSource::TurnAdvisory
             | PendingPromptSource::LoopGuard(_)
             | PendingPromptSource::Timer
@@ -905,6 +913,7 @@ impl PendingPrompt {
                 tau_proto::ActivationKind::VisibleUser
             }
             PendingPromptSource::General
+            | PendingPromptSource::FinalChallenge { .. }
             | PendingPromptSource::TurnAdvisory
             | PendingPromptSource::ContextSizeAlert
             | PendingPromptSource::ToolRuntimeReminder(_) => {
@@ -1001,6 +1010,7 @@ impl Agent {
                 pending_prompt_watchers: Default::default(),
                 prompt_watch_deliveries: None,
                 work_status: WorkStatus::default(),
+                challenge_branch: None,
                 terminal_status_was_available: false,
                 terminal_notice_eligible: false,
                 finished_normally: false,

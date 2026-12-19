@@ -198,8 +198,13 @@ challenge and leaves the current reported status unchanged.
 The status guard accepts a successful no-tool final from an Unreported agent, including
 after tool work or cold recovery. The agent stays Unreported.
 After the semantic append, the harness never projects a challenged candidate
-to watch, delegated results, or detach. Post-commit handling only queues
-guidance and continues the same outer turn.
+to watch, delegated results, or detach. Normally it queues guidance and
+continues the same outer turn. If navigation leaves the response branch
+before commit or abandons its guidance before the successor checkpoint,
+Tau finishes the turn instead. Approved trailers still apply once. Each
+reminder spends its budget only when its own steer commits. Returning to
+the candidate does not resume the turn. A committed steer still owns an
+activation: selecting that steer can start a fresh turn, live or after restart.
 At response-only cold-recovery cuts, the harness uses the canonical response's
 required harness-authored final-status disposition to distinguish challenged
 and accepted finals. It rejects historical responses that lack this

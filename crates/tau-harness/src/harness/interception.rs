@@ -3460,6 +3460,14 @@ impl Harness {
         let Some(tree) = tree else {
             return;
         };
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && agent
+                .turn
+                .challenge_branch
+                .is_some_and(|branch| tree.is_ancestor_head(branch.through, through))
+        {
+            agent.turn.challenge_branch = None;
+        }
         self.runtime_io
             .publication
             .idle_dispatches
@@ -4098,6 +4106,9 @@ impl Harness {
             &source.peer_context,
             sync_head_for.as_ref(),
         ) {
+            return;
+        }
+        if self.discard_stale_challenge_steer(sync_head_for.as_ref()) {
             return;
         }
         if cursor.is_none()

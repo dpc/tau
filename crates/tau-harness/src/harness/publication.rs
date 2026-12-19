@@ -2731,6 +2731,9 @@ impl Harness {
             }
             return;
         }
+        if self.discard_stale_challenge_steer(sync_head_for.as_ref()) {
+            return;
+        }
         if self.discard_stale_tool_runtime_reminder(sync_head_for.as_ref()) {
             return;
         }
