@@ -1565,6 +1565,45 @@ fn preserve_internal_prompt_content(original: &Event, replacement: &mut Event) {
     }
 }
 
+/// After validating the interceptor left provenance and spans untouched,
+/// keep the extension's whole-body frame around the rewritten text. This
+/// also applies to later rewrites after the first cleared internal_content.
+fn resize_extension_prompt_span(
+    original: &Event,
+    replacement: &mut Event,
+) -> Result<(), std::num::TryFromIntError> {
+    let (source, old_text, text, spans) = match (original, replacement) {
+        (Event::AgentPromptSubmitted(old), Event::AgentPromptSubmitted(new)) => (
+            &old.submission_source,
+            &old.text,
+            &new.text,
+            &mut new.trusted_internal_spans,
+        ),
+        (Event::AgentPromptSteered(old), Event::AgentPromptSteered(new)) => (
+            &old.submission_source,
+            &old.text,
+            &new.text,
+            &mut new.trusted_internal_spans,
+        ),
+        _ => return Ok(()),
+    };
+    if matches!(source, tau_proto::PromptSubmissionSource::Extension { .. })
+        && old_text != text
+        && let [
+            tau_proto::TrustedInternalSpan {
+                start: 0,
+                end,
+                envelope: Some(tau_proto::SemanticEnvelope::ExtensionOutput),
+                ..
+            },
+        ] = spans.as_mut_slice()
+        && *end as usize == old_text.len()
+    {
+        *end = u32::try_from(text.len())?;
+    }
+    Ok(())
+}
+
 fn protected_prompt_fields_were_modified(original: &Event, replacement: &Event) -> bool {
     match (original, replacement) {
         (
@@ -4588,6 +4627,14 @@ impl Harness {
                             %error,
                             "interceptor returned invalid agent metadata; \
                              publishing original instead",
+                        );
+                        Some(original_event)
+                    } else if resize_extension_prompt_span(&original_event, &mut new_event).is_err()
+                    {
+                        tracing::warn!(
+                            target: "tau_harness::interception",
+                            event = %event_name,
+                            "rewritten extension prompt exceeds span limit; publishing original instead",
                         );
                         Some(original_event)
                     } else {

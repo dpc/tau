@@ -3047,6 +3047,7 @@ mod compaction_turn_start;
 mod compaction_unusable_summary;
 mod configuration;
 mod delayed_user_prompt;
+mod extension_rewrite;
 mod extension_routing;
 mod internal_tool_dispatch;
 mod interrupted_inference;
