@@ -1,6 +1,12 @@
 # Extension SDK releases
 
-## SDK 0.72.0 / skills 0.29.0 (source only)
+## SDK 0.72.0 / skills 0.29.0
+
+We published proto 0.72.0, client 0.72.0, and skills 0.29.0 on crates.io.
+The package archives and SDK tags point to source commit
+`964a9197fc6b8a713c75cf5b09465d3b2e94dd77`. The registry-only checks passed
+on Rust 1.91 for the core SDK and on Rust 1.97 for the mixed client, proto,
+and skills consumer.
 
 Rebuild all configured extensions with protocol 30.0 before switching the
 harness. Use proto and client 0.72.0 together and update optional skills to
@@ -407,9 +413,64 @@ repeated or concurrent runs cannot invalidate its no-rebuild assertions.
 
 After publication, `./.config/selfci/check-sdk-packages.sh --registry` verifies
 the registry-only consumers without repeating these local pre-release checks.
-It checks a core SDK consumer on Rust 1.91 and a consumer that uses client,
-proto, and skills together on the Rust 1.97 workspace toolchain.
+In both modes, the check uses Rust 1.91 for the core SDK and Rust 1.97
+for the mixed client, proto, and skills consumer. Nix pins both toolchains.
 Verification does not authorize publication, tagging, or activation.
+
+## Capture the verified dry-run archive
+
+Follow the dependency order above. For each unpublished SDK package, confirm
+that the official crates.io sparse index has no entry for the exact version.
+From the clean release checkout, set `crate` and `version` to the exact package
+name and version, then run the block below in Bash. Use a fresh target
+directory for each dry run and keep it and the log through the release handoff.
+
+```bash
+(
+  set -euo pipefail
+  shopt -s globstar nullglob
+  run=$(mktemp -d)
+  printf 'Dry-run evidence directory: %s\n' "$run"
+  CARGO_PROFILE_DEV_DEBUG=false cargo publish --locked --dry-run \
+    --package "$crate" --target-dir "$run/target" 2>&1 | tee "$run/dry-run.log"
+
+  file="$crate-$version.crate"
+  staging="$run/target/package"
+  source_archive=
+  for candidate in "$staging/$file" "$staging"/tmp-{crate,registry}/**/"$file"; do
+    [[ -f "$candidate" ]] || continue
+    if [[ -z "$source_archive" ]]; then
+      source_archive=$candidate
+    elif ! cmp -s "$source_archive" "$candidate"; then
+      printf 'Staged archives disagree: %s and %s\n' "$source_archive" "$candidate" >&2
+      exit 1
+    fi
+  done
+  if [[ -z "$source_archive" ]]; then
+    printf 'No staged archive for %s in %s\n' "$file" "$staging" >&2
+    exit 1
+  fi
+  cp "$source_archive" "$run/$file"
+  sha256sum "$run/$file" | tee "$run/sha256"
+)
+```
+
+Before the separately authorized upload, confirm that the preserved
+archive's `.cargo_vcs_info.json` identifies the clean release commit.
+After the upload, confirm that the official sparse-index entry for the exact
+version is unyanked and that its checksum matches the preserved SHA-256.
+Download the official archive and confirm that it matches the preserved copy
+byte for byte before moving on to a dependent package. Run the registry-only
+consumer check after all uploads and before tagging.
+
+If capture fails or you lose the capture path at handoff, use the original
+dry run's log and recorded source to recover the exact archive from its
+target directory. Accept the recovered archive only if you can trace it to
+that successful run, all matching staged copies agree, its clean Cargo VCS
+metadata identifies the release commit, and its hash matches any recorded
+dry-run hash. Perform the same index and download checks. If you cannot
+establish the original bytes, stop: a repackaged or downloaded archive
+cannot serve as dry-run evidence.
 
 ## Shared templates 0.1.0
 

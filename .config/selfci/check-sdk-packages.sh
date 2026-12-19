@@ -23,7 +23,8 @@ packages=(
   dpc-tau-skills
   dpc-tau-template
 )
-msrv_nixpkgs=github:NixOS/nixpkgs/b6018f87da91d19d0ab4cf979885689b469cdd41
+core_msrv_nixpkgs=github:NixOS/nixpkgs/b6018f87da91d19d0ab4cf979885689b469cdd41
+mixed_msrv_nixpkgs=github:NixOS/nixpkgs/2bf0e25ac62426473c58ab049e7bde5ce20e17d2
 
 export CARGO_TARGET_DIR="$tmp/target"
 export CARGO_TERM_COLOR=never
@@ -183,16 +184,33 @@ fn main() {
 EOF
 cp "$workspace/.config/selfci/sdk-consumer.rs" "$tmp/consumer/src/lib.rs"
 
-nix shell \
-  "$msrv_nixpkgs#cargo" \
-  "$msrv_nixpkgs#rustc" \
-  --command bash -euo pipefail -c '
-    [[ "$(rustc --version)" == "rustc 1.91."* ]]
-    [[ "$(cargo --version)" == "cargo 1.91."* ]]
-    cd "$1"
-    cargo generate-lockfile --manifest-path Cargo.toml
-    cargo test --locked --manifest-path Cargo.toml -- --color never
-  ' bash "$tmp/consumer"
+run_sdk_consumer() {
+  local nixpkgs=$1 expected=$2 directory=$3 subcommand=$4
+  shift 4
+  # Expand the script in the pinned shell, not in the caller's environment.
+  # shellcheck disable=SC2016
+  nix shell \
+    "$nixpkgs#cargo" \
+    "$nixpkgs#rustc" \
+    --command bash -euo pipefail -c '
+      expected=$1 directory=$2 subcommand=$3
+      shift 3
+      RUSTC=$(command -v rustc)
+      export RUSTC
+      cargo_version=$(cargo --version)
+      rustc_version=$("$RUSTC" --version)
+      printf "%s: %s; %s\n" "$(basename "$directory")" "$cargo_version" "$rustc_version"
+      if [[ "$cargo_version" != "cargo $expected."* || "$rustc_version" != "rustc $expected."* ]]; then
+        printf "Expected Cargo and rustc %s.x\n" "$expected" >&2
+        exit 1
+      fi
+      cd "$directory"
+      cargo generate-lockfile --manifest-path Cargo.toml
+      cargo "$subcommand" --locked --manifest-path Cargo.toml "$@"
+    ' bash "$expected" "$directory" "$subcommand" "$@"
+}
+
+run_sdk_consumer "$core_msrv_nixpkgs" 1.91 "$tmp/consumer" test -- --color never
 
 # Skills uses the workspace MSRV, so exercise the mixed SDK on the workspace
 # toolchain without raising the Rust 1.91 gate for the core SDK above.
@@ -226,8 +244,4 @@ fn main() {
     let _: &tau_proto::SkillName = &skills.first().expect("packaged skill").name;
 }
 EOF
-(
-  cd "$tmp/mixed"
-  cargo generate-lockfile
-  cargo run --locked
-)
+run_sdk_consumer "$mixed_msrv_nixpkgs" 1.97 "$tmp/mixed" run

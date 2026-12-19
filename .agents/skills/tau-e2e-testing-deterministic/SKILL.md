@@ -40,3 +40,5 @@ post-check pins the exact current-profile `tau-ext-provider-builtin` through
 skips that test. See `docs/testing.md` for the direct pinned invocation. This
 E2E covers a keyless loopback Chat Completions 429 park and ordinary manual
 retry release, not automatic expiry or broader retry behavior.
+
+For blob persistence (including format or path changes) or prepared-media replay, build and pin the Linux candidate and run [\`provider_builtin_retry\`](../../../docs/testing.md#exact-provider-builtin-subprocess-acceptance); if you rename a format, search the whole tree for old filenames and distinguish intentional legacy fixtures from behavioral tests.
