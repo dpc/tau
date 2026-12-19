@@ -89,7 +89,6 @@ impl Harness {
             received.message_id.clone(),
             PendingExternalReceiveAck {
                 session_generation: self.session_runtime.current_session_generation,
-                recipient_id: recipient.clone(),
                 recipient: tau_proto::ExternalAgentMessageRecipient::Exact(recipient.clone()),
                 expected_receive: received.clone(),
                 canceled: false,

@@ -101,11 +101,10 @@ pub(crate) struct PendingExternalAgentMessageAuth {
 pub(crate) struct PendingExternalReceiveAck {
     /// Target session generation in which validation and selection occurred.
     pub(crate) session_generation: SessionGeneration,
-    /// Concrete recipient selected before the projection was enqueued.
-    pub(crate) recipient_id: tau_proto::AgentId,
     /// Typed authority whose semantics must still hold at commit.
     pub(crate) recipient: tau_proto::ExternalAgentMessageRecipient,
-    /// Exact immutable projection expected to emerge from interception.
+    /// Exact immutable projection, including the concrete recipient selected
+    /// before interception (which can differ from the requested authority).
     pub(crate) expected_receive: tau_proto::AgentMessageReceived,
     /// Whether disconnect or shutdown canceled this parked continuation.
     pub(crate) canceled: bool,

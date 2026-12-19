@@ -389,7 +389,7 @@ impl Harness {
                 )
                 .then_some((
                     message_id.clone(),
-                    pending.recipient_id.clone(),
+                    pending.expected_receive.recipient_id.clone(),
                     pending.rate_admitted_at,
                 ))
             })

@@ -157,26 +157,11 @@ impl ChannelRouting {
 
 impl Harness {
     pub(super) fn route_endpoint(&self, id: &AgentId) -> Option<RouteEndpoint> {
-        self.bridge_receiver_candidate(id, None)?;
-        let creation = self
-            .session_runtime
-            .agent_store
-            .loaded_agent_creation_record(id)?
-            .observation_id;
-        let loaded_generation = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(id)?
-            .identity
-            .runtime_incarnation;
+        let (member, loaded_generation) = self.peer_member(id)?;
         Some(RouteEndpoint {
             route_origin: None,
             binding: self.extensions.channel_routes.binding?,
-            member: RouteMember {
-                agent: id.clone(),
-                creation,
-            },
+            member,
             loaded_generation,
         })
     }

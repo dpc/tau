@@ -110,23 +110,10 @@ impl Harness {
         {
             return None;
         }
-        self.bridge_receiver_candidate(owner, None)?;
+        let (member, incarnation) = self.peer_member(owner)?;
         Some(Owner {
-            member: RouteMember {
-                agent: owner.clone(),
-                creation: self
-                    .session_runtime
-                    .agent_store
-                    .loaded_agent_creation_record(owner)?
-                    .observation_id,
-            },
-            incarnation: self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(owner)?
-                .identity
-                .runtime_incarnation,
+            member,
+            incarnation,
         })
     }
 

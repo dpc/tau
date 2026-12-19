@@ -1582,7 +1582,7 @@ impl Harness {
             sender_id: sender_id.clone(),
             sender_session_id: None,
             cli_origin: None,
-            recipient_id: recipient_id.clone(),
+            recipient_id,
             kind: tau_proto::AgentMessageKind::Message,
             watch_provider_status: None,
             watch_work_status: None,
@@ -1596,7 +1596,6 @@ impl Harness {
             message_id.clone(),
             crate::harness::PendingExternalReceiveAck {
                 session_generation: self.session_runtime.current_session_generation,
-                recipient_id: recipient_id.clone(),
                 recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
                 expected_receive: received.clone(),
                 canceled: false,
@@ -3255,7 +3254,7 @@ impl Harness {
             sender_id: request.sender_id,
             sender_session_id: Some(request.sender_session_id),
             cli_origin: None,
-            recipient_id: recipient_id.clone(),
+            recipient_id,
             kind: request.kind,
             watch_provider_status: None,
             watch_work_status: None,
@@ -3269,7 +3268,6 @@ impl Harness {
             message_id.clone(),
             crate::harness::PendingExternalReceiveAck {
                 session_generation,
-                recipient_id: recipient_id.clone(),
                 recipient: request.recipient,
                 expected_receive: received.clone(),
                 canceled: false,
@@ -3483,7 +3481,9 @@ impl Harness {
             .peer_messaging
             .pending_external_receive_acks
             .values()
-            .filter(|pending| &pending.recipient_id == recipient_id && !pending.canceled)
+            .filter(|pending| {
+                &pending.expected_receive.recipient_id == recipient_id && !pending.canceled
+            })
             .map(|pending| external_agent_message_admission_bytes(&pending.expected_receive));
         let (queued_count, queued_bytes) = loaded_wake_bytes
             .chain(pending_start_wake_bytes)

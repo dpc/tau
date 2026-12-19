@@ -70,15 +70,7 @@ impl Harness {
         else {
             return false;
         };
-        let prompt = runtime
-            .exec_inner_calls
-            .get(call)
-            .map(|e| &e.prompt)
-            .or_else(|| {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .tool_call_prompt(call)
-            });
+        let prompt = self.outbound_call_prompt(call);
         self.tool_owner_agent_id(actor) == expected.agent_id
             && matches!(self.resolve_direct_message(actor,prompt,&ToolName::new("message"),&expected.arguments),
                 Ok(Some(d)) if d.spec.name==expected.tool_name && runtime.pending_tool_providers.get(call)==Some(&d.connection))

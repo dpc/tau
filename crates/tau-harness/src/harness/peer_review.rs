@@ -78,7 +78,7 @@ impl Harness {
             sender_id: sender_id.clone(),
             sender_session_id: None,
             cli_origin: None,
-            recipient_id: main.clone(),
+            recipient_id: main,
             kind: tau_proto::AgentMessageKind::Message,
             watch_provider_status: None,
             watch_work_status: None,
@@ -97,7 +97,6 @@ impl Harness {
             message_id,
             PendingExternalReceiveAck {
                 session_generation: self.session_runtime.current_session_generation,
-                recipient_id: main,
                 recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
                 expected_receive: received.clone(),
                 canceled: false,
@@ -652,7 +651,6 @@ impl Harness {
             received.message_id.clone(),
             PendingExternalReceiveAck {
                 session_generation: self.session_runtime.current_session_generation,
-                recipient_id: local.clone(),
                 recipient: tau_proto::ExternalAgentMessageRecipient::Exact(local.clone()),
                 expected_receive: received.clone(),
                 canceled: false,

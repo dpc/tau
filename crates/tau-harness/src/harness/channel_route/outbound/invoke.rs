@@ -100,16 +100,7 @@ impl Harness {
         let scoped = self.outbound_address(&address);
         if describe {
             let locator = RouteLocator::parse_tool_address(&address).map_err(|_| UNAVAILABLE)?;
-            let runtime = &self.tool_routing.tool_runtime;
-            let prompt = runtime
-                .exec_inner_calls
-                .get(&call.id)
-                .map(|e| &e.prompt)
-                .or_else(|| {
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .tool_call_prompt(&call.id)
-                });
+            let prompt = self.outbound_call_prompt(&call.id);
             let direct = self.direct_message_for(actor, prompt, &locator)?;
             let mut actions = Vec::new();
             if let Some(d) = &direct {

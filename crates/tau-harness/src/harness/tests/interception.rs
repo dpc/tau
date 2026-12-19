@@ -2229,7 +2229,7 @@ fn local_peer_auto_start_reports_started_only_after_receive_commit() {
         .next()
         .expect("pending receive");
     assert!(pending.started);
-    let recipient_id = pending.recipient_id.clone();
+    let recipient_id = pending.expected_receive.recipient_id.clone();
     let recipient_cid = h
         .agent_runtime
         .agent_registry
@@ -2300,6 +2300,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
         .values()
         .next()
         .expect("local pending")
+        .expected_receive
         .recipient_id
         .clone();
     let connection_id = tau_proto::ConnectionId::parse("coalesce-peer-client")
@@ -2341,7 +2342,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
         h.peer_messaging
             .pending_external_receive_acks
             .values()
-            .all(|pending| pending.recipient_id == recipient)
+            .all(|pending| pending.expected_receive.recipient_id == recipient)
     );
     assert_eq!(
         h.peer_messaging
@@ -2597,6 +2598,7 @@ fn peer_receive_bare_target_loss_never_reselects_before_commit() {
         .values()
         .next()
         .expect("pending receive")
+        .expected_receive
         .recipient_id
         .clone();
     let original_cid = h

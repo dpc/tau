@@ -249,7 +249,7 @@ impl Harness {
             sender_id,
             sender_session_id: None,
             cli_origin: Some(cli_origin),
-            recipient_id: recipient_id.clone(),
+            recipient_id,
             kind: tau_proto::AgentMessageKind::Message,
             watch_provider_status: None,
             watch_work_status: None,
@@ -263,7 +263,6 @@ impl Harness {
             message_id,
             PendingExternalReceiveAck {
                 session_generation: self.session_runtime.current_session_generation,
-                recipient_id,
                 recipient: request.recipient,
                 expected_receive: received.clone(),
                 canceled: false,

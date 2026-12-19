@@ -285,7 +285,7 @@ impl Harness {
                 .peer_messaging
                 .pending_external_receive_acks
                 .values()
-                .any(|pending| &pending.recipient_id == agent_id)
+                .any(|pending| &pending.expected_receive.recipient_id == agent_id)
             || self
                 .runtime_io
                 .publication

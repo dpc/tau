@@ -58,6 +58,19 @@ enum Confirmation {
 }
 
 impl Harness {
+    fn outbound_call_prompt(&self, call: &ToolCallId) -> Option<&tau_proto::AgentPromptId> {
+        self.tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .get(call)
+            .map(|inner| &inner.prompt)
+            .or_else(|| {
+                self.prompt_coordination
+                    .prompt_runtime
+                    .tool_call_prompt(call)
+            })
+    }
+
     fn native_grant(
         &self,
         source: &ConnectionId,

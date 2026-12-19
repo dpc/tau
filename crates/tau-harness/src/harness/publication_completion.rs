@@ -2719,6 +2719,7 @@ impl Harness {
                     })
             }
         };
+        let recipient_id = &pending.expected_receive.recipient_id;
         let route_valid = match &pending.recipient {
             tau_proto::ExternalAgentMessageRecipient::Exact(agent_id) => {
                 match &pending.expected_receive.peer_review {
@@ -2729,10 +2730,10 @@ impl Harness {
                         ) && agent_id == intended_recipient
                             && self.agent_message_recipient_status(agent_id.as_str())
                                 == AgentMessageRecipientStatus::Live
-                            && self.peer_entrypoint_recipient_is_eligible(&pending.recipient_id)
+                            && self.peer_entrypoint_recipient_is_eligible(recipient_id)
                     }
                     None => {
-                        agent_id == &pending.recipient_id
+                        agent_id == recipient_id
                             && (self.main_agent_id() != Some(agent_id)
                                 || self.main_agent_is_eligible(agent_id))
                     }
@@ -2740,17 +2741,17 @@ impl Harness {
                         matches!(
                             pending.completion,
                             PendingPeerReceiveCompletion::Release { .. }
-                        ) && agent_id == &pending.recipient_id
+                        ) && agent_id == recipient_id
                     }
                     Some(tau_proto::PeerMessageReview::Notice { source, .. }) => {
                         matches!(&pending.completion, PendingPeerReceiveCompletion::ReviewNotice { source: expected, .. } if expected == source)
-                            && agent_id == &pending.recipient_id
+                            && agent_id == recipient_id
                     }
                     Some(tau_proto::PeerMessageReview::Outbound { .. }) => false,
                 }
             }
             tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => {
-                self.peer_entrypoint_recipient_is_eligible(&pending.recipient_id)
+                self.peer_entrypoint_recipient_is_eligible(recipient_id)
             }
         };
         let valid = pending.session_generation == self.session_runtime.current_session_generation
@@ -2779,7 +2780,7 @@ impl Harness {
                         tau_proto::ExternalAgentMessageFailure::Rejected
                     }
                 } else {
-                    match self.agent_message_recipient_status(pending.recipient_id.as_str()) {
+                    match self.agent_message_recipient_status(recipient_id.as_str()) {
                         AgentMessageRecipientStatus::Stopped => {
                             tau_proto::ExternalAgentMessageFailure::RecipientStopped
                         }
@@ -2830,7 +2831,10 @@ impl Harness {
         if pending.canceled {
             return;
         }
-        self.release_peer_input_rate(&pending.recipient_id, pending.rate_admitted_at);
+        self.release_peer_input_rate(
+            &pending.expected_receive.recipient_id,
+            pending.rate_admitted_at,
+        );
         if pending.session_generation != self.session_runtime.current_session_generation {
             return;
         }
@@ -2942,6 +2946,7 @@ impl Harness {
         else {
             return;
         };
+        let recipient_id = pending.expected_receive.recipient_id;
         match pending.completion {
             PendingPeerReceiveCompletion::Draft(n) => self.finish_draft(*n, None),
             PendingPeerReceiveCompletion::RouteWorker(n) => n.finish(self, None),
@@ -2986,7 +2991,7 @@ impl Harness {
                 );
             }
             PendingPeerReceiveCompletion::Cli { client_id } => {
-                self.acknowledge_cli_message(&client_id, message_id.clone(), pending.recipient_id);
+                self.acknowledge_cli_message(&client_id, message_id.clone(), recipient_id);
             }
             PendingPeerReceiveCompletion::Remote {
                 client_id,
@@ -3009,7 +3014,7 @@ impl Harness {
                             },
                             request_id,
                             failure: None,
-                            recipient_id: Some(pending.recipient_id),
+                            recipient_id: Some(recipient_id),
                             started: pending.started,
                         },
                     ),
@@ -3042,10 +3047,7 @@ impl Harness {
                         tau_proto::CborValue::Map(vec![
                             ("status".into(), "accepted_for_review".into()),
                             ("msg_id".into(), message_id.to_string().into()),
-                            (
-                                "review_main".into(),
-                                pending.recipient_id.to_string().into(),
-                            ),
+                            ("review_main".into(), recipient_id.to_string().into()),
                             ("remote_delivery".into(), "not_sent".into()),
                         ]),
                         Some(*display),
@@ -3061,7 +3063,7 @@ impl Harness {
                         message_id: message_id.clone(),
                         sender_id,
                         recipient: tau_proto::AgentMessageRecipient::Agent {
-                            agent_id: pending.recipient_id.clone(),
+                            agent_id: recipient_id.clone(),
                         },
                         kind: tau_proto::AgentMessageKind::Message,
                         sender_notice: None,
@@ -3085,7 +3087,7 @@ impl Harness {
                             tau_proto::CborValue::Text("recipient".to_owned()),
                             tau_proto::CborValue::Text(format!(
                                 "{}/{}",
-                                self.session_runtime.current_session_id, pending.recipient_id
+                                self.session_runtime.current_session_id, recipient_id
                             )),
                         ),
                         (
