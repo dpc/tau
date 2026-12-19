@@ -1695,3 +1695,37 @@ fn duplicate_provider_is_rejected_without_ambiguous_fallback() {
 
     h.shutdown().expect("shutdown");
 }
+
+#[test]
+fn provider_startup_prepares_private_secret_tree_before_spawn()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for seeded in [false, true] {
+        let temp = TempDir::new()?;
+        let config = temp.path().join("config");
+        let state = temp.path().join("state");
+        std::fs::create_dir(&state)?;
+        let profiles = config.join("providers/provider-work");
+        std::fs::create_dir_all(&profiles)?;
+        std::fs::write(profiles.join("deepseek.json"), named_provider_settings())?;
+        let directories = ["secrets", "secrets/ext", "secrets/ext/provider-work"];
+        if seeded {
+            std::fs::create_dir_all(state.join("secrets/ext"))?;
+            for name in &directories[..2] {
+                std::fs::set_permissions(state.join(name), std::fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        provider_startup::snapshot_and_materialize_named_provider_credentials(
+            &builtin_provider_startup_config(None),
+            Some(&config),
+            &state,
+            &SecretSources::default(),
+        )?;
+        for name in directories {
+            let metadata = std::fs::metadata(state.join(name))?;
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o700, "{name}");
+        }
+    }
+    Ok(())
+}

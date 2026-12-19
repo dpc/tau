@@ -685,3 +685,169 @@ fn compare_and_swap_rejects_a_symlink_leaf() {
     assert_eq!(error.kind, tau_proto::ExtensionDataErrorKind::InvalidPath);
     assert_eq!(std::fs::read(outside).expect("outside"), b"outside");
 }
+
+#[test]
+fn secret_reads_classify_the_opened_file() -> std::io::Result<()> {
+    use tau_proto::ExtensionDataErrorKind::{NotFile, NotFound};
+
+    let state = tempfile::tempdir()?;
+    let root = state.path().join("secrets/ext/test");
+    let rel = Path::new("record");
+    let path = checked_extension_data_path(&root, rel, true).expect("valid data path");
+    path_std_fs::write(&path, b"old")?;
+    let checked = checked_extension_data_path(&root, rel, false).expect("valid data path");
+    path_std_fs::rename(&checked, root.join("moved"))?;
+    assert_eq!(
+        read_checked_file(&checked, rel, 10)
+            .expect_err("renamed leaf")
+            .kind,
+        NotFound
+    );
+
+    path_std_fs::create_dir(&path)?;
+    assert_eq!(
+        run_extension_data_read_file_with_limit(&root, "record".into(), 10)
+            .expect_err("directory read")
+            .kind,
+        NotFile
+    );
+    assert_eq!(
+        run_extension_data_compare_and_swap_file(
+            state.path(),
+            &root,
+            "record".into(),
+            String::new(),
+            vec![],
+            10
+        )
+        .expect_err("directory CAS")
+        .kind,
+        NotFile
+    );
+    Ok(())
+}
+
+#[test]
+fn secret_cas_sync_failure_keeps_winner_and_releases_lock() -> std::io::Result<()> {
+    use fs2::FileExt as _;
+    use tau_proto::ExtensionDataErrorKind::{GenerationMismatch, Io};
+
+    let state = tempfile::tempdir()?;
+    let root = state.path().join("secrets/ext/test");
+    let path = root.join("record");
+    path_std_fs::create_dir_all(&root)?;
+    path_std_fs::write(&path, b"original")?;
+    let generation = blake3::hash(b"original").to_hex().to_string();
+    let probe = open_directory_no_follow(&root)?;
+    let error = run_extension_data_compare_and_swap_file_with(
+        state.path(),
+        &root,
+        "record".into(),
+        generation.clone(),
+        b"winner".to_vec(),
+        10,
+        |directory| {
+            assert_eq!(directory, root);
+            assert_eq!(
+                probe
+                    .try_lock_exclusive()
+                    .expect_err("held CAS lock")
+                    .kind(),
+                path_std_io::ErrorKind::WouldBlock
+            );
+            assert_eq!(path_std_fs::read(&path)?, b"winner");
+            Err(path_std_io::Error::other("injected barrier failure"))
+        },
+    )
+    .expect_err("failed sync");
+    assert_eq!(error.kind, Io);
+    assert!(error.message.contains("injected barrier failure"));
+    probe
+        .try_lock_exclusive()
+        .expect("released after sync error");
+    drop(probe);
+    let retry = run_extension_data_compare_and_swap_file(
+        state.path(),
+        &root,
+        "record".into(),
+        generation,
+        b"retry".to_vec(),
+        10,
+    )
+    .expect_err("stale retry");
+    assert_eq!(retry.kind, GenerationMismatch);
+    assert_eq!(path_std_fs::read(path)?, b"winner");
+    Ok(())
+}
+
+#[test]
+fn absent_list_and_delete_leave_ancestor_names_available() -> std::io::Result<()> {
+    use tau_proto::ExtensionDataErrorKind::{InvalidPath, NotDir, NotFile};
+    use tau_proto::ExtensionDataValue::{DeleteFile, ListFiles};
+
+    let state = tempfile::tempdir()?;
+    for secret in [false, true] {
+        let root = state.path().join(if secret {
+            "secrets/ext/test"
+        } else {
+            "ext/test"
+        });
+        let delete = |path: &str| {
+            if secret {
+                run_secret_data_delete_file(state.path(), &root, path.into())
+            } else {
+                run_extension_data_delete_file(&root, path.into())
+            }
+        };
+        assert_eq!(
+            run_extension_data_list_files(&root, "listed/missing".into()).expect("valid data path"),
+            ListFiles { entries: vec![] }
+        );
+        assert_eq!(
+            delete("deleted/sub/missing").expect("valid data path"),
+            DeleteFile
+        );
+        assert!(root.read_dir()?.next().is_none());
+        for name in ["listed", "deleted"] {
+            run_extension_data_write_file(&root, name.into(), vec![1]).expect("valid data path");
+        }
+        assert_eq!(
+            delete("listed/sub").expect_err("non-directory parent").kind,
+            NotDir
+        );
+        assert_eq!(
+            run_extension_data_list_files(&root, "listed/sub".into())
+                .expect_err("non-directory parent")
+                .kind,
+            NotDir
+        );
+        std::os::unix::fs::symlink("listed", root.join("link"))?;
+        assert_eq!(delete("link/sub").expect_err("symlink").kind, InvalidPath);
+        assert_eq!(
+            run_extension_data_list_files(&root, "link/sub".into())
+                .expect_err("symlink")
+                .kind,
+            InvalidPath
+        );
+        path_std_fs::create_dir(root.join("dir"))?;
+        assert_eq!(delete("dir").expect_err("directory leaf").kind, NotFile);
+        assert_eq!(delete("deleted").expect("valid data path"), DeleteFile);
+        assert!(!root.join("deleted").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn secret_delete_retry_still_syncs_existing_parent() -> std::io::Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = state.path().join("secrets/ext/test");
+    path_std_fs::create_dir_all(root.join("dir"))?;
+    let error =
+        run_secret_data_delete_file_with(state.path(), &root, "dir/missing".into(), |directory| {
+            assert_eq!(directory, root.join("dir"));
+            Err(path_std_io::Error::other("injected delete sync failure"))
+        })
+        .expect_err("failed deletion sync");
+    assert!(error.message.contains("injected delete sync failure"));
+    Ok(())
+}

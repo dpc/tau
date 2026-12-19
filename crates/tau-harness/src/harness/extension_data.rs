@@ -153,6 +153,14 @@ pub(super) fn checked_extension_data_path(
         Err(error) if allow_missing_leaf && error.kind() == path_std_io::ErrorKind::NotFound => {
             Ok(full)
         }
+        // A concurrent writer can publish a file at a missing ancestor
+        // between the component walk and this lookup.
+        Err(error) if error.kind() == path_std_io::ErrorKind::NotADirectory => {
+            Err(ExtensionDataError::new(
+                tau_proto::ExtensionDataErrorKind::NotDir,
+                format!("path ancestor of `{}` is not a directory", rel.display()),
+            ))
+        }
         Err(error) => Err(ExtensionDataError::io(
             format!("failed to stat `{}`", rel.display()),
             error,
@@ -370,9 +378,11 @@ fn finish_secret_mutation<T>(
     path: &Path,
     state_dir: &Path,
 ) -> Result<T, std::io::Error> {
-    finish_secret_mutation_with(mutation, path, state_dir, |directory| {
-        path_std_fs::File::open(directory)?.sync_all()
-    })
+    finish_secret_mutation_with(mutation, path, state_dir, sync_secret_directory)
+}
+
+fn sync_secret_directory(directory: &Path) -> std::io::Result<()> {
+    path_std_fs::File::open(directory)?.sync_all()
 }
 
 fn finish_secret_mutation_with<T>(
@@ -554,15 +564,29 @@ pub(super) fn run_extension_data_read_file_with_limit(
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
     let rel = sanitize_extension_data_path(&path, false)?;
     let path = checked_extension_data_path(root, &rel, false)?;
-    if !path.is_file() {
+    let contents = read_checked_file(&path, &rel, max_bytes)?;
+    Ok(tau_proto::ExtensionDataValue::ReadFile { contents })
+}
+
+/// Classify and read the same file, even if another harness unlinks or
+/// replaces the checked leaf before we open it.
+fn read_checked_file(
+    path: &Path,
+    rel: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ExtensionDataError> {
+    let mut file = open_read_no_follow(path).map_err(|error| {
+        ExtensionDataError::io(format!("failed to open `{}`", rel.display()), error)
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        ExtensionDataError::io(format!("failed to stat `{}`", rel.display()), error)
+    })?;
+    if !metadata.is_file() {
         return Err(ExtensionDataError::new(
             tau_proto::ExtensionDataErrorKind::NotFile,
             format!("`{}` is not a file", rel.display()),
         ));
     }
-    let mut file = path_std_fs::File::open(&path).map_err(|error| {
-        ExtensionDataError::io(format!("failed to open `{}`", rel.display()), error)
-    })?;
     let mut contents = Vec::new();
     file.by_ref()
         .take(max_bytes + 1)
@@ -570,8 +594,8 @@ pub(super) fn run_extension_data_read_file_with_limit(
         .map_err(|error| {
             ExtensionDataError::io(format!("failed to read `{}`", rel.display()), error)
         })?;
-    ensure_file_len_within_limit(&rel, contents.len() as u64, max_bytes)?;
-    Ok(tau_proto::ExtensionDataValue::ReadFile { contents })
+    ensure_file_len_within_limit(rel, contents.len() as u64, max_bytes)?;
+    Ok(contents)
 }
 
 pub(super) fn run_extension_data_write_file(
@@ -629,7 +653,7 @@ pub(super) fn write_extension_data_file_with_limit_locked(
         path,
         contents,
         max_bytes,
-        |directory| path_std_fs::File::open(directory)?.sync_all(),
+        sync_secret_directory,
     )
 }
 
@@ -791,23 +815,31 @@ pub(super) fn run_extension_data_compare_and_swap_file(
     contents: Vec<u8>,
     max_bytes: u64,
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
+    run_extension_data_compare_and_swap_file_with(
+        state_dir,
+        root,
+        path,
+        expected_generation,
+        contents,
+        max_bytes,
+        sync_secret_directory,
+    )
+}
+
+fn run_extension_data_compare_and_swap_file_with(
+    state_dir: &Path,
+    root: &Path,
+    path: String,
+    expected_generation: String,
+    contents: Vec<u8>,
+    max_bytes: u64,
+    sync_directory: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
     ensure_request_contents_within_limit(&contents, max_bytes)?;
     let rel = sanitize_extension_data_path(&path, false)?;
-    let root_file = lock_extension_data_scope(root)?;
-    let result = (|| {
+    with_extension_data_scope_lock(root, || {
         let path = checked_extension_data_path(root, &rel, false)?;
-        let mut current = Vec::new();
-        open_read_no_follow(&path)
-            .and_then(|mut file| {
-                file.by_ref()
-                    .take(max_bytes + 1)
-                    .read_to_end(&mut current)
-                    .map(|_| ())
-            })
-            .map_err(|error| {
-                ExtensionDataError::io(format!("failed to read `{}`", rel.display()), error)
-            })?;
-        ensure_file_len_within_limit(&rel, current.len() as u64, max_bytes)?;
+        let current = read_checked_file(&path, &rel, max_bytes)?;
         let actual_generation = blake3::hash(&current).to_hex().to_string();
         if actual_generation != expected_generation {
             return Err(ExtensionDataError::new(
@@ -815,18 +847,17 @@ pub(super) fn run_extension_data_compare_and_swap_file(
                 format!("`{}` changed since it was read", rel.display()),
             ));
         }
-        finish_secret_mutation(
+        finish_secret_mutation_with(
             atomic_replace_extension_data_file(&path, &contents),
             &path,
             state_dir,
+            sync_directory,
         )
         .map_err(|error| {
             ExtensionDataError::io(format!("failed to write `{}`", rel.display()), error)
         })?;
         Ok(tau_proto::ExtensionDataValue::CompareAndSwapFile)
-    })();
-    let _ = fs2::FileExt::unlock(&root_file);
-    result
+    })
 }
 
 /// Serializes one complete scope mutation against CAS and setup-side writers.
@@ -885,7 +916,13 @@ pub(super) fn run_extension_data_delete_file(
     path: String,
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
     let rel = sanitize_extension_data_path(&path, false)?;
-    let path = checked_extension_data_path(root, &rel, true)?;
+    let path = match checked_extension_data_path(root, &rel, false) {
+        Ok(path) => path,
+        Err(error) if error.kind == tau_proto::ExtensionDataErrorKind::NotFound => {
+            return Ok(tau_proto::ExtensionDataValue::DeleteFile);
+        }
+        Err(error) => return Err(error),
+    };
     if path.exists() && !path.is_file() {
         return Err(ExtensionDataError::new(
             tau_proto::ExtensionDataErrorKind::NotFile,
@@ -911,9 +948,28 @@ pub(super) fn run_secret_data_delete_file(
     root: &Path,
     path: String,
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
+    run_secret_data_delete_file_with(state_dir, root, path, sync_secret_directory)
+}
+
+fn run_secret_data_delete_file_with(
+    state_dir: &Path,
+    root: &Path,
+    path: String,
+    sync_directory: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
     let rel = sanitize_extension_data_path(&path, false)?;
     let result = run_extension_data_delete_file(root, path)?;
-    finish_secret_mutation(Ok(result), &root.join(rel), state_dir)
+    let path = root.join(rel);
+    // A retry after unlink but before a successful sync still owes the
+    // barrier. Only a missing parent makes the barrier unnecessary.
+    if let Some(parent) = path.parent()
+        && !parent
+            .try_exists()
+            .map_err(|error| ExtensionDataError::io("failed to inspect secret parent", error))?
+    {
+        return Ok(result);
+    }
+    finish_secret_mutation_with(Ok(result), &path, state_dir, sync_directory)
         .map_err(|error| ExtensionDataError::io("failed to publish secret deletion", error))
 }
 
@@ -1088,12 +1144,15 @@ pub(super) fn run_extension_data_list_files(
     path: String,
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
     let rel = sanitize_extension_data_path(&path, true)?;
-    let dir = checked_extension_data_path(root, &rel, true)?;
-    if !dir.exists() {
-        return Ok(tau_proto::ExtensionDataValue::ListFiles {
-            entries: Vec::new(),
-        });
-    }
+    let dir = match checked_extension_data_path(root, &rel, false) {
+        Ok(dir) => dir,
+        Err(error) if error.kind == tau_proto::ExtensionDataErrorKind::NotFound => {
+            return Ok(tau_proto::ExtensionDataValue::ListFiles {
+                entries: Vec::new(),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     if !dir.is_dir() {
         return Err(ExtensionDataError::new(
             tau_proto::ExtensionDataErrorKind::NotDir,

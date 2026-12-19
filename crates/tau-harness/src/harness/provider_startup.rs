@@ -434,22 +434,31 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
             continue;
         }
         if !publications.is_empty() {
-            let publication = with_extension_data_scope_lock(&secret_root, || {
-                for (path, record) in publications {
-                    write_extension_data_file_with_limit_locked(
-                        state_dir,
-                        &secret_root,
-                        path,
-                        record,
-                        MAX_SECRET_DATA_FILE_BYTES,
-                    )?;
-                }
-                Ok(())
-            });
+            let publication = crate::extension::prepare_secret_state(state_dir, &extension.name)
+                .map_err(|_| {
+                    HarnessError::Participant(
+                        "failed to prepare private provider storage".to_owned(),
+                    )
+                })
+                .and_then(|()| {
+                    with_extension_data_scope_lock(&secret_root, || {
+                        for (path, record) in publications {
+                            write_extension_data_file_with_limit_locked(
+                                state_dir,
+                                &secret_root,
+                                path,
+                                record,
+                                MAX_SECRET_DATA_FILE_BYTES,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error| HarnessError::Participant(error.message))
+                });
             match publication {
                 Ok(()) => {}
                 Err(error) if extension.require => {
-                    return Err(HarnessError::Participant(error.message));
+                    return Err(error);
                 }
                 Err(_) => {
                     diagnostics.push(ExtensionStartupDiagnostic {

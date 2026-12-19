@@ -9137,3 +9137,127 @@ fn introduction_notice_guides_setup_without_accepted_provider_models() {
         "Welcome to Tau! No usable LLM provider is available. Run `tau provider add`, then restart Tau."
     );
 }
+
+/// Both harnesses observe the initial generation before either can replace it.
+/// The loser gets the typed mismatch without revealing the Secret path.
+#[test]
+fn secret_cas_races_across_harness_processes() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+
+    use tau_proto::{
+        ExtensionDataRequestOp as Op, ExtensionDataResultPayload as Payload,
+        ExtensionDataValue as Value,
+    };
+
+    const WORKER: &str = "TAU_TEST_SECRET_CAS_WORKER";
+    const STATE: &str = "TAU_TEST_SECRET_CAS_STATE";
+    if let Ok(worker) = std::env::var(WORKER) {
+        let state = std::path::PathBuf::from(std::env::var_os(STATE).expect("shared state"));
+        let mut h = quiet_provider_harness_for_with_start_reason_and_storage_mode(
+            &worker,
+            &state,
+            tau_proto::SessionStartReason::Initial,
+            crate::HarnessStorageMode::Durable,
+        )?;
+        let sink = connect_handshaking_tool(&mut h, "cas-test");
+        let id = crate::test_connection_id("cas-test");
+        h.extensions
+            .entries
+            .get_mut(&id)
+            .expect("test extension")
+            .supervised_config = Some(supervised_test_config("cas-test", "exit 1"));
+
+        let mut request = |name: &str, op| {
+            h.handle_extension_message(
+                &id,
+                HarnessInputMessage::ExtensionDataRequest(tau_proto::ExtensionDataRequest {
+                    request_id: name.into(),
+                    scope: tau_proto::ExtensionDataScope::Secret,
+                    expected_session_id: None,
+                    op,
+                }),
+            )
+            .expect("dispatch Secret operation");
+            sink.lock()
+                .expect("sink")
+                .iter()
+                .find_map(|routed| match &routed.frame {
+                    HarnessOutputMessage::ExtensionDataResult(result)
+                        if result.request_id == name =>
+                    {
+                        Some(result.result.clone())
+                    }
+                    _ => None,
+                })
+                .expect("immediate Secret response")
+        };
+        let path = tau_proto::ExtensionDataPath::from("record");
+        let Payload::Ok {
+            value: Value::ReadFile { contents },
+        } = request("read", Op::ReadFile { path: path.clone() })
+        else {
+            panic!("initial read failed");
+        };
+        assert_eq!(contents, b"initial");
+        fs::write(state.join(format!("ready-{worker}")), [])?;
+        let peer = if worker == "one" { "two" } else { "one" };
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !state.join(format!("ready-{peer}")).exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "peer never read initial generation"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let result = request(
+            "swap",
+            Op::CompareAndSwapFile {
+                path,
+                expected_generation: blake3::hash(&contents).to_hex().to_string(),
+                contents: worker.as_bytes().to_vec(),
+            },
+        );
+        let status = match result {
+            Payload::Ok {
+                value: Value::CompareAndSwapFile,
+            } => "won",
+            Payload::Error {
+                kind: tau_proto::ExtensionDataErrorKind::GenerationMismatch,
+                message,
+            } => {
+                assert_eq!(message, "secret data operation failed");
+                "lost"
+            }
+            other => panic!("unexpected CAS response: {other:?}"),
+        };
+        fs::write(state.join(format!("status-{worker}")), status)?;
+        h.shutdown()?;
+        return Ok(());
+    }
+
+    let temp = TempDir::new()?;
+    let state = temp.path();
+    let root = state.join("secrets/ext/cas-test");
+    fs::create_dir_all(&root)?;
+    fs::write(root.join("record"), b"initial")?;
+    let spawn = |worker: &str| {
+        std::process::Command::new(std::env::current_exe()?)
+            .arg("secret_cas_races_across_harness_processes")
+            .env(WORKER, worker)
+            .env(STATE, state)
+            .spawn()
+    };
+    let mut one = spawn("one")?;
+    let mut two = spawn("two")?;
+    let statuses = [one.wait()?, two.wait()?];
+    assert!(statuses.iter().all(std::process::ExitStatus::success));
+    let first = fs::read_to_string(state.join("status-one"))?;
+    let second = fs::read_to_string(state.join("status-two"))?;
+    let winner = match (first.as_str(), second.as_str()) {
+        ("won", "lost") => "one",
+        ("lost", "won") => "two",
+        _ => panic!("expected one winner, got {first}, {second}"),
+    };
+    assert_eq!(fs::read_to_string(root.join("record"))?, winner);
+    Ok(())
+}

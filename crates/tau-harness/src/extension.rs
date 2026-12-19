@@ -512,17 +512,23 @@ fn prepare_provider_settings_mount(
 /// mounts.
 fn prepare_instance_state(state_dir: &Path, name: &str) -> Result<(), HarnessError> {
     std::fs::create_dir_all(state_dir)?;
-    create_private_state_tree(state_dir, &PathBuf::from("secrets/ext").join(name))?;
+    prepare_secret_state(state_dir, name)?;
     create_private_state_tree(state_dir, &PathBuf::from("ext").join(name))
 }
 
+/// Prepare the private Secret hierarchy before either startup publication or
+/// spawn.
+pub(crate) fn prepare_secret_state(state_dir: &Path, name: &str) -> Result<(), HarnessError> {
+    create_private_state_tree(state_dir, &PathBuf::from("secrets/ext").join(name))
+}
+
 fn create_private_state_tree(root: &Path, relative: &Path) -> Result<(), HarnessError> {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component.as_os_str());
-        match std::fs::create_dir(&current) {
+        match std::fs::DirBuilder::new().mode(0o700).create(&current) {
             Ok(()) => {}
             Err(error) if error.kind() == path_std_io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
