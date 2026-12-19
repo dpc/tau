@@ -7093,8 +7093,134 @@ fn quota_reconciliation_does_not_revert_newer_rolling_state() {
     else {
         panic!("expected replacement");
     };
-    assert_eq!(replaced.windows[0].used_basis_points, 6_000);
+    let window = &replaced.windows[0];
+    assert_eq!(window.used_basis_points, 6_000);
+    assert_eq!(
+        window.usage_observed_at_unix_ms,
+        UnixMillis::new(2_000_000_000_000)
+    );
+    assert_eq!(
+        window.remaining_seconds_at_timing_anchor,
+        Some(tau_proto::SignedSeconds::new(500_000))
+    );
+    assert!(window.server_offset_ms.is_some());
     assert_eq!(replaced.route_bindings.len(), 1);
+    assert_eq!(
+        replaced.route_bindings[0].observed_at_unix_ms,
+        window.usage_observed_at_unix_ms
+    );
+}
+
+#[test]
+fn quota_reset_still_reconciles_after_sparse_turn_and_refresh_race() {
+    let provider = ProviderName::new("chatgpt");
+    let model = ModelId::from("chatgpt/gpt-5.6-sol");
+    let mut quota = QuotaCoordinator::default();
+    quota.ensure_profile(provider.clone(), 7);
+    let rolling = tau_provider_codex::parse_quota_ws_event(
+        r#"{"type":"codex.rate_limits","rate_limits":{"secondary":{"used_percent":45,"window_minutes":10080,"reset_at":2100000000}}}"#
+    ).expect("turn");
+    let now = now_ms();
+    for age in [1_000_000, 10_000] {
+        let (epoch, seq) = quota.begin_fetch(&provider).expect("fetch due");
+        if age == 10_000 {
+            quota
+                .merge_rolling(
+                    model.clone(),
+                    7,
+                    rolling.clone(),
+                    UnixMillis::new(now - age - 1),
+                )
+                .expect("racing turn");
+        }
+        let mut full = rolling.windows[0].clone();
+        full.remaining_seconds = Some(tau_proto::SignedSeconds::new(5));
+        let at = UnixMillis::new(now - age);
+        quota
+            .finish_fetch(
+                provider.clone(),
+                epoch,
+                seq,
+                tau_provider_codex::FullQuotaSnapshot {
+                    windows: vec![full],
+                },
+                at,
+            )
+            .expect("full");
+        let Event::ProviderQuotaPatchReported(patch) = quota
+            .merge_rolling(
+                model.clone(),
+                7,
+                rolling.clone(),
+                UnixMillis::new(now - age + 1),
+            )
+            .expect("ordinary turn")
+        else {
+            panic!("patch")
+        };
+        assert_eq!(patch.windows[0].timing_anchor_observed_at_unix_ms, Some(at));
+        assert_eq!(patch.windows[0].server_offset_observed_at_unix_ms, Some(at));
+        assert_eq!(quota.refresh_delay(&provider), Duration::from_secs(1));
+        quota
+            .profiles
+            .get_mut(&provider)
+            .expect("profile")
+            .last_fetch_started = Instant::now().checked_sub(QUOTA_FETCH_MIN_INTERVAL);
+    }
+    assert!(quota.begin_fetch(&provider).is_some());
+}
+
+#[test]
+fn quota_racing_turn_needs_explicit_compatible_cycle_for_timing() {
+    for (seconds, reset, usage, trusted) in [
+        (604_800, Some(1060), 4400, true),
+        (604_800, Some(1061), 4500, false),
+        (604_800, Some(1000), 4399, false),
+        (604_801, Some(1000), 4500, false),
+        (604_800, None, 4500, false),
+    ] {
+        let provider = ProviderName::new("chatgpt");
+        let mut quota = QuotaCoordinator::default();
+        quota.ensure_profile(provider.clone(), 7);
+        let (epoch, seq) = quota.begin_fetch(&provider).expect("fetch");
+        let mut rolling = tau_provider_codex::parse_quota_ws_event(
+            r#"{"type":"codex.rate_limits","rate_limits":{"secondary":{"used_percent":45,"window_minutes":10080,"reset_at":1000}}}"#
+        ).expect("turn");
+        let mut full = rolling.windows[0].clone();
+        full.remaining_seconds = Some(tau_proto::SignedSeconds::new(500));
+        rolling.windows[0].window_seconds = Some(tau_proto::QuotaWindowSeconds::new(seconds));
+        rolling.windows[0].reset_at_unix_seconds = reset.map(tau_proto::UnixSeconds::new);
+        rolling.windows[0].used_basis_points = usage;
+        quota
+            .merge_rolling(
+                ModelId::from("chatgpt/gpt-5.6-sol"),
+                7,
+                rolling,
+                UnixMillis::new(1),
+            )
+            .expect("turn");
+        let Event::ProviderQuotaReplaceReported(report) = quota
+            .finish_fetch(
+                provider,
+                epoch,
+                seq,
+                tau_provider_codex::FullQuotaSnapshot {
+                    windows: vec![full],
+                },
+                UnixMillis::new(2),
+            )
+            .expect("full")
+        else {
+            panic!("replacement")
+        };
+        assert_eq!(report.windows[0].server_offset_ms.is_some(), trusted);
+        assert_eq!(
+            report.windows[0]
+                .remaining_seconds_at_timing_anchor
+                .is_some(),
+            trusted
+        );
+    }
 }
 
 /// First-party replace, patch, and coordinator-generated clear observations use

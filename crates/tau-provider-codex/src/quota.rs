@@ -321,11 +321,18 @@ pub(crate) fn parse_ws_event_value(value: &serde_json::Value) -> Option<RollingQ
             let Some(window) = window else {
                 continue;
             };
+            let limit_window_seconds = match window.window_minutes {
+                Some(minutes) => {
+                    let Some(seconds) = minutes.checked_mul(60) else {
+                        continue;
+                    };
+                    Some(seconds)
+                }
+                None => None,
+            };
             let raw = RawWindow {
                 used_percent: window.used_percent,
-                limit_window_seconds: window
-                    .window_minutes
-                    .and_then(|minutes| minutes.checked_mul(60)),
+                limit_window_seconds,
                 reset_after_seconds: None,
                 reset_at: window.reset_at,
             };

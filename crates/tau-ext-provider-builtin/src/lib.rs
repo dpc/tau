@@ -40,6 +40,7 @@ mod prompt_oauth;
 mod provider_admission;
 mod provider_episode_pins;
 mod provider_images;
+mod quota_refresh;
 use prompt_backend::handle_prompt_backend;
 mod provider_catalog;
 mod provider_settings_validation;
@@ -315,6 +316,9 @@ const QUOTA_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 struct QuotaWindowRecord {
     window: tau_proto::ProviderQuotaWindow,
     updated_sequence: tau_proto::ProviderQuotaSequence,
+    /// A sparse patch may inherit a reset, but cannot use it to confirm a
+    /// cycle.
+    explicit_reset: bool,
 }
 
 struct QuotaProfileState {
@@ -327,6 +331,10 @@ struct QuotaProfileState {
     last_fetch_started: Option<Instant>,
     refresh_generation: u64,
     failure_attempt: u8,
+    /// Only this Secret request can act on the current refresh generation.
+    credential_read: Option<quota_refresh::Pending>,
+    /// Retry budget separate from account usage fetch failures.
+    credential_failures: u8,
 }
 
 /// Single-runtime-loop quota epoch, merge, and fetch-coalescing owner.
@@ -382,6 +390,8 @@ impl QuotaCoordinator {
                 last_fetch_started: None,
                 refresh_generation: 0,
                 failure_attempt: 0,
+                credential_read: None,
+                credential_failures: 0,
             },
         );
         Some(Event::ProviderQuotaReplaceReported(
@@ -413,14 +423,7 @@ impl QuotaCoordinator {
             .get(provider)
             .into_iter()
             .flat_map(|current| current.windows.values())
-            .filter_map(|record| {
-                let (remaining, anchor) = (
-                    record.window.remaining_seconds_at_timing_anchor?,
-                    record.window.timing_anchor_observed_at_unix_ms?,
-                );
-                let age = i64::try_from(elapsed_seconds_since(anchor, now)).ok()?;
-                u64::try_from(remaining.get().saturating_sub(age)).ok()
-            })
+            .filter_map(|record| record.remaining_seconds(now))
             .map(|seconds| Duration::from_secs(seconds).saturating_add(Duration::from_secs(1)))
             .min()
             .unwrap_or(QUOTA_REFRESH_INTERVAL)
@@ -436,18 +439,11 @@ impl QuotaCoordinator {
         tau_proto::ProviderQuotaSequence,
     )> {
         let current = self.profiles.get_mut(provider)?;
-        let reset_due = current.windows.values().any(|record| {
-            record
-                .window
-                .remaining_seconds_at_timing_anchor
-                .zip(record.window.timing_anchor_observed_at_unix_ms)
-                .is_some_and(|(remaining, anchor)| {
-                    let age_seconds = elapsed_seconds_since(anchor, UnixMillis::new(now_ms()));
-                    u64::try_from(remaining.get())
-                        .ok()
-                        .is_none_or(|remaining| remaining <= age_seconds)
-                })
-        });
+        let now = UnixMillis::new(now_ms());
+        let reset_due = current
+            .windows
+            .values()
+            .any(|record| record.remaining_seconds(now) == Some(0));
         if current.fetch_in_flight
             || current.last_fetch_started.is_some_and(|started| {
                 started.elapsed() < QUOTA_FETCH_MIN_INTERVAL
@@ -472,6 +468,7 @@ impl QuotaCoordinator {
         if &current.epoch != epoch {
             return None;
         }
+        current.credential_read = None;
         current.refresh_generation = current.refresh_generation.saturating_add(1);
         Some(current.refresh_generation)
     }
@@ -529,10 +526,10 @@ impl QuotaCoordinator {
             record.updated_sequence > fetch_start_sequence || fetched.contains_key(key)
         });
         for (key, window) in fetched {
-            if candidate
-                .get(&key)
-                .is_some_and(|record| record.updated_sequence > fetch_start_sequence)
+            if let Some(record) = candidate.get_mut(&key)
+                && record.updated_sequence > fetch_start_sequence
             {
+                record.reconcile_timing(&window);
                 continue;
             }
             candidate.insert(
@@ -540,6 +537,7 @@ impl QuotaCoordinator {
                 QuotaWindowRecord {
                     window,
                     updated_sequence: current.sequence.saturating_next(),
+                    explicit_reset: true,
                 },
             );
         }
@@ -613,6 +611,7 @@ impl QuotaCoordinator {
                 window_id: sparse.window_id.clone(),
             };
             let previous = current.windows.get(&key).map(|record| &record.window);
+            let explicit_reset = sparse.reset_at_unix_seconds.is_some();
             let Some(window) = merge_sparse_quota_window(previous, sparse, observed_at_unix_ms)
             else {
                 continue;
@@ -622,6 +621,7 @@ impl QuotaCoordinator {
                 QuotaWindowRecord {
                     window: window.clone(),
                     updated_sequence: sequence,
+                    explicit_reset,
                 },
             );
             windows.push(window);
@@ -780,9 +780,60 @@ fn automatic_retry_identity_matches(
     }
 }
 
-/// Converts two Unix-millisecond observations into the elapsed whole seconds.
-fn elapsed_seconds_since(anchor: UnixMillis, now: UnixMillis) -> u64 {
-    now.get().saturating_sub(anchor.get()).div_ceil(1_000)
+impl QuotaWindowRecord {
+    /// Scheduling still needs elapsed resets after display trust expires.
+    fn remaining_seconds(&self, now: UnixMillis) -> Option<u64> {
+        let remaining = self.window.remaining_seconds_at_timing_anchor?;
+        let anchor = self.window.timing_anchor_observed_at_unix_ms?;
+        let age = now.get().saturating_sub(anchor.get()).div_ceil(1_000);
+        Some(
+            u64::try_from(remaining.get())
+                .unwrap_or_default()
+                .saturating_sub(age),
+        )
+    }
+
+    /// The rolling update owns usage and its timestamp. Only a full snapshot
+    /// for the same cycle can renew its two paired clock observations.
+    fn reconcile_timing(&mut self, full: &tau_proto::ProviderQuotaWindow) {
+        let rolling = &mut self.window;
+        if !compatible_quota_cycle(full, rolling) {
+            set_quota_timing(rolling, None);
+        } else if self.explicit_reset
+            && full.reset_at_unix_seconds.is_some()
+            && full.remaining_seconds_at_timing_anchor.is_some()
+        {
+            set_quota_timing(rolling, Some(full));
+        }
+    }
+}
+
+/// A later absolute timestamp alone cannot prove rollover. Keep unexpected
+/// drops and cycle changes neutral until reconciled by a new account read.
+fn compatible_quota_cycle(
+    previous: &tau_proto::ProviderQuotaWindow,
+    next: &tau_proto::ProviderQuotaWindow,
+) -> bool {
+    previous.window_seconds == next.window_seconds
+        && next.used_basis_points.saturating_add(100) >= previous.used_basis_points
+        && match (previous.reset_at_unix_seconds, next.reset_at_unix_seconds) {
+            (Some(old), Some(new)) => old.get().abs_diff(new.get()) <= 60,
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn set_quota_timing(
+    window: &mut tau_proto::ProviderQuotaWindow,
+    source: Option<&tau_proto::ProviderQuotaWindow>,
+) {
+    window.remaining_seconds_at_timing_anchor =
+        source.and_then(|s| s.remaining_seconds_at_timing_anchor);
+    window.timing_anchor_observed_at_unix_ms =
+        source.and_then(|s| s.timing_anchor_observed_at_unix_ms);
+    window.server_offset_ms = source.and_then(|s| s.server_offset_ms);
+    window.server_offset_observed_at_unix_ms =
+        source.and_then(|s| s.server_offset_observed_at_unix_ms);
 }
 
 fn full_quota_window(
@@ -825,44 +876,13 @@ fn merge_sparse_quota_window(
     sparse: tau_provider_codex::QuotaWindowObservation,
     observed_at_unix_ms: UnixMillis,
 ) -> Option<tau_proto::ProviderQuotaWindow> {
-    let duration_changed = previous.is_some_and(|previous| {
-        sparse
-            .window_seconds
-            .is_some_and(|seconds| seconds != previous.window_seconds)
-    });
     let window_seconds = sparse
         .window_seconds
         .or_else(|| previous.map(|window| window.window_seconds))?;
     let reset_at_unix_seconds = sparse
         .reset_at_unix_seconds
         .or_else(|| previous.and_then(|window| window.reset_at_unix_seconds));
-    let unsafe_usage_decrease = previous.is_some_and(|previous| {
-        sparse.used_basis_points.saturating_add(100) < previous.used_basis_points
-    });
-    let reset_transition_trusted = previous.is_none_or(|previous| {
-        let (Some(old), Some(new)) = (previous.reset_at_unix_seconds, sparse.reset_at_unix_seconds)
-        else {
-            return true;
-        };
-        if old.get().abs_diff(new.get()) <= 60 {
-            return true;
-        }
-        if new < old {
-            return false;
-        }
-        let old_remaining = previous
-            .remaining_seconds_at_timing_anchor
-            .zip(previous.timing_anchor_observed_at_unix_ms)
-            .map(|(remaining, anchor)| {
-                let age_seconds = i64::try_from(elapsed_seconds_since(anchor, observed_at_unix_ms))
-                    .unwrap_or(i64::MAX);
-                remaining.get().saturating_sub(age_seconds)
-            });
-        old_remaining.is_some_and(|remaining| remaining <= 5 * 60)
-    });
-    let timing_trusted = !duration_changed && !unsafe_usage_decrease && reset_transition_trusted;
-    let retain_relative = timing_trusted && sparse.reset_at_unix_seconds.is_none();
-    Some(tau_proto::ProviderQuotaWindow {
+    let mut window = tau_proto::ProviderQuotaWindow {
         key: tau_proto::ProviderQuotaWindowKey {
             limit_id: sparse.limit_id,
             window_id: sparse.window_id,
@@ -871,19 +891,17 @@ fn merge_sparse_quota_window(
         usage_observed_at_unix_ms: observed_at_unix_ms,
         window_seconds,
         reset_at_unix_seconds,
-        remaining_seconds_at_timing_anchor: retain_relative
-            .then(|| previous.and_then(|window| window.remaining_seconds_at_timing_anchor))
-            .flatten(),
-        timing_anchor_observed_at_unix_ms: retain_relative
-            .then(|| previous.and_then(|window| window.timing_anchor_observed_at_unix_ms))
-            .flatten(),
-        server_offset_ms: timing_trusted
-            .then(|| previous.and_then(|window| window.server_offset_ms))
-            .flatten(),
-        server_offset_observed_at_unix_ms: timing_trusted
-            .then(|| previous.and_then(|window| window.server_offset_observed_at_unix_ms))
-            .flatten(),
-    })
+        remaining_seconds_at_timing_anchor: None,
+        timing_anchor_observed_at_unix_ms: None,
+        server_offset_ms: None,
+        server_offset_observed_at_unix_ms: None,
+    };
+    if let Some(old) = previous
+        && compatible_quota_cycle(old, &window)
+    {
+        set_quota_timing(&mut window, Some(old));
+    }
+    Some(window)
 }
 
 /// Default number of provider prompts allowed to execute concurrently.
@@ -3072,7 +3090,9 @@ where
                         }
                         if let tau_proto::HarnessOutputMessage::ExtensionDataResult(result) = frame
                         {
-                            runtime.state_mut().handle_extension_data_result(*result)?;
+                            runtime
+                                .state_mut()
+                                .route_credential_result(*result, &handle)?;
                             runtime
                                 .state_mut()
                                 .drain_workers_and_start_prompts(&handle)?;
@@ -3278,6 +3298,7 @@ where
         &mut self,
         handle: &ClientHandle,
     ) -> ClientResult<BuiltinProviderProfiles> {
+        self.supersede_quota_reads(None);
         let mut profiles = (self.load_prompt_profiles)(None);
         profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
@@ -3303,6 +3324,7 @@ where
         provider: &ProviderName,
         handle: &ClientHandle,
     ) -> ClientResult<BuiltinProviderProfiles> {
+        self.supersede_quota_reads(Some(provider));
         let mut profiles = (self.load_prompt_profiles)(Some(provider));
         profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
@@ -3917,6 +3939,7 @@ where
         }
         let settings_started = receipt_observation.as_ref().map(|_| Instant::now());
         let provider = kind.model().provider.clone();
+        self.supersede_quota_reads(Some(&provider));
         let profiles = load_fresh_provider_profiles(
             &mut self.load_prompt_profiles,
             &self.configuration.codemode,
@@ -3969,12 +3992,14 @@ where
     }
 
     /// Arms the finite deadline for one already-sent credential RPC.
-    fn arm_prompt_credential_timeout(&self, request_id: String) {
+    fn arm_prompt_credential_timeout(&self, request_id: String) -> Instant {
+        let deadline = Instant::now() + PROMPT_CREDENTIAL_RPC_TIMEOUT;
         self.credential_admission
             .deadlines
             .as_ref()
             .expect("credential deadline scheduler starts with the runtime waker")
-            .schedule(request_id, Instant::now() + PROMPT_CREDENTIAL_RPC_TIMEOUT);
+            .schedule(request_id, deadline);
+        deadline
     }
 
     /// Records one asynchronous Secret reply for later FIFO admission.
@@ -4728,6 +4753,7 @@ where
             }
             self.credential_admission.oauth_refreshes.clear();
             self.credential_admission.oauth_rpcs.clear();
+            self.supersede_quota_reads(None);
             if let Some(deadlines) = &self.credential_admission.deadlines {
                 deadlines.cancel_all();
             }
@@ -4846,6 +4872,10 @@ where
                     self.handle_prompt_oauth_refresh_finished(key, owner, result)?;
                 }
                 Ok(WorkerMessage::PromptCredentialRpcTimedOut { request_id }) => {
+                    if let Some((provider, _)) = self.take_quota_read(&request_id) {
+                        self.retry_quota_read(provider);
+                        continue;
+                    }
                     if let Some(admission) = self
                         .credential_admission
                         .admissions
@@ -5114,50 +5144,6 @@ where
                     let delay = self.quota.failure_delay(&provider);
                     self.schedule_quota_refresh(provider, profile_epoch, delay);
                 }
-            }
-        }
-        Ok(())
-    }
-
-    /// Reconciles a due quota refresh only while its profile epoch and
-    /// scheduling generation still own it, reloading the selected profile
-    /// before any fetch.
-    fn refresh_quota_if_current(
-        &mut self,
-        provider: ProviderName,
-        profile_epoch: tau_proto::ProviderQuotaEpoch,
-        refresh_generation: u64,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        if self
-            .quota
-            .refresh_is_current(&provider, &profile_epoch, refresh_generation)
-        {
-            let mut profiles = self.load_selected_profile(&provider, handle)?;
-            let observes_oauth_refresh = profiles.chatgpt_credential_reference(&provider).is_some();
-            let config = models_for_profiles(&profiles)
-                .into_iter()
-                .find(|model| model.id.provider == provider)
-                .and_then(|model| {
-                    resolve_responses_backend(
-                        &model.id,
-                        &mut profiles,
-                        &mut self.oauth_refresh_rejections,
-                        self.codex_runtime.network(),
-                        self.extension_data_client.as_ref(),
-                    )
-                });
-            self.observe_selected_oauth_resolution(&provider, observes_oauth_refresh, handle)?;
-            if let Some(config) = config {
-                let started = self.ensure_quota_profile(&provider, &config, handle)?;
-                if !started && let Some(epoch) = self.quota.profile_epoch(&provider) {
-                    self.schedule_quota_refresh(provider, epoch, QUOTA_FETCH_MIN_INTERVAL);
-                }
-            } else if let Some(event) = self.quota.clear_profile(&provider) {
-                self.clear_prewarm_profile(&provider);
-                handle.send(quota_report_message(event))?;
-            } else {
-                self.clear_prewarm_profile(&provider);
             }
         }
         Ok(())

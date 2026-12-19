@@ -2,6 +2,16 @@ use std::{io as path_std_io, net as path_std_net, sync as path_std_sync};
 
 use super::*;
 
+#[test]
+fn rolling_duration_overflow_is_not_an_omitted_duration() {
+    let observation = parse_ws_event(
+        r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":10,"window_minutes":9223372036854775807},"secondary":{"used_percent":45}}}"#
+    ).expect("valid sibling");
+    assert_eq!(observation.windows.len(), 1);
+    assert_eq!(observation.windows[0].window_id.as_str(), "secondary");
+    assert_eq!(observation.windows[0].window_seconds, None);
+}
+
 /// The full account read uses the isolated `/wham/usage` endpoint and sends
 /// bearer/account headers while returning only normalized quota facts.
 #[test]
