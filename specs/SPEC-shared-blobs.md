@@ -255,9 +255,10 @@ explicit local operator action, not a generic notice or diagnostic projection.
 
 A durable image result records the prepared blob's descriptor without pinning
 the blob. Ordinary shared-blob cleanup can remove the bytes while the journal
-continues to replay. For an Open that opts into a distinct not-found response,
-the store returns it only after a complete lookup finds no object in either
-catalog. A damaged object or failed lookup does not establish absence.
+continues to replay. `Open` returns `NotFound` only after it confirms the blob
+is absent from both local catalogs and, if sharing is enabled, the peer lookup
+confirms absence too. A damaged object or failed lookup does not establish
+absence.
 
 Existing transcript roots from older harnesses protect their bytes until
 whole-history deletion. New image results neither create roots nor migrate

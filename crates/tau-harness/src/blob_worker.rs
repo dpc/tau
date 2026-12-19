@@ -99,7 +99,8 @@ impl BlobJob {
                     client.runtime.clone().spawn(async move {
                         let fallback = match client.fetch(&key, &self.alive).await {
                             Ok(true) => BlobError::Unavailable,
-                            Ok(false) => self.missing(),
+                            Ok(false) if open => BlobError::NotFound,
+                            Ok(false) => BlobError::Unavailable,
                             Err(error) => error,
                         };
                         self.route = Route::Returned(key, open, fallback);
@@ -131,20 +132,6 @@ impl BlobJob {
             },
             _permit: self.permit,
         }))
-    }
-
-    fn missing(&self) -> BlobError {
-        if matches!(
-            self.request.op,
-            tau_proto::BlobOp::Open {
-                report_missing: true,
-                ..
-            }
-        ) {
-            BlobError::NotFound
-        } else {
-            BlobError::Unavailable
-        }
     }
 }
 
@@ -375,7 +362,7 @@ impl BlobWorker {
     ) -> Result<(), BlobError> {
         let permit = self.reserve()?;
         let route = match (client, &request.op) {
-            (Some(c), tau_proto::BlobOp::Open { key, .. }) => {
+            (Some(c), tau_proto::BlobOp::Open { key }) => {
                 Route::Initial(c, self.tx.clone(), key.clone(), true)
             }
             (Some(c), tau_proto::BlobOp::Stat { key }) => {

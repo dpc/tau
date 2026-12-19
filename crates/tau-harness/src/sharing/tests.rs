@@ -272,7 +272,7 @@ pub(crate) fn loopback_pair(a: &Path, b: &Path) -> io::Result<(Lease, Lease)> {
 /// Complete a real worker lookup after the stub observes its local miss.
 async fn fetch_reply(
     status: u8,
-    open: Option<bool>,
+    open: bool,
     publish: bool,
 ) -> io::Result<Result<tau_proto::BlobValue, tau_proto::BlobError>> {
     use tau_proto::{BlobDescriptor, BlobIdentity, BlobOp, BlobRequest};
@@ -293,12 +293,10 @@ async fn fetch_reply(
     let request = BlobRequest {
         expected_session_id: "session".parse().expect("session"),
         request_id: "request".parse().expect("id"),
-        op: match open {
-            Some(report_missing) => BlobOp::Open {
-                key,
-                report_missing,
-            },
-            None => BlobOp::Stat { key },
+        op: if open {
+            BlobOp::Open { key }
+        } else {
+            BlobOp::Stat { key }
         },
     };
     worker
@@ -337,11 +335,11 @@ async fn sharing_fetch_local_publication_wins() -> io::Result<()> {
     use tau_proto::BlobValue;
     for status in [0, 1, 2, 3] {
         assert!(matches!(
-            fetch_reply(status, None, true).await?,
+            fetch_reply(status, false, true).await?,
             Ok(BlobValue::Descriptor(_))
         ));
         assert!(matches!(
-            fetch_reply(status, Some(true), true).await?,
+            fetch_reply(status, true, true).await?,
             Ok(BlobValue::Opened { .. })
         ));
     }
@@ -352,16 +350,16 @@ async fn sharing_fetch_local_publication_wins() -> io::Result<()> {
 async fn sharing_fetch_absence_requires_complete_negative() -> io::Result<()> {
     use tau_proto::BlobError;
     for status in [3, 0, 1, 2] {
-        for open in [Some(true), Some(false), None] {
+        for open in [true, false] {
             let expected = match (status, open) {
-                (1, Some(true)) => BlobError::NotFound,
+                (1, true) => BlobError::NotFound,
                 (3, _) => BlobError::Busy,
                 _ => BlobError::Unavailable,
             };
             assert_eq!(
                 fetch_reply(status, open, false).await?,
                 Err(expected),
-                "{status} {open:?}"
+                "{status} {open}"
             );
         }
     }

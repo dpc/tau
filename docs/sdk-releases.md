@@ -12,6 +12,11 @@ The harness rejects 29.x extensions before Configure. Upgrade both harnesses
 for inter-session messaging. UI attachment remains best-effort across majors;
 upgrade the UI for blob operations.
 
+Use `BlobOp::Open { key }` and remove `report_missing` from your calls.
+`Open` returns `BlobError::NotFound` only after it confirms the blob is absent.
+It still reports integrity, permission, and I/O failures separately. `Stat`
+behaves as before.
+
 By default, protocol 30 refuses to open journals marked 29.x and leaves them
 intact. Use the [opt-in startup reset](session-startup.md#opt-in-reset-after-protocol-upgrades)
 only if you intend to discard the selected session.

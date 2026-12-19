@@ -58,7 +58,6 @@ impl BlobDownload {
         }
         let Some(read) = &self.read else {
             return Some(BlobOp::Open {
-                report_missing: true,
                 key: self.key.clone(),
             });
         };

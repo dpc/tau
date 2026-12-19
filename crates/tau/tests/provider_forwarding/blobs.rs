@@ -144,22 +144,10 @@ fn recursive_blob_projection_uses_only_the_root_store() {
         Err(BlobError::Permission)
     );
     let missing: tau_proto::BlobKey = "abcdef0123456789abcdef01".parse().expect("key");
-    for report_missing in [true, false] {
-        assert_eq!(
-            call(
-                &leaf.connect(),
-                BlobOp::Open {
-                    key: missing.clone(),
-                    report_missing
-                }
-            ),
-            Err(if report_missing {
-                BlobError::NotFound
-            } else {
-                BlobError::Unavailable
-            })
-        );
-    }
+    assert_eq!(
+        call(&leaf.connect(), BlobOp::Open { key: missing }),
+        Err(BlobError::NotFound)
+    );
 
     // A local peer knowing an ID cannot borrow another stream's authority.
     let first = leaf.connect();

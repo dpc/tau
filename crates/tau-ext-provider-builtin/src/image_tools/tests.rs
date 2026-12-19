@@ -594,7 +594,6 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
         assert_eq!(
             ops[1 + index * 3],
             &BlobOp::Open {
-                report_missing: true,
                 key: descriptor(bytes).key
             }
         );

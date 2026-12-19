@@ -853,7 +853,7 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
             HarnessInputMessage::BlobRequest(request) => {
                 assert_eq!(request.expected_session_id.as_str(), "upload-session");
                 let value = match request.op {
-                    BlobOp::Open { key, .. } => {
+                    BlobOp::Open { key } => {
                         assert_eq!(key, original_key);
                         BlobValue::Opened {
                             read: "original-read".parse().expect("read"),
@@ -1030,7 +1030,7 @@ fn audio_pending_and_terminal_rows_keep_only_the_validated_source() {
     for frame in frames {
         let (id, display) = match frame {
             HarnessInputMessage::BlobRequest(request) => {
-                assert!(matches!(request.op, BlobOp::Open { key: opened, .. } if opened == key));
+                assert!(matches!(request.op, BlobOp::Open { key: opened } if opened == key));
                 opens += 1;
                 continue;
             }

@@ -219,13 +219,7 @@ fn drive_blobs(
                         HarnessOutputMessage::BlobResult(Box::new(tau_proto::BlobResult {
                             request_id: request.request_id.clone(),
                             result: if missing {
-                                assert!(matches!(
-                                    &request.op,
-                                    tau_proto::BlobOp::Open {
-                                        report_missing: true,
-                                        ..
-                                    }
-                                ));
+                                assert!(matches!(&request.op, tau_proto::BlobOp::Open { .. }));
                                 Err(tau_proto::BlobError::NotFound)
                             } else {
                                 images::blob_reply(&request.op, &images::png())

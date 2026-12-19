@@ -145,13 +145,7 @@ impl BlobStore {
                 let _lock = self.lock(false)?;
                 Ok(BlobValue::Descriptor(self.descriptor(&key)?))
             }
-            BlobOp::Open {
-                key,
-                report_missing,
-            } => self.open(connection, key).map_err(|error| match error {
-                BlobError::NotFound if !report_missing => BlobError::Unavailable,
-                other => other,
-            }),
+            BlobOp::Open { key } => self.open(connection, key),
             BlobOp::Read {
                 read,
                 offset,

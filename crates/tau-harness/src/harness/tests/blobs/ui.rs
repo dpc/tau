@@ -233,7 +233,6 @@ fn sharing_blob_two_roots() -> std::io::Result<()> {
         .expect("valid sharing fixture");
     let open = |descriptor: &BlobDescriptor| BlobOp::Open {
         key: descriptor.key.clone(),
-        report_missing: true,
     };
     assert_eq!(run(open(&missing)), Err(BlobError::NotFound));
     let BlobValue::Opened { descriptor, read } =

@@ -137,7 +137,7 @@ esac
                 In::BlobRequest(req) => {
                     let reply = match req.op {
                         BlobOp::Available | BlobOp::Close { .. } => BlobValue::Done,
-                        BlobOp::Open { key, .. } => {
+                        BlobOp::Open { key } => {
                             reading = opens;
                             opens += 1;
                             let descriptor = descriptor(inputs[reading]);

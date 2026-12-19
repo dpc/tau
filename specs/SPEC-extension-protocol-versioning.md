@@ -12,7 +12,8 @@ Protocol 30.0 starts a new compatibility generation. It inherits the optional
 features introduced through 29.65. Their historical minor thresholds describe
 individual wire shapes, not permission to operate across majors. Configured
 extensions must rebuild together. UI admission stays best-effort; UI blob
-operations require the same major.
+operations require the same major. `BlobOp::Open` takes only `key`. It returns
+`NotFound` only after it confirms the blob is absent.
 
 Protocol 29.65 adds optional recall intent and a recalled flag on initial
 prompt failures. Older peers may omit or ignore them. The CLI requires 29.65
@@ -399,11 +400,6 @@ deliveries. Older subscribers ignore it. Freshness is relative to the harness
 run that delivers the start, not the subscriber's connection. Consumers that
 require fresh triggers treat a missing field as unknown, including on older
 harnesses and on replay.
-
-Protocol 29.6 lets `BlobOp::Open` opt into `NotFound` with `report_missing`.
-Older clients omit the flag and receive `Unavailable` for missing blobs. Older
-harnesses ignore the flag and cannot confirm absence. The provider substitutes
-an unavailable image marker only when it can confirm absence.
 
 Protocol 29.5 adds optional `display_text` to delivered-message reports and
 facts. Older peers ignore it and keep using the delivered `text` in transcripts.
