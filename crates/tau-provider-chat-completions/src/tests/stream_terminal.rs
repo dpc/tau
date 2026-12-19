@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use serde_json::{Value, json};
 
 use super::*;
@@ -26,7 +28,7 @@ fn run_stream(
 ) -> AttemptOutcome {
     let mut body = String::new();
     for event in events {
-        body.push_str(&format!("data: {event}\n\n"));
+        let _ = write!(&mut body, "data: {event}\n\n");
     }
     body.push_str(tail);
     let server = spawn_sse_server(body);
