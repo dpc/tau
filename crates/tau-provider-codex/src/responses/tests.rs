@@ -7066,3 +7066,39 @@ fn audio_results_follow_the_exact_astra_route() {
         }
     }
 }
+
+#[test]
+fn relay_upgrade_failures_keep_retry_policy_across_hops() {
+    for (status, code, class) in [
+        (503, "upgrade_required", Some(RetryClass::Unknown)),
+        (422, "invalid_prompt", None),
+        (426, "upgrade_required", None),
+        (429, "rate_limit_exceeded", Some(RetryClass::Throttle)),
+        (503, "server_error", Some(RetryClass::Overload)),
+    ] {
+        let mut event = serde_json::json!({"type":"error","status":status,"error":{"code":code,"resets_in_seconds":7}});
+        for _ in 0..2 {
+            event = relay::sanitized_failure(&event);
+            let error = stream_error_event(
+                &event,
+                path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
+            );
+            assert_eq!(
+                error.retry_decision().map(|decision| decision.class),
+                class,
+                "{event}"
+            );
+            if class.is_none() {
+                assert_eq!(
+                    error.failure_kind(),
+                    Some(tau_proto::ProviderFailureKind::RequestRejected)
+                );
+            } else if status == 429 {
+                assert_eq!(
+                    error.retry_decision().expect("retry").retry_after,
+                    Some(path_std_time::Duration::from_secs(7))
+                );
+            }
+        }
+    }
+}

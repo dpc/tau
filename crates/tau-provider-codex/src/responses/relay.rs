@@ -171,6 +171,7 @@ pub fn sanitized_failure(event: &Value) -> Value {
                 || matches!(
                     *code,
                     "context_length_exceeded"
+                        | "upgrade_required"
                         | "websocket_connection_limit_reached"
                         | "previous_response_not_found"
                         | "previous_response_id_not_found"

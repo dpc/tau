@@ -42,9 +42,13 @@ pub(super) async fn serve(
     spawn_blocking(move || {
         let mut input = Read::chain(&head[..], reader);
         let mut buffer = [0; 16384];
+        let mut forwarding = true;
         while let Ok(n @ 1..) = input.read(&mut buffer) {
-            if runtime.block_on(tx.write_all(&buffer[..n])).is_err() {
-                break;
+            // During a graceful drain the peer may still be uploading its
+            // next create. Return credit until EOF or the HTTP guard's reset
+            // so it can finish writing and read our final response and FIN.
+            if forwarding {
+                forwarding = runtime.block_on(tx.write_all(&buffer[..n])).is_ok();
             }
         }
         let _ = runtime.block_on(tx.shutdown());
@@ -65,10 +69,20 @@ pub(super) async fn serve(
     let mut stop = service.stop.subscribe();
     tokio::select! {
         biased;
-        _=stop.wait_for(|s|*s)=>return,
-        _=session(client,native,service,scope)=>(),
+        _ = stop.wait_for(|s| *s) => (),
+        _ = async {
+            if let Exit::Drain = session(client, native, service, scope).await {
+                let _ = timeout(WRITE, drain).await;
+            }
+        } => (),
     }
-    let _ = timeout(WRITE, drain).await;
+}
+
+enum Exit {
+    /// A terminal frame may still be queued in the bridge.
+    Drain,
+    /// Drop the HTTP reset guard now, interrupting both SDK workers.
+    Reset,
 }
 
 async fn session(
@@ -76,7 +90,7 @@ async fn session(
     native: &Native,
     service: &Service,
     scope: Option<&str>,
-) -> Option<()> {
+) -> Exit {
     let mut thread = None;
     let config = WebSocketConfig::default()
         .max_message_size(Some(16_000_000))
@@ -96,68 +110,64 @@ async fn session(
         },
         Some(config),
     );
-    let mut down = timeout(Duration::from_secs(15), upgrade).await.ok()?.ok()?;
-    let thread = thread?;
+    let (Ok(Ok(mut down)), Some(thread)) =
+        (timeout(Duration::from_secs(15), upgrade).await, thread)
+    else {
+        return Exit::Reset;
+    };
+    let mut idle_exit = Exit::Reset;
     let mut up = None;
     let mut generation = None;
     loop {
         let text = tokio::select! {
             biased;
-            _=retired(&mut generation)=>return None,
-            frame=upstream(&mut up)=>{
-                // Quota notifications and control frames can arrive between turns.
-                match frame? {
-                    Message::Ping(_) | Message::Pong(_)=>continue,
-                    Message::Text(text) if serde_json::from_str::<Value>(&text).ok()?["type"]=="codex.rate_limits"=>continue,
-                    _=>return None,
+            _ = retired(&mut generation) => return idle_exit,
+            keep = idle_upstream(&mut up) => if keep { continue } else { return idle_exit },
+            frame = down.next() => match frame {
+                Some(Ok(Message::Text(text))) => text,
+                Some(Ok(Message::Ping(bytes))) => {
+                    if let Some(socket) = up.as_mut()
+                        && send(socket, Message::Ping(bytes)).await.is_err()
+                    {
+                        return Exit::Reset;
+                    }
+                    continue;
                 }
-            }
-            frame=down.next()=>match frame?.ok()? {
-                Message::Text(text)=>text,
-                Message::Ping(bytes)=>{if let Some(socket)=up.as_mut(){send(socket,Message::Ping(bytes)).await?;}continue;}
-                Message::Pong(_)=>continue,
-                _=>return None,
+                Some(Ok(Message::Pong(_))) => continue,
+                _ => return Exit::Reset,
             }
         };
+        // From admission until another completion, only an explicitly
+        // enqueued final error warrants draining.
         let (model, mut ticket) = match admit(native, scope, &thread, &text) {
             Ok(turn) => turn,
-            Err(failure) => {
-                error(&mut down, failure).await;
-                return None;
+            Err(failure) => return error(&mut down, failure).await,
+        };
+        let setup = prepare(native, &model, &thread, service, up.is_none());
+        // Even a continuously readable stream of idle notifications must
+        // yield to the setup deadline, but not to dispatch on a dirty socket.
+        let deadline = tokio::time::sleep(Duration::from_secs(90));
+        tokio::pin!(setup, deadline);
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = retired(&mut generation) => return Exit::Reset,
+                _ = read_create_or_close(&mut down) => return Exit::Reset,
+                _ = &mut deadline => break Err((503, None)),
+                keep = idle_upstream(&mut up) => if !keep { return Exit::Reset },
+                result = &mut setup => break result,
             }
         };
-        let setup = async {
-            let resolved = native.resolve(&model).await.ok_or((503, None))?;
-            let idle = resolved.config.application_idle_timeout();
-            if up.is_none() {
-                let mut pin = resolved.generation;
-                let socket = tokio::select! {
-                    biased;
-                    _=retired(&mut pin)=>return Err((503,None)),
-                    result=wire::connect(&resolved.config,&thread,&service.network)=>result?,
-                };
-                up = Some(socket);
-                Ok((idle, pin))
-            } else {
-                Ok((idle, None))
-            }
-        };
-        let result = tokio::select! {
-            biased;
-            _=retired(&mut generation)=>return None,
-            _=read_create_or_close(&mut down)=>return None,
-            result=timeout(Duration::from_secs(90),setup)=>result.unwrap_or(Err((503,None))),
-        };
-        let (idle, pin) = match result {
+        let (idle, connected) = match result {
             Ok(pair) => pair,
             Err(failure) => {
                 ticket.outcome = Outcome::Failed;
                 drop(ticket);
-                error(&mut down, failure).await;
-                return None;
+                return error(&mut down, failure).await;
             }
         };
-        if pin.is_some() {
+        if let Some((socket, pin)) = connected {
+            up = Some(socket);
             generation = pin;
         }
         if *service.stop.borrow()
@@ -165,21 +175,52 @@ async fn session(
                 .as_ref()
                 .is_some_and(|g| !matches!(g.has_changed(), Ok(false)))
         {
-            return None;
+            return Exit::Reset;
         }
-        let socket = up.as_mut()?;
+        let socket = up.as_mut().expect("connected or reused");
         tokio::select! {
             biased;
-            _=retired(&mut generation)=>return None,
-            done=turn(socket,&mut down,Message::Text(text),ticket,idle)=>done?,
+            _ = retired(&mut generation) => return Exit::Reset,
+            done = turn(socket, &mut down, Message::Text(text), ticket, idle) => match done {
+                Ok(()) => idle_exit = Exit::Drain,
+                Err(exit) => return exit,
+            },
         }
     }
 }
 
-async fn upstream(up: &mut Option<Up>) -> Option<Message> {
-    match up {
-        Some(up) => up.next().await?.ok(),
-        None => std::future::pending().await,
+async fn prepare(
+    native: &Native,
+    model: &str,
+    thread: &str,
+    service: &Service,
+    needs_connect: bool,
+) -> Result<(Duration, Option<(Up, Generation)>), Failure> {
+    let resolved = native.resolve(model).await.ok_or((503, None))?;
+    let idle = resolved.config.application_idle_timeout();
+    if !needs_connect {
+        return Ok((idle, None));
+    }
+    let mut pin = resolved.generation;
+    let socket = tokio::select! {
+        biased;
+        _ = retired(&mut pin) => return Err((503, None)),
+        result = wire::connect(&resolved.config, thread, &service.network) => result?,
+    };
+    Ok((idle, Some((socket, pin))))
+}
+
+/// Only quota notifications and control frames are valid between turns,
+/// including while waiting for credentials for a reused socket.
+async fn idle_upstream(up: &mut Option<Up>) -> bool {
+    let Some(socket) = up else {
+        return std::future::pending().await;
+    };
+    match socket.next().await {
+        Some(Ok(Message::Ping(_) | Message::Pong(_))) => true,
+        Some(Ok(Message::Text(text))) => serde_json::from_str::<Value>(&text)
+            .is_ok_and(|event| event["type"] == "codex.rate_limits"),
+        _ => false,
     }
 }
 async fn retired(pin: &mut Generation) {
@@ -215,18 +256,29 @@ fn admit(
 async fn send<S: futures_util::Sink<Message> + Unpin>(
     socket: &mut S,
     frame: Message,
-) -> Option<()> {
-    timeout(WRITE, socket.send(frame)).await.ok()?.ok()
+) -> Result<(), Exit> {
+    match timeout(WRITE, socket.send(frame)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Exit::Reset),
+    }
 }
-async fn error(down: &mut Down, (status, retry): Failure) {
+async fn error(down: &mut Down, (status, retry): Failure) -> Exit {
     let code = match status {
         429 => "rate_limit_exceeded",
         401 | 403 => "authentication_error",
-        400 | 404 | 413 => "invalid_prompt",
+        426 => "upgrade_required",
+        400 | 404 | 413 | 422 => "invalid_prompt",
         _ => "server_error",
     };
     let body = json!({"type":"error","status":status,"error":{"code":code,"message":"forwarding unavailable","resets_in_seconds":retry}});
-    send(down, Message::text(body.to_string())).await;
+    final_error(down, body).await
+}
+
+async fn final_error(down: &mut Down, body: Value) -> Exit {
+    match send(down, Message::text(body.to_string())).await {
+        Ok(()) => Exit::Drain,
+        Err(exit) => exit,
+    }
 }
 
 async fn turn(
@@ -235,44 +287,47 @@ async fn turn(
     request: Message,
     mut ticket: Ticket,
     idle: Duration,
-) -> Option<()> {
+) -> Result<(), Exit> {
     // A large create can backpressure a Unix pair before the first event.
     // Observe cancellation even when the upstream has stopped reading.
     tokio::select! {
         biased;
-        _ = read_create_or_close(down) => return None,
-        result = async {ticket.dispatch(); send(up,request).await} => if result.is_none(){
-            ticket.outcome=Outcome::Failed;
-            return None;
+        _ = read_create_or_close(down) => return Err(Exit::Reset),
+        result = async { ticket.dispatch(); send(up, request).await } => if result.is_err() {
+            ticket.outcome = Outcome::Failed;
+            return Err(Exit::Reset);
         },
     }
     let mut deadline = Deadline::now() + idle;
     loop {
         let frame = tokio::select! {
             biased;
-            frame=down.next()=>match frame?.ok()? {
-                Message::Ping(bytes)=>{send(up,Message::Ping(bytes)).await?;continue;}
-                Message::Pong(_)=>continue,
-                _=>return None,
+            frame = down.next() => match frame {
+                Some(Ok(Message::Ping(bytes))) => {
+                    send(up, Message::Ping(bytes)).await?;
+                    continue;
+                }
+                Some(Ok(Message::Pong(_))) => continue,
+                _ => return Err(Exit::Reset),
             },
-            frame=timeout_at(deadline,up.next())=>frame,
+            frame = timeout_at(deadline, up.next()) => frame,
         };
         let text = match frame {
             Ok(Some(Ok(Message::Text(text)))) => text,
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
             _ => {
                 ticket.outcome = Outcome::Failed;
-                return None;
+                return Err(Exit::Reset);
             }
         };
         deadline = Deadline::now() + idle;
         let Ok(event) = serde_json::from_str::<Value>(&text) else {
             ticket.outcome = Outcome::Failed;
-            return None;
+            return Err(Exit::Reset);
         };
         let Some(kind) = event["type"].as_str() else {
             ticket.outcome = Outcome::Failed;
-            return None;
+            return Err(Exit::Reset);
         };
         if !kind.starts_with("response.") && kind != "error" {
             continue;
@@ -290,12 +345,7 @@ async fn turn(
             "error" | "response.failed" | "response.incomplete" => {
                 ticket.outcome = Outcome::Failed;
                 drop(ticket);
-                send(
-                    down,
-                    Message::text(wire::sanitized_failure(&event).to_string()),
-                )
-                .await;
-                return None;
+                return Err(final_error(down, wire::sanitized_failure(&event)).await);
             }
             "response.completed" | "response.done" => {
                 ticket.outcome = Outcome::Completed;

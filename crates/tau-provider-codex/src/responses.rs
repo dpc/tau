@@ -2365,6 +2365,11 @@ fn stream_error_event(
         Some(code) => format!("stream error: {detail} (type={code})"),
         None => format!("stream error: {detail}"),
     };
+    if error_code.as_deref() == Some("upgrade_required") && event["status"] == 426 {
+        return LlmError::WsUpgradeRequired.observed(
+            path_crate_attempt_failure::AttemptFailureEvidence::provider_with_mode(event, mode),
+        );
+    }
     if error_code.as_deref() == Some("context_length_exceeded") {
         return LlmError::ProviderFailure(
             tau_proto::ProviderFailureKind::ContextWindowExceeded,

@@ -287,3 +287,6 @@ impl Native {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;
