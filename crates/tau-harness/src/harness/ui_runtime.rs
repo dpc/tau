@@ -32,10 +32,11 @@ pub(crate) struct UiRuntimeState {
     /// replay completes so startup validation does not require its unused
     /// implicit ordinary composer role.
     pub(super) initial_main_requested: bool,
-    /// UI main demands waiting for session readiness or canonical main binding.
-    pub(super) main_demand_clients: HashSet<tau_proto::ConnectionId>,
-    /// Suppresses nested load callbacks while synchronous demand owns replay.
-    pub(super) main_demand_processing: bool,
+    /// Pending main demands. True only when Subscribe has installed selectors
+    /// and is waiting for main; even live-only selectors count.
+    pub(super) main_demand_clients: HashMap<tau_proto::ConnectionId, bool>,
+    /// While resolving main synchronously, defer nested replay to the caller.
+    pub(super) resolving_main: Option<HashSet<tau_proto::ConnectionId>>,
     /// Existing UI Hello's exact session/generation for directed local RPCs.
     pub(super) exact_session_admissions: HashMap<tau_proto::ConnectionId, UiSessionAdmission>,
     /// Monotonic explicit navigation writes; delayed implicit writes cannot

@@ -169,55 +169,38 @@ impl Harness {
             .agent_registry
             .navigation_modes
             .remove(main);
-        self.fail_ui_main_demands(&format!("session main agent `{main}` is unavailable"));
     }
 
-    /// Defers UI demand until role/provider discovery and session restoration
-    /// have completed, without delaying session initialization itself.
-    pub(super) fn fulfill_ui_main_demands(&mut self) {
+    /// Collect installed subscriptions released by synchronous resolution,
+    /// including nested membership or discovery callbacks. The caller owns
+    /// their replay: either ordinary Subscribe or the post-init history pass.
+    pub(super) fn fulfill_ui_main_demands(&mut self) -> HashSet<tau_proto::ConnectionId> {
         if self.ui_runtime.main_demand_clients.is_empty()
+            || self.ui_runtime.resolving_main.is_some()
             || !self.session_initialized(&self.session_runtime.current_session_id)
         {
-            return;
+            return HashSet::new();
         }
-        self.ui_runtime.main_demand_processing = true;
-        let result = self.ensure_main_agent();
-        match result {
+        self.ui_runtime.resolving_main = Some(HashSet::new());
+        match self.ensure_main_agent() {
             Ok(Some(_)) if self.main_agent_id().is_none() => {}
-            Ok(_) => {
-                self.ui_runtime.main_demand_clients.clear();
-            }
-            Err(error) => {
-                self.fail_ui_main_demands(&error);
-            }
+            Ok(_) => self.release_ui_main_demands(None),
+            Err(error) => self.fail_ui_main_demands(&error),
         }
-        self.ui_runtime.main_demand_processing = false;
+        self.ui_runtime
+            .resolving_main
+            .take()
+            .expect("synchronous resolution")
     }
 
-    /// Continues only the subscriptions whose initial main demand awaited this
-    /// ordinary membership commit. Focus remains attachment-local.
+    /// Continue only subscriptions held for canonical membership.
     pub(super) fn complete_ui_main_demands(&mut self) {
         self.fulfill_main_bootstrap();
-        if self.ui_runtime.main_demand_processing {
-            return;
-        }
-        for client in std::mem::take(&mut self.ui_runtime.main_demand_clients) {
-            let Some(historical) = self.runtime_io.bus.historical_subscriptions(&client) else {
-                continue;
-            };
-            let historical = historical.to_vec();
-            let live = self
-                .runtime_io
-                .bus
-                .live_subscriptions(&client)
-                .map(<[_]>::to_vec)
-                .unwrap_or_default();
-            let _ = self.complete_subscription(&client, historical, live);
-        }
+        self.release_ui_main_demands(None);
     }
 
-    /// Releases failed initial selections explicitly instead of leaving an
-    /// attached UI waiting forever for a rejected membership publication.
+    /// Failure of main selection does not imply failure of replay. Preserve
+    /// the bootstrap rejection and notify each requester before catch-up.
     pub(super) fn fail_ui_main_demands(&mut self, error: &str) {
         if let Some(pending) = self.ui_runtime.pending_main_bootstrap.take() {
             self.send_ui_create_agent_rejection(
@@ -229,23 +212,51 @@ impl Harness {
                 None,
             );
         }
-        for client in std::mem::take(&mut self.ui_runtime.main_demand_clients) {
-            self.send_direct_harness_notice(
-                &client,
-                tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
-                tau_proto::NoticeLevel::Warning,
-                tau_proto::NoticePurpose::Alert,
-                error.to_owned(),
-            );
-            if !self.ui_runtime.main_demand_processing
-                && self
-                    .runtime_io
-                    .bus
-                    .historical_subscriptions(&client)
-                    .is_some()
-            {
-                self.emit_session_replay_complete(&client, Some(error.to_owned()));
+        self.release_ui_main_demands(Some(error));
+    }
+
+    fn release_ui_main_demands(&mut self, error: Option<&str>) {
+        // Restored membership can publish before startup catch-up. Keep
+        // even live-only waiters until that pass can own their boundary.
+        if !self.session_initialized(&self.session_runtime.current_session_id) {
+            return;
+        }
+        let mut released = HashSet::new();
+        for (client, held) in std::mem::take(&mut self.ui_runtime.main_demand_clients) {
+            if let Some(error) = error {
+                self.send_direct_harness_notice(
+                    &client,
+                    tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
+                    tau_proto::NoticeLevel::Warning,
+                    tau_proto::NoticePurpose::Alert,
+                    error.to_owned(),
+                );
             }
+            if held {
+                released.insert(client);
+            }
+        }
+        if let Some(resolving) = &mut self.ui_runtime.resolving_main {
+            resolving.extend(released);
+        } else {
+            self.resume_main_subscriptions(released);
+        }
+    }
+
+    /// History can cool again while a membership publication is parked.
+    pub(super) fn resume_main_subscriptions(&mut self, released: HashSet<tau_proto::ConnectionId>) {
+        for client in released {
+            let Some(historical) = self.runtime_io.bus.historical_subscriptions(&client) else {
+                continue;
+            };
+            let historical = historical.to_vec();
+            let live = self
+                .runtime_io
+                .bus
+                .live_subscriptions(&client)
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            let _ = self.complete_subscription(&client, historical, live);
         }
     }
 

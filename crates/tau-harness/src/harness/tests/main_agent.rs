@@ -2861,7 +2861,7 @@ fn same_id_initial_reports_hidden_main_without_replacing_it() {
         )
         .expect("subscribe");
         if before_init {
-            assert!(h.ui_runtime.main_demand_clients.contains(&client));
+            assert!(h.ui_runtime.main_demand_clients.contains_key(&client));
             h.prompt_coordination
                 .context_discovery
                 .initialized_sessions

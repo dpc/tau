@@ -2038,6 +2038,13 @@ impl Harness {
                     .shown_tool_failure_examples
                     .retain(|(owner, _, _)| owner != cid);
                 self.discard_input_wait_for(cid);
+                if self.main_agent_id() == Some(&agent_id) {
+                    // Resume held replay only after removing the stale stats
+                    // route.
+                    self.fail_ui_main_demands(&format!(
+                        "session main agent `{agent_id}` is unavailable"
+                    ));
+                }
                 self.evict_eligible_history();
                 self.publish_event(
                     None,

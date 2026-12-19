@@ -160,7 +160,8 @@ impl Harness {
             historical_selectors.clone(),
             live_selectors,
         )?;
-        if self.ui_runtime.main_demand_clients.contains(connection_id) {
+        if let Some(held) = self.ui_runtime.main_demand_clients.get_mut(connection_id) {
+            *held = true;
             return Ok(None);
         }
         if self.session_initialized(&self.session_runtime.current_session_id) {
@@ -433,7 +434,7 @@ impl Harness {
     /// replaying those current-state notices again would duplicate the visible
     /// `harness.session_dir` and `extension.ready` status block.
     pub(crate) fn catch_up_subscribers_after_session_init(&mut self) {
-        self.fulfill_ui_main_demands();
+        let released = self.fulfill_ui_main_demands();
         let subscribers: Vec<(
             tau_proto::ConnectionId,
             tau_proto::ClientKind,
@@ -445,14 +446,14 @@ impl Harness {
             .into_iter()
             .filter_map(|meta| {
                 let selectors = self.runtime_io.bus.historical_subscriptions(&meta.id)?;
-                if selectors.is_empty() {
+                if selectors.is_empty() && !released.contains(&meta.id) {
                     return None;
                 }
                 Some((meta.id, meta.kind, selectors.to_vec()))
             })
             .collect();
         for (client_id, kind, selectors) in subscribers {
-            if self.ui_runtime.main_demand_clients.contains(&client_id) {
+            if self.ui_runtime.main_demand_clients.contains_key(&client_id) {
                 continue;
             }
             let _ = self.runtime_io.bus.begin_catch_up(&client_id);

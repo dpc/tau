@@ -3662,8 +3662,10 @@ impl Harness {
                     }
                     self.ui_runtime
                         .main_demand_clients
-                        .insert(client_id.clone());
-                    self.fulfill_ui_main_demands();
+                        .entry(client_id.clone())
+                        .or_default();
+                    let released = self.fulfill_ui_main_demands();
+                    self.resume_main_subscriptions(released);
                 }
                 Ok(ClientMessageDisposition::Continue)
             }

@@ -85,7 +85,7 @@ agents:
                         vec![EventSelector::Prefix(String::new())],
                     )
                     .expect("subscribe");
-                    assert!(h.ui_runtime.main_demand_clients.contains(&client));
+                    assert!(h.ui_runtime.main_demand_clients.contains_key(&client));
                     *hook_sink.lock().expect("sink slot") = Some(sink);
                 }
             })),

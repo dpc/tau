@@ -5,7 +5,7 @@ use super::*;
 
 /// Register a deterministic tool under a different internal and public name,
 /// exercising canonical declarations without starting a real Zulip process.
-fn register_bot_tool(h: &mut Harness) {
+pub(super) fn register_bot_tool(h: &mut Harness) {
     connect_ready_configured_extension(h, "bot-tools", "bot-tools", tau_proto::ClientKind::Tool);
     h.handle_extension_event_inner(
         &crate::test_connection_id("bot-tools"),

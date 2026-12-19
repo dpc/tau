@@ -157,6 +157,282 @@ fn selectors() -> Vec<EventSelector> {
     )]
 }
 
+/// Stop membership after creation, before canonical main becomes available.
+fn park_ui_main(h: &mut Harness, ui: &tau_proto::ConnectionId) -> tau_proto::AgentId {
+    configure_main_role(h, "engineer");
+    connect_test_tool(h, "main-gate");
+    h.handle_extension_event(
+        "main-gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::SESSION_AGENT_LOADED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept main load");
+    demand_main(h, ui);
+    assert!(h.main_agent_id().is_none());
+    h.session_runtime
+        .current_session_state
+        .main_candidate
+        .clone()
+        .expect("candidate")
+}
+
+fn release_ui_main(h: &mut Harness) {
+    h.handle_extension_event(
+        "main-gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("commit membership");
+}
+
+fn demand_main(h: &mut Harness, ui: &tau_proto::ConnectionId) {
+    h.handle_client_message_disposition(ui, HarnessInputMessage::UiEnsureMainAgent)
+        .expect("main demand");
+}
+
+fn subscribe_ui(h: &mut Harness, ui: &tau_proto::ConnectionId, history: bool) {
+    h.handle_client_message_disposition(
+        ui,
+        HarnessInputMessage::Subscribe(Subscribe {
+            historical_selectors: if history {
+                vec![EventSelector::Prefix(String::new())]
+            } else {
+                vec![]
+            },
+            live_selectors: vec![EventSelector::Prefix(String::new())],
+        }),
+    )
+    .expect("subscribe");
+}
+
+fn replay_boundaries(sink: &Mutex<Vec<RoutedFrame>>) -> Vec<tau_proto::SessionReplayComplete> {
+    sink.lock()
+        .expect("frames")
+        .iter()
+        .filter_map(|f| match peel_inner_event(&f.frame) {
+            Some(Event::SessionReplayComplete(boundary)) => Some(boundary.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_replayed(
+    sink: &Mutex<Vec<RoutedFrame>>,
+    worker: &tau_proto::AgentId,
+    main: Option<&tau_proto::AgentId>,
+) {
+    let boundaries = replay_boundaries(sink);
+    assert_eq!(boundaries.len(), 1);
+    assert_eq!(boundaries[0].main_agent_id.as_ref(), main);
+    assert_eq!(boundaries[0].error, None);
+    let frames = sink.lock().expect("frames");
+    let events = frames
+        .iter()
+        .filter_map(|f| peel_inner_event(&f.frame))
+        .take_while(|e| !matches!(e, Event::SessionReplayComplete(_)))
+        .collect::<Vec<_>>();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,Event::AgentStarted(a) if &a.agent_id==worker))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,Event::AgentStatsUpdated(a) if &a.agent_id==worker))
+    );
+    assert!(events.iter().any(
+        |e| matches!(e,Event::AgentReplayComplete(a) if &a.agent_id==worker && a.error.is_none())
+    ));
+}
+
+/// Before Subscribe and during cold prefetch, demand has no subscription to
+/// release.
+#[test]
+fn main_resolution_waits_for_actual_subscription_installation() {
+    for cold in [false, true] {
+        let td = TempDir::new().expect("root");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker = if cold {
+            cold_user_agent(&mut h)
+        } else {
+            h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer")
+        };
+        let sink = connect_test_client(&mut h, "main-ui", tau_proto::ClientKind::Ui);
+        let ui = crate::test_connection_id("main-ui");
+        let main = park_ui_main(&mut h, &ui);
+        if cold {
+            let cut = ReadCut::install(&mut h);
+            subscribe_ui(&mut h, &ui, true);
+            cut.wait();
+            release_ui_main(&mut h);
+            assert!(replay_boundaries(&sink).is_empty());
+            cut.finish(&mut h);
+        } else {
+            release_ui_main(&mut h);
+            assert!(replay_boundaries(&sink).is_empty());
+            subscribe_ui(&mut h, &ui, true);
+        }
+        drive_harness_until_history_complete(&mut h);
+        assert_replayed(&sink, &worker, Some(&main));
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Demand failure is a notice, not a failed subscription. A second client's
+/// demand may fail synchronously while the first client's replay is held.
+#[test]
+fn main_resolution_releases_held_subscription_once_on_failure() {
+    for bound in [false, true] {
+        let td = TempDir::new().expect("root");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker =
+            h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+        if !bound {
+            super::required_tools::register_bot_tool(&mut h);
+            h.config
+                .available_roles
+                .get_mut("engineer")
+                .expect("role")
+                .required_tools = vec![ToolName::new("zulip_register")];
+        }
+        let a = connect_test_client(&mut h, "a-ui", tau_proto::ClientKind::Ui);
+        let b = connect_test_client(&mut h, "b-ui", tau_proto::ClientKind::Ui);
+        let ui = crate::test_connection_id("a-ui");
+        let main = park_ui_main(&mut h, &ui);
+        subscribe_ui(&mut h, &ui, true);
+        drive_harness_until_history_complete(&mut h);
+        demand_main(&mut h, &ui);
+        assert!(replay_boundaries(&a).is_empty());
+        if bound {
+            h.config
+                .available_roles
+                .get_mut("engineer")
+                .expect("role")
+                .required_skills = vec!["missing-main-skill".into()];
+            release_ui_main(&mut h);
+            drive_harness_until_history_complete(&mut h);
+            let frames = a.lock().expect("frames");
+            let events = frames
+                .iter()
+                .filter_map(|f| peel_inner_event(&f.frame))
+                .take_while(|e| !matches!(e, Event::SessionReplayComplete(_)))
+                .collect::<Vec<_>>();
+            let unavailable = events
+                .iter()
+                .rposition(|e| matches!(e, Event::AgentRuntimeUnavailable(u) if u.agent_id == main))
+                .expect("main unavailable before completion");
+            assert!(
+                !events[unavailable..]
+                    .iter()
+                    .any(|e| matches!(e, Event::AgentStatsUpdated(s) if s.agent_id == main))
+            );
+            // The separate per-load replay can still show the candidate before
+            // discovery fails. Session catch-up must no longer offer its stats.
+            assert!(
+                !events
+                    .iter()
+                    .skip_while(|e| !matches!(e, Event::SessionStarted(_)))
+                    .any(|e| matches!(e,Event::AgentStatsUpdated(s) if s.agent_id == main))
+            );
+        } else {
+            // A declaration would queue behind intercepted membership. A
+            // disconnect withdraws the required provider synchronously.
+            h.handle_disconnect(&crate::test_connection_id("bot-tools"));
+            assert!(!h.main_agent_is_eligible(&main));
+            demand_main(&mut h, &crate::test_connection_id("b-ui"));
+            assert!(replay_boundaries(&b).is_empty());
+            assert_eq!(
+                h.session_runtime
+                    .current_session_state
+                    .main_candidate
+                    .as_ref(),
+                Some(&main)
+            );
+        }
+        drive_harness_until_history_complete(&mut h);
+        assert_replayed(&a, &worker, bound.then_some(&main));
+        assert!(a.lock().expect("frames").iter().any(|f| {
+            matches!(peel_inner_event(&f.frame), Some(Event::HarnessNotice(n)) if n.message.contains("unavailable"))
+        }));
+        if !bound {
+            release_ui_main(&mut h);
+            assert_eq!(replay_boundaries(&a).len(), 1);
+            assert!(replay_boundaries(&b).is_empty());
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Installed live-only selectors need a boundary even with no history.
+#[test]
+fn main_resolution_releases_live_only_subscription() {
+    let td = TempDir::new().expect("root");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let sink = connect_test_client(&mut h, "main-ui", tau_proto::ClientKind::Ui);
+    let ui = crate::test_connection_id("main-ui");
+    let main = park_ui_main(&mut h, &ui);
+    subscribe_ui(&mut h, &ui, false);
+    assert!(replay_boundaries(&sink).is_empty());
+    release_ui_main(&mut h);
+    let boundaries = replay_boundaries(&sink);
+    assert_eq!(boundaries.len(), 1);
+    assert_eq!(boundaries[0].main_agent_id.as_ref(), Some(&main));
+    assert_eq!(boundaries[0].error, None);
+    h.shutdown().expect("shutdown");
+}
+
+/// Startup owns replay for installed subscribers only, including live-only
+/// UIs. Demand alone must not fabricate a subscription from bus defaults.
+#[test]
+fn main_resolution_defers_to_startup_catch_up() {
+    let td = TempDir::new().expect("root");
+    let mut expected = None;
+    for reason in [
+        tau_proto::SessionStartReason::Initial,
+        tau_proto::SessionStartReason::Resume,
+    ] {
+        let sinks = Arc::new(Mutex::new(None));
+        let captured = sinks.clone();
+        let mut h = echo_harness_with_dirs_start_reason_and_hook(
+            "s1",
+            td.path(),
+            tau_config::settings::TauDirs {
+                config_dir: Some(td.path().join("config")),
+                state_dir: Some(td.path().to_owned()),
+            },
+            reason,
+            crate::HarnessStorageMode::Durable,
+            Some(Box::new(move |h| {
+                configure_main_role(h, "engineer");
+                let a = connect_test_client(h, "a-ui", tau_proto::ClientKind::Ui);
+                let b = connect_test_client(h, "b-ui", tau_proto::ClientKind::Ui);
+                let ui = crate::test_connection_id("a-ui");
+                demand_main(h, &ui);
+                subscribe_ui(h, &ui, false);
+                demand_main(h, &crate::test_connection_id("b-ui"));
+                assert!(replay_boundaries(&a).is_empty());
+                *captured.lock().expect("sinks") = Some((a, b));
+            })),
+        )
+        .expect("startup");
+        let (a, b) = sinks.lock().expect("sinks").take().expect("connected");
+        let main = h.main_agent_id().expect("bound main");
+        assert_eq!(expected.get_or_insert_with(|| main.clone()), main);
+        let boundaries = replay_boundaries(&a);
+        assert_eq!(boundaries.len(), 1);
+        assert_eq!(boundaries[0].main_agent_id.as_ref(), Some(main));
+        assert_eq!(boundaries[0].error, None);
+        assert!(replay_boundaries(&b).is_empty());
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Uses the real Subscribe and Ready handlers, avoiding the legacy test
 /// adapter's implicit historical selector replacement.
 fn subscribe_late_extension(h: &mut Harness, connection: &tau_proto::ConnectionId) {
