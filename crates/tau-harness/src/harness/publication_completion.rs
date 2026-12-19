@@ -280,23 +280,39 @@ impl Harness {
 
     /// Retries only activation owners retained by a prior capacity rejection.
     pub(super) fn retry_capacity_rejected_activations(&mut self) {
-        let retained =
-            std::mem::take(&mut self.runtime_io.publication.capacity_rejected_activations);
-        let mut current = HashMap::new();
-        for (cid, owner) in retained {
-            if self.capacity_rejected_activation_is_current(&cid, &owner) {
-                current.insert(cid, owner);
-            }
-        }
-        self.runtime_io.publication.capacity_rejected_activations = current;
-        let rejected = self
+        let mut rejected = self
             .runtime_io
             .publication
             .capacity_rejected_activations
             .keys()
             .cloned()
             .collect::<HashSet<_>>();
+        rejected.retain(|cid| self.retain_current_capacity_rejection(cid));
         self.retry_capacity_ready_agents(rejected);
+    }
+
+    // Rollback sets a synthetic replay flag to retry this exact activation.
+    // Retire both together; branch wakes and continuation owners stand alone.
+    fn retain_current_capacity_rejection(&mut self, cid: &AgentId) -> bool {
+        let Some(owner) = self
+            .runtime_io
+            .publication
+            .capacity_rejected_activations
+            .get(cid)
+        else {
+            return false;
+        };
+        if self.capacity_rejected_activation_is_current(cid, owner) {
+            return true;
+        }
+        self.runtime_io
+            .publication
+            .capacity_rejected_activations
+            .remove(cid);
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.dispatch.pending_replay_activation = false;
+        }
+        false
     }
 
     /// Ignore stale terminal wakeups after a competing retry, unload, or branch
@@ -5133,6 +5149,8 @@ impl Harness {
             self.reconcile_agent_context_usage_for_selected_branch(&cid);
             self.resolve_materialized_message_wakes(&cid);
             self.reproject_idle_output_length_budget(&cid);
+            self.retain_current_capacity_rejection(&cid);
+            self.reconcile_preparation_on_navigation(&cid);
             let dormant_repair = self
                 .session_runtime
                 .agent_store

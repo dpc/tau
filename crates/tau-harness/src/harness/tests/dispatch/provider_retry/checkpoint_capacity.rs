@@ -70,6 +70,19 @@ fn check_held_retry(cancel: bool) {
         tau_proto::ProviderAttempt::new(2).expect("second attempt")
     );
     report_admission(&mut h, &source, &reserved, 1, Prepared);
+    // Even an explicit same-head selection must preserve the due retry's grant.
+    let head = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .head
+        .expect("retry head");
+    h.publish_for_agent(
+        &cid,
+        Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+            agent_id: reserved.agent_id.clone(),
+            head: tau_proto::AgentHead::Node(head),
+        }),
+    );
+    assert_eq!(request(&h), reserved);
     reject_next_semantic_admission(&h);
     report_admission(&mut h, &source, &reserved, 1, Ready);
     let executions = || {

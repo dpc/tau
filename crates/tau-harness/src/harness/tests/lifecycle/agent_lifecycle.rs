@@ -2303,6 +2303,11 @@ fn semantic_capacity_retry_retires_divergent_owner_without_overtaking() {
         "divergent capacity owner is retired"
     );
     assert!(
+        !h.agent_runtime.agent_registry.agents[&retained]
+            .dispatch
+            .pending_replay_activation
+    );
+    assert!(
         h.agent_runtime.agent_registry.agents[&unrelated]
             .dispatch
             .pending_replay_activation,

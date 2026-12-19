@@ -201,28 +201,9 @@ impl Harness {
     /// claimed grants must remain attached to their already selected
     /// checkpoint.
     pub(super) fn refresh_unclaimed_provider_attempt(&mut self, cid: &AgentId) {
-        // Checkpointed owners (including standalone attempts, which do not
-        // claim an ordinary prepared prompt ID) retain their original grant.
-        if !self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .is_some_and(|agent| {
-                matches!(
-                    agent.dispatch.activation_dispatch,
-                    path_crate_agent::ActivationDispatchState::None
-                )
-            })
-        {
-            return;
-        }
-        let Some(pending) = self.prompt_coordination.provider_admission.pending.get(cid) else {
+        let Some(pending) = self.unclaimed_provider_attempt(cid) else {
             return;
         };
-        if pending.claimed {
-            return;
-        }
         let activation_cut = pending.activation_cut;
         let Ok(selection) = self.select_inference_dispatch(cid, activation_cut) else {
             return;
@@ -234,6 +215,60 @@ impl Harness {
         }
         self.release_provider_attempt_for_agent(cid);
         self.checkpoint_or_send_prompt(cid, activation_cut);
+    }
+
+    // Standalone attempts can own a checkpoint without claiming an ordinary
+    // prepared prompt ID.
+    fn unclaimed_provider_attempt(&self, cid: &AgentId) -> Option<&PendingProviderAttempt> {
+        let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
+        let pending = self
+            .prompt_coordination
+            .provider_admission
+            .pending
+            .get(cid)?;
+        (!pending.claimed
+            && matches!(
+                agent.dispatch.activation_dispatch,
+                path_crate_agent::ActivationDispatchState::None
+            ))
+        .then_some(pending)
+    }
+
+    /// Reconcile an initial preparation after retiring divergent capacity
+    /// owners. Committed provider retries own their successors independently.
+    pub(super) fn reconcile_preparation_on_navigation(&mut self, cid: &AgentId) {
+        let Some(pending) = self.unclaimed_provider_attempt(cid) else {
+            return;
+        };
+        if self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(cid)
+        {
+            return;
+        }
+        // Capacity recovery may already have folded input beyond the retained
+        // checkpoint. Returning to that checkpoint must restore its exact cut.
+        let retained = self
+            .runtime_io
+            .publication
+            .capacity_rejected_activations
+            .get(cid);
+        if retained.is_some_and(|owner| {
+            pending.activation_cut == Some(owner.activation_cut)
+                && pending.request.model == owner.model
+                && pending.request.operation == owner.operation
+        }) {
+            return;
+        }
+        let retry_cut = retained.map(|owner| owner.activation_cut);
+        self.release_provider_attempt_for_agent(cid);
+        // Ordinary navigation drains skip retained owners, and their capacity
+        // edge already fired. Replace only this in-flight preparation.
+        if let Some(cut) = retry_cut {
+            self.checkpoint_or_send_prompt(cid, Some(cut));
+        }
     }
 
     /// Gates an already committed owner, including standalone transactions and
