@@ -1002,9 +1002,17 @@ impl Harness {
                             .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
                             .and_then(|tree| {
                                 tree.marked_inference_through(prompt_id).or_else(|| {
-                                    matches!(event, Event::AgentPromptTerminated(_))
-                                        .then(|| tree.provider_retry_checkpoint(prompt_id))
-                                        .flatten()
+                                    let Event::AgentPromptTerminated(terminal) = &event else {
+                                        return None;
+                                    };
+                                    if terminal.reason == AgentPromptTerminationReason::Canceled
+                                        && terminal.automatic_compaction_decision.is_none()
+                                        && let Some(parent) =
+                                            tree.unstarted_compaction_inference_through(prompt_id)
+                                    {
+                                        return Some(parent);
+                                    }
+                                    tree.provider_retry_checkpoint(prompt_id)
                                         .map(|checkpoint| checkpoint.through)
                                 })
                             })
@@ -2012,6 +2020,9 @@ impl Harness {
         else {
             return false;
         };
+        if self.has_parked_materialization(cid, &agent_prompt_id) {
+            return false;
+        }
         if let Some(terminal) = self
             .prompt_coordination
             .prompt_runtime
@@ -2118,6 +2129,26 @@ impl Harness {
         );
     }
 
+    /// Live pre-delivery callbacks still own dispatch even though the
+    /// durable checkpoint alone would suggest an uncertain provider send.
+    fn has_parked_materialization(&self, cid: &AgentId, agent_prompt_id: &AgentPromptId) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return false;
+        };
+        self.parked_recall_prompt_id(cid) == Some(agent_prompt_id)
+            || agent.identity.agent_id.as_ref().is_some_and(|agent_id| {
+                self.prompt_coordination
+                    .context_discovery
+                    .parked_materializations
+                    .get(agent_id)
+                    .is_some_and(|parked| {
+                        &parked.cid == cid
+                            && &parked.prompt_id == agent_prompt_id
+                            && parked.runtime_incarnation == agent.identity.runtime_incarnation
+                    })
+            })
+    }
+
     /// Return whether no provider terminal, retained continuation, tool,
     /// compaction, output-length, or finish owner competes with this Stale.
     pub(super) fn uncertain_supersession_is_eligible(
@@ -2128,17 +2159,7 @@ impl Harness {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
             return false;
         };
-        if agent.identity.agent_id.as_ref().is_some_and(|agent_id| {
-            self.prompt_coordination
-                .context_discovery
-                .parked_materializations
-                .get(agent_id)
-                .is_some_and(|parked| {
-                    &parked.cid == cid
-                        && &parked.prompt_id == agent_prompt_id
-                        && parked.runtime_incarnation == agent.identity.runtime_incarnation
-                })
-        }) {
+        if self.has_parked_materialization(cid, agent_prompt_id) {
             return false;
         }
         let compaction_publication_targets_agent = |event: &Event| {

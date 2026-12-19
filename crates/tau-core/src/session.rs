@@ -2202,6 +2202,15 @@ impl AgentTree {
         &self,
         checkpoint: &tau_proto::AgentInferenceDispatchStarted,
     ) -> bool {
+        self.is_inference_without_output_length_owner(checkpoint)
+    }
+
+    /// The checkpoint belongs either to ordinary inference or to the
+    /// exact successor of a successful standalone transaction.
+    fn is_inference_without_output_length_owner(
+        &self,
+        checkpoint: &tau_proto::AgentInferenceDispatchStarted,
+    ) -> bool {
         checkpoint.operation == tau_proto::PromptOperation::Inference
             && checkpoint.output_length_continuation.is_none()
             && self
@@ -3542,6 +3551,23 @@ impl AgentTree {
             .map(|dispatch| dispatch.checkpoint.through)
     }
 
+    /// Returns the parent for local cancellation before a standalone
+    /// successor starts. This grants neither Stale nor deferred input
+    /// ownership.
+    #[must_use]
+    pub fn unstarted_compaction_inference_through(
+        &self,
+        prompt_id: &tau_proto::AgentPromptId,
+    ) -> Option<AgentHead> {
+        let dispatch = self.inference_dispatches.get(prompt_id)?;
+        let checkpoint = &dispatch.checkpoint;
+        (!dispatch.finished
+            && checkpoint.transaction_id.is_some()
+            && !self.prompt_starts.contains_key(prompt_id)
+            && self.is_inference_without_output_length_owner(checkpoint))
+        .then_some(checkpoint.through)
+    }
+
     /// Return the exact branch checkpoint for one unresolved V1 inference
     /// owner.
     #[must_use]
@@ -3902,9 +3928,8 @@ impl AgentTree {
         Ok(())
     }
 
-    /// Cancellation can retire an exact unclaimed retry even when compaction
-    /// owned its checkpoint. This does not mark the checkpoint for deferred
-    /// input.
+    /// Cancellation can retire a pre-delivery compaction successor or an
+    /// unclaimed retry without marking either for deferred input.
     fn validate_persisted_termination(
         &self,
         terminated: &tau_proto::AgentPromptTerminated,
@@ -3925,16 +3950,19 @@ impl AgentTree {
                 "retry cancellation decision requires the exact checkpoint parent",
             ));
         }
-        let cancels_compaction_retry = terminated.automatic_compaction_decision.is_none()
-            && retry
+        let cancels_compaction_owner = terminated.automatic_compaction_decision.is_none()
+            && (retry
+                || self
+                    .unstarted_compaction_inference_through(prompt)
+                    .is_some())
             && dispatch.checkpoint.transaction_id.is_some()
             && terminated.reason == tau_proto::AgentPromptTerminationReason::Canceled
             && parent == AgentEventParent::from_head(dispatch.checkpoint.through);
         if dispatch.fold_semantics != AgentJournalFoldSemantics::InferenceDeferredInputV1
-            && !cancels_compaction_retry
+            && !cancels_compaction_owner
         {
             return Err(AgentEventValidationError::new(
-                "durable prompt termination requires a marked ordinary owner or exact post-compaction retry cancellation",
+                "durable prompt termination requires a marked ordinary owner or exact post-compaction cancellation",
             ));
         }
         if dispatch.finished && (dispatch.cancelled_terminal_head.is_some() || !retry) {

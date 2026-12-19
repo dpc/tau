@@ -164,6 +164,12 @@ fn cold_output_length_dispatch_cuts_remain_cancellable() {
                     .cloned()
                     .expect("route");
                 if restart < 2 {
+                    assert!(
+                        agent_tree_for_conversation(&restored, &cid)
+                            .unstarted_compaction_inference_through(&successor.agent_prompt_id)
+                            .is_none(),
+                        "output-length successors require typed cancellation"
+                    );
                     let agent = &restored.agent_runtime.agent_registry.agents[&cid];
                     let OutputLengthContinuationState::Active(active) =
                         &agent.turn.output_length_continuation

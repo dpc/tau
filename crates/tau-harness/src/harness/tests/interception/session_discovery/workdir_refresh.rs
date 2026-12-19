@@ -1666,8 +1666,13 @@ fn workdir_refresh_defers_selected_agent_skill_expansion() {
 /// callback, rather than scanning durable uncertain owners or creating another.
 #[test]
 fn workdir_refresh_retains_pre_materialization_checkpoint_callback() {
+    check_checkpoint_callback(false);
+    check_checkpoint_callback(true);
+}
+
+fn check_checkpoint_callback(compacted: bool) {
     let tmp = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(tmp.path()).expect("harness");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
     register_discovery_test_provider(&mut h, "one");
     let role = h.config.selected_role.clone();
@@ -1681,6 +1686,10 @@ fn workdir_refresh_retains_pre_materialization_checkpoint_callback() {
         user.clone(),
         skill(&tmp.path().join("old.md"), "old", None),
     );
+    if compacted {
+        crate::harness::tests::compaction_recall::compact_to_idle(&mut h);
+    }
+    let prior = prompt_created_count(&h);
     connect_snapshot_interceptor(
         &mut h,
         tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
@@ -1712,7 +1721,7 @@ fn workdir_refresh_retains_pre_materialization_checkpoint_callback() {
         })),
     )
     .expect("commit checkpoint");
-    assert_eq!(prompt_created_count(&h), 0);
+    assert_eq!(prompt_created_count(&h), prior);
     assert!(
         h.prompt_coordination
             .context_discovery
@@ -1737,7 +1746,34 @@ fn workdir_refresh_retains_pre_materialization_checkpoint_callback() {
     .expect("queue without superseding live checkpoint");
     assert!(!h.uncertain_supersession_is_eligible(&cid, &prompt_id));
     refresh_reply(&mut h, &agent, "one", revision, vec![user]);
-    assert_eq!(read_nth_prompt_created(&h, 0).agent_prompt_id, prompt_id);
+    if compacted {
+        assert_eq!(h.parked_recall_prompt_id(&cid), Some(&prompt_id));
+        assert!(!h.uncertain_supersession_is_eligible(&cid, &prompt_id));
+        assert!(
+            !h.prompt_coordination
+                .prompt_runtime
+                .pending_uncertain_supersessions
+                .contains_key(&cid)
+        );
+        let deadline = h
+            .next_compaction_recall_deadline()
+            .expect("recall deadline");
+        h.process_runtime_deadlines_at(deadline);
+    }
+    let sent = read_nth_prompt_created(&h, prior.try_into().expect("small count"));
+    assert_eq!(sent.agent_prompt_id, prompt_id);
+    if compacted {
+        assert!(
+            serde_json::to_string(&sent.context)
+                .expect("context")
+                .contains("recall is unavailable")
+        );
+    }
+    assert!(
+        !event_log_events(&h).iter().any(
+            |e| matches!(e, Event::AgentPromptTerminated(t) if t.agent_prompt_id == prompt_id)
+        )
+    );
     assert!(
         h.prompt_coordination
             .context_discovery
@@ -1745,7 +1781,7 @@ fn workdir_refresh_retains_pre_materialization_checkpoint_callback() {
             .is_empty()
     );
     h.resume_discovery_dispatches(&agent);
-    assert_eq!(prompt_created_count(&h), 1);
+    assert_eq!(prompt_created_count(&h), prior + 1);
     h.shutdown().expect("shutdown");
 }
 

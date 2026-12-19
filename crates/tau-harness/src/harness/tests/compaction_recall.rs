@@ -211,48 +211,218 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
     assert_eq!(event_log_events(&h).iter().filter(|event| matches!(event, Event::AgentCompacted(event) if event.compact_prompt_id == compact_prompt.agent_prompt_id)).count(), 1);
 }
 
-/// Canceling the parked inference detaches its callback, not the independent
-/// committed-boundary observation, and does not revive provider work.
-#[test]
-fn recall_canceled_prompt_still_reports_its_ready_archive() {
-    let td = TempDir::new().expect("state");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    let (cid, _) = compact(&mut h);
-    let done = completion(&mut h);
-    let key = done.result.as_ref().expect("archive").key.clone();
-    let agent = h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("agent");
-    let ActivationDispatchState::DispatchUncertain {
-        agent_prompt_id, ..
-    } = &agent.dispatch.activation_dispatch
-    else {
-        panic!("parked checkpoint")
-    };
-    agent.dispatch.pending_cancel = Some(crate::agent::PendingCancel {
-        requester_client_id: crate::test_connection_id("ui"),
-        agent_prompt_id: Some(agent_prompt_id.clone()),
-        reason: "cancelled by user".to_owned(),
-    });
-    h.apply_pending_cancel_for_agent(&cid);
+/// Finish reactive recovery, then discard the runtime archive cache as on
+/// reload. The next ordinary checkpoint must rebuild from the compacted tree.
+pub(super) fn compact_to_idle(h: &mut Harness) -> (AgentId, tau_proto::AgentId) {
+    let (cid, compact) = compact(h);
+    let done = completion(h);
     h.handle_harness_command(HarnessCommand::RecallCompleted(done))
-        .expect("late ready");
-    let events = event_log_events(&h);
-    assert!(
-        events.iter().any(
-            |e| matches!(e, Event::AgentCompactionArchiveReady(ready) if ready.blob.key == key)
+        .expect("ready");
+    let resumed = read_nth_prompt_created(h, 2);
+    h.handle_provider_response_finished(dispatch::provider_text_response(
+        &resumed.agent_prompt_id,
+        resumed.agent_id,
+        "done",
+    ))
+    .expect("finish recovery");
+    h.retire_agent_recall(&cid);
+    (cid, compact.agent_id)
+}
+
+/// A UI cancellation without a provider id settles the exact checkpoint.
+/// Only the independent committed archive may still report readiness.
+#[test]
+fn recall_ui_cancel_settles_parked_inference_before_late_completion() {
+    for ordinary in [true, false] {
+        let td = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let (cid, agent_id) = if ordinary {
+            let ids = compact_to_idle(&mut h);
+            h.submit_user_prompt("s1".parse().expect("session"), "fresh inference".to_owned())
+                .expect("dispatch");
+            ids
+        } else {
+            let (cid, compact) = compact(&mut h);
+            (cid, compact.agent_id)
+        };
+        let done = completion(&mut h);
+        let key = done.result.as_ref().expect("archive").key.clone();
+        let id = h.parked_recall_prompt_id(&cid).expect("parked").clone();
+        assert_eq!(
+            matches!(
+                h.agent_runtime.agent_registry.agents[&cid].turn.turn_state,
+                AgentTurnState::Idle
+            ),
+            ordinary
+        );
+        let client = crate::harness::harness_connection_id();
+        let mut request = tau_proto::UiCancelPrompt {
+            session_id: "s1".parse().expect("session"),
+            target_agent_id: Some(agent_id.clone()),
+            agent_prompt_id: Some(read_nth_prompt_created(&h, 0).agent_prompt_id),
+        };
+        h.handle_cancel_prompt(client, &request);
+        assert_eq!(h.parked_recall_prompt_id(&cid), Some(&id));
+        connect_test_tool(&mut h, "cancel-interceptor");
+        h.handle_extension_event(
+            "cancel-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_PROMPT_TERMINATED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
         )
-    );
-    assert_eq!(
-        events
+        .expect("intercept terminal");
+        let before = event_log_events(&h).len();
+        request.agent_prompt_id = None;
+        h.handle_cancel_prompt(client, &request);
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        h.handle_publication_capacity_ready();
+        h.handle_extension_event(
+            "cancel-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass cancellation");
+        assert!(h.runtime_io.publication.pending_intercept.is_none());
+        let agent = &h.agent_runtime.agent_registry.agents[&cid];
+        assert!(matches!(agent.turn.turn_state, AgentTurnState::Idle));
+        assert!(
+            matches!(
+                agent.dispatch.activation_dispatch,
+                ActivationDispatchState::None
+            ),
+            "ordinary={ordinary} dispatch={:?}",
+            agent.dispatch.activation_dispatch
+        );
+        assert!(agent.dispatch.in_flight_prompt.is_none());
+        assert!(agent.dispatch.pending_cancel.is_none());
+        h.handle_harness_command(HarnessCommand::RecallCompleted(done))
+            .expect("late ready");
+        let events = event_log_events(&h);
+        let canceled = |e: &Event| matches!(e, Event::AgentPromptTerminated(t) if t.agent_prompt_id == id && t.reason == tau_proto::AgentPromptTerminationReason::Canceled);
+        assert_eq!(events.iter().filter(|e| canceled(e)).count(), 1);
+        assert_eq!(events[before..].iter().filter(|e| matches!(e, Event::AgentCompactionArchiveReady(ready) if ready.blob.key == key)).count(), usize::from(!ordinary));
+        assert!(
+            !events[before..]
+                .iter()
+                .any(|e| matches!(e, Event::AgentPromptCreated(_) | Event::UiCancelPrompt(_)))
+        );
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent_id.as_str())
+            .expect("journal");
+        assert_eq!(records.iter().filter(|r| canceled(&r.event)).count(), 1);
+        let index = records
             .iter()
-            .filter(|e| matches!(e, Event::AgentPromptCreated(_)))
-            .count(),
-        2
-    );
+            .position(|r| canceled(&r.event))
+            .expect("cancel");
+        let mut cut = tau_core::AgentTree::try_from_events(agent_id.clone(), &records[..index])
+            .expect("pre-cancel cut");
+        let terminal = &records[index];
+        if ordinary {
+            // The earlier compacted successor reached prompt start. Even
+            // before its provider response, local pre-start authority is gone.
+            let started_id = read_nth_prompt_created(&h, 2).agent_prompt_id;
+            let start = records.iter().position(|r| matches!(&r.event, Event::AgentPromptStarted(p) if p.agent_prompt_id == started_id)).expect("started");
+            let mut started_cut =
+                tau_core::AgentTree::try_from_events(agent_id.clone(), &records[..=start])
+                    .expect("started cut");
+            let mut late = terminal.clone();
+            late.seq = started_cut.next_event_seq();
+            late.parent = tau_core::AgentEventParent::from_head(
+                started_cut
+                    .unresolved_inference_through(&started_id)
+                    .expect("successor"),
+            );
+            let Event::AgentPromptTerminated(t) = &mut late.event else {
+                unreachable!()
+            };
+            t.agent_prompt_id = started_id;
+            assert!(started_cut.apply_persisted_record(&late).is_err());
+        } else {
+            let initial = read_nth_prompt_created(&h, 0);
+            let outer = tau_proto::AgentOuterTurnId::for_prompt(&initial.agent_prompt_id);
+            assert_eq!(records[index+1..].iter().filter(|r| matches!(&r.event, Event::AgentOuterTurnFinished(f) if f.outer_turn_id == outer)).count(), 1);
+            let mut decision = terminal.clone();
+            let Event::AgentPromptTerminated(t) = &mut decision.event else {
+                unreachable!()
+            };
+            t.automatic_compaction_decision = Some(tau_proto::AutomaticCompactionDecision {
+                transaction_id: tau_proto::CompactionTransactionId::parse("ct-probe").expect("id"),
+                outer_turn_id: outer,
+                model: initial.model,
+                threshold: tau_proto::TokenCount::new(100),
+                evidence: None,
+            });
+            assert!(cut.apply_persisted_record(&decision).is_err());
+            let mut wrong = terminal.clone();
+            wrong.parent = tau_core::AgentEventParent::Root;
+            assert!(cut.apply_persisted_record(&wrong).is_err());
+            let mut stale = terminal.clone();
+            let Event::AgentPromptTerminated(t) = &mut stale.event else {
+                unreachable!()
+            };
+            t.reason = tau_proto::AgentPromptTerminationReason::Stale;
+            assert!(cut.apply_persisted_record(&stale).is_err());
+        }
+        cut.apply_persisted_record(terminal)
+            .expect("cancel before outer finish");
+        assert!(matches!(
+            cut.inference_dispatch_recovery(),
+            Some(tau_core::InferenceDispatchRecovery::CompletedThrough(_))
+        ));
+        assert!(cut.standalone_compaction_recovery().is_none());
+        assert!(cut.pending_interrupted_inference().is_none());
+        let mut duplicate = terminal.clone();
+        duplicate.seq = cut.next_event_seq();
+        assert!(cut.apply_persisted_record(&duplicate).is_err());
+
+        // Crash before the actual return to idle. The old runtime can leave
+        // an unmatched turn, but cancellation must suppress recovery work.
+        h.shutdown().expect("shutdown");
+        drop(h);
+        dispatch::interrupted_inference::install_agent_crash_cut(
+            td.path(),
+            agent_id.as_str(),
+            &records[..=index],
+        );
+        let mut restored = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("restore");
+        assert!(
+            !event_log_events(&restored)
+                .iter()
+                .any(|e| matches!(e, Event::AgentPromptCreated(_)))
+        );
+        let replayed = restored
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent_id.as_str())
+            .expect("reopened cut");
+        assert!(!replayed[index + 1..].iter().any(|r| matches!(
+            r.event,
+            Event::AgentPromptTerminated(_) | Event::AgentOuterTurnFinished(_)
+        )));
+        let restored_cid = restored
+            .runtime_agent_id_for_target_agent(Some(agent_id.as_str()))
+            .expect("loaded");
+        assert!(matches!(
+            restored.agent_runtime.agent_registry.agents[&restored_cid]
+                .dispatch
+                .activation_dispatch,
+            ActivationDispatchState::None
+        ));
+        restored
+            .submit_user_prompt("s1".parse().expect("session"), "next".to_owned())
+            .expect("next dispatch");
+        assert_ne!(read_nth_prompt_created(&restored, 0).agent_prompt_id, id);
+    }
 }
 
 /// Cancellation/retirement after physical publication cannot revive the stale
@@ -506,6 +676,105 @@ fn recall_deadline_releases_frontier_and_worker_waits_without_retry() {
                 .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
                 .count(),
             3
+        );
+    }
+}
+
+/// A live wait retains P1 while later human and message activations queue.
+#[test]
+fn recall_live_activation_keeps_ordinary_checkpoint_until_delivery() {
+    for peer in [false, true] {
+        let td = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let (cid, agent) = compact_to_idle(&mut h);
+        h.submit_user_prompt("s1".parse().expect("session"), "first".to_owned())
+            .expect("dispatch");
+        let done = completion(&mut h);
+        let key = done.result.as_ref().expect("archive").key.clone();
+        let id = h.parked_recall_prompt_id(&cid).expect("parked").clone();
+        assert!(!h.uncertain_supersession_is_eligible(&cid, &id));
+        if peer {
+            let agent_id = agent.clone();
+            h.publish_event(
+                Some(crate::harness::harness_connection_id()),
+                Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                    delivery_delay: None,
+                    peer_address: None,
+                    intended_recipient: None,
+                    route_request: None,
+                    peer_review: None,
+                    message_id: tau_proto::AgentMessageId::parse("queued-wake")
+                        .expect("test identifier must satisfy its grammar"),
+                    sender_id: crate::parse_agent_id("manager"),
+                    sender_session_id: None,
+                    cli_origin: None,
+                    recipient_id: crate::parse_agent_id(&agent_id),
+                    kind: tau_proto::AgentMessageKind::Message,
+                    watch_provider_status: None,
+                    watch_work_status: None,
+                    watch_long_wait: None,
+                    watch_lifecycle: None,
+                    sender_notice: None,
+                    recipient_notice: None,
+                    message: "queued wake".to_owned().into(),
+                }),
+            );
+        } else {
+            h.handle_authenticated_ui_prompt_submitted(
+                crate::harness::harness_connection_id(),
+                tau_proto::UiPromptSubmitted {
+                    response_schema: None,
+                    delivery_delay: None,
+                    literal: true,
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    text: "second input while recall waits".to_owned(),
+                    agent_id: agent.clone(),
+                    message_class: tau_proto::PromptMessageClass::User,
+                    originator: tau_proto::PromptOriginator::User,
+                    ctx_id: None,
+                },
+            )
+            .expect("queue without superseding live checkpoint");
+        }
+        assert!(!h.uncertain_supersession_is_eligible(&cid, &id));
+        assert!(
+            !h.prompt_coordination
+                .prompt_runtime
+                .pending_uncertain_supersessions
+                .contains_key(&cid)
+        );
+        h.handle_harness_command(HarnessCommand::RecallCompleted(done))
+            .expect("ready");
+        let sent = read_nth_prompt_created(&h, 3);
+        assert_eq!(sent.agent_prompt_id, id);
+        let context = serde_json::to_string(&sent.context).expect("context");
+        assert!(context.contains(&key.to_string()));
+        let queued = if peer {
+            "queued wake"
+        } else {
+            "second input while recall waits"
+        };
+        assert!(!context.contains(queued));
+        h.handle_provider_response_finished(dispatch::provider_text_response(&id, agent, "done"))
+            .expect("finish first");
+        let next = read_nth_prompt_created(&h, 4);
+        assert!(
+            serde_json::to_string(&next.context)
+                .expect("context")
+                .contains(queued)
+        );
+        let events = event_log_events(&h);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::AgentPromptCreated(p) if p.agent_prompt_id == id))
+                .count(),
+            1
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::AgentPromptTerminated(t) if t.agent_prompt_id == id))
         );
     }
 }

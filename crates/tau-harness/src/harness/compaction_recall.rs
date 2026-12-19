@@ -72,6 +72,37 @@ impl Drop for RecallState {
 }
 
 impl Harness {
+    /// A live recall wait owns a local callback, not a routed provider attempt.
+    pub(super) fn parked_recall_prompt_id(&self, cid: &AgentId) -> Option<&AgentPromptId> {
+        let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
+        let path_crate_agent::ActivationDispatchState::DispatchUncertain {
+            agent_prompt_id,
+            operation: Some(tau_proto::PromptOperation::Inference),
+            ..
+        } = &agent.dispatch.activation_dispatch
+        else {
+            return None;
+        };
+        [
+            RecallSlot::Committed(cid.clone()),
+            RecallSlot::Materialized(cid.clone()),
+        ]
+        .iter()
+        .any(|slot| {
+            self.prompt_coordination
+                .prompt_runtime
+                .recall
+                .get(slot)
+                .is_some_and(|state| {
+                    !state.ready()
+                        && state.incarnation == agent.identity.runtime_incarnation
+                        && state.generation == self.session_runtime.current_session_generation
+                        && state.prompt.as_ref() == Some(agent_prompt_id)
+                })
+        })
+        .then_some(agent_prompt_id)
+    }
+
     /// Detaches canceled inference without revoking a committed archive.
     pub(super) fn cancel_prompt_recall(&mut self, cid: &AgentId) {
         let recall = &mut self.prompt_coordination.prompt_runtime.recall;

@@ -106,7 +106,7 @@ fn install_crash_cut(state: &Path, records: &[tau_core::PersistedAgentEvent]) {
 }
 
 /// Installs an exact cut for a normally created durable test agent.
-pub(super) fn install_agent_crash_cut(
+pub(in crate::harness::tests) fn install_agent_crash_cut(
     state: &Path,
     agent_id: &str,
     records: &[tau_core::PersistedAgentEvent],

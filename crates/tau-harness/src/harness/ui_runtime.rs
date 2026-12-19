@@ -424,6 +424,13 @@ impl Harness {
             return;
         }
         let response_continuation_pending = self.has_pending_response_continuation(&cid);
+        let parked_recall = self.parked_recall_prompt_id(&cid).cloned();
+        if let (Some(requested), Some(parked)) = (&req.agent_prompt_id, &parked_recall)
+            && requested != parked
+        {
+            self.send_ui_error_response(client_id, "cancel request targets a different prompt");
+            return;
+        }
         let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
             self.send_ui_error_response(client_id, "cancel request targets an unloaded agent");
             return;
@@ -449,6 +456,7 @@ impl Harness {
         if matches!(conv.turn.turn_state, AgentTurnState::Idle)
             && !output_length_pending
             && !response_continuation_pending
+            && parked_recall.is_none()
         {
             if req.agent_prompt_id.is_none()
                 && let Some(index) = conv
@@ -491,7 +499,7 @@ impl Harness {
             .or(retained_terminal_prompt_id);
         conv.dispatch.pending_cancel = Some(PendingCancel {
             requester_client_id: client_id.clone(),
-            agent_prompt_id: prompt_id.clone(),
+            agent_prompt_id: prompt_id.clone().or(parked_recall),
             reason: "cancelled by user".to_owned(),
         });
         let _ = conv;
@@ -869,6 +877,21 @@ impl Harness {
         };
         match turn_state {
             AgentTurnState::Idle => {
+                // Ordinary checkpoint materialization may still be Idle. Its
+                // callback was detached above, so settle its exact owner here.
+                if self.agent_runtime.agent_registry.agents.get(cid).is_some_and(|agent| {
+                    agent.dispatch.in_flight_prompt.is_none()
+                        && matches!(&agent.dispatch.activation_dispatch,
+                            path_crate_agent::ActivationDispatchState::DispatchUncertain {
+                                agent_prompt_id,
+                                operation: Some(tau_proto::PromptOperation::Inference),
+                                ..
+                            } if agent.dispatch.pending_cancel.as_ref()
+                                .and_then(|cancel| cancel.agent_prompt_id.as_ref()) == Some(agent_prompt_id))
+                }) {
+                    self.finalize_canceled_in_flight_prompt(cid);
+                    return;
+                }
                 if self.has_pending_response_continuation(cid) {
                     let unclaimed = self
                         .agent_runtime
@@ -1106,9 +1129,8 @@ impl Harness {
     /// provider response.
     ///
     /// An exact output-length owner settles through its typed terminal,
-    /// including cold direct and post-compaction inference. Other uncertain
-    /// owners release only ordinary inference; standalone work retains its
-    /// recovery obligation.
+    /// including cold direct and post-compaction inference. Ordinary and
+    /// unstarted post-compaction inference settle on durable termination.
     pub(super) fn finalize_canceled_in_flight_prompt(&mut self, cid: &AgentId) {
         let Some((canceled_prompt_id, originator)) = self
             .agent_runtime
@@ -1136,19 +1158,41 @@ impl Harness {
         else {
             return;
         };
+        // Capacity recovery retries pending cancellations, but an intercepted
+        // or deferred terminal still owns its original publication.
+        let is_cancel = |event: &Event| {
+            matches!(event, Event::AgentPromptTerminated(terminal)
+            if terminal.agent_prompt_id == canceled_prompt_id
+                && terminal.reason == AgentPromptTerminationReason::Canceled)
+        };
+        let publication = &self.runtime_io.publication;
+        if publication
+            .pending_intercept
+            .as_ref()
+            .is_some_and(|p| is_cancel(&p.event))
+            || publication.deferred.iter().any(|p| is_cancel(p.event()))
+        {
+            return;
+        }
         self.prompt_coordination
             .prompt_runtime
             .pending_materialization_timings
             .remove(&canceled_prompt_id);
-        let marked_owner = self
+        let tree = self
             .agent_runtime
             .agent_registry
             .agents
             .get(cid)
             .and_then(|agent| agent.identity.agent_id.as_deref())
-            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
-            .and_then(|tree| tree.marked_inference_through(&canceled_prompt_id))
-            .is_some();
+            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id));
+        let durable_owner = tree.is_some_and(|tree| {
+            tree.marked_inference_through(&canceled_prompt_id).is_some()
+                || tree
+                    .unstarted_compaction_inference_through(&canceled_prompt_id)
+                    .is_some()
+        });
+        // Only a committed prompt start can own a terminal policy decision.
+        let started = tree.is_some_and(|tree| tree.prompt_started(&canceled_prompt_id).is_some());
         self.cancel_running_compaction(cid, &canceled_prompt_id);
         let output_length_owner =
             self.agent_runtime
@@ -1334,6 +1378,7 @@ impl Harness {
             .prompt_runtime
             .models
             .get(&canceled_prompt_id)
+            .filter(|_| started)
             .cloned()
             .and_then(|model| {
                 let reported_input = self.automatic_compaction_reported_input_tokens(cid, &model);
@@ -1366,7 +1411,7 @@ impl Harness {
                 automatic_compaction_decision: cancellation_decision,
             }),
         );
-        if marked_owner {
+        if durable_owner {
             return;
         }
         self.prompt_coordination
