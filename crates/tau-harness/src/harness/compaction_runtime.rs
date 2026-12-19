@@ -1644,10 +1644,28 @@ impl Harness {
                         })
                     {
                         self.restore_manual_tool_runtime(&caller_cid, &request);
+                        let id = &request.required_tool_source().initiating_tool_call_id;
                         self.publish_internal_background_placeholder(
-                            &request.required_tool_source().initiating_tool_call_id,
+                            id,
                             manual_compaction_acknowledgement(&request),
                         );
+                        // The ordinary startup scans below and during session
+                        // repair can run before an intercepted or rejected ack.
+                        // Hand the late commit its own continuation and restore
+                        // classification before a cross-agent result can race
+                        // it.
+                        if let Some(pending) = self
+                            .tool_routing
+                            .tool_runtime
+                            .pending_placeholders
+                            .get_mut(id)
+                        {
+                            pending.restored_request =
+                                Some(ManualCompactionRequestKey::for_request(&request));
+                            if let Some(call) = self.persisted_tool_call_ref(&caller_cid, id) {
+                                self.record_wait_tool_call_ref(&caller_cid, id.clone(), call);
+                            }
+                        }
                     }
                     waiting.push((
                         target_cid,

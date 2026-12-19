@@ -1317,6 +1317,10 @@ impl Harness {
         self.tool_routing.tool_runtime.output_lanes.remove(call_id);
         self.tool_routing
             .tool_runtime
+            .pending_placeholders
+            .remove(call_id);
+        self.tool_routing
+            .tool_runtime
             .terminal_report_receipts
             .remove(call_id);
         self.tool_routing.tool_runtime.images.remove(call_id);

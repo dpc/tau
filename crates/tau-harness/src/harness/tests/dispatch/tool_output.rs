@@ -1804,3 +1804,649 @@ fn silent_stream_policy_is_frozen_and_repair_uses_durable_declaration() {
         assert_eq!(h.repair_restored_foreground_tool_calls(&session), 0);
     }
 }
+
+fn stream_update(h: &mut Harness, id: &str, sequence: u64) {
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("stream-worker"),
+        Event::ToolOutputReported(tau_proto::ToolOutputReport {
+            call_id: id.into(),
+            tool_name: ToolName::new("streaming"),
+            sequence,
+            text: format!("frame-{sequence}"),
+            omitted_bytes: 0,
+        }),
+    )
+    .expect("report");
+}
+
+fn stream_done(h: &mut Harness) {
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("stream-worker"),
+        Event::ToolResultReported(final_tool_result(
+            "stream-call",
+            "streaming",
+            "final-source",
+        )),
+    )
+    .expect("finish");
+}
+
+fn stream_navigate(h: &mut Harness, cid: &AgentId, target: tau_proto::AgentHead) {
+    h.handle_ui_navigate_tree(
+        crate::harness::harness_connection_id(),
+        tau_proto::UiNavigateTree {
+            session_id: h.session_runtime.current_session_id.clone(),
+            target_agent_id: Some(durable_agent_id_for_conversation(h, cid)),
+            target: match target {
+                tau_proto::AgentHead::Root => tau_proto::UiTreeNavigationTarget::Root,
+                tau_proto::AgentHead::Node(id) => tau_proto::UiTreeNavigationTarget::Node(id),
+            },
+        },
+    )
+    .expect("navigate");
+}
+
+fn assert_stream_drained(h: &Harness, cid: &AgentId, frames: usize, success: bool) {
+    let agent = durable_agent_id_for_conversation(h, cid);
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("records");
+    let ordered: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::ProviderToolResult(result) if result.call_id.as_str() == "stream-call" => {
+                assert_eq!(result.kind, ToolResultKind::BackgroundPlaceholder);
+                Some("placeholder")
+            }
+            Event::ToolBackgroundResult(_) => Some("success"),
+            Event::ToolBackgroundError(_) => Some("disconnect"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ordered,
+        [
+            "placeholder",
+            if success { "success" } else { "disconnect" }
+        ]
+    );
+    let terminal = records
+        .iter()
+        .find(|record| {
+            matches!(
+                record.event,
+                Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+            )
+        })
+        .expect("terminal");
+    assert_eq!(
+        h.wait_tool_terminal_observation(cid, &"stream-call".into()),
+        Some(terminal.observation_id)
+    );
+    let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("replay");
+    let live = agent_tree_for_conversation(h, cid);
+    for tree in [live, &cold] {
+        assert_eq!(tree.head(), live.head());
+        assert_eq!(
+            tree.head(),
+            h.agent_runtime.agent_registry.agents[cid].identity.head
+        );
+        assert!(!tree.has_open_foreground_tool_round());
+        let text = materialized_source_text(tree);
+        assert_eq!(text.matches("frame-").count(), frames, "{text}");
+        assert_eq!(
+            text.matches("final-source").count(),
+            usize::from(success),
+            "{text}"
+        );
+        let mut last = tree
+            .terminal_tool_result_node_id(&"stream-call".into())
+            .expect("aggregate");
+        for record in &records {
+            if matches!(
+                record.event,
+                Event::ToolOutputUpdated(_)
+                    | Event::ToolBackgroundResult(_)
+                    | Event::ToolBackgroundError(_)
+            ) {
+                let node = tree
+                    .node_for_durable_event_seq(record.seq)
+                    .expect("materialized");
+                assert!(tree.is_ancestor_head(
+                    tau_proto::AgentHead::Node(node),
+                    h.selected_head_for_agent(cid).expect("selection")
+                ));
+                assert!(tree.is_ancestor_head(
+                    tau_proto::AgentHead::Node(last),
+                    tau_proto::AgentHead::Node(node)
+                ));
+                last = node;
+            }
+        }
+    }
+    let runtime = &h.tool_routing.tool_runtime;
+    assert!(runtime.pending_placeholders.is_empty());
+    assert!(runtime.pending_background_completions.is_empty());
+    assert!(runtime.pending_terminal_observations.is_empty());
+    assert!(runtime.retained_terminals.is_empty());
+    assert!(runtime.output_lanes.is_empty());
+    assert!(runtime.output_residencies.is_empty());
+    assert!(!runtime.tool_agents.contains_key("stream-call"));
+}
+
+/// Even a second rejection must not let a prepared terminal overtake the
+/// reserved foreground closure. No producer activity is needed to recover.
+#[test]
+fn stream_placeholder_capacity_barrier() {
+    for (partial, success) in [(false, true), (false, false), (true, true)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+        if partial {
+            reject_next_semantic_admission(&h);
+            stream_update(&mut h, "stream-call", 0);
+        }
+        h.session_runtime
+            .persistence_owner
+            .as_ref()
+            .expect("owner")
+            .reject_admissions_after_for_test(1, 1);
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .pending_placeholders
+                .contains_key("stream-call")
+        );
+        if success {
+            stream_done(&mut h);
+        }
+        h.handle_disconnect(&crate::test_connection_id("stream-worker"));
+        if partial {
+            h.retry_tool_outputs(&cid);
+        }
+        reject_next_semantic_admission(&h);
+        h.handle_publication_capacity_ready();
+        assert!(agent_tree_for_conversation(&h, &cid).has_open_foreground_tool_round());
+        assert!(!event_log_events(&h).iter().any(|e| matches!(
+            e,
+            Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+        )));
+        h.handle_publication_capacity_ready();
+        h.handle_publication_capacity_ready();
+        finish_stream_continuation(&mut h, &cid);
+        assert_stream_drained(&h, &cid, usize::from(partial), success);
+    }
+}
+
+fn finish_stream_continuation(h: &mut Harness, cid: &AgentId) {
+    let prompt = active_prompt_for(h, cid);
+    let agent = durable_agent_id_for_conversation(h, cid);
+    h.handle_provider_response_finished(provider_text_response(&prompt, agent, "continued"))
+        .expect("continuation");
+}
+
+/// A deferred output retry must follow the placeholder and respect the
+/// marked inference already dispatched from that result.
+#[test]
+fn stream_retry_follows_placeholder() {
+    for during_inference in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+        reject_next_semantic_admission(&h);
+        stream_update(&mut h, "stream-call", 0);
+        assert!(h.retained_tool_terminal_agents().contains(&cid));
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        if !during_inference {
+            finish_stream_continuation(&mut h, &cid);
+        }
+        let parent = h.selected_head_for_agent(&cid).expect("selection");
+        h.handle_publication_capacity_ready();
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("records");
+        let update = records
+            .iter()
+            .find(|r| matches!(r.event, Event::ToolOutputUpdated(_)))
+            .expect("update");
+        assert_eq!(update.parent, tau_core::AgentEventParent::from_head(parent));
+        if during_inference {
+            assert_eq!(h.selected_head_for_agent(&cid), Some(parent));
+            assert!(
+                agent_tree_for_conversation(&h, &cid)
+                    .node_for_durable_event_seq(update.seq)
+                    .is_none()
+            );
+            finish_stream_continuation(&mut h, &cid);
+        }
+        stream_done(&mut h);
+        assert_stream_drained(&h, &cid, 1, true);
+    }
+}
+
+/// A rewind to the declaration, aggregate or root cannot split the source
+/// sequence. Reselecting the prefix alone must drain even after disconnect.
+#[test]
+fn stream_waits_for_its_materialized_prefix() {
+    for (rewind, frames, success) in [
+        ("root", 2, false),
+        ("root", 0, true),
+        ("root", 0, false),
+        ("root", 2, true),
+        ("declaration", 2, true),
+        ("aggregate", 2, true),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+        let declaration = h.selected_head_for_agent(&cid).expect("selection");
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        let aggregate = h.selected_head_for_agent(&cid).expect("selection");
+        finish_stream_continuation(&mut h, &cid);
+        let first = if rewind == "root" {
+            0
+        } else {
+            stream_update(&mut h, "stream-call", 0);
+            1
+        };
+        let prefix = h.selected_head_for_agent(&cid).expect("selection");
+        let target = match rewind {
+            "root" => tau_proto::AgentHead::Root,
+            "declaration" => declaration,
+            _ => aggregate,
+        };
+        stream_navigate(&mut h, &cid, target);
+        let before = event_log_events(&h).len();
+        for seq in first..frames {
+            stream_update(&mut h, "stream-call", seq);
+        }
+        if success {
+            stream_done(&mut h);
+        }
+        h.handle_disconnect(&crate::test_connection_id("stream-worker"));
+        h.retry_pending_agent_publications();
+        h.handle_publication_capacity_ready();
+        assert_eq!(h.selected_head_for_agent(&cid), Some(target));
+        assert!(!h.retained_tool_terminal_agents().contains(&cid));
+        assert!(
+            !h.tool_routing.tool_runtime.pending_terminal_observations["stream-call"]
+                .append_rejected
+        );
+        assert!(!event_log_events(&h)[before..].iter().any(|e| matches!(
+            e,
+            Event::ToolOutputUpdated(_)
+                | Event::ToolBackgroundResult(_)
+                | Event::ToolBackgroundError(_)
+        )));
+        stream_navigate(&mut h, &cid, prefix);
+        h.handle_publication_capacity_ready();
+        assert_stream_drained(&h, &cid, frames as usize, success);
+    }
+}
+
+/// A foreground source belongs to the declaring round even when Root is
+/// selected. Navigation cannot leave the tree-global dispatch fence armed.
+#[test]
+fn stream_open_round_closes_off_branch() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+    stream_navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+    assert_eq!(
+        h.selected_head_for_agent(&cid),
+        Some(tau_proto::AgentHead::Root)
+    );
+    stream_update(&mut h, "stream-call", 0);
+    assert_eq!(
+        h.selected_head_for_agent(&cid),
+        Some(tau_proto::AgentHead::Root)
+    );
+    stream_done(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("records");
+    // A subsequent continuation can extend Root with a user message. Check
+    // the exact closure cut separately from those later inputs.
+    let closure = records
+        .iter()
+        .position(|r| matches!(r.event, Event::ProviderToolResult(_)))
+        .expect("closure");
+    let prefix = tau_core::AgentTree::try_from_events(agent.clone(), &records[..=closure])
+        .expect("closure replay");
+    assert_eq!(prefix.head(), None);
+    let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("replay");
+    for tree in [agent_tree_for_conversation(&h, &cid), &cold] {
+        let result = tree
+            .terminal_tool_result_node_id(&"stream-call".into())
+            .expect("aggregate");
+        assert!(!tree.is_ancestor_head(
+            tau_proto::AgentHead::Node(result),
+            h.selected_head_for_agent(&cid).expect("selection")
+        ));
+        assert!(!tree.has_open_foreground_tool_round());
+        let source = materialized_source_text(tree);
+        assert!(source.contains("frame-0") && source.contains("final-source"));
+    }
+}
+
+/// Capacity loss followed by navigation must not generate repeated failed
+/// admissions, block cancellation on a sibling, or require another report.
+#[test]
+fn stream_rejected_source_sleeps_until_reselection() {
+    for partial in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        finish_stream_continuation(&mut h, &cid);
+        let prefix = h.selected_head_for_agent(&cid).expect("selection");
+        if partial {
+            reject_next_semantic_admission(&h);
+            stream_update(&mut h, "stream-call", 0);
+        } else {
+            reject_semantic_admissions(&h, 2);
+        }
+        stream_done(&mut h);
+        assert!(h.retained_tool_terminal_agents().contains(&cid));
+        let before = event_log_events(&h).len();
+        stream_navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("sibling".into()))
+            .expect("dispatch sibling");
+        let prompt = active_prompt_for(&h, &cid);
+        let mut response = provider_text_response(&prompt, agent.clone(), "");
+        response.output_items = vec![ContextItem::ToolCall(ToolCallItem {
+            call_id: "other".into(),
+            name: ToolName::new("blocking"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: CborValue::Map(Vec::new()),
+            raw_arguments_json: None,
+            responses_envelope: None,
+        })];
+        response.stop_reason = tau_proto::ProviderStopReason::ToolCalls;
+        h.handle_provider_response_finished(response)
+            .expect("sibling tool");
+        assert!(agent_tree_for_conversation(&h, &cid).has_open_foreground_tool_round());
+        h.handle_cancel_prompt(
+            crate::harness::harness_connection_id(),
+            &tau_proto::UiCancelPrompt {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(agent),
+                agent_prompt_id: None,
+            },
+        );
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_cancel
+                .is_none()
+        );
+        assert!(!agent_tree_for_conversation(&h, &cid).has_open_foreground_tool_round());
+        h.retry_pending_agent_publications();
+        assert!(!h.retained_tool_terminal_agents().contains(&cid));
+        assert!(!event_log_events(&h)[before..].iter().any(|e| matches!(e,
+            Event::HarnessNotice(n) if n.kind==tau_proto::notice_kind::HARNESS_FAILURE)));
+        stream_navigate(&mut h, &cid, prefix);
+        assert_stream_drained(&h, &cid, usize::from(partial), true);
+    }
+}
+
+/// An earlier call's update can advance the cursor during the very same wake.
+#[test]
+fn stream_background_terminal_retry_follows_other_call() {
+    for success in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        start_stream_round(
+            &mut h,
+            &cid,
+            vec![("stream-call", "streaming"), ("other", "streaming")],
+        );
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        finish_stream_continuation(&mut h, &cid);
+        reject_next_semantic_admission(&h);
+        stream_update(&mut h, "other", 0);
+        reject_semantic_admissions(&h, 2);
+        if success {
+            stream_done(&mut h);
+        } else {
+            h.handle_extension_event_inner(
+                &crate::test_connection_id("stream-worker"),
+                Event::ToolErrorReported(tau_proto::ToolError {
+                    call_id: "stream-call".into(),
+                    tool_name: ToolName::new("streaming"),
+                    tool_type: tau_proto::ToolType::Function,
+                    message: "failure".into(),
+                    details: None,
+                    captured_output: None,
+                    presentation: Default::default(),
+                    display: None,
+                    originator: tau_proto::PromptOriginator::User,
+                }),
+            )
+            .expect("error");
+        }
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key("stream-call")
+        );
+        h.handle_publication_capacity_ready();
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("records");
+        let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("replay");
+        let update = records
+            .iter()
+            .find(|r| matches!(r.event, Event::ToolOutputUpdated(_)))
+            .expect("update");
+        let terminal = records
+            .iter()
+            .find(|r| {
+                matches!(
+                    r.event,
+                    Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+                )
+            })
+            .expect("terminal");
+        assert_eq!(
+            h.wait_tool_terminal_observation(&cid, &"stream-call".into()),
+            Some(terminal.observation_id)
+        );
+        for tree in [agent_tree_for_conversation(&h, &cid), &cold] {
+            let parent = tree
+                .node_for_durable_event_seq(update.seq)
+                .expect("materialized");
+            assert_eq!(terminal.parent, tau_core::AgentEventParent::Under(parent));
+            assert_eq!(tree.head(), tree.node_for_durable_event_seq(terminal.seq));
+        }
+    }
+}
+
+/// Removing the agent retires both pending publication owners. Late capacity
+/// or disconnect callbacks must not recover a terminal for the unloaded agent.
+#[test]
+fn stream_teardown_retires_held_source() {
+    for phase in ["full", "dormant", "intercepted"] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+        let _interceptor = connect_test_tool(&mut h, "teardown-interceptor");
+        if phase == "intercepted" {
+            h.handle_extension_event(
+                "teardown-interceptor",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors: vec![EventSelector::Exact(
+                        tau_proto::EventName::PROVIDER_TOOL_RESULT,
+                    )],
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("intercept placeholder");
+        } else if phase == "full" {
+            h.session_runtime
+                .persistence_owner
+                .as_ref()
+                .expect("owner")
+                .reject_admissions_after_for_test(1, 1);
+        }
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        if phase == "dormant" {
+            finish_stream_continuation(&mut h, &cid);
+            stream_navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+        }
+        if phase == "intercepted" {
+            assert!(h.runtime_io.publication.pending_intercept.is_some());
+            h.handle_disconnect(&crate::test_connection_id("stream-worker"));
+        } else {
+            stream_update(&mut h, "stream-call", 0);
+            stream_done(&mut h);
+        }
+        h.remove_agent(&cid);
+        assert!(h.runtime_io.publication.pending_intercept.is_none());
+        h.handle_publication_capacity_ready();
+        h.handle_disconnect(&crate::test_connection_id("stream-worker"));
+        let runtime = &h.tool_routing.tool_runtime;
+        assert!(runtime.pending_placeholders.is_empty());
+        assert!(runtime.pending_background_completions.is_empty());
+        assert!(runtime.pending_terminal_observations.is_empty());
+        assert!(runtime.output_lanes.is_empty());
+        assert!(runtime.output_residencies.is_empty());
+        assert!(!event_log_events(&h).iter().any(|e| matches!(
+            e,
+            Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+        )));
+    }
+}
+
+/// Restored manual tools already count as backgrounded when their custom
+/// acknowledgment is resubmitted. They have no incremental output lane.
+#[test]
+fn stream_restored_placeholder_releases_terminal_without_a_lane() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    connect_ready_configured_extension(
+        &mut h,
+        "stream-worker",
+        "stream-worker",
+        tau_proto::ClientKind::Tool,
+    );
+    declare_stream_round(
+        &mut h,
+        &cid,
+        vec![scheduled_test_tool_spec(
+            "streaming",
+            tau_proto::BackgroundSupport::MinForegroundSeconds(60),
+        )],
+        vec![("stream-call", "streaming")],
+    );
+    let id = ToolCallId::from("stream-call");
+    assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+    h.tool_routing.tool_runtime.tool_turn.mark_complete(&id);
+    h.tool_routing
+        .tool_runtime
+        .tool_turn
+        .restore_backgrounded(cid.clone(), id.clone());
+    let ack = CborValue::Text("custom acknowledgment".into());
+    let _interceptor = connect_test_tool(&mut h, "ack-interceptor");
+    h.handle_extension_event(
+        "ack-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_TOOL_RESULT,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept acknowledgment");
+    h.publish_internal_background_placeholder(&id, ack.clone());
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "ack-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("approve acknowledgment");
+    stream_done(&mut h);
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .pending_placeholders
+            .contains_key(&id)
+    );
+    h.handle_publication_capacity_ready();
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("records");
+    let outcomes = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::ProviderToolResult(result) => {
+                assert_eq!(result.result, ack);
+                Some("ack")
+            }
+            Event::ToolBackgroundResult(_) => Some("done"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(h.runtime_io.publication.pending_intercept.is_none());
+    assert_eq!(outcomes, ["ack", "done"]);
+    assert!(h.tool_routing.tool_runtime.pending_placeholders.is_empty());
+}
+
+/// Reselecting the same physical head does not restore an inference's
+/// authority to defer new inputs. A terminal or next update must wait for
+/// the already accepted virtual prefix, then drain on response alone.
+#[test]
+fn stream_navigation_waits_for_deferred_prefix() {
+    for frames in [1, 2] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        let parent = h.selected_head_for_agent(&cid).expect("selection");
+        stream_update(&mut h, "stream-call", 0);
+        stream_navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+        stream_navigate(&mut h, &cid, parent);
+        let before = event_log_events(&h).len();
+        if frames == 2 {
+            stream_update(&mut h, "stream-call", 1);
+        }
+        stream_done(&mut h);
+        h.handle_publication_capacity_ready();
+        assert_eq!(h.selected_head_for_agent(&cid), Some(parent));
+        assert!(!event_log_events(&h)[before..].iter().any(|e| matches!(
+            e,
+            Event::ToolOutputUpdated(_) | Event::ToolBackgroundResult(_)
+        )));
+        finish_stream_continuation(&mut h, &cid);
+        assert_stream_drained(&h, &cid, frames, true);
+    }
+}

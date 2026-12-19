@@ -3,6 +3,62 @@
 use super::*;
 
 impl AgentTree {
+    /// Locate the next live source append for this exact declaration. An
+    /// open round owns deferred inputs even when another branch is selected.
+    /// Once closed, the selected path must include the materialized prefix.
+    #[must_use]
+    pub fn tool_source_parent(
+        &self,
+        call: tau_proto::ToolCallRef,
+        id: &ToolCallId,
+        selected: AgentHead,
+    ) -> Option<AgentEventParent> {
+        let declaration = *self
+            .indexes
+            .assistant_response_nodes_by_observation
+            .get(&call.declaration)?;
+        if self.pending_tool_rounds.contains_key(&declaration) {
+            return Some(AgentEventParent::Under(declaration));
+        }
+        let anchor = match self.indexes.tool_outputs.get(&call)?.occurrences.last() {
+            None => self.terminal_tool_result_node_id(id).unwrap_or(declaration),
+            Some(seq) => match self.node_for_durable_event_seq(*seq) {
+                Some(node) => node,
+                // A head move can invalidate a marked prompt even if the
+                // same physical parent is reselected. Only extend its virtual
+                // tail if this append will join the same deferred chain.
+                None => {
+                    return self
+                        .shares_deferred_tool_source(*seq, selected.as_option())
+                        .then(|| AgentEventParent::from_head(selected));
+                }
+            },
+        };
+        self.is_ancestor_head(AgentHead::Node(anchor), selected)
+            .then(|| AgentEventParent::from_head(selected))
+    }
+
+    fn shares_deferred_tool_source(
+        &self,
+        seq: PersistedAgentEventSeq,
+        parent: Option<NodeId>,
+    ) -> bool {
+        if self.open_tool_round_applies_to(parent) {
+            return self
+                .pending_context_inputs
+                .iter()
+                .any(|input| input.durable_event_seq == seq);
+        }
+        self.marked_inference_owner_for(parent)
+            .is_some_and(|owner| {
+                self.pending_inference_inputs.iter().any(|input| {
+                    input.durable_event_seq == seq
+                        && input.owner_prompt_id == owner
+                        && input.accepted_real_parent == parent
+                })
+            })
+    }
+
     /// Find terminal source for the unique matching declaration on the notice's
     /// physical branch. Later or off-branch display-id reuse cannot substitute
     /// another invocation's source, even after cold replay.

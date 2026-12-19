@@ -1992,6 +1992,14 @@ impl Harness {
         }
     }
 
+    /// Discard queued updates and reservations with their unloaded owner.
+    /// Preserve mandatory background cancellation facts on delegate teardown.
+    fn cancel_on_agent_unload(event: &Event, sync: Option<&ConversationHeadSync>) -> bool {
+        Self::is_synchronized_agent_checkpoint_or_completion(event, sync)
+            || matches!(event, Event::ToolOutputUpdated(_))
+            || matches!(event, Event::ProviderToolResult(r) if r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder)
+    }
+
     /// Cancel synchronized checkpoints/completions owned by one unloading
     /// agent, suspend an in-flight responder, and resume unrelated FIFO
     /// work.
@@ -2044,10 +2052,7 @@ impl Harness {
                     .sync_head_for
                     .as_ref()
                     .is_some_and(|sync| &sync.cid == cid)
-                    && Self::is_synchronized_agent_checkpoint_or_completion(
-                        &pending.event,
-                        pending.sync_head_for.as_ref(),
-                    )
+                    && Self::cancel_on_agent_unload(&pending.event, pending.sync_head_for.as_ref())
             });
         if removed_pending {
             let pending = self
@@ -2079,10 +2084,7 @@ impl Harness {
                 .sync_head_for
                 .as_ref()
                 .is_some_and(|sync| &sync.cid == cid)
-                && Self::is_synchronized_agent_checkpoint_or_completion(
-                    &publish.event,
-                    publish.sync_head_for.as_ref(),
-                );
+                && Self::cancel_on_agent_unload(&publish.event, publish.sync_head_for.as_ref());
             if canceled
                 && let Some(prompt_id) = publish
                     .sync_head_for
@@ -2467,15 +2469,15 @@ impl Harness {
 
     /// Commit an already interceptor-approved retry event without restarting
     /// the interception chain.
-    pub(super) fn commit_approved_tool_output_retry(
+    pub(super) fn commit_approved_tool_retry(
         &mut self,
         cid: &AgentId,
-        publication: OwnedPublication,
+        publication: super::tool_output_runtime::ApprovedToolPublication,
     ) {
-        let event = *publication.approved_event;
+        let event = *publication.event;
         let agent_id = self.agent_id_for_event(&event);
         self.commit_event(
-            None,
+            publication.source.as_ref(),
             &PeerPublicationContext::default(),
             event,
             true,
@@ -2485,7 +2487,7 @@ impl Harness {
                 cid: cid.clone(),
                 agent_id,
                 session_generation: self.session_runtime.current_session_generation,
-                fold_parent: Some(publication.semantic_parent),
+                fold_parent: None,
                 suppress_activation_dispatch: true,
                 continuation: None,
                 notify_watchers: false,

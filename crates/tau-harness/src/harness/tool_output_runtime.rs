@@ -30,8 +30,10 @@ pub(super) struct ToolOutputLane {
     pending: VecDeque<tau_proto::ToolOutputUpdate>,
     /// Whether the head is inside ordinary publication/interception.
     publishing: bool,
+    /// Wake on deferred prefix materialization, without polling capacity.
+    parked: bool,
     /// Approved head retained across semantic admission rejection.
-    rejected: Option<interception::OwnedPublication>,
+    rejected: Option<ApprovedToolPublication>,
     /// UTF-8 payload bytes admitted into this lane.
     bytes: usize,
     /// Terminal held behind earlier output, retaining canonical source
@@ -39,6 +41,26 @@ pub(super) struct ToolOutputLane {
     terminal: Option<HeldToolOutputTerminal>,
     /// A terminal report fences later output even before its append commits.
     terminal_started: bool,
+}
+
+/// An approved source update or placeholder. Only admission is retried.
+pub(super) struct ApprovedToolPublication {
+    /// Original protected event, including any custom acknowledgment.
+    pub(super) event: Box<Event>,
+    /// Original publisher, even after disconnect.
+    pub(super) source: Option<tau_proto::ConnectionId>,
+}
+
+/// Reservation spans queued, intercepted and capacity-blocked publication.
+pub(super) struct PendingPlaceholder {
+    /// Agent whose native result aggregate awaits this placeholder.
+    pub(super) cid: AgentId,
+    /// Present only while waiting for capacity.
+    rejected: Option<ApprovedToolPublication>,
+    /// Waiting manual request whose acknowledgment outlived its startup scan.
+    pub(super) restored_request: Option<ManualCompactionRequestKey>,
+    /// First prepared terminal, including for calls without output lanes.
+    terminal: Option<HeldToolOutputTerminal>,
 }
 
 /// Original publication continuation held behind earlier accepted reports.
@@ -471,22 +493,81 @@ impl Harness {
         true
     }
 
+    /// A live call's selected continuation can change during interception or
+    /// between admissions. Never resume from the parent of a failed attempt.
+    pub(super) fn tool_source_parent(
+        &self,
+        cid: &AgentId,
+        id: &ToolCallId,
+    ) -> Option<tau_core::AgentEventParent> {
+        let call = self.wait_tool_call_ref(cid, id)?;
+        let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(agent.identity.agent_id.as_deref()?)?;
+        tree.tool_source_parent(call, id, self.selected_head_for_agent(cid)?)
+    }
+
+    /// Remember a blocked continuation even if its producer disconnects.
+    pub(super) fn park_tool_output_lane(&mut self, id: &ToolCallId) {
+        if let Some(lane) = self.tool_routing.tool_runtime.output_lanes.get_mut(id) {
+            lane.parked = true;
+        }
+    }
+
+    /// Closing an inference or a round can materialize the deferred prefix
+    /// without another navigation, producer frame or capacity transition.
+    pub(super) fn resume_parked_tool_output(&mut self, cid: &AgentId) {
+        let runtime = &self.tool_routing.tool_runtime;
+        let calls = runtime
+            .output_lanes
+            .iter()
+            .filter(|(id, lane)| lane.parked && runtime.tool_agents.get(*id) == Some(cid))
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in calls {
+            if self.tool_source_parent(cid, &id).is_some() {
+                let terminal = self
+                    .tool_routing
+                    .tool_runtime
+                    .retained_terminals
+                    .contains_key(&id);
+                self.drive_tool_output_lane(cid, &id);
+                if terminal {
+                    self.retry_retained_tool_terminal(cid, id);
+                }
+            }
+        }
+    }
+
     /// Offer only the head; a terminal cannot overtake rejected or parked
     /// output.
     pub(super) fn drive_tool_output_lane(&mut self, cid: &AgentId, call_id: &ToolCallId) {
+        if self.tool_source_parent(cid, call_id).is_none() {
+            self.park_tool_output_lane(call_id);
+            return;
+        }
         let Some(lane) = self.tool_routing.tool_runtime.output_lanes.get_mut(call_id) else {
             return;
         };
+        lane.parked = false;
         if lane.publishing {
             return;
         }
         if let Some(approved) = lane.rejected.take() {
             lane.publishing = true;
-            self.commit_approved_tool_output_retry(cid, approved);
+            self.commit_approved_tool_retry(cid, approved);
         } else if let Some(update) = lane.pending.front().cloned() {
             lane.publishing = true;
             self.publish_for_agent(cid, Event::ToolOutputUpdated(update));
-        } else if let Some(terminal) = lane.terminal.take() {
+        } else if !self
+            .tool_routing
+            .tool_runtime
+            .pending_placeholders
+            .contains_key(call_id)
+            && let Some(terminal) = lane.terminal.take()
+        {
             self.publish_event_for_agent_with_completion(
                 cid,
                 terminal.source.as_ref(),
@@ -501,7 +582,7 @@ impl Harness {
     pub(super) fn retain_rejected_tool_output(
         &mut self,
         event: &Event,
-        semantic_parent: tau_core::AgentEventParent,
+        source: Option<&tau_proto::ConnectionId>,
     ) -> bool {
         let Event::ToolOutputUpdated(update) = event else {
             return false;
@@ -513,16 +594,80 @@ impl Harness {
             .get_mut(&update.output.call_id)
         {
             lane.publishing = false;
-            lane.rejected = Some(interception::OwnedPublication {
-                approved_event: Box::new(event.clone()),
-                semantic_parent,
-                owning_branch: interception::OwnedPublicationBranch::SemanticParent,
-                retry_policy:
-                    interception::OwnedPublicationRetryPolicy::ApprovedEventWithoutInterception,
+            lane.rejected = Some(ApprovedToolPublication {
+                event: Box::new(event.clone()),
+                source: source.cloned(),
             });
             return true;
         }
         false
+    }
+
+    /// A rejected placeholder stays reserved until its approved event commits.
+    pub(super) fn retain_full_placeholder(
+        &mut self,
+        event: &Event,
+        source: Option<&tau_proto::ConnectionId>,
+    ) {
+        if let Event::ProviderToolResult(result) = event
+            && result.kind == ToolResultKind::BackgroundPlaceholder
+            && let Some(pending) = self
+                .tool_routing
+                .tool_runtime
+                .pending_placeholders
+                .get_mut(&result.call_id)
+        {
+            pending.rejected = Some(ApprovedToolPublication {
+                event: Box::new(event.clone()),
+                source: source.cloned(),
+            });
+        }
+    }
+
+    /// Retry once per wake; a second rejection returns custody to the same
+    /// slot.
+    pub(super) fn retry_placeholders(&mut self, cid: &AgentId) {
+        let ids = self
+            .tool_routing
+            .tool_runtime
+            .pending_placeholders
+            .iter()
+            .filter(|(_, p)| &p.cid == cid && p.rejected.is_some())
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            if let Some(approved) = self
+                .tool_routing
+                .tool_runtime
+                .pending_placeholders
+                .get_mut(&id)
+                .and_then(|p| p.rejected.take())
+            {
+                self.commit_approved_tool_retry(cid, approved);
+            }
+        }
+    }
+
+    /// Release through ordinary publication so pending output still goes first.
+    pub(super) fn release_placeholder(
+        &mut self,
+        id: &ToolCallId,
+    ) -> Option<ManualCompactionRequestKey> {
+        let pending = self
+            .tool_routing
+            .tool_runtime
+            .pending_placeholders
+            .remove(id)?;
+        if let Some(terminal) = pending.terminal {
+            self.publish_event_for_agent_with_completion(
+                &pending.cid,
+                terminal.source.as_ref(),
+                terminal.event,
+                terminal.completion,
+                terminal.notify_watchers,
+            );
+        }
+        pending.restored_request
     }
 
     /// Retry retained stream heads through ordinary publication, without tool
@@ -551,7 +696,32 @@ impl Harness {
         completion: &Option<AgentPublishCompletion>,
         notify_watchers: bool,
     ) -> bool {
+        let background = matches!(
+            event,
+            Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+        );
         let call = match event {
+            Event::ProviderToolResult(result)
+                if result.kind == ToolResultKind::BackgroundPlaceholder
+                    && self
+                        .tool_routing
+                        .tool_runtime
+                        .tool_agents
+                        .get(&result.call_id)
+                        == Some(cid) =>
+            {
+                self.tool_routing
+                    .tool_runtime
+                    .pending_placeholders
+                    .entry(result.call_id.clone())
+                    .or_insert_with(|| PendingPlaceholder {
+                        cid: cid.clone(),
+                        rejected: None,
+                        restored_request: None,
+                        terminal: None,
+                    });
+                return false;
+            }
             Event::ProviderToolResult(result) if result.kind == ToolResultKind::Final => {
                 if self.tool_call_streams_output(cid, &result.call_id) {
                     result.presentation = self.captured_terminal_presentation(
@@ -618,15 +788,22 @@ impl Harness {
             }
             _ => return false,
         };
-        let Some(lane) = self.tool_routing.tool_runtime.output_lanes.get_mut(call) else {
+        let runtime = &mut self.tool_routing.tool_runtime;
+        let mut lane = runtime.output_lanes.get_mut(call);
+        if let Some(lane) = &mut lane {
+            lane.terminal_started = true;
+        }
+        let slot = if background && let Some(pending) = runtime.pending_placeholders.get_mut(call) {
+            &mut pending.terminal
+        } else if let Some(lane) = lane
+            && !lane.pending.is_empty()
+        {
+            &mut lane.terminal
+        } else {
             return false;
         };
-        lane.terminal_started = true;
-        if lane.pending.is_empty() {
-            return false;
-        }
-        if lane.terminal.is_none() {
-            lane.terminal = Some(HeldToolOutputTerminal {
+        if slot.is_none() {
+            *slot = Some(HeldToolOutputTerminal {
                 source: source.cloned(),
                 event: event.clone(),
                 completion: completion.clone(),
@@ -648,8 +825,17 @@ impl Harness {
                     .tool_runtime
                     .tool_agents
                     .get(call)
+                    .filter(|cid| self.tool_source_parent(cid, call).is_some())
                     .cloned()
             })
+            .chain(
+                self.tool_routing
+                    .tool_runtime
+                    .pending_placeholders
+                    .values()
+                    .filter(|p| p.rejected.is_some())
+                    .map(|p| p.cid.clone()),
+            )
     }
 
     /// Canonical acceptance, not report arrival, releases the next stream item.

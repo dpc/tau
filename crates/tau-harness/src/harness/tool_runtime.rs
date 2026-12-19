@@ -190,6 +190,9 @@ pub(crate) struct ToolRuntimeState {
     /// on-stack. Let that loop continue rather than recursively draining a
     /// round.
     draining_invocations: bool,
+    /// Reserved foreground closures, independent of any eventual terminal.
+    pub(super) pending_placeholders:
+        HashMap<ToolCallId, super::tool_output_runtime::PendingPlaceholder>,
     /// Ordered output publication custody for opted-in running tools.
     pub(super) output_lanes: HashMap<ToolCallId, super::tool_output_runtime::ToolOutputLane>,
     /// Capture/context slots outlive execution while accepted output is
@@ -545,20 +548,55 @@ impl Harness {
         self.seal_provisional_tool_rounds_at(now);
     }
 
-    pub(crate) fn on_tool_call_foreground_complete(&mut self, call_id: &str) {
+    /// Release prepared source before dispatching the next inference. Its
+    /// synchronous commit may retire the call, so capture the owner first.
+    pub(super) fn on_placeholder_committed(
+        &mut self,
+        call_id: &ToolCallId,
+        newly_backgrounded: bool,
+    ) {
         let owner = self
             .tool_routing
             .tool_runtime
             .tool_agents
             .get(call_id)
             .cloned();
+        let restored = self.release_placeholder(call_id);
+        if !newly_backgrounded {
+            if let (Some(cid), Some(key)) = (owner, restored) {
+                // With a projected round its normal foreground completion
+                // owns continuation. Otherwise resume only this accepted
+                // self request, just as startup would after a synchronous ack.
+                if self
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(&cid)
+                    .is_some_and(|agent| {
+                        matches!(agent.turn.turn_state, AgentTurnState::ToolsRunning { .. })
+                    })
+                {
+                    self.maybe_complete_agent_turn_for(&cid, call_id.as_str());
+                } else if self
+                    .prompt_coordination
+                    .compaction_runtime
+                    .accepted_manual_tools
+                    .get(&key)
+                    .is_some_and(|a| a.request.required_tool_source().resume_inference)
+                    && self.manual_request_has_complete_tool_round(&key)
+                {
+                    self.start_accepted_manual_compaction(&cid, &key);
+                }
+            }
+            return;
+        }
         if let Some(cid) = owner.as_ref() {
             self.emit_agent_stats_updated(cid);
         }
         self.drain_pending_tool_invocations_or_report();
-        self.maybe_complete_agent_turn(call_id);
         if let Some(cid) = owner {
-            self.repair_closed_foreground_tool_turn(&cid, &ToolCallId::from(call_id));
+            self.maybe_complete_agent_turn_for(&cid, call_id.as_str());
+            self.repair_closed_foreground_tool_turn(&cid, call_id);
         }
         self.try_advance_queue();
     }
@@ -667,16 +705,9 @@ impl Harness {
             terminal,
             terminal_kind: PendingBackgroundTerminalKind::Result,
         };
-        self.tool_routing
-            .tool_runtime
-            .pending_background_completions
-            .entry(call_id)
-            .and_modify(|current| {
-                if current.terminal != terminal {
-                    *current = pending;
-                }
-            })
-            .or_insert(pending);
+        if !self.select_background_completion(call_id, pending) {
+            return;
+        }
         self.publish_for_agent_from(
             &cid,
             Some(source_id),
@@ -819,17 +850,32 @@ impl Harness {
             terminal,
             terminal_kind: PendingBackgroundTerminalKind::Error(error_outcome),
         };
-        self.tool_routing
-            .tool_runtime
-            .pending_background_completions
-            .entry(call_id)
-            .and_modify(|current| {
-                if current.terminal != terminal {
-                    *current = pending;
-                }
-            })
-            .or_insert(pending);
+        if !self.select_background_completion(call_id, pending) {
+            return;
+        }
         self.publish_for_agent_from(&cid, source, Event::ToolBackgroundError(background));
+    }
+
+    /// A disconnect cannot replace a held or dormant result by publishing a
+    /// different payload with the same terminal identity. Only a fresh
+    /// classification after a failed append can supersede it.
+    fn select_background_completion(
+        &mut self,
+        id: ToolCallId,
+        pending: PendingBackgroundCompletion,
+    ) -> bool {
+        let completions = &mut self
+            .tool_routing
+            .tool_runtime
+            .pending_background_completions;
+        if completions
+            .get(&id)
+            .is_some_and(|current| current.terminal == pending.terminal)
+        {
+            return false;
+        }
+        completions.insert(id, pending);
+        true
     }
 
     /// Apply dependent runtime effects only after a canonical background
@@ -1328,6 +1374,14 @@ impl Harness {
         call_ids.extend(
             self.tool_routing
                 .tool_runtime
+                .pending_placeholders
+                .iter()
+                .filter(|(_, pending)| &pending.cid == cid)
+                .map(|(call, _)| call.clone()),
+        );
+        call_ids.extend(
+            self.tool_routing
+                .tool_runtime
                 .background_completion_targets
                 .iter()
                 .filter_map(|(call_id, owner)| (owner == cid).then_some(call_id.clone())),
@@ -1393,19 +1447,6 @@ impl Harness {
             conv.execution.tools_total = conv.execution.tools_total.saturating_add(1);
         }
         self.emit_agent_stats_updated(cid);
-    }
-
-    pub(super) fn maybe_complete_agent_turn(&mut self, completed_call_id: &str) {
-        let Some(cid) = self
-            .tool_routing
-            .tool_runtime
-            .tool_agents
-            .get(completed_call_id)
-            .cloned()
-        else {
-            return;
-        };
-        self.maybe_complete_agent_turn_for(&cid, completed_call_id);
     }
 
     pub(super) fn maybe_complete_agent_turn_for(&mut self, cid: &AgentId, completed_call_id: &str) {

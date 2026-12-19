@@ -9959,3 +9959,148 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
     )));
     resumed.shutdown().expect("shutdown");
 }
+
+/// A restored accepted request can outlive both startup scans while its
+/// acknowledgment is blocked. Self must start from the closed round exactly
+/// once; cross may finish first and encounter Full again at terminal release.
+#[test]
+fn restored_waiting_request_survives_placeholder_pressure() {
+    for mode in ["self-idle", "self-running", "cross"] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        enable_remote_compaction_for_test_model(&mut h);
+        let caller = ensure_test_user_agent(&mut h);
+        let caller_id = durable_agent_id_for_conversation(&h, &caller);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model")
+            .supports_standalone_compaction = true;
+        let id = ToolCallId::from("delayed-ack");
+        let self_request = mode != "cross";
+        let (target, target_id, name, kind) = if self_request {
+            (
+                caller.clone(),
+                caller_id.clone(),
+                "compact",
+                tau_proto::ManualCompactionTool::Compact,
+            )
+        } else {
+            let (cid, agent) = install_manual_compaction_target(&mut h, "other-agent");
+            (
+                cid,
+                agent,
+                "agent_compact",
+                tau_proto::ManualCompactionTool::AgentCompact,
+            )
+        };
+        seed_assistant_tool_round(&mut h, &caller, &[(id.as_str(), name)]);
+        if mode != "self-running" {
+            h.set_agent_turn_state(&caller, AgentTurnState::Idle);
+        }
+        let request = tau_proto::AgentManualCompactionRequested {
+            request_id: tau_proto::CompactionRequestId::parse("cr-delayed").expect("request"),
+            target_agent_id: target_id.clone(),
+            source: tau_proto::ManualCompactionSource::Tool(
+                tau_proto::ManualToolCompactionSource {
+                    caller_agent_id: caller_id.clone(),
+                    initiating_agent_prompt_id: test_agent_prompt_id("sp-seeded-tools"),
+                    initiating_tool_call_id: id.clone(),
+                    initiating_tool_name: kind,
+                    visible_tool_name: ToolName::new(name),
+                    resume_inference: self_request,
+                },
+            ),
+            requested_target_head: h.selected_head_for_agent(&target).expect("head"),
+            target_generation: agent_tree_for_conversation(&h, &target)
+                .ordinary_inference_generation(),
+            model: "test/model".into(),
+        };
+        h.publish_for_agent(&target, Event::AgentManualCompactionRequested(request));
+        let recovery = agent_tree_for_conversation(&h, &target)
+            .manual_compaction_recoveries()
+            .pop()
+            .expect("accepted");
+        assert!(matches!(
+            recovery,
+            tau_core::ManualCompactionRecovery::Waiting(_)
+        ));
+        reject_next_semantic_admission(&h);
+        h.restore_manual_compaction_tools(vec![(target.clone(), recovery)]);
+        let session = h.session_runtime.current_session_id.clone();
+        h.repair_restored_session_tool_state(&session);
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .pending_placeholders
+                .contains_key(&id)
+        );
+        let starts = |h: &Harness| {
+            event_log_events(h)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::AgentStandaloneCompactionStarted(started) => Some(started),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        if self_request {
+            assert!(starts(&h).is_empty());
+        } else {
+            let started = starts(&h)
+                .pop()
+                .expect("cross starts before acknowledgment");
+            h.publish_for_agent(
+                &target,
+                Event::AgentStandaloneCompactionFailed(
+                    tau_proto::AgentStandaloneCompactionFailed {
+                        agent_id: target_id,
+                        transaction_id: started.transaction_id,
+                        cut: started.cut,
+                        reason: tau_proto::StandaloneCompactionFailureReason::ProviderError,
+                        resume_through: started.resume_through,
+                        context_retreat: None,
+                        output_length_continuation: None,
+                        error_category: None,
+                        incomplete_response: None,
+                    },
+                ),
+            );
+            assert!(
+                h.tool_routing
+                    .tool_runtime
+                    .pending_background_completions
+                    .contains_key(&id)
+            );
+            h.session_runtime
+                .persistence_owner
+                .as_ref()
+                .expect("owner")
+                // Reject both the immediate release and the same capacity
+                // wake's ordinary retained-terminal pass.
+                .reject_admissions_after_for_test(1, 2);
+        }
+        h.handle_publication_capacity_ready();
+        if !self_request {
+            assert!(
+                h.tool_routing
+                    .tool_runtime
+                    .retained_terminals
+                    .contains_key(&id)
+            );
+        }
+        h.handle_publication_capacity_ready();
+        assert_eq!(starts(&h).len(), 1, "{mode}");
+        assert!(!agent_tree_for_conversation(&h, &caller).has_open_foreground_tool_round());
+        if !self_request {
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |e| matches!(e,Event::ToolBackgroundError(error) if error.call_id==id)
+                ),
+                1
+            );
+            assert!(h.wait_tool_terminal_observation(&caller, &id).is_some());
+        }
+    }
+}

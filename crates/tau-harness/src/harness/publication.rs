@@ -2852,6 +2852,25 @@ impl Harness {
             (!self.has_canonical_main_authority(&sync.cid))
                 .then(|| Event::ProviderResponseFinished(admission.vetoed_response.clone()))
         });
+        // Selection can change during interception, and earlier retries in
+        // this very wake can advance the same branch. Park without attempting
+        // admission or changing the selected terminal's classification.
+        let parent_for_fold = if let Some(sync) = sync_head_for.as_ref()
+            && let Some(id) = super::retained_tool_terminal::live_tool_source_id(&event)
+        {
+            if self.wait_tool_call_ref(&sync.cid, id).is_none() {
+                // Direct, untracked facts have no live source owner to park.
+                parent_for_fold
+            } else if let Some(parent) = self.tool_source_parent(&sync.cid, id) {
+                parent
+            } else {
+                self.park_tool_output_lane(id);
+                self.retain_rejected_tool_terminal(Some(sync), &event, parent_for_fold, source);
+                return;
+            }
+        } else {
+            parent_for_fold
+        };
         let semantic_persist_started = Instant::now();
         let append_result = self.persist_semantic_event(
             persistence_source,
@@ -2889,6 +2908,9 @@ impl Harness {
                         tau_core::PersistenceAdmissionError::Full
                     ))
                 );
+                if capacity_full {
+                    self.retain_full_placeholder(&event, source);
+                }
                 if let Event::AgentTimerPresetsApplied(applied) = &event {
                     self.session_runtime.publishing_timer_presets = false;
                     self.session_runtime.retry_timer_presets = capacity_full;
@@ -3613,6 +3635,18 @@ impl Harness {
                     .and_then(ConversationHeadSync::completion),
             );
         });
+        if matches!(
+            event,
+            Event::ProviderResponseFinished(_)
+                | Event::AgentPromptTerminated(_)
+                | Event::ProviderAttemptFailed(_)
+                | Event::ProviderToolResult(_)
+                | Event::ProviderToolError(_)
+                | Event::ToolCancelled(_)
+        ) && let Some(sync) = sync_head_for.as_ref()
+        {
+            self.resume_parked_tool_output(&sync.cid);
+        }
         if sync_head_for
             .as_ref()
             .is_some_and(|sync| sync.notify_watchers)

@@ -1606,6 +1606,7 @@ impl Harness {
     /// Republish one retained completion envelope only on its owning branch.
     pub(super) fn retry_pending_agent_publish_completion(&mut self, cid: &AgentId) {
         self.retry_tool_outputs(cid);
+        self.retry_placeholders(cid);
         self.retry_retained_tool_terminals(cid);
         let Some(mut completion) = self
             .prompt_coordination
@@ -2957,9 +2958,7 @@ impl Harness {
                     return;
                 }
                 self.record_wait_tool_result(result, None);
-                if newly_backgrounded {
-                    self.on_tool_call_foreground_complete(call_id.as_str());
-                }
+                self.on_placeholder_committed(call_id, newly_backgrounded);
                 return;
             }
             _ => {}
