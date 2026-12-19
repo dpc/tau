@@ -611,3 +611,100 @@ fn seed_closed_round(
     wait_for_session_unlock(state, "s1");
     (agent_id, closed_head)
 }
+
+/// A manual transaction can take custody between interruption of a Continue
+/// successor and its retry. Its new cut must not reset the original budget.
+#[test]
+fn restored_budget_after_manual_compaction_of_interrupted_successor() {
+    use crate::harness::tests::lifecycle::response_continuation::partial_response;
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let open = |reason| {
+        quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            &state,
+            reason,
+            crate::HarnessStorageMode::Durable,
+            None,
+        )
+        .expect("open")
+    };
+    let mut h = open(tau_proto::SessionStartReason::Initial);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let default = tau_proto::ModelId::from("test/model");
+    let original = tau_proto::ModelId::from("test/original");
+    let mut info = h.provider_runtime.model_info[&default].clone();
+    info.id = original.clone();
+    let route = h.provider_runtime.model_routes[&default].clone();
+    h.provider_runtime.model_info.insert(original.clone(), info);
+    h.provider_runtime
+        .model_routes
+        .insert(original.clone(), route);
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .identity
+        .model_override = Some(original.clone());
+    submit_authenticated_ui_prompt(
+        &mut h,
+        id.clone(),
+        "do work",
+        tau_proto::PromptMessageClass::User,
+    )
+    .expect("submit");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(partial_response(&first))
+        .expect("partial");
+    assert_eq!(read_nth_prompt_created(&h, 1).model, original);
+    h.handle_ui_agent_model_select(
+        crate::harness::harness_connection_id(),
+        tau_proto::UiAgentModelSelect {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(id.clone()),
+            model: default.clone(),
+        },
+    )
+    .expect("switch");
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(id.as_str()),
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(&state, "s1");
+    let mut h = open(tau_proto::SessionStartReason::Resume);
+    let compact = read_nth_prompt_created(&h, 0);
+    assert_eq!(compact.model, default);
+    h.handle_provider_response_finished(strict_fake_compact_response(&compact).expect("compact"))
+        .expect("success");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let checkpoint = records.iter().position(|r| matches!(&r.event, Event::AgentInferenceDispatchStarted(d) if d.transaction_id.is_some())).expect("post-compact checkpoint");
+    h.shutdown().expect("shutdown");
+    drop(h);
+    install_agent_crash_cut(&state, id.as_str(), &records[..=checkpoint]);
+    let mut h = open(tau_proto::SessionStartReason::Resume);
+    let retry = read_nth_prompt_created(&h, 0);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("agent");
+    assert_eq!(
+        tree.prompt_started(&retry.agent_prompt_id)
+            .expect("retry")
+            .outer_turn_id,
+        tree.prompt_started(&first.agent_prompt_id)
+            .expect("original")
+            .outer_turn_id
+    );
+    assert_eq!(tree.response_continuation_count(), 1);
+    h.shutdown().expect("shutdown");
+}

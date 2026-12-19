@@ -2539,24 +2539,10 @@ impl Harness {
                 .agent_store
                 .agent(agent_id.as_str())
                 .and_then(|tree| {
-                    tree.response_continuation_outer_turn().or_else(|| {
-                        let checkpoint = match &restored_inference {
-                            Some(tau_core::InferenceDispatchRecovery::DispatchUncertain(
-                                checkpoint,
-                            )) => checkpoint,
-                            _ => tree.pending_interrupted_inference()?,
-                        };
-                        if !tree.inference_checkpoint_allows_interrupted_retry(checkpoint)
-                            || !tree.is_ancestor_head(
-                                checkpoint.through,
-                                tree.head()
-                                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                            )
-                        {
-                            return None;
-                        }
-                        tree.interrupted_inference_outer_turn(checkpoint)
-                    })
+                    tree.restored_response_turn(
+                        restored_inference.as_ref(),
+                        restored_compaction.as_ref(),
+                    )
                 });
             let restored_output_length = self
                 .session_runtime

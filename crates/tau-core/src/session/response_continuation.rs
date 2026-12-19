@@ -170,6 +170,68 @@ impl AgentTree {
             .flatten()
     }
 
+    /// Restore runtime ownership only for selected work. Claimed Continue
+    /// ancestors still count against the original turn if its branch returns,
+    /// but do not by themselves make an independent activation part of it.
+    #[must_use]
+    pub fn restored_response_turn(
+        &self,
+        inference: Option<&InferenceDispatchRecovery>,
+        compaction: Option<&StandaloneCompactionRecovery>,
+    ) -> Option<tau_proto::AgentOuterTurnId> {
+        let head = self.head.map_or(AgentHead::Root, AgentHead::Node);
+        let interrupted = match inference {
+            Some(InferenceDispatchRecovery::DispatchUncertain(checkpoint)) => Some(checkpoint),
+            _ => self.pending_interrupted_inference(),
+        };
+        if let Some(checkpoint) = interrupted {
+            if !self.inference_checkpoint_allows_interrupted_retry(checkpoint)
+                || !self.is_ancestor_head(checkpoint.through, head)
+            {
+                return None;
+            }
+            return self.interrupted_inference_outer_turn(checkpoint);
+        }
+        let turn = self.response_continuation_outer_turn()?;
+        if self.pending_inference_boundary().is_some() {
+            return Some(turn);
+        }
+        // Standalone preflight hides the ordinary boundary. Check the
+        // immediate source too: fresh input can trigger its own preflight
+        // on a branch that still contains older, claimed continuations.
+        let through = match compaction {
+            Some(StandaloneCompactionRecovery::AwaitingCheckpoint { through, .. }) => *through,
+            Some(
+                StandaloneCompactionRecovery::Interrupted(started)
+                | StandaloneCompactionRecovery::RejectedAwaitingFailure { started, .. }
+                | StandaloneCompactionRecovery::AwaitingOutputLengthContinuation { started, .. },
+            ) => started.resume_through?,
+            Some(StandaloneCompactionRecovery::AwaitingContextRetreat { failed, .. }) => {
+                failed.resume_through?
+            }
+            _ => match inference {
+                Some(InferenceDispatchRecovery::ContextRecoveryRequired(checkpoint)) => {
+                    checkpoint.through
+                }
+                _ => return None,
+            },
+        };
+        let source = self
+            .inference_dispatches
+            .get(self.inference_dispatch_order.last()?)?;
+        if !self.is_ancestor_head(through, head)
+            || !self.response_continuation_dispatch_is_selected(source)
+        {
+            return None;
+        }
+        (source.recovery_disposition.plans_compaction()
+            || source.provider_stop_reason == Some(tau_proto::ProviderStopReason::Continue)
+            || self
+                .completed_tool_round_head(source)
+                .is_some_and(|node| self.is_ancestor_head(node, head)))
+        .then_some(turn)
+    }
+
     /// Return the completed response still owed a new sampling. A committed
     /// successor checkpoint claims it even if dispatch subsequently becomes
     /// uncertain; cold restore must never repeat that ambiguous paid request.

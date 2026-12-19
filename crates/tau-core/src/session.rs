@@ -2330,11 +2330,11 @@ impl AgentTree {
 
     /// Returns the proven open turn of an interrupted checkpoint, including a
     /// fresh retry checkpoint whose prompt-start fact has not committed yet.
-    /// Consecutive canonical retries and completed tool rounds retain their
-    /// original turn. A succeeded compaction may also retain its immediately
-    /// preceding completed tool round or reactive-overflow source. These edges
-    /// require ancestral context rather than an unrelated currently open
-    /// turn.
+    /// Canonical retries, explicit continuations and closed tool rounds retain
+    /// their original turn. A succeeded compaction may also retain its
+    /// immediately preceding completed tool round or reactive-overflow source.
+    /// These edges require ancestral context rather than an unrelated currently
+    /// open turn.
     #[must_use]
     pub fn interrupted_inference_outer_turn(
         &self,
@@ -2361,8 +2361,11 @@ impl AgentTree {
                 return Some(turn);
             }
             let previous = self.inference_dispatches.get(checkpoints.next()?)?;
+            // A later selected occurrence can supply a new cut for either
+            // an interrupted retry or an explicit continuation. The first
+            // ancestral successor claims the work, regardless of its cut.
             let retry_link = (previous.interrupted_retry
-                && previous.checkpoint.activation_cut == checkpoint.activation_cut)
+                && self.inference_checkpoint_allows_interrupted_retry(checkpoint))
                 || self
                     .provider_retry_source(&checkpoint.agent_prompt_id)
                     .is_some_and(|failed| {
@@ -2384,14 +2387,48 @@ impl AgentTree {
                 && self
                     .completed_tool_round_head(previous)
                     .is_some_and(|head| self.is_ancestor_head(head, checkpoint.through));
-            if !(retry_link || compaction_link || tool_link)
-                || previous.checkpoint.model != checkpoint.model
+            let continuation_link = self.is_response_continuation_successor(previous, checkpoint);
+            // Direct inference keeps its captured model. A queued manual
+            // compaction may take custody after a model switch; its own
+            // transaction validates the replacement model and cut.
+            let model_matches = previous.checkpoint.model == checkpoint.model
+                || self.compaction_resumes_checkpoint(checkpoint, &previous.checkpoint);
+            if !(continuation_link || retry_link || compaction_link || tool_link)
+                || !model_matches
                 || !self.is_ancestor_head(previous.checkpoint.through, checkpoint.through)
             {
                 return None;
             }
             checkpoint = &previous.checkpoint;
         }
+    }
+
+    fn compaction_resumes_checkpoint(
+        &self,
+        checkpoint: &tau_proto::AgentInferenceDispatchStarted,
+        previous: &tau_proto::AgentInferenceDispatchStarted,
+    ) -> bool {
+        self.inference_checkpoint_allows_interrupted_retry(checkpoint)
+            && checkpoint
+                .transaction_id
+                .as_ref()
+                .and_then(|id| self.compaction_transactions.get(id))
+                .and_then(|transaction| transaction.started.resume_through)
+                .is_some_and(|resume| self.is_ancestor_head(previous.through, resume))
+    }
+
+    fn is_response_continuation_successor(
+        &self,
+        previous: &InferenceDispatchFold,
+        checkpoint: &tau_proto::AgentInferenceDispatchStarted,
+    ) -> bool {
+        previous.finished
+            && previous.provider_stop_reason == Some(tau_proto::ProviderStopReason::Continue)
+            && self.response_continuation_dispatch_is_selected(previous)
+            && self.inference_checkpoint_allows_interrupted_retry(checkpoint)
+            && previous.response_node.is_some_and(|node| {
+                self.is_ancestor_head(AgentHead::Node(node), checkpoint.through)
+            })
     }
 
     /// Returns the last interrupted inference checkpoint while its activation

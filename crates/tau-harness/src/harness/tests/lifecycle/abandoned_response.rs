@@ -834,3 +834,333 @@ fn deferred_tool_reselection_before_new_input() {
         assert_tool_result(&h);
     }
 }
+
+fn restart_at(
+    mut h: Harness,
+    temp: &TempDir,
+    agent: &AgentId,
+    records: &[tau_core::PersistedAgentEvent],
+) -> Harness {
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(temp.path(), "s1");
+    dispatch::rewrite_agent_records(temp.path(), agent, records);
+    quiet_provider_harness_with_start_reason(temp.path(), tau_proto::SessionStartReason::Resume)
+        .expect("resume")
+}
+
+/// Rewind onto the last claimed Continue, after the tool result commits but
+/// before its successor checkpoint. Crash between the move and the finish.
+fn rewind_exhausted_turn(temp: &TempDir) -> (Harness, AgentId, tau_core::NodeId) {
+    let mut h = quiet_provider_harness(temp.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    user(&mut h, &agent, "original");
+    for index in 0..16 {
+        let prompt = read_nth_prompt_created(&h, index);
+        h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
+            .expect("partial");
+    }
+    let ancestor = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree")
+        .head()
+        .expect("partial");
+    let last = read_nth_prompt_created(&h, 16);
+    hold_events(
+        &mut h,
+        vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+        )],
+    );
+    h.handle_provider_response_finished(deferred_response(&last, true))
+        .expect("tool");
+    reject_next_semantic_admission(&h);
+    pass(&mut h);
+    let aggregate = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree")
+        .head()
+        .expect("aggregate");
+    navigate(&mut h, &agent, UiTreeNavigationTarget::Node(ancestor));
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    let finish = records
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentOuterTurnFinished(_)))
+        .expect("finish");
+    let cut = &records[..finish];
+    let tree = tau_core::AgentTree::try_from_events(agent.clone(), cut).expect("replay");
+    assert_eq!(tree.head(), Some(ancestor));
+    assert_eq!(tree.response_continuation_count(), 16);
+    assert!(tree.pending_inference_boundary().is_none());
+    let h = restart_at(h, temp, &agent, cut);
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentPromptCreated(_) | Event::AgentOuterTurnFinished(_)
+        )),
+        0
+    );
+    (h, agent, aggregate)
+}
+
+#[test]
+fn restored_budget_for_independent_input() {
+    check_independent_budget(false);
+}
+
+#[test]
+fn restored_budget_for_independent_interrupted_checkpoint() {
+    check_independent_budget(true);
+}
+
+fn check_independent_budget(interrupt: bool) {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, agent, _) = rewind_exhausted_turn(&temp);
+    user(&mut h, &agent, "independent");
+    if interrupt {
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("events");
+        let checkpoint = records
+            .iter()
+            .rposition(|r| matches!(r.event, Event::AgentInferenceDispatchStarted(_)))
+            .expect("checkpoint");
+        h = restart_at(h, &temp, &agent, &records[..=checkpoint]);
+    }
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert!(prompt_context_contains(&prompt, "independent"));
+    h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
+        .expect("partial");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    let response = records
+        .iter()
+        .find_map(|r| match &r.event {
+            Event::ProviderResponseFinished(response)
+                if response.agent_prompt_id == prompt.agent_prompt_id =>
+            {
+                Some(response)
+            }
+            _ => None,
+        })
+        .expect("terminal");
+    assert_eq!(
+        response.stop_reason,
+        tau_proto::ProviderStopReason::Continue,
+        "{:?}",
+        response.error
+    );
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnStarted(_))),
+        1
+    );
+    let tree = tau_core::AgentTree::try_from_events(agent, &records).expect("replay");
+    assert_eq!(tree.response_continuation_count(), 1);
+}
+
+#[test]
+fn restored_budget_after_aggregate_reselection() {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, agent, aggregate) = rewind_exhausted_turn(&temp);
+    navigate(&mut h, &agent, UiTreeNavigationTarget::Node(aggregate));
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    h = restart_at(h, &temp, &agent, &records);
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
+        .expect("partial");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.event, Event::ProviderToolResult(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.event, Event::AgentOuterTurnStarted(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert!(records.iter().any(|r| {
+        matches!(&r.event, Event::ProviderResponseFinished(res)
+            if res.agent_prompt_id == prompt.agent_prompt_id
+                && res.failure_kind == Some(tau_proto::ProviderFailureKind::RequestRejected))
+    }));
+}
+
+#[test]
+fn restored_budget_before_successor_prompt_start() {
+    for compact in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("start");
+        if compact {
+            response_continuation::enable_partial_preflight(&mut h);
+        }
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        user(&mut h, &agent, "original");
+        let first = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(response_continuation::partial_response(&first))
+            .expect("partial");
+        if compact {
+            let prompt = read_nth_prompt_created(&h, 1);
+            h.handle_provider_response_finished(dispatch::standalone_compaction_success_response(
+                &prompt, "Summary",
+            ))
+            .expect("compact");
+        }
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("events");
+        let checkpoint = records
+            .iter()
+            .rposition(|r| matches!(r.event, Event::AgentInferenceDispatchStarted(_)))
+            .expect("checkpoint");
+        h = restart_at(h, &temp, &agent, &records[..=checkpoint]);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("retry events");
+        let interrupted = records.iter().position(|r| matches!(&r.event, Event::ProviderResponseFinished(res) if res.interrupted_retry)).expect("interrupted");
+        let cut = tau_core::AgentTree::try_from_events(agent.clone(), &records[..=interrupted])
+            .expect("retry replay");
+        assert_eq!(
+            cut.restored_response_turn(
+                cut.inference_dispatch_recovery().as_ref(),
+                cut.standalone_compaction_recovery().as_ref()
+            ),
+            cut.prompt_started(&first.agent_prompt_id)
+                .expect("original")
+                .outer_turn_id
+        );
+        let retry = read_nth_prompt_created(&h, 0);
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(agent.as_str())
+            .expect("tree");
+        assert_eq!(tree.response_continuation_count(), 1);
+        assert_eq!(
+            tree.prompt_started(&retry.agent_prompt_id)
+                .expect("retry")
+                .outer_turn_id,
+            tree.prompt_started(&first.agent_prompt_id)
+                .expect("original")
+                .outer_turn_id
+        );
+    }
+}
+
+/// A selected occurrence can supply the cut for a still-unclaimed continuation.
+#[test]
+fn restored_budget_for_later_occurrence_cut() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    user(&mut h, &agent, "original");
+    let first = read_nth_prompt_created(&h, 0);
+    hold_events(
+        &mut h,
+        vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+        )],
+    );
+    h.handle_provider_response_finished(response_continuation::partial_response(&first))
+        .expect("partial");
+    reject_next_semantic_admission(&h);
+    pass(&mut h);
+    assert!(h.has_pending_response_continuation(&cid));
+    let partial = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree")
+        .head()
+        .expect("partial");
+    h.publish_event_for_agent(
+        &cid,
+        None,
+        Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+            discovery_context: None,
+            agent_id: agent.clone(),
+            text: "additional information".into(),
+            inference_activation: true,
+            message_class: Default::default(),
+        }),
+    );
+    h.drain_capacity_rejected_idle_dispatches(&HashSet::from([cid]));
+    pass(&mut h);
+    let successor = read_nth_prompt_created(&h, 1);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    let turn = tree
+        .prompt_started(&first.agent_prompt_id)
+        .expect("original")
+        .outer_turn_id
+        .clone();
+    assert_eq!(
+        tree.prompt_started(&successor.agent_prompt_id)
+            .expect("successor")
+            .outer_turn_id,
+        turn
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    let checkpoint = records.iter().position(|r| matches!(&r.event, Event::AgentInferenceDispatchStarted(d) if d.activation_cut == tau_proto::AgentHead::Node(partial))).expect("later cut");
+    h = restart_at(h, &temp, &agent, &records[..=checkpoint]);
+    let retry = read_nth_prompt_created(&h, 0);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    assert_eq!(
+        tree.prompt_started(&retry.agent_prompt_id)
+            .expect("retry")
+            .outer_turn_id,
+        turn
+    );
+    assert_eq!(tree.response_continuation_count(), 1);
+}
