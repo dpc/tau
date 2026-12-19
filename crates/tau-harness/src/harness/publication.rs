@@ -2745,10 +2745,15 @@ impl Harness {
             })
             && self.selected_head_for_agent(&sync.cid) != Some(batch_parent)
         {
+            // Selection gates admission, but a marked response still folds
+            // at its original inference checkpoint.
+            let semantic_parent = sync
+                .fold_parent
+                .unwrap_or_else(|| tau_core::AgentEventParent::from_head(batch_parent));
             self.retain_rejected_agent_publish(
                 sync_head_for.as_ref(),
                 &event,
-                tau_core::AgentEventParent::from_head(batch_parent),
+                semantic_parent,
                 source,
             );
             self.emit_info("retaining branch-owned publication until its exact parent is selected");

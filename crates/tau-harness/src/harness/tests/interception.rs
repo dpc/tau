@@ -624,6 +624,139 @@ fn delayed_working_final_release_retains_exact_root_parent() {
     h.shutdown().expect("shutdown");
 }
 
+/// A second navigation can block admission without changing where the
+/// marked response must fold once its admitted branch is selected again.
+#[test]
+fn double_navigation_preserves_retained_response_fold_parent() {
+    let tmp = TempDir::new().expect("tempdir");
+    let state_dir = tmp.path().join("state");
+    let mut h = quiet_provider_harness(&state_dir).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let root = tau_proto::AgentHead::Root;
+    let move_head = |h: &mut Harness, head| {
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: agent_id.clone(),
+                head,
+            }),
+        );
+    };
+    let session_id = h.session_runtime.current_session_id.clone();
+    append_user_message_via_event(
+        &mut h,
+        session_id.as_str(),
+        "sibling branch with no inference",
+    );
+    let sibling = h.selected_head_for_agent(&cid).expect("sibling head");
+    assert_ne!(sibling, root);
+    move_head(&mut h, root);
+    h.dispatch_prompt_for_agent(&cid, "start inference on another branch".to_owned())
+        .expect("dispatch inference");
+    let prompt_id = read_nth_prompt_created(&h, 0).agent_prompt_id;
+    let through = default_agent_tree(&h)
+        .marked_inference_through(&prompt_id)
+        .expect("live marked dispatch");
+    assert_ne!(through, sibling);
+    assert_ne!(through, root);
+
+    move_head(&mut h, sibling);
+    let interceptor = connect_test_tool(&mut h, "double-navigation");
+    h.handle_extension_event(
+        "double-navigation",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_HEAD_MOVED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register head move interceptor");
+    move_head(&mut h, root);
+    assert!(matches!(
+        intercepted_payload(&interceptor).0,
+        Event::AgentHeadMoved(moved) if moved.head == root
+    ));
+    assert_eq!(h.selected_head_for_agent(&cid), Some(sibling));
+    h.handle_provider_response_finished(provider_text_response(
+        &prompt_id,
+        agent_id.clone(),
+        "ordinary answer",
+    ))
+    .expect("prepare response behind the second move");
+    h.handle_extension_event(
+        "double-navigation",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("commit second move before response admission");
+    assert_eq!(h.selected_head_for_agent(&cid), Some(root));
+
+    let matching_responses = |h: &Harness| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent_id.as_str())
+            .expect("agent journal")
+            .into_iter()
+            .filter(|record| {
+                matches!(
+                    &record.event,
+                    Event::ProviderResponseFinished(response) if response.agent_prompt_id == prompt_id
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(matching_responses(&h).is_empty());
+
+    for head in [through, sibling] {
+        interceptor.lock().expect("interceptor frames").clear();
+        move_head(&mut h, head);
+        assert!(matches!(
+            intercepted_payload(&interceptor).0,
+            Event::AgentHeadMoved(moved) if moved.head == head
+        ));
+        h.handle_extension_event(
+            "double-navigation",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("reselect branch");
+        if head == through {
+            assert!(
+                matching_responses(&h).is_empty(),
+                "selecting the fold parent alone must not admit the retained response"
+            );
+        }
+    }
+
+    let records = matching_responses(&h);
+    assert_eq!(
+        records.len(),
+        1,
+        "reselecting the batch branch must commit once"
+    );
+    assert_eq!(
+        records[0].parent,
+        tau_core::AgentEventParent::from_head(through)
+    );
+    assert!(
+        !h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    let live_nodes = default_agent_tree(&h).nodes().to_vec();
+    h.shutdown().expect("flush journal");
+    let mut replay = AgentStore::open_fixture(state_dir.join("agents")).expect("cold agent store");
+    let replayed = replay
+        .load_agent(agent_id.as_str())
+        .expect("replay journal")
+        .expect("agent tree");
+    assert_eq!(replayed.nodes(), live_nodes);
+    assert_eq!(replayed.marked_inference_through(&prompt_id), None);
+}
+
 /// Append failure retains the exact challenged response owner without queuing a
 /// reminder, and ordinary extension progress retries it after storage recovers.
 #[test]
