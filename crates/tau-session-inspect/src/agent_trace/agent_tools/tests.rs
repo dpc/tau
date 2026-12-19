@@ -34,6 +34,7 @@ fn fact(agent: &str, byte: u8, seq: u64, at: u64, event: Event) -> Fact {
         agent_id: AgentId::parse(agent).expect("agent id"),
         id: id(byte),
         at: UnixMicros::new(at),
+        clock_regressions: 0,
         seq: PersistedAgentEventSeq::new(seq),
         event,
     }
@@ -976,7 +977,8 @@ fn plural_wait_partial_selection_degrades_each_source_independently() {
     assert!(relationships[0]["completion_to_delivery_us"].is_null());
     assert_eq!(relationships[1]["source_call"], serde_json::json!(call(1)));
     assert_eq!(relationships[1]["source_resolution"], "resolved");
-    assert_eq!(relationships[1]["completion_to_delivery_us"], 8);
+    assert_eq!(relationships[1]["completion_to_delivery_us"], 7);
+    assert_eq!(relationships[1]["active_wait_us"], 2);
 }
 
 /// A selected terminal belongs to the exact generation named by its terminal
@@ -1844,6 +1846,7 @@ fn immediate_activation_wait_outcomes_project_without_registration() {
         assert_eq!(settlement["registration"], "immediate");
         assert!(settlement["registration_ref"].is_null());
         assert_eq!(settlement["source_resolution"], "resolved");
+        assert!(settlement.get("activation_to_wait_terminal_us").is_none());
     }
 }
 
@@ -2975,4 +2978,37 @@ fn integrity_rejects_placeholder_terminals_and_wrong_cancellation_requests() {
         ),
     ];
     assert_projection_error(wrong_request, "does not target");
+}
+
+#[test]
+fn compact_timing_needs_nonzero_endpoints_and_no_intermediate_regression() {
+    for (start, mid, expected) in [(0, 2, None), (3, 2, None), (1, 2, Some(3))] {
+        let mut declared = declaration("agent-a", 1, 0, "source");
+        declared.at = UnixMicros::new(start);
+        let mut other = declaration("agent-a", 2, 1, "other");
+        other.at = UnixMicros::new(mid);
+        let rows = project_facts(
+            vec![
+                declared,
+                other,
+                fact(
+                    "agent-a",
+                    3,
+                    2,
+                    4,
+                    Event::AgentToolDispatchObserved(tau_proto::AgentToolDispatchObserved {
+                        call: call(1),
+                    }),
+                ),
+            ],
+            path_super_super::AgentTraceMode::Lite,
+        )
+        .expect("compact projection");
+        let row = rows
+            .into_iter()
+            .map(|r| serde_json::to_value(r).expect("record JSON"))
+            .find(|r| r["call"] == serde_json::json!(call(1)) && r["record_type"] == "call")
+            .expect("source call");
+        assert_eq!(row["declaration_to_dispatch_us"].as_u64(), expected);
+    }
 }

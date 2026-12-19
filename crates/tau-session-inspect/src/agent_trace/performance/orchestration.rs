@@ -1,5 +1,8 @@
 //! Content-free orchestration projections derived from durable references.
 
+mod index;
+use index::Index;
+
 #[cfg(test)]
 mod tests;
 
@@ -168,20 +171,20 @@ pub(super) fn collect(
     summary: &mut super::Summary,
 ) -> Result<Vec<OrderedRow>, InspectError> {
     let facts = read_facts(snapshot, agent_id)?;
-    let by_id = observation_index(agent_id, &facts)?;
+    let index = Index::new(agent_id, &facts)?;
     let mut rows = Vec::new();
     rows.extend(tool_rows(
         agent_id,
         origin,
         &facts,
-        &by_id,
+        &index,
         &mut summary.tool_dispatch,
     )?);
     rows.extend(wait_rows(
         agent_id,
         origin,
         &facts,
-        &by_id,
+        &index,
         &mut summary.active_wait,
     )?);
     rows.extend(outer_turn_rows(agent_id, origin, &facts)?);
@@ -308,45 +311,25 @@ fn distill_event(observation_id: ObservationId, event: Event) -> FactKind {
     }
 }
 
-/// Builds the explicit-reference lookup and rejects ambiguous observations.
-fn observation_index<'a>(
-    agent_id: &AgentId,
-    facts: &'a [Fact],
-) -> Result<HashMap<ObservationId, &'a Fact>, InspectError> {
-    let mut by_id = HashMap::new();
-    for fact in facts {
-        if by_id.insert(fact.observation_id, fact).is_some() {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` has duplicate observation `{}`",
-                fact.observation_id
-            )));
-        }
-    }
-    Ok(by_id)
-}
-
 /// Projects dispatched calls without retaining declarations, names, or
 /// payloads.
 fn tool_rows(
     agent_id: &AgentId,
     origin: Option<UnixMicros>,
     facts: &[Fact],
-    by_id: &HashMap<ObservationId, &Fact>,
+    index: &Index<'_>,
     intervals: &mut Intervals,
 ) -> Result<Vec<OrderedRow>, InspectError> {
     let mut dispatches = HashMap::<ToolCallRef, &Fact>::new();
     let mut backgrounded = HashMap::<ToolCallRef, &Fact>::new();
-    let mut terminals =
-        HashMap::<ToolCallRef, (&Fact, &tau_proto::AgentToolTerminalClassified)>::new();
-    let calls = declared_calls(facts)?;
     for fact in facts {
         match &fact.kind {
             FactKind::Dispatch(value) => {
-                require_declared(agent_id, value.call, &calls, "tool dispatch")?;
+                index.declared(agent_id, value.call)?;
                 unique(&mut dispatches, value.call, fact, agent_id, "tool dispatch")?;
             }
             FactKind::Backgrounded(value) => {
-                require_declared(agent_id, value.call, &calls, "tool background")?;
+                index.declared(agent_id, value.call)?;
                 unique(
                     &mut backgrounded,
                     value.call,
@@ -355,31 +338,17 @@ fn tool_rows(
                     "tool background",
                 )?;
             }
-            FactKind::TerminalClassified(value)
-                if terminals.insert(value.call, (fact, value)).is_some() =>
-            {
-                return Err(projection_error(format!(
-                    "agent `{agent_id}` call {:?} has multiple terminal classifications",
-                    value.call
-                )));
-            }
             _ => {}
         }
     }
     let mut rows = Vec::new();
     for (call, dispatch) in dispatches {
         let background = backgrounded.get(&call).copied();
-        let classification = terminals.get(&call).copied();
-        let terminal = classification.and_then(|(_, value)| by_id.get(&value.terminal).copied());
-        let classification_resolved = classification
-            .map(|(_, classification)| {
-                validate_classification(agent_id, classification, terminal, &calls, by_id)
-            })
-            .transpose()?
-            .unwrap_or(false);
+        let classification = index.classification(call);
+        let terminal = classification.and_then(|value| index.terminal(call, value.terminal));
         let status = if classification.is_none() {
             "incomplete"
-        } else if classification_resolved {
+        } else if terminal.is_some() {
             "completed"
         } else {
             "source_not_selected"
@@ -390,7 +359,7 @@ fn tool_rows(
             serde_json::to_value(call).expect("call serializes"),
         );
         row.insert("status".into(), json!(status));
-        if let Some((_, value)) = classification {
+        if let Some(value) = classification {
             row.insert(
                 "cause".into(),
                 serde_json::to_value(&value.cause).expect("cause serializes"),
@@ -414,7 +383,7 @@ fn tool_rows(
             &mut row,
             "dispatch_to_terminal_us",
             Some(dispatch),
-            terminal.filter(|_| classification_resolved),
+            terminal,
         ))?;
         rows.push(OrderedRow {
             journal_seq: dispatch.seq.get(),
@@ -426,163 +395,114 @@ fn tool_rows(
     Ok(rows)
 }
 
-/// Collects declared calls while retaining no names, arguments, or response
-/// body.
-fn declared_calls(facts: &[Fact]) -> Result<HashMap<ToolCallRef, ToolCallId>, InspectError> {
-    let mut calls = HashMap::new();
-    for fact in facts {
-        let FactKind::Declaration(declared) = &fact.kind else {
-            continue;
-        };
-        for (call, call_id) in declared {
-            if calls.insert(*call, call_id.clone()).is_some() {
-                return Err(projection_error(format!(
-                    "call {call:?} has multiple declarations"
-                )));
-            }
-        }
-    }
-    Ok(calls)
+/// Independent best-effort anchors for one durable wait.
+#[derive(Default)]
+struct Wait<'a> {
+    observed: Option<(&'a Fact, &'a tau_proto::AgentToolWaitObserved)>,
+    registered: Option<(&'a Fact, &'a tau_proto::AgentToolWaitRegistered)>,
+    settled: Option<(&'a Fact, &'a tau_proto::AgentToolWaitSettled)>,
 }
 
-/// Requires a content-free observation to refer to one selected declaration.
-fn require_declared(
-    agent_id: &AgentId,
+impl Wait<'_> {
+    /// Check every selected link even when the observation was dropped.
+    fn validate(
+        &self,
+        agent: &AgentId,
+        call: ToolCallRef,
+        index: &Index<'_>,
+    ) -> Result<(), InspectError> {
+        index.declared(agent, call)?;
+        let observed = self.observed.map(|(fact, _)| fact.observation_id);
+        let registration = self.registered.map(|(fact, _)| fact.observation_id);
+        let invalid = || {
+            projection_error(format!(
+                "agent `{agent}` contradictory wait anchors for {call:?}"
+            ))
+        };
+        let matches_reference = |selected: Option<ObservationId>, reference| {
+            if let Some(id) = selected {
+                id == reference
+            } else {
+                !index.by_id.contains_key(&reference)
+            }
+        };
+        if let Some((_, r)) = self.registered
+            && (!matches_reference(observed, r.wait_observation)
+                || self.observed.is_some_and(|(_, o)| o.mode != r.mode))
+        {
+            return Err(invalid());
+        }
+        if let Some((_, s)) = self.settled {
+            if !matches_reference(observed, s.wait_observation)
+                || self
+                    .registered
+                    .is_some_and(|(_, r)| r.wait_observation != s.wait_observation)
+                || !match s.registration {
+                    Some(id) => matches_reference(registration, id),
+                    None => registration.is_none(),
+                }
+            {
+                return Err(invalid());
+            }
+            if self
+                .mode()
+                .is_some_and(|mode| !wait_mode_allows_outcome(mode, s))
+            {
+                return Err(projection_error(format!(
+                    "agent `{agent}` wait mode and outcome contradict"
+                )));
+            }
+            validate_wait_settlement(agent, s, index)?;
+        }
+        Ok(())
+    }
+
+    fn mode(&self) -> Option<&ToolWaitMode> {
+        self.observed
+            .map(|(_, o)| &o.mode)
+            .or_else(|| self.registered.map(|(_, r)| &r.mode))
+    }
+}
+
+/// Degrade only the displayed mode, after checking the original outcome.
+fn projected_mode<'a>(
+    agent: &AgentId,
     call: ToolCallRef,
-    calls: &HashMap<ToolCallRef, ToolCallId>,
-    label: &str,
-) -> Result<(), InspectError> {
-    if !calls.contains_key(&call) {
-        return Err(projection_error(format!(
-            "agent `{agent_id}` {label} refers to undeclared call {call:?}"
-        )));
-    }
-    Ok(())
-}
-
-/// Validates one selected terminal classification and cancellation reference.
-fn validate_classification(
-    agent_id: &AgentId,
-    classification: &tau_proto::AgentToolTerminalClassified,
-    terminal: Option<&Fact>,
-    calls: &HashMap<ToolCallRef, ToolCallId>,
-    by_id: &HashMap<ObservationId, &Fact>,
-) -> Result<bool, InspectError> {
-    require_declared(
-        agent_id,
-        classification.call,
-        calls,
-        "terminal classification",
-    )?;
-    let Some(terminal) = terminal else {
-        return Ok(false);
+    mode: &'a ToolWaitMode,
+    index: &Index<'_>,
+) -> Result<&'a ToolWaitMode, InspectError> {
+    let (targets, unresolved) = match mode {
+        ToolWaitMode::Exact { target } => {
+            (std::slice::from_ref(target), &ToolWaitMode::ExactUnresolved)
+        }
+        ToolWaitMode::ExactAll { targets } => {
+            (targets.as_slice(), &ToolWaitMode::ExactAllUnresolved)
+        }
+        _ => return Ok(mode),
     };
-    let FactKind::CanonicalTerminal { call_id, .. } = &terminal.kind else {
-        return Err(projection_error(format!(
-            "agent `{agent_id}` classification terminal `{}` is not canonical",
-            classification.terminal
-        )));
-    };
-    if calls.get(&classification.call) != Some(call_id) {
-        return Err(projection_error(format!(
-            "agent `{agent_id}` classification terminal owns a different call"
-        )));
-    }
-    if let tau_proto::ToolTerminalCause::Cancellation { request } = classification.cause {
-        let Some(request) = by_id.get(&request).copied() else {
-            return Ok(false);
-        };
-        let FactKind::Cancellation(request) = &request.kind else {
+    let mut local = true;
+    for target in targets {
+        if *target == call {
             return Err(projection_error(format!(
-                "agent `{agent_id}` cancellation cause does not reference a cancellation request"
-            )));
-        };
-        if request.target_call != classification.call {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` cancellation request targets a different call"
+                "agent `{agent}` exact wait targets itself"
             )));
         }
+        local &= index.declared(agent, *target)?;
     }
-    Ok(true)
+    Ok(if local { mode } else { unresolved })
 }
 
-/// Validates exact-wait declaration ownership without parsing provider
-/// arguments.
-fn validate_wait_mode(
-    agent_id: &AgentId,
-    wait_call: ToolCallRef,
-    mode: &ToolWaitMode,
-    calls: &HashMap<ToolCallRef, ToolCallId>,
-) -> Result<(), InspectError> {
-    if let ToolWaitMode::Exact { target } = mode {
-        require_declared(agent_id, *target, calls, "exact wait target")?;
-        if *target == wait_call {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` exact wait targets itself"
-            )));
-        }
-    }
-    if let ToolWaitMode::ExactAll { targets } = mode {
-        for target in targets {
-            require_declared(agent_id, *target, calls, "exact-all wait target")?;
-            if *target == wait_call {
-                return Err(projection_error(format!(
-                    "agent `{agent_id}` exact-all wait targets itself"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Validates every selected endpoint required by one typed wait settlement.
 fn validate_wait_settlement(
     agent_id: &AgentId,
-    observed: &tau_proto::AgentToolWaitObserved,
     settlement: &tau_proto::AgentToolWaitSettled,
-    terminal: Option<&Fact>,
-    calls: &HashMap<ToolCallRef, ToolCallId>,
-    by_id: &HashMap<ObservationId, &Fact>,
+    index: &Index<'_>,
 ) -> Result<(), InspectError> {
-    if settlement.wait_call != observed.wait_call {
-        return Err(projection_error(format!(
-            "agent `{agent_id}` wait settlement refers to a different call"
-        )));
-    }
-    if !wait_mode_allows_outcome(&observed.mode, settlement) {
-        return Err(projection_error(format!(
-            "agent `{agent_id}` wait mode and outcome contradict"
-        )));
-    }
-    if let Some(registration) = settlement.registration
-        && let Some(registration) = by_id.get(&registration).copied()
-    {
-        let FactKind::WaitRegistered(registration) = &registration.kind else {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` wait registration reference has the wrong event type"
-            )));
-        };
-        if registration.wait_observation != settlement.wait_observation
-            || registration.wait_call != settlement.wait_call
-            || registration.mode != observed.mode
-        {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` wait registration contradicts its observation"
-            )));
-        }
-    }
-    if let Some(terminal) = terminal {
-        let FactKind::CanonicalTerminal { call_id, .. } = &terminal.kind else {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` wait terminal reference is not canonical"
-            )));
-        };
-        if calls.get(&settlement.wait_call) != Some(call_id) {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` wait terminal owns a different call"
-            )));
-        }
-    }
+    index.validate_reference(
+        agent_id,
+        settlement.wait_call,
+        settlement.wait_terminal,
+        None,
+    )?;
     match &settlement.outcome {
         ToolWaitOutcome::CompletionDelivered {
             source_call,
@@ -590,51 +510,26 @@ fn validate_wait_settlement(
             source_phase,
             ..
         } => {
-            require_declared(agent_id, *source_call, calls, "wait source")?;
-            if let ToolWaitMode::Exact { target } = observed.mode
-                && target != *source_call
-            {
-                return Err(projection_error(format!(
-                    "agent `{agent_id}` exact wait delivered a different source"
-                )));
-            }
-            if let Some(source) = by_id.get(source_terminal).copied() {
-                let FactKind::CanonicalTerminal { call_id, phase } = &source.kind else {
-                    return Err(projection_error(format!(
-                        "agent `{agent_id}` wait source terminal is not canonical"
-                    )));
-                };
-                if calls.get(source_call) != Some(call_id)
-                    || phase.is_some_and(|phase| phase != *source_phase)
-                {
-                    return Err(projection_error(format!(
-                        "agent `{agent_id}` wait source terminal contradicts its call or phase"
-                    )));
-                }
-            }
+            index.validate_reference(
+                agent_id,
+                *source_call,
+                *source_terminal,
+                Some(*source_phase),
+            )?;
         }
         ToolWaitOutcome::CompletionsDelivered { sources } => {
             for source in sources {
-                require_declared(agent_id, source.source_call, calls, "wait source")?;
-                if let Some(terminal) = by_id.get(&source.source_terminal).copied() {
-                    let FactKind::CanonicalTerminal { call_id, phase } = &terminal.kind else {
-                        return Err(projection_error(format!(
-                            "agent `{agent_id}` wait source terminal is not canonical"
-                        )));
-                    };
-                    if calls.get(&source.source_call) != Some(call_id)
-                        || phase.is_some_and(|phase| phase != source.source_phase)
-                    {
-                        return Err(projection_error(format!(
-                            "agent `{agent_id}` wait source terminal contradicts its call or phase"
-                        )));
-                    }
-                }
+                index.validate_reference(
+                    agent_id,
+                    source.source_call,
+                    source.source_terminal,
+                    Some(source.source_phase),
+                )?;
             }
         }
         ToolWaitOutcome::InterruptedByActivation { activation }
         | ToolWaitOutcome::InputAvailable { activation } => {
-            if let Some(activation) = by_id.get(activation).copied()
+            if let Some(activation) = index.by_id.get(activation).copied()
                 && !matches!(activation.kind, FactKind::Activation(_))
             {
                 return Err(projection_error(format!(
@@ -652,98 +547,96 @@ fn wait_rows(
     agent_id: &AgentId,
     origin: Option<UnixMicros>,
     facts: &[Fact],
-    by_id: &HashMap<ObservationId, &Fact>,
+    index: &Index<'_>,
     intervals: &mut Intervals,
 ) -> Result<Vec<OrderedRow>, InspectError> {
-    let calls = declared_calls(facts)?;
-    let mut observed = HashMap::<ToolCallRef, (&Fact, &tau_proto::AgentToolWaitObserved)>::new();
-    let mut registered =
-        HashMap::<ToolCallRef, (&Fact, &tau_proto::AgentToolWaitRegistered)>::new();
-    let mut settled = HashMap::<ToolCallRef, (&Fact, &tau_proto::AgentToolWaitSettled)>::new();
+    let mut waits = HashMap::<ToolCallRef, Wait<'_>>::new();
     for fact in facts {
         match &fact.kind {
             FactKind::WaitObserved(value) => {
-                require_declared(agent_id, value.wait_call, &calls, "wait observation")?;
-                validate_wait_mode(agent_id, value.wait_call, &value.mode, &calls)?;
-                if observed.insert(value.wait_call, (fact, value)).is_some() {
+                let slot = &mut waits.entry(value.wait_call).or_default().observed;
+                if slot.replace((fact, value)).is_some() {
                     return Err(duplicate(agent_id, value.wait_call, "wait observation"));
                 }
             }
             FactKind::WaitRegistered(value) => {
-                require_declared(agent_id, value.wait_call, &calls, "wait registration")?;
-                if registered.insert(value.wait_call, (fact, value)).is_some() {
+                let slot = &mut waits.entry(value.wait_call).or_default().registered;
+                if slot.replace((fact, value)).is_some() {
                     return Err(duplicate(agent_id, value.wait_call, "wait registration"));
                 }
             }
-            FactKind::WaitSettled(value)
-                if settled.insert(value.wait_call, (fact, value)).is_some() =>
-            {
-                return Err(duplicate(agent_id, value.wait_call, "wait settlement"));
+            FactKind::WaitSettled(value) => {
+                let slot = &mut waits.entry(value.wait_call).or_default().settled;
+                if slot.replace((fact, value)).is_some() {
+                    return Err(duplicate(agent_id, value.wait_call, "wait settlement"));
+                }
             }
             _ => {}
         }
     }
     let mut rows = Vec::new();
-    for (wait_call, (start, observation)) in observed {
-        let registration = registered.get(&wait_call).copied();
-        let settlement = settled.get(&wait_call).copied();
-        if registration.is_some_and(|(_, value)| {
-            value.wait_observation != start.observation_id || value.mode != observation.mode
-        }) {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` wait {wait_call:?} has contradictory registration"
-            )));
-        }
-        if settlement.is_some_and(|(_, value)| value.wait_observation != start.observation_id) {
-            return Err(projection_error(format!(
-                "agent `{agent_id}` wait {wait_call:?} has contradictory settlement"
-            )));
-        }
-        let terminal = settlement.and_then(|(_, value)| by_id.get(&value.wait_terminal).copied());
-        if let Some((_, value)) = settlement {
-            validate_wait_settlement(agent_id, observation, value, terminal, &calls, by_id)?;
-        }
+    for (wait_call, wait) in waits {
+        wait.validate(agent_id, wait_call, index)?;
+        let registration = wait.registered;
+        let settlement = wait.settled;
+        let start = wait
+            .observed
+            .map(|(f, _)| f)
+            .or_else(|| registration.map(|(f, _)| f))
+            .or_else(|| settlement.map(|(f, _)| f))
+            .expect("wait has an anchor");
+        let terminal =
+            settlement.and_then(|(_, value)| index.terminal(wait_call, value.wait_terminal));
         let registration_status = match settlement {
             Some((_, value)) if value.registration.is_none() => "immediate",
-            Some((_, value)) if value.registration.and_then(|id| by_id.get(&id)).is_some() => {
-                "active"
-            }
-            None if registration.is_some() => "active",
+            _ if registration.is_some() => "active",
             _ => "unresolved",
         };
-        let mut row = base("wait", agent_id, start, origin, "observed_at_us");
+        let mut row = base(
+            "wait",
+            agent_id,
+            start,
+            wait.observed.and(origin),
+            "observed_at_us",
+        );
         row.insert(
             "wait_call".into(),
             serde_json::to_value(wait_call).expect("call serializes"),
         );
-        add_wait_mode(&mut row, &observation.mode);
+        if let Some(mode) = wait.mode() {
+            add_wait_mode(&mut row, projected_mode(agent_id, wait_call, mode, index)?);
+        } else {
+            row.insert("mode".into(), json!("unknown"));
+        }
         row.insert("registration".into(), json!(registration_status));
         add_fact_endpoint(&mut row, "terminal", terminal, origin);
         let mut elapsed = None;
         if let Some((_, value)) = settlement {
-            add_wait_outcome(&mut row, value, by_id)?;
+            add_wait_outcome(&mut row, value, index)?;
             if let Some(registration_id) = value.registration {
                 elapsed = add_interval(
                     &mut row,
                     "active_wait_us",
-                    by_id.get(&registration_id).copied(),
+                    index.by_id.get(&registration_id).copied(),
                     terminal,
                 );
             }
             match &value.outcome {
                 ToolWaitOutcome::CompletionDelivered {
-                    source_terminal, ..
+                    source_call,
+                    source_terminal,
+                    ..
                 } => add_interval(
                     &mut row,
                     "completion_to_delivery_us",
-                    by_id.get(source_terminal).copied(),
+                    index.terminal(*source_call, *source_terminal),
                     terminal,
                 ),
                 ToolWaitOutcome::InterruptedByActivation { activation }
                 | ToolWaitOutcome::InputAvailable { activation } => add_interval(
                     &mut row,
                     "activation_to_wait_terminal_us",
-                    by_id.get(activation).copied(),
+                    index.by_id.get(activation).copied(),
                     terminal,
                 ),
                 _ => None,
@@ -1101,7 +994,8 @@ fn add_interval(
     terminal: Option<&Fact>,
 ) -> Option<u64> {
     let (start, terminal) = start.zip(terminal)?;
-    if start.clock_regressions == terminal.clock_regressions
+    if start.seq.get() <= terminal.seq.get()
+        && start.clock_regressions == terminal.clock_regressions
         && start.at.get() != 0
         && let Some(elapsed) = terminal.at.get().checked_sub(start.at.get())
     {
@@ -1157,7 +1051,7 @@ fn add_wait_mode(row: &mut Map<String, Value>, mode: &ToolWaitMode) {
 fn add_wait_outcome(
     row: &mut Map<String, Value>,
     settlement: &tau_proto::AgentToolWaitSettled,
-    by_id: &HashMap<ObservationId, &Fact>,
+    index: &Index<'_>,
 ) -> Result<(), InspectError> {
     match &settlement.outcome {
         ToolWaitOutcome::CompletionDelivered {
@@ -1182,7 +1076,9 @@ fn add_wait_outcome(
             );
             row.insert(
                 "source_resolution".into(),
-                json!(source_resolution(*source_terminal, by_id)),
+                json!(source_resolution(
+                    index.terminal(*source_call, *source_terminal).is_some()
+                )),
             );
         }
         ToolWaitOutcome::CompletionsDelivered { sources } => {
@@ -1200,7 +1096,11 @@ fn add_wait_outcome(
                                 .clone();
                             value.insert(
                                 "source_resolution".into(),
-                                json!(source_resolution(source.source_terminal, by_id)),
+                                json!(source_resolution(
+                                    index
+                                        .terminal(source.source_call, source.source_terminal)
+                                        .is_some()
+                                )),
                             );
                             Value::Object(value)
                         })
@@ -1224,12 +1124,12 @@ fn add_wait_outcome(
             row.insert("activation".into(), json!(activation));
             row.insert(
                 "source_resolution".into(),
-                json!(source_resolution(*activation, by_id)),
+                json!(source_resolution(index.by_id.contains_key(activation))),
             );
             if let Some(Fact {
                 kind: FactKind::Activation(kind),
                 ..
-            }) = by_id.get(activation).copied()
+            }) = index.by_id.get(activation).copied()
             {
                 row.insert(
                     "activation_kind".into(),
@@ -1258,8 +1158,8 @@ fn add_wait_outcome(
 }
 
 /// Classifies whether one referenced source endpoint is selected locally.
-fn source_resolution(source: ObservationId, by_id: &HashMap<ObservationId, &Fact>) -> &'static str {
-    if by_id.contains_key(&source) {
+fn source_resolution(resolved: bool) -> &'static str {
+    if resolved {
         "resolved"
     } else {
         "source_not_selected"

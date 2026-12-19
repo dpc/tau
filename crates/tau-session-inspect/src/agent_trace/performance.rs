@@ -237,7 +237,11 @@ fn projection_error(message: String) -> InspectError {
 
 /// Tracks comparable nonzero wall samples without letting unavailable samples
 /// hide a later regression.
-fn observe_clock(previous: &mut Option<UnixMicros>, regressions: &mut u64, current: UnixMicros) {
+pub(super) fn observe_clock(
+    previous: &mut Option<UnixMicros>,
+    regressions: &mut u64,
+    current: UnixMicros,
+) {
     if current.get() == 0 {
         return;
     }

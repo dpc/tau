@@ -356,7 +356,14 @@ When every stronger sort component is equal, the approved family order is
 `call`, `assistant_message`, `assistant_reasoning`, `message_sent`,
 `message_received`, `activation`, then `relationship`.
 
-Only explicitly linked, nondecreasing endpoint pairs emit qualified intervals: `declaration_to_dispatch_us`, `dispatch_to_backgrounded_us`, `backgrounded_to_terminal_us`, `dispatch_to_terminal_us`, `active_wait_us`, `completion_to_delivery_us`, `activation_to_wait_terminal_us`, and `completion_to_activation_queue_us`. There is no unqualified `duration_us`.
+The projector emits qualified intervals only for explicitly linked endpoints in
+journal order, with nonzero, nondecreasing timestamps and no intervening clock
+regression: `declaration_to_dispatch_us`, `dispatch_to_backgrounded_us`,
+`backgrounded_to_terminal_us`, `dispatch_to_terminal_us`, `active_wait_us`,
+`completion_to_delivery_us`, `activation_to_wait_terminal_us`, and
+`completion_to_activation_queue_us`. Wait intervals end at the classified
+canonical wait terminal, not at the later settlement. There is no unqualified
+`duration_us`.
 
 Wait relationships report registration as `immediate`, `active`, or `unresolved`, and outcome as `completion_delivered`, `interrupted_by_activation`, `input_available`, `timed_out`, `rejected`, `cancelled`, `lifecycle_aborted`, or `incomplete`. A successful plural exact wait emits one `completion_delivered` relationship per source in request order; those records share the wait call and terminal and copy no source payload. Missing referenced observations remain explicit as `source_not_selected`, `unresolved`, or `incomplete`; the projector never reconstructs them from adjacency, timestamps, IDs, or prose.
 
@@ -606,6 +613,7 @@ tool_call: record_type, agent_id, call, journal_seq, status,
            optional dispatch_to_terminal_us
 wait: record_type, agent_id, wait_call, journal_seq, optional observed_at_us, mode,
       registration, outcome, optional terminal_journal_seq/terminal_at_us,
+      settlement only: mode = unknown
       exact mode: target_call
       exact_all mode: target_calls
       activating_input mode: effective_timeout_minutes
@@ -708,8 +716,25 @@ For delivered wait sources and activation references, `source_resolution` is
 `resolved` only when the owning agent's selected journal contains the referenced
 endpoint and it passes the existing validation. An absent local endpoint is
 `source_not_selected`; a selected endpoint with the wrong event type, call, or
-phase remains a projection error. Resolution does not imply that timing is
-available or independently prove runtime delivery.
+phase remains a projection error. Resolution alone establishes neither timing
+availability nor runtime delivery.
+
+A tool terminal resolves only if its classification links it to the exact
+declared call generation in the same journal. Cancellation also requires a
+matching request. A repeated provider call ID cannot establish the link.
+Without the link, even a selected canonical terminal supplies no terminal
+endpoint or timing, and a delivered completion reports `source_not_selected`.
+A resolved classification supersedes any earlier orphan classification left by
+a rejected append or restart. Projection fails if one call has two resolved
+classifications or one terminal has two owners.
+
+A wait row takes `journal_seq` from the observation if present, otherwise from
+the registration, or from the settlement if neither is present. Only the
+observation supplies `observed_at_us`. Registration records the mode; a
+settlement-only row has mode `unknown`. Missing target declarations yield
+`exact_unresolved` or `exact_all_unresolved`. Active waits count even when
+timing is unavailable.
+
 Activating-input waits expose only the durable effective timeout, not the
 requested timeout. Standalone trigger and failure fields are categorical, and
 attempts contain normalized usage/cost without provider rates or bodies.
@@ -721,12 +746,13 @@ request observation. Wait `mode`, `registration`, `outcome`, `source_phase`,
 protocol enum values. `source_terminal` and `activation` are observation IDs;
 `source_call` and `target_call` are `ToolCallRef` objects.
 
-The optional
-`recorded_at_wall_elapsed_us` and its summary sum compare the journal records'
-wall-clock append-invocation timestamps. They are not durable commit time,
-provider wire/model latency, or exact execution time, and intervals can overlap.
-Zero timestamps are unavailable; decreasing clocks omit the interval. Relative
-offsets are absent when no nonzero trace origin exists. Each available relative
+The optional `recorded_at_wall_elapsed_us` measures the difference between the
+journal records' wall-clock append-invocation timestamps. The summary sums these
+intervals, which can overlap. Neither measure represents durable commit time,
+provider wire/model latency, or exact execution time. The projector treats zero
+timestamps as unavailable and omits intervals if the endpoints are in reverse
+journal order or the wall clock regresses between them. The projector omits
+relative offsets when no nonzero trace origin exists. Each available relative
 `*_at_us` offset maps to a Unix timestamp by adding it to
 `origin_recorded_at_unix_micros`. The single origin applies to the whole selected
 snapshot, not separately to each agent; an included descendant can supply the

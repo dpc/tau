@@ -77,6 +77,8 @@ struct Fact {
     at: UnixMicros,
     /// Journal-local authoritative sequence.
     seq: PersistedAgentEventSeq,
+    /// Journal clock epoch at this occurrence.
+    clock_regressions: u64,
     /// Complete selected event.
     event: Event,
 }
@@ -681,6 +683,7 @@ fn collect(
                 id: record.observation_id,
                 at: record.recorded_at,
                 seq: record.seq,
+                clock_regressions: 0,
                 event: record.event,
             });
         }
@@ -743,10 +746,18 @@ fn project_selected_facts(
 }
 
 fn project_keyed_facts(
-    facts: Vec<Fact>,
+    mut facts: Vec<Fact>,
     mode: super::AgentTraceMode,
     visibility: impl Fn(ToolCallRef, &tau_proto::ToolName) -> CallVisibility,
 ) -> Result<Vec<KeyedRecord>, InspectError> {
+    // Include non-tool events: an intermediate regression disqualifies a span
+    // even if its endpoint timestamps happen to increase.
+    let mut clocks = HashMap::new();
+    for fact in &mut facts {
+        let (previous, regressions) = clocks.entry(fact.agent_id.clone()).or_default();
+        super::performance::observe_clock(previous, regressions, fact.at);
+        fact.clock_regressions = *regressions;
+    }
     let by_id: HashMap<_, _> = facts.iter().map(|f| (f.id, f)).collect();
     let mut calls = HashMap::<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>::new();
     let mut call_order = Vec::new();
@@ -1134,26 +1145,30 @@ fn project_keyed_facts(
                     }
                     (true, Some(_)) => RegistrationState::Unresolved,
                 };
-                let terminal_resolution =
-                    match (common_endpoints_local, by_id.get(&e.wait_terminal)) {
-                        (false, _) => Resolution::SourceNotSelected,
-                        (true, Some(terminal))
-                            if terminal.agent_id == fact.agent_id
-                                && terminal_ref_is_resolved(
-                                    fact,
-                                    e.wait_call,
-                                    e.wait_terminal,
-                                    &by_id,
-                                    &calls,
-                                ) =>
-                        {
-                            Resolution::Resolved
-                        }
-                        (true, Some(_) | None) => Resolution::SourceNotSelected,
-                    };
-                for (outcome, active_wait_us) in
-                    wait_relationships(e, &by_id, &calls, fact, !common_endpoints_local)
-                {
+                let wait_terminal = by_id.get(&e.wait_terminal).copied().filter(|terminal| {
+                    common_endpoints_local
+                        && terminal.agent_id == fact.agent_id
+                        && terminal_ref_is_resolved(
+                            fact,
+                            e.wait_call,
+                            e.wait_terminal,
+                            &by_id,
+                            &calls,
+                        )
+                });
+                let terminal_resolution = if wait_terminal.is_some() {
+                    Resolution::Resolved
+                } else {
+                    Resolution::SourceNotSelected
+                };
+                for (outcome, active_wait_us) in wait_relationships(
+                    e,
+                    &by_id,
+                    &calls,
+                    fact,
+                    !common_endpoints_local,
+                    wait_terminal,
+                ) {
                     push_event_record(
                         &mut records,
                         fact,
@@ -1988,7 +2003,13 @@ fn terminal_status(cause: &tau_proto::ToolTerminalCause) -> CallStatus {
     }
 }
 fn interval(slot: &mut Option<u64>, first: &Fact, second: &Fact) {
-    *slot = second.at.get().checked_sub(first.at.get());
+    if first.agent_id == second.agent_id
+        && first.seq.get() <= second.seq.get()
+        && first.at.get() != 0
+        && first.clock_regressions == second.clock_regressions
+    {
+        *slot = second.at.get().checked_sub(first.at.get());
+    }
 }
 fn wait_relationships(
     e: &tau_proto::AgentToolWaitSettled,
@@ -1996,6 +2017,7 @@ fn wait_relationships(
     calls: &HashMap<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>,
     settled: &Fact,
     has_foreign_endpoint: bool,
+    wait_terminal: Option<&Fact>,
 ) -> Vec<(WaitOutcomeRecord, Option<u64>)> {
     use tau_proto::ToolWaitOutcome::*;
     let outcomes = match &e.outcome {
@@ -2021,7 +2043,9 @@ fn wait_relationships(
                         ) =>
                 {
                     let mut interval_us = None;
-                    interval(&mut interval_us, source, settled);
+                    if let Some(terminal) = wait_terminal {
+                        interval(&mut interval_us, source, terminal);
+                    }
                     (Resolution::Resolved, interval_us)
                 }
                 (false, Some(_) | None) => (Resolution::SourceNotSelected, None),
@@ -2055,7 +2079,9 @@ fn wait_relationships(
                             ) =>
                     {
                         let mut interval_us = None;
-                        interval(&mut interval_us, source_fact, settled);
+                        if let Some(terminal) = wait_terminal {
+                            interval(&mut interval_us, source_fact, terminal);
+                        }
                         (Resolution::Resolved, interval_us)
                     }
                     (false, Some(_) | None) => (Resolution::SourceNotSelected, None),
@@ -2076,10 +2102,7 @@ fn wait_relationships(
                     (true, _) => (Resolution::SourceNotSelected, None),
                     (false, Some(a)) if a.agent_id == settled.agent_id => {
                         let mut interval_us = None;
-                        if let Some(wait_terminal) = by_id
-                            .get(&e.wait_terminal)
-                            .filter(|terminal| terminal.agent_id == settled.agent_id)
-                        {
+                        if let Some(wait_terminal) = wait_terminal {
                             interval(&mut interval_us, a, wait_terminal)
                         }
                         (Resolution::Resolved, interval_us)
@@ -2106,13 +2129,13 @@ fn wait_relationships(
         LifecycleAborted => vec![WaitOutcomeRecord::LifecycleAborted],
     };
     let mut active_wait_us = None;
-    if !has_foreign_endpoint
+    if let Some(terminal) = wait_terminal
         && let Some(registration) = e
             .registration
             .and_then(|id| by_id.get(&id))
             .filter(|registration| registration.agent_id == settled.agent_id)
     {
-        interval(&mut active_wait_us, registration, settled);
+        interval(&mut active_wait_us, registration, terminal);
     }
     outcomes
         .into_iter()

@@ -14,6 +14,18 @@ fn fact(byte: u8, seq: u64, kind: FactKind) -> Fact {
     }
 }
 
+fn classified(byte: u8, seq: u64, call: ToolCallRef, terminal: u8) -> Fact {
+    fact(
+        byte,
+        seq,
+        FactKind::TerminalClassified(tau_proto::AgentToolTerminalClassified {
+            call,
+            terminal: id(terminal),
+            cause: tau_proto::ToolTerminalCause::Completed,
+        }),
+    )
+}
+
 fn wait_facts(activation_kind: FactKind) -> Vec<Fact> {
     let wait_call = ToolCallRef {
         declaration: id(1),
@@ -47,6 +59,7 @@ fn wait_facts(activation_kind: FactKind) -> Vec<Fact> {
             }),
         ),
         fact(4, 3, activation_kind),
+        classified(7, 3, wait_call, 5),
         fact(
             5,
             4,
@@ -94,13 +107,13 @@ fn wait_projection_is_content_free_and_exact() {
     let facts = wait_facts(FactKind::Activation(
         tau_proto::ActivationKind::WatchNotification,
     ));
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let mut waits = Intervals::default();
     let rows = wait_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut waits,
     )
     .expect("wait rows");
@@ -150,12 +163,12 @@ fn wait_projection_marks_missing_activation_source_not_selected() {
         tau_proto::ActivationKind::WatchNotification,
     ));
     facts.retain(|fact| fact.observation_id != id(4));
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let rows = wait_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut Intervals::default(),
     )
     .expect("wait rows");
@@ -172,12 +185,12 @@ fn wait_projection_marks_missing_activation_source_not_selected() {
 fn wait_projection_rejects_wrong_activation_event_type() {
     let agent_id = AgentId::parse("agent-wait").expect("agent id");
     let facts = wait_facts(FactKind::Other);
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let error = match wait_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut Intervals::default(),
     ) {
         Err(error) => error,
@@ -342,6 +355,8 @@ fn next_background_wait_projects_completion_with_either_envelope() {
                     mode: ToolWaitMode::NextBackground,
                 }),
             ),
+            classified(8, 3, source_call, 5),
+            classified(9, 4, wait_call, 6),
             fact(
                 5,
                 4,
@@ -375,12 +390,12 @@ fn next_background_wait_projects_completion_with_either_envelope() {
                 }),
             ),
         ];
-        let by_id = observation_index(&agent_id, &facts).expect("observation index");
+        let index = Index::new(&agent_id, &facts).expect("observation index");
         let rows = wait_rows(
             &agent_id,
             Some(UnixMicros::new(10)),
             &facts,
-            &by_id,
+            &index,
             &mut Intervals::default(),
         )
         .expect("wait rows");
@@ -438,6 +453,8 @@ fn plural_wait_performance_fields_preserve_request_order() {
                 },
             }),
         ),
+        classified(12, 1, call(2), 4),
+        classified(13, 2, wait_call, 5),
         fact(
             4,
             2,
@@ -468,12 +485,12 @@ fn plural_wait_performance_fields_preserve_request_order() {
             }),
         ),
     ];
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let rows = wait_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut Intervals::default(),
     )
     .expect("wait rows");
@@ -555,12 +572,12 @@ fn wait_projection_marks_missing_completion_source_not_selected() {
             }),
         ),
     ];
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let rows = wait_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut Intervals::default(),
     )
     .expect("wait rows");
@@ -607,6 +624,8 @@ fn wait_projection_resolves_source_without_qualified_timing() {
                 },
             }),
         ),
+        classified(10, 1, source_call, 8),
+        classified(11, 2, wait_call, 5),
         source_terminal,
         fact(
             5,
@@ -633,12 +652,12 @@ fn wait_projection_resolves_source_without_qualified_timing() {
             }),
         ),
     ];
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let rows = wait_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut Intervals::default(),
     )
     .expect("wait rows");
@@ -752,7 +771,7 @@ fn overlapping_tool_and_wait_coverage() {
                 }
             }
         }
-        let index = observation_index(&agent, &facts).expect("index");
+        let index = Index::new(&agent, &facts).expect("index");
         let mut tools = Intervals::default();
         let mut waits = Intervals::default();
         tool_rows(&agent, None, &facts, &index, &mut tools).expect("tools");
@@ -795,13 +814,13 @@ fn incomplete_tool_and_outer_turn_rows_are_exact() {
             },
         ),
     ];
-    let by_id = observation_index(&agent_id, &facts).expect("observation index");
+    let index = Index::new(&agent_id, &facts).expect("observation index");
     let mut tools = Intervals::default();
     let tool = tool_rows(
         &agent_id,
         Some(UnixMicros::new(10)),
         &facts,
-        &by_id,
+        &index,
         &mut tools,
     )
     .expect("tool rows")
@@ -913,4 +932,292 @@ fn standalone_usage_distillation_discards_excluded_metadata() {
             response_received_tokens: 7,
         }
     ));
+}
+
+fn project_wait(facts: &[Fact]) -> Result<(Value, Value), InspectError> {
+    let agent = AgentId::parse("agent-wait").expect("agent id");
+    let index = Index::new(&agent, facts)?;
+    let mut summary = Intervals::default();
+    let mut rows = wait_rows(
+        &agent,
+        Some(UnixMicros::new(10)),
+        facts,
+        &index,
+        &mut summary,
+    )?;
+    assert_eq!(rows.len(), 1);
+    Ok((rows.pop().expect("wait row").value, json!(summary)))
+}
+
+fn partial_wait() -> Vec<Fact> {
+    let mut facts = wait_facts(FactKind::Activation(tau_proto::ActivationKind::VisibleUser));
+    facts.retain(|f| f.observation_id != id(2));
+    facts
+}
+
+#[test]
+fn omitted_wait_observation_keeps_active_and_settlement_only_rows() {
+    let mut facts = partial_wait();
+    let (row, summary) = project_wait(&facts).expect("registered wait");
+    assert_eq!(row["mode"], "activating_input");
+    assert_eq!(row["journal_seq"], 2);
+    assert!(row.get("observed_at_us").is_none());
+    assert_eq!(row["active_wait_us"], 2);
+    assert_eq!(summary["occurrences"], 1);
+    facts.retain(|f| f.observation_id != id(3));
+    let (row, _) = project_wait(&facts).expect("settlement only");
+    assert_eq!(row["mode"], "unknown");
+    assert_eq!(row["registration"], "unresolved");
+    assert_eq!(row["journal_seq"], 5);
+    assert!(row.get("observed_at_us").is_none());
+    facts.push(fact(2, 6, FactKind::Other));
+    assert!(project_wait(&facts).is_err());
+
+    let mut facts = partial_wait();
+    facts.truncate(2);
+    let (row, summary) = project_wait(&facts).expect("open registration");
+    assert_eq!(row["outcome"], "incomplete");
+    assert_eq!(row["registration"], "active");
+    assert_eq!(summary["occurrences"], 1);
+}
+
+#[test]
+fn selected_registration_cannot_disappear_or_change_at_settlement() {
+    for registration in [None, Some(id(99))] {
+        let mut facts = partial_wait();
+        let FactKind::WaitSettled(s) = &mut facts.last_mut().expect("wait settlement").kind else {
+            unreachable!()
+        };
+        s.registration = registration;
+        assert!(project_wait(&facts).is_err());
+    }
+}
+
+fn completion_wait() -> Vec<Fact> {
+    let mut facts = vec![
+        fact(1, 0, FactKind::Declaration(vec![(call(1), "wait".into())])),
+        fact(
+            2,
+            1,
+            FactKind::WaitObserved(tau_proto::AgentToolWaitObserved {
+                wait_call: call(1),
+                mode: ToolWaitMode::Exact { target: call(9) },
+            }),
+        ),
+        fact(
+            9,
+            2,
+            FactKind::Declaration(vec![(call(9), "shared".into())]),
+        ),
+        fact(
+            10,
+            3,
+            FactKind::Dispatch(tau_proto::AgentToolDispatchObserved { call: call(9) }),
+        ),
+        fact(
+            11,
+            4,
+            FactKind::Backgrounded(tau_proto::AgentToolBackgroundedObserved { call: call(9) }),
+        ),
+        classified(12, 5, call(9), 13),
+        fact(
+            13,
+            6,
+            FactKind::CanonicalTerminal {
+                call_id: "shared".into(),
+                phase: None,
+            },
+        ),
+        classified(4, 7, call(1), 5),
+        fact(
+            5,
+            8,
+            FactKind::CanonicalTerminal {
+                call_id: "wait".into(),
+                phase: None,
+            },
+        ),
+        fact(
+            6,
+            9,
+            FactKind::WaitSettled(settlement(
+                false,
+                ToolWaitOutcome::CompletionDelivered {
+                    source_call: call(9),
+                    source_terminal: id(13),
+                    source_phase: ToolSourcePhase::Background,
+                    envelope: tau_proto::ToolOutputEnvelope::Identity,
+                },
+            )),
+        ),
+    ];
+    let FactKind::TerminalClassified(c) = &mut facts[5].kind else {
+        unreachable!()
+    };
+    c.cause = tau_proto::ToolTerminalCause::Cancellation { request: id(14) };
+    facts
+}
+
+/// An absent (including foreign) request cannot confer ownership, even
+/// when the terminal itself was selected. A later local replacement wins.
+#[test]
+fn missing_request_does_not_own_terminal_or_collide_with_replacement() {
+    let agent = AgentId::parse("agent-wait").expect("agent id");
+    for replacement in [false, true] {
+        let mut facts = completion_wait();
+        if replacement {
+            facts.push(classified(15, 10, call(9), 16));
+            facts.push(fact(
+                16,
+                11,
+                FactKind::CanonicalTerminal {
+                    call_id: "shared".into(),
+                    phase: None,
+                },
+            ));
+        }
+        facts.push(classified(17, 12, call(9), 18));
+        let index = Index::new(&agent, &facts).expect("classification index");
+        let rows = tool_rows(
+            &agent,
+            Some(UnixMicros::new(10)),
+            &facts,
+            &index,
+            &mut Intervals::default(),
+        )
+        .expect("tool rows");
+        let row = &rows[0].value;
+        if replacement {
+            assert_eq!(row["status"], "completed");
+            assert_eq!(row["terminal_journal_seq"], 11);
+            assert_eq!(row["cause"]["kind"], "completed");
+        } else {
+            assert_eq!(row["status"], "source_not_selected");
+            assert_eq!(row["cause"]["kind"], "cancellation");
+            for field in [
+                "terminal_journal_seq",
+                "terminal_at_us",
+                "dispatch_to_terminal_us",
+                "backgrounded_to_terminal_us",
+            ] {
+                assert!(row.get(field).is_none());
+            }
+        }
+        let (wait, _) = project_wait(&facts).expect("wait rows");
+        assert_eq!(wait["source_resolution"], "source_not_selected");
+        assert!(wait.get("completion_to_delivery_us").is_none());
+    }
+}
+
+#[test]
+fn orphan_and_undispatched_classifications_validate_selected_endpoints() {
+    for kind in [
+        FactKind::Other,
+        FactKind::Cancellation(tau_proto::AgentToolCancellationRequested {
+            cancel_call: call(1),
+            target_call: call(1),
+        }),
+    ] {
+        let mut facts = completion_wait();
+        facts.retain(|f| ![id(10), id(13)].contains(&f.observation_id));
+        facts.push(fact(14, 10, kind));
+        assert!(project_wait(&facts).is_err());
+    }
+    let mut facts = completion_wait();
+    facts[6].kind = FactKind::Other;
+    facts.retain(|f| f.observation_id != id(10));
+    assert!(project_wait(&facts).is_err());
+}
+
+#[test]
+fn wait_terminal_and_source_require_unambiguous_generations() {
+    for (declaration, terminal, name) in [(9, 13, "shared"), (1, 5, "wait")] {
+        let mut facts = completion_wait();
+        facts.retain(|f| ![id(12), id(4)].contains(&f.observation_id));
+        let (row, _) = project_wait(&facts).expect("unclassified terminals");
+        assert!(row.get("terminal_journal_seq").is_none());
+        assert_eq!(row["source_resolution"], "source_not_selected");
+        facts.push(fact(
+            15,
+            10,
+            FactKind::Declaration(vec![(call(15), name.into())]),
+        ));
+        facts.push(classified(16, 11, call(15), terminal));
+        assert!(project_wait(&facts).is_err());
+        facts.push(classified(17, 12, call(declaration), terminal));
+        assert!(project_wait(&facts).is_err());
+        facts.pop();
+        facts.push(classified(17, 12, call(15), 18));
+        facts.push(fact(
+            18,
+            13,
+            FactKind::CanonicalTerminal {
+                call_id: name.into(),
+                phase: None,
+            },
+        ));
+        facts.retain(|f| f.observation_id != id(6));
+        let agent = AgentId::parse("agent-wait").expect("agent id");
+        assert!(Index::new(&agent, &facts).is_err());
+    }
+}
+
+#[test]
+fn missing_target_degrades_without_hiding_selected_contradictions() {
+    let mut facts = completion_wait();
+    facts.retain(|f| f.observation_id != id(9));
+    let (row, _) = project_wait(&facts).expect("partial wait");
+    assert_eq!(row["mode"], "exact_unresolved");
+    assert_eq!(row["source_resolution"], "source_not_selected");
+    facts.push(fact(9, 10, FactKind::Other));
+    assert!(project_wait(&facts).is_err());
+}
+
+#[test]
+fn later_source_at_equal_wall_time_has_no_delivery_interval() {
+    let mut facts = partial_wait();
+    let activation = facts
+        .iter_mut()
+        .find(|f| f.observation_id == id(4))
+        .expect("activation");
+    activation.seq = PersistedAgentEventSeq::new(7);
+    activation.at = UnixMicros::new(14);
+    let (row, _) = project_wait(&facts).expect("late activation");
+    assert_eq!(row["source_resolution"], "resolved");
+    assert!(row.get("activation_to_wait_terminal_us").is_none());
+}
+
+#[test]
+fn restart_repair_supersedes_uncommitted_terminal() {
+    let agent = AgentId::parse("agent-repair").expect("agent id");
+    let mut repair = classified(4, 3, call(1), 5);
+    let FactKind::TerminalClassified(value) = &mut repair.kind else {
+        unreachable!()
+    };
+    value.cause = tau_proto::ToolTerminalCause::RestartRepair;
+    let facts = [
+        fact(1, 0, FactKind::Declaration(vec![(call(1), "tool".into())])),
+        fact(
+            2,
+            1,
+            FactKind::Dispatch(tau_proto::AgentToolDispatchObserved { call: call(1) }),
+        ),
+        classified(3, 2, call(1), 99),
+        repair,
+        fact(
+            5,
+            4,
+            FactKind::CanonicalTerminal {
+                call_id: "tool".into(),
+                phase: None,
+            },
+        ),
+    ];
+    let index = Index::new(&agent, &facts).expect("orphan before repair");
+    let rows =
+        tool_rows(&agent, None, &facts, &index, &mut Intervals::default()).expect("tool rows");
+    let row = &rows[0].value;
+    assert_eq!(row["status"], "completed");
+    assert_eq!(row["cause"]["kind"], "restart_repair");
+    assert_eq!(row["dispatch_to_terminal_us"], 3);
 }
