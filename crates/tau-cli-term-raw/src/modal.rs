@@ -93,10 +93,13 @@ impl PromptEditorState {
 
     pub(super) fn observe_register_policy(&mut self) {
         if !self.modal.copy_blocked
-            && self
+            && (self
                 .modal
                 .allow_copy
                 .is_some_and(|allow| !allow(&self.buffer))
+                || self
+                    .sensitive_prompt_redactor
+                    .is_some_and(|redact| redact(&self.buffer).is_some()))
         {
             self.modal.copy_blocked = true;
             self.modal.register.clear();
@@ -143,6 +146,15 @@ impl crate::TermHandle {
     pub fn set_prompt_register_policy(&self, allow_copy: fn(&str) -> bool) {
         let mut st = self.lock();
         st.editor.modal.allow_copy = Some(allow_copy);
+        st.editor.observe_register_policy();
+    }
+
+    /// Redacts matching drafts in navigation history and protects them from
+    /// modal copying. The callback runs under the editor lock and must be
+    /// pure and nonblocking.
+    pub fn set_sensitive_prompt_policy(&self, redact: fn(&str) -> Option<String>) {
+        let mut st = self.lock();
+        st.editor.sensitive_prompt_redactor = Some(redact);
         st.editor.observe_register_policy();
     }
 }

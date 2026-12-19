@@ -600,20 +600,38 @@ impl SharedState {
     }
 
     /// Retire the previous token range under the same lock as the edit
-    /// so concurrent retirement cannot restore over it. Mirror edits in
-    /// the live history slot so Down then Up returns the edited copy.
+    /// so concurrent retirement cannot restore over it.
     fn finish_buffer_edit(&mut self) {
         self.editor.retired_preview = None;
         self.editor.completion = None;
-        let draft = self.current_draft();
-        if let Some(nav) = self.editor.history_nav.as_mut() {
-            nav.entries[nav.index].draft = draft.clone();
-            if let Some(source_index) = nav.entries[nav.index].source_index
-                && let Some(source) = self.editor.input_history.get_mut(source_index)
-            {
-                *source = draft;
-            }
+        self.sync_history_slot(true);
+    }
+
+    /// Preserve live WIP, but only mirror safe copies into recalled slots.
+    /// Neither retained history nor revisiting the slot may recover raw text
+    /// or an undo snapshot from an abandoned sensitive edit.
+    fn sync_history_slot(&mut self, mirror_source: bool) {
+        let Some(nav) = self.editor.history_nav.as_ref() else {
+            return;
+        };
+        let source_index = nav.entries[nav.index].source_index;
+        let draft = if source_index.is_some() {
+            self.editor.history_projection(|| self.current_draft())
+        } else {
+            Some(self.current_draft())
+        };
+        let Some(draft) = draft else {
+            return;
+        };
+        let nav = self.editor.history_nav.as_mut().expect("active history");
+        let entry = &mut nav.entries[nav.index];
+        if mirror_source
+            && let Some(source_index) = source_index
+            && let Some(source) = self.editor.input_history.get_mut(source_index)
+        {
+            *source = draft.clone();
         }
+        entry.draft = draft;
     }
 
     /// Visual `(row, col)` of the cursor against the current buffer.
@@ -747,14 +765,35 @@ impl SharedState {
             return false;
         }
         let draft = self.take_submitted_draft();
-        self.editor.input_history.push(draft);
+        self.push_history_entry_and_reset(Some(draft), enforce_limit);
+        true
+    }
+
+    /// A navigation stash has no submission handler to replace raw history.
+    fn stash_current_in_history(&mut self) -> bool {
+        let had_text = !self.editor.buffer.is_empty();
+        if !had_text
+            && !(self.editor.sensitive_prompt_redactor.is_some() && self.editor.modal.copy_blocked)
+        {
+            self.limit_input_history();
+            return false;
+        }
+        let draft = self.take_submitted_draft();
+        let draft = self.editor.history_projection(|| draft);
+        self.push_history_entry_and_reset(draft, true);
+        had_text
+    }
+
+    fn push_history_entry_and_reset(&mut self, draft: Option<PromptDraft>, enforce_limit: bool) {
+        if let Some(draft) = draft {
+            self.editor.input_history.push(draft);
+        }
         if enforce_limit {
             self.limit_input_history();
         }
         self.editor.buffer.clear();
         self.editor.modal.copy_blocked = false;
         self.write_cursor(0);
-        true
     }
 
     fn undo(&mut self) -> bool {
@@ -881,7 +920,7 @@ impl SharedState {
         let target_col = self.vertical_target_col();
         if self.editor.history_nav.is_none() {
             if 0 < delta {
-                return self.push_current_as_history_entry(true);
+                return self.stash_current_in_history();
             }
             return self.enter_history_nav(target_col);
         }
@@ -927,12 +966,14 @@ impl SharedState {
     }
 
     fn insert_before_current(&mut self, entry: HistoryNavEntry, activate: bool) {
+        // Inserting a queued recall can interrupt an unaccepted completion
+        // preview. Snapshot the navigation copy without changing its source.
+        self.sync_history_slot(false);
         let mut nav = self
             .editor
             .history_nav
             .take()
             .unwrap_or_else(|| self.history_with_wip());
-        nav.entries[nav.index].draft = self.current_draft();
         nav.entries.insert(nav.index, entry);
         if activate {
             self.load_draft(nav.entries[nav.index].draft.clone());
@@ -981,11 +1022,10 @@ impl SharedState {
     /// onto history and returns to a fresh prompt, mirroring Down
     /// from `Editing`.
     fn advance_history_nav(&mut self, delta: isize, target_col: usize) -> bool {
-        let current = self.current_draft();
         let nav = self
             .editor
             .history_nav
-            .as_mut()
+            .as_ref()
             .expect("caller checked Some");
         let new_index = nav.index as isize + delta;
         if new_index < 0 {
@@ -997,14 +1037,10 @@ impl SharedState {
             if let Some(wip) = wip {
                 self.load_draft(wip);
             }
-            return self.push_current_as_history_entry(true);
+            return self.stash_current_in_history();
         }
-        nav.entries[nav.index].draft = current.clone();
-        if let Some(source_index) = nav.entries[nav.index].source_index
-            && let Some(source) = self.editor.input_history.get_mut(source_index)
-        {
-            *source = current;
-        }
+        self.sync_history_slot(true);
+        let nav = self.editor.history_nav.as_mut().expect("active history");
         nav.index = new_index as usize;
         let new_draft = nav.entries[nav.index].draft.clone();
         self.load_draft(new_draft);

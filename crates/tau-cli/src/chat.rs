@@ -1476,7 +1476,7 @@ fn run_chat_session(
         terminal_options,
         completion_data.clone(),
     )?;
-    handle.set_prompt_register_policy(prompt_register_allowed);
+    handle.set_sensitive_prompt_policy(redact_sensitive_draft);
     handle.set_display_only_actions(DISPLAY_ONLY_ACTIONS);
     let cold_attach_redraw = attach.then(|| handle.suppress_redraws());
     *input_shutdown_handle.lock().expect(MUTEX_POISONED) = Some(handle.clone());
@@ -6000,12 +6000,8 @@ pub(crate) fn redacted_prompt_history_line<'a>(line: &'a str, text: &str) -> Cow
     redact_sensitive_action_line(text).map_or(Cow::Borrowed(line), Cow::Owned)
 }
 
-/// The modal register can outlive submission and a switch to another agent.
-pub(crate) fn prompt_register_allowed(text: &str) -> bool {
-    redact_sensitive_draft(text).is_none()
-}
-
-fn redact_sensitive_draft(text: &str) -> Option<String> {
+/// Returns the safe composition form for draft publication and local history.
+pub(crate) fn redact_sensitive_draft(text: &str) -> Option<String> {
     let canonical = tau_cli_term::canonical_literal_colon_prompt(text.trim());
     redact_sensitive_action_line(canonical.as_deref().unwrap_or_else(|| text.trim()))
 }

@@ -1,7 +1,10 @@
 //! Tests for prompt input behavior.
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tau_cli_term_raw::{Event as InputEvent, RawEvent, TerminalOptions};
+
 use super::super::DispatchCommand;
-use super::super::chat::{prompt_register_allowed, send_event};
+use super::super::chat::{redact_sensitive_draft, send_event};
 use super::*;
 
 /// The dump-initial-prompt dispatch is an internal validation path, not a
@@ -3550,8 +3553,6 @@ fn captured_turn_rows_keep_each_body_voice_pitch_and_correlation() {
 /// copying any part of it to a register that survives submission.
 #[test]
 fn modal_register_respects_sensitive_draft_policy() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tau_cli_term_raw::{Event as InputEvent, RawEvent, TerminalOptions};
     let (term, handle, tx) = Term::new_virtual_with_options(
         40,
         12,
@@ -3562,7 +3563,7 @@ fn modal_register_respects_sensitive_draft_policy() {
             ..TerminalOptions::default()
         },
     );
-    handle.set_prompt_register_policy(prompt_register_allowed);
+    handle.set_sensitive_prompt_policy(redact_sensitive_draft);
     let send = |code, modifiers| {
         tx.send(RawEvent::Key(KeyEvent::new(code, modifiers)))
             .expect("send key")
@@ -3601,5 +3602,152 @@ fn modal_register_respects_sensitive_draft_policy() {
                 assert_eq!(line, expected);
             }
         }
+    }
+}
+
+/// A virtual prompt editor running the same policy as interactive chat.
+fn sensitive_history_terminal(
+    history: &[&str],
+) -> (
+    Term,
+    tau_cli_term_raw::TermHandle,
+    impl Fn(&Term, KeyCode, KeyModifiers) -> InputEvent,
+) {
+    let (mut term, handle, tx) = Term::new_virtual_with_options(
+        80,
+        12,
+        "> ",
+        Box::new(std::io::sink()),
+        TerminalOptions::default(),
+    );
+    term.seed_input_history(history.iter().map(|line| (*line).to_owned()));
+    handle.set_sensitive_prompt_policy(redact_sensitive_draft);
+    let key = move |term: &Term, code, modifiers| {
+        tx.send(RawEvent::Key(KeyEvent::new(code, modifiers)))
+            .expect("send key");
+        term.get_next_event().expect("input event")
+    };
+    (term, handle, key)
+}
+
+/// Stashing either directly or past the WIP slot saves only redacted text,
+/// whereas returning to a transient WIP still permits the raw submission.
+#[test]
+fn sensitive_navigation_history_redacts_stash_and_preserves_live_wip() {
+    for (raw, safe) in [
+        (":gccp connect NAV_MARK", ":gccp connect <redacted>"),
+        ("::gccp connect NAV_MARK", ":gccp connect <redacted>"),
+        (
+            ":email auth google finish work NAV_MARK",
+            ":email auth google finish <redacted>",
+        ),
+        (
+            "::email auth google finish work NAV_MARK",
+            ":email auth google finish <redacted>",
+        ),
+    ] {
+        for via_wip in [false, true] {
+            let (term, handle, key) = sensitive_history_terminal(&["earlier"]);
+            let prefix = raw.strip_suffix("K").expect("sentinel suffix");
+            handle.set_buffer(prefix.into(), prefix.len());
+            key(&term, KeyCode::Char('K'), KeyModifiers::NONE);
+            if via_wip {
+                term.trigger_history_step(-1);
+                assert_eq!(handle.get_buffer(), "earlier");
+                term.trigger_history_step(1);
+                assert_eq!(handle.get_buffer(), raw);
+            }
+            assert!(matches!(
+                key(&term, KeyCode::Down, KeyModifiers::CONTROL),
+                InputEvent::BufferChanged
+            ));
+            assert_eq!(handle.get_buffer(), "");
+            term.trigger_history_step(-1);
+            assert_eq!(handle.get_buffer(), safe);
+            assert!(!term.trigger_undo());
+            assert!(!term.trigger_redo());
+        }
+    }
+
+    let (term, handle, key) = sensitive_history_terminal(&["earlier"]);
+    let raw = ":gccp connect RAW_SUBMISSION_MARK";
+    handle.set_buffer(raw.into(), raw.len());
+    term.trigger_history_step(-1);
+    term.trigger_history_step(1);
+    assert!(matches!(
+        key(&term, KeyCode::Enter, KeyModifiers::CONTROL),
+        InputEvent::Line(line, _) if line == raw
+    ));
+}
+
+/// Neither a same-session revisit nor starting a new history walk can
+/// recover the private text or its undo chain from a recalled slot.
+#[test]
+fn sensitive_navigation_history_projects_recalled_edits() {
+    for abandon in [KeyCode::Down, KeyCode::Char('c'), KeyCode::Up] {
+        let (term, handle, key) = sensitive_history_terminal(&["earlier", "original"]);
+        term.trigger_history_step(-1);
+        for c in ":gccp connect RECALLED_MARK ".chars() {
+            key(&term, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        assert_eq!(handle.get_buffer(), ":gccp connect RECALLED_MARK original");
+        if abandon == KeyCode::Up {
+            term.trigger_named_action("cursor-start")
+                .expect("move to prefix");
+            key(&term, KeyCode::Delete, KeyModifiers::NONE);
+            assert_eq!(handle.get_buffer(), "gccp connect RECALLED_MARK original");
+            key(&term, KeyCode::Up, KeyModifiers::CONTROL);
+            assert!(matches!(
+                key(&term, KeyCode::Enter, KeyModifiers::CONTROL),
+                InputEvent::Line(line, _) if line == "earlier"
+            ));
+        } else {
+            key(&term, abandon, KeyModifiers::CONTROL);
+        }
+        assert_eq!(handle.get_buffer(), "");
+        if abandon == KeyCode::Up {
+            // The most recent entry is the newly submitted older prompt.
+            term.trigger_history_step(-1);
+            assert_eq!(handle.get_buffer(), "earlier");
+        }
+        term.trigger_history_step(-1);
+        assert_eq!(handle.get_buffer(), ":gccp connect <redacted>");
+        assert!(!term.trigger_undo());
+        assert!(!term.trigger_redo());
+    }
+}
+
+/// Dropping the recognized prefix and clearing with Ctrl-C both leave
+/// snapshots on the live draft, which must not be stashed in history.
+#[test]
+fn sensitive_navigation_history_omits_unmatched_protected_stash() {
+    for clear in [false, true] {
+        let (term, handle, key) = sensitive_history_terminal(&["earlier"]);
+        handle.set_buffer(":gccp connect STASH_MARK".into(), ":gccp connect ".len());
+        let ch = if clear { 'c' } else { 'u' };
+        key(&term, KeyCode::Char(ch), KeyModifiers::CONTROL);
+        if clear {
+            key(&term, KeyCode::Char('x'), KeyModifiers::NONE);
+        } else {
+            assert_eq!(handle.get_buffer(), "STASH_MARK");
+        }
+        // Entering and leaving history must also preserve the protection bit
+        // of a transient WIP whose text no longer matches the classifier.
+        term.trigger_history_step(-1);
+        term.trigger_history_step(1);
+        term.trigger_history_step(1);
+        assert_eq!(handle.get_buffer(), "");
+        assert!(!term.trigger_undo());
+        assert!(!term.trigger_redo());
+        // A fresh ordinary draft resumes normal stash and undo behavior.
+        key(&term, KeyCode::Char('a'), KeyModifiers::NONE);
+        key(&term, KeyCode::Char('b'), KeyModifiers::NONE);
+        term.trigger_history_step(1);
+        term.trigger_history_step(-1);
+        assert_eq!(handle.get_buffer(), "ab");
+        assert!(term.trigger_undo());
+        assert_eq!(handle.get_buffer(), "a");
+        term.trigger_history_step(-1);
+        assert_eq!(handle.get_buffer(), "earlier");
     }
 }

@@ -8855,6 +8855,37 @@ fn repeated_queued_recall_preserves_wip_and_busy_paste() {
     assert_eq!(handle.get_buffer(), "busy");
 }
 
+/// An interrupted completion preview must not be committed to the retained
+/// source when a renderer reply recalls another prompt ahead of it.
+#[test]
+fn queued_recall_keeps_unaccepted_preview_out_of_retained_history() {
+    let (mut term, handle, _input) =
+        Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    term.seed_input_history(["./".to_owned()]);
+    term.trigger_history_step(-1);
+    term.set_completion_source(Some(Box::new(|_: &str, _: usize| {
+        vec![Candidate {
+            label: "./preview".into(),
+            description: String::new(),
+            replacement: "./preview".into(),
+            cursor: 9,
+            acceptance: None,
+        }]
+    })));
+    handle.request_completion_refresh();
+    term.get_next_event().expect("open completion");
+    term.trigger_named_action("select-completion-next")
+        .expect("preview");
+    assert_eq!(handle.get_buffer(), "./preview");
+
+    assert!(handle.recall_prompt_before_current("queued".into()));
+    assert_eq!(handle.get_buffer(), "queued");
+    term.trigger_named_action("clear-prompt")
+        .expect("clear recall");
+    term.trigger_history_step(-1);
+    assert_eq!(handle.get_buffer(), "./");
+}
+
 /// A renderer reply reaching the input queue between submit and redaction
 /// must not become the target of either submission's replacement.
 #[test]

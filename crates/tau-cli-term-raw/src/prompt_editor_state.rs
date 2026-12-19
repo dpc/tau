@@ -27,6 +27,8 @@ pub(super) struct PromptEditorState {
     pub(super) selection_style: Option<crate::Style>,
     /// Transient selection, command parser and attachment-local register.
     pub(super) modal: Modal,
+    /// Application projection for prompts that cannot be kept verbatim.
+    pub(super) sensitive_prompt_redactor: Option<fn(&str) -> Option<String>>,
     /// Current editable input.
     pub(super) buffer: String,
     /// Application bindings that cannot change the editor or input target.
@@ -78,6 +80,23 @@ pub(super) struct PromptEditorState {
 }
 
 impl PromptEditorState {
+    /// A redacted draft drops snapshots; an edited-away prefix must not let
+    /// a protected draft or its snapshots into navigation history.
+    pub(super) fn history_projection(
+        &self,
+        draft: impl FnOnce() -> PromptDraft,
+    ) -> Option<PromptDraft> {
+        if let Some(redact) = self.sensitive_prompt_redactor {
+            if let Some(safe) = redact(&self.buffer) {
+                return Some(PromptDraft::submitted(safe));
+            }
+            if self.modal.copy_blocked {
+                return None;
+            }
+        }
+        Some(draft())
+    }
+
     /// Creates an empty editor with the supplied left prompt.
     pub(super) fn new(left_prompt: StyledText) -> Self {
         Self {
@@ -91,6 +110,7 @@ impl PromptEditorState {
             input_background: None,
             selection_style: None,
             modal: Modal::default(),
+            sensitive_prompt_redactor: None,
             buffer: String::new(),
             display_actions: &[],
             revision: 0,
