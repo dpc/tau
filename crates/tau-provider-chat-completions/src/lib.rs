@@ -571,6 +571,7 @@ enum LlmError {
     Canceled,
     UnsupportedToolType(ToolType),
     UnknownFinishReason,
+    InvalidStream(&'static str),
     ExtraBodyCollision(String),
     InvalidCompaction(String),
     /// Typed image references reached lowering without verified byte
@@ -635,6 +636,7 @@ impl std::fmt::Display for LlmError {
             Self::UnsupportedToolType(tool_type) => {
                 write!(f, "Chat Completions does not support {tool_type:?} tools")
             }
+            Self::InvalidStream(reason) => f.write_str(reason),
             Self::UnknownFinishReason => {
                 write!(f, "provider returned an unsupported finish reason")
             }
@@ -667,6 +669,7 @@ impl LlmError {
             | Self::Canceled
             | Self::UnsupportedToolType(_)
             | Self::UnknownFinishReason
+            | Self::InvalidStream(_)
             | Self::InvalidCompaction(_)
             | Self::RequestTooLarge
             | Self::UnresolvedImageReference
@@ -1220,15 +1223,9 @@ fn finish_attempt_with_facts(
 ) -> AttemptOutcome {
     match result {
         Ok(state) => {
-            let stop_reason = state.stop_reason;
+            let stop_reason = state.stop_reason();
             let length_cut_off_unnamed_tool = stop_reason == ProviderStopReason::Length
-                && state.output_items.iter().any(|item| {
-                    matches!(
-                        item,
-                        OutputItemAccumulator::ToolCall(call)
-                            if call.name.is_empty() && (!call.id.is_empty() || !call.arguments.is_empty())
-                    )
-                });
+                && state.has_populated_unnamed_tool_call();
             let usage = state.usage();
             let response_bytes_received = state.response_bytes_received();
             let has_timed_semantic_output = state.has_timed_semantic_output();
@@ -1286,7 +1283,10 @@ struct StreamState {
     cache_miss_tokens: Option<u64>,
     cache_usage: CacheUsageCompat,
     output_tokens: Option<u64>,
-    stop_reason: ProviderStopReason,
+    /// Only an explicit finish freezes output and permits EOF without [DONE].
+    observed_finish_reason: Option<ProviderStopReason>,
+    /// An unindexed tool fragment is unambiguous only in a single-slot stream.
+    used_implicit_tool_call_index: bool,
     repetition_guard: StreamRepetitionGuard,
     transport_response_bytes: u64,
     semantic_progress: SemanticProgress,
@@ -1332,7 +1332,8 @@ impl StreamState {
             cache_miss_tokens: None,
             cache_usage,
             output_tokens: None,
-            stop_reason: ProviderStopReason::EndTurn,
+            observed_finish_reason: None,
+            used_implicit_tool_call_index: false,
             repetition_guard: StreamRepetitionGuard::new(),
             transport_response_bytes: 0,
             semantic_progress: SemanticProgress::None,
@@ -1568,6 +1569,32 @@ impl StreamState {
         })
     }
 
+    fn stop_reason(&self) -> ProviderStopReason {
+        self.observed_finish_reason
+            .unwrap_or(ProviderStopReason::EndTurn)
+    }
+
+    fn has_populated_unnamed_tool_call(&self) -> bool {
+        self.output_items.iter().any(|item| {
+            matches!(
+                item,
+                OutputItemAccumulator::ToolCall(call)
+                    if call.name.is_empty() && (!call.id.is_empty() || !call.arguments.is_empty())
+            )
+        })
+    }
+
+    fn check_eof(&self, tail_done: bool) -> Result<(), LlmError> {
+        // Local summaries enforce their own, stricter terminal contract.
+        if self.compact_validator.is_none() && !tail_done && self.observed_finish_reason.is_none() {
+            return Err(LlmError::Io(path_std_io::Error::new(
+                path_std_io::ErrorKind::UnexpectedEof,
+                "provider stream ended before completion",
+            )));
+        }
+        Ok(())
+    }
+
     fn has_output_items(&self) -> bool {
         self.output_items.iter().any(|item| match item {
             OutputItemAccumulator::Message(text) => !text.is_empty(),
@@ -1577,7 +1604,7 @@ impl StreamState {
     }
 
     fn is_empty_end_turn(&self) -> bool {
-        self.stop_reason == ProviderStopReason::EndTurn && !self.has_output_items()
+        self.stop_reason() == ProviderStopReason::EndTurn && !self.has_output_items()
     }
 }
 
@@ -1669,14 +1696,14 @@ fn read_chat_stream_body(
         }
         match reader.read(&mut buffer) {
             Ok(0) => {
-                apply_pending_sse_line(
+                let tail_done = apply_pending_sse_line(
                     &mut pending,
                     state,
                     raw_events,
                     agent_prompt_id,
                     on_update,
                 )?;
-                return Ok(());
+                return state.check_eof(tail_done);
             }
             Ok(bytes) => {
                 let outcome = process_stream_chunk(
@@ -1788,13 +1815,13 @@ fn apply_pending_sse_line(
     raw_events: &mut DebugEventCapture,
     agent_prompt_id: &tau_proto::AgentPromptId,
     on_update: &mut impl FnMut(&StreamState),
-) -> Result<(), LlmError> {
+) -> Result<bool, LlmError> {
     if pending.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let line = std::mem::take(pending);
-    let _ = apply_chat_stream_lines(&line, state, raw_events, agent_prompt_id, on_update)?;
-    Ok(())
+    let outcome = apply_chat_stream_lines(&line, state, raw_events, agent_prompt_id, on_update)?;
+    Ok(outcome.done)
 }
 
 fn apply_chat_stream_lines(
@@ -1932,6 +1959,13 @@ fn chat_completions_stream(
     if is_compaction {
         Ok(state)
     } else {
+        if state.stop_reason() != ProviderStopReason::Length
+            && state.has_populated_unnamed_tool_call()
+        {
+            return Err(LlmError::InvalidStream(
+                "provider returned an unnamed tool call",
+            ));
+        }
         ensure_non_empty_end_turn(state)
     }
 }
@@ -2248,7 +2282,7 @@ async fn chat_completions_stream_async(
                     context.url,
                     tau_provider::OutboundPhase::Body,
                 )?;
-                parsed?;
+                state.check_eof(parsed?)?;
                 return Ok((state, raw_events));
             }
             Ok(Err(error)) => {
@@ -2811,7 +2845,7 @@ fn provider_response_debug_metadata(
         );
         map.insert(
             "stop_reason".to_owned(),
-            serde_json::to_value(state.stop_reason).unwrap_or_default(),
+            serde_json::to_value(state.stop_reason()).unwrap_or_default(),
         );
         map.insert(
             "output_items".to_owned(),
@@ -3288,6 +3322,9 @@ fn apply_event(
             return Ok(());
         };
         let delta = &choice["delta"];
+        if state.observed_finish_reason.is_some() && has_output_delta(delta) {
+            return Err(LlmError::InvalidStream("provider sent output after finish"));
+        }
         if let Err(error) = apply_text_delta(state, delta) {
             if state.semantic_progress == SemanticProgress::Parsed {
                 on_update(state);
@@ -3367,11 +3404,23 @@ fn first_stream_choice(event: &serde_json::Value) -> Option<&serde_json::Value> 
         .and_then(|choices| choices.first())
 }
 
+const REASONING_ALIASES: [&str; 3] = ["reasoning_content", "reasoning", "thinking"];
+
+fn has_output_delta(delta: &serde_json::Value) -> bool {
+    non_empty_str(&delta["content"]).is_some()
+        || REASONING_ALIASES
+            .iter()
+            .any(|key| non_empty_str(&delta[*key]).is_some())
+        || delta["tool_calls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty())
+}
+
 fn apply_text_delta(state: &mut StreamState, delta: &serde_json::Value) -> Result<bool, LlmError> {
     let mut changed = false;
-    let mut reasoning_aliases = [""; 3];
+    let mut reasoning_aliases = [""; REASONING_ALIASES.len()];
     let mut reasoning_alias_count = 0;
-    for key in ["reasoning_content", "reasoning", "thinking"] {
+    for key in REASONING_ALIASES {
         if let Some(reasoning) = non_empty_str(&delta[key]) {
             if reasoning_aliases[..reasoning_alias_count].contains(&reasoning) {
                 continue;
@@ -3391,61 +3440,79 @@ fn apply_text_delta(state: &mut StreamState, delta: &serde_json::Value) -> Resul
 fn apply_tool_call_deltas(
     state: &mut StreamState,
     delta: &serde_json::Value,
-) -> Result<bool, LlmError> {
-    let Some(tool_calls) = delta["tool_calls"].as_array() else {
-        return Ok(false);
-    };
-    let mut changed = false;
-    for tool_call in tool_calls {
-        changed |= apply_tool_call_delta(state, tool_call)?;
+) -> Result<(), LlmError> {
+    if let Some(tool_calls) = delta["tool_calls"].as_array() {
+        for tool_call in tool_calls {
+            apply_tool_call_delta(state, tool_call)?;
+        }
     }
-    Ok(changed)
+    Ok(())
 }
 
 fn apply_tool_call_delta(
     state: &mut StreamState,
     tool_call: &serde_json::Value,
-) -> Result<bool, LlmError> {
-    let index = tool_call["index"].as_u64().unwrap_or(0) as usize;
+) -> Result<(), LlmError> {
+    let index = match tool_call.get("index") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or(LlmError::InvalidStream("invalid tool call index"))?,
+        ),
+    };
     let function = &tool_call["function"];
-    let mut changed = update_tool_call_metadata(state, index, tool_call, function);
-    if let Some(arguments) = function["arguments"].as_str() {
-        state.append_tool_arguments_delta(index, arguments)?;
-        changed = true;
+    let id = non_empty_str(&tool_call["id"]);
+    let name = non_empty_str(&function["name"]);
+    let arguments = non_empty_str(&function["arguments"]);
+    if id.is_none() && name.is_none() && arguments.is_none() {
+        return Ok(());
     }
-    Ok(changed)
+
+    let implicit = index.is_none();
+    let index = index.unwrap_or(0);
+    if (implicit && state.tool_call_output_indices.keys().any(|&slot| slot != 0))
+        || (index != 0 && state.used_implicit_tool_call_index)
+    {
+        return Err(LlmError::InvalidStream("ambiguous tool call index"));
+    }
+
+    update_tool_call_metadata(state, index, id, name)?;
+    state.used_implicit_tool_call_index |= implicit;
+    if let Some(arguments) = arguments {
+        state.append_tool_arguments_delta(index, arguments)?;
+    }
+    Ok(())
 }
 
 fn update_tool_call_metadata(
     state: &mut StreamState,
     index: usize,
-    tool_call: &serde_json::Value,
-    function: &serde_json::Value,
-) -> bool {
-    let id = non_empty_str(&tool_call["id"]);
-    let name = non_empty_str(&function["name"]);
-    if name.is_some() {
-        state.semantic_progress = SemanticProgress::Parsed;
+    id: Option<&str>,
+    name: Option<&str>,
+) -> Result<(), LlmError> {
+    // Check both identity fields before committing either or accepting
+    // arguments.
+    let entry = state.tool_call_at_mut(index);
+    if id.is_some_and(|id| !entry.id.is_empty() && entry.id != id)
+        || name.is_some_and(|name| !entry.name.is_empty() && entry.name != name)
+    {
+        return Err(LlmError::InvalidStream("conflicting tool call identity"));
     }
-    let (changed, accepted_new_name) = {
-        let entry = state.tool_call_at_mut(index);
-        let mut changed = false;
-        if let Some(id) = id {
-            entry.id = id.to_owned();
-            changed = true;
-        }
-        let mut accepted_new_name = false;
-        if let Some(name) = name {
-            accepted_new_name = entry.name != name;
-            entry.name = name.to_owned();
-            changed = true;
-        }
-        (changed, accepted_new_name)
-    };
-    if accepted_new_name {
+    if let Some(id) = id
+        && entry.id.is_empty()
+    {
+        id.clone_into(&mut entry.id);
+    }
+    if let Some(name) = name
+        && entry.name.is_empty()
+    {
+        name.clone_into(&mut entry.name);
+        state.semantic_progress = SemanticProgress::Parsed;
         state.record_deadline_semantic_progress();
     }
-    changed
+    Ok(())
 }
 
 fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
@@ -3456,35 +3523,30 @@ fn apply_finish_reason(
     state: &mut StreamState,
     choice: &serde_json::Value,
 ) -> Result<(), LlmError> {
-    match choice.get("finish_reason") {
-        None | Some(serde_json::Value::Null) => Ok(()),
-        Some(serde_json::Value::String(reason)) => match reason.as_str() {
-            "tool_calls" => {
-                state.stop_reason = ProviderStopReason::ToolCalls;
-                Ok(())
-            }
-            "stop" => {
-                state.stop_reason = ProviderStopReason::EndTurn;
-                Ok(())
-            }
-            "length" => {
-                state.stop_reason = ProviderStopReason::Length;
-                Ok(())
-            }
-            _ => {
+    let next = match choice.get("finish_reason") {
+        None | Some(serde_json::Value::Null) => return Ok(()),
+        Some(value) => match value.as_str() {
+            Some("tool_calls") => ProviderStopReason::ToolCalls,
+            Some("stop") => ProviderStopReason::EndTurn,
+            Some("length") => ProviderStopReason::Length,
+            other => {
                 state
                     .unknown
-                    .observe("chat_completions.finish_reason", Some(reason));
-                Err(LlmError::UnknownFinishReason)
+                    .observe("chat_completions.finish_reason", other);
+                return Err(LlmError::UnknownFinishReason);
             }
         },
-        Some(_) => {
-            state
-                .unknown
-                .observe("chat_completions.finish_reason", None);
-            Err(LlmError::UnknownFinishReason)
-        }
+    };
+    if state
+        .observed_finish_reason
+        .is_some_and(|previous| previous != next)
+    {
+        return Err(LlmError::InvalidStream(
+            "conflicting provider finish reasons",
+        ));
     }
+    state.observed_finish_reason = Some(next);
+    Ok(())
 }
 
 fn append_content_delta(state: &mut StreamState, content: &str) -> Result<bool, LlmError> {

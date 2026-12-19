@@ -9,6 +9,7 @@ use std::{
 
 mod cache_diagnostics;
 mod scripted_tcp_server;
+mod stream_terminal;
 
 use scripted_tcp_server::ScriptedTcpServer;
 use tau_provider::debug_capture_writer::ProviderDebugCaptureClass;
@@ -3771,7 +3772,7 @@ fn local_summary_length_replay_preserves_attempt_boundaries() {
     let empty = empty
         .validate_compaction()
         .expect("empty hit remains observable");
-    assert_eq!(empty.stop_reason, ProviderStopReason::Length);
+    assert_eq!(empty.stop_reason(), ProviderStopReason::Length);
     assert!(empty.output_items().is_empty());
     let mut created = prompt();
     created.operation = tau_proto::PromptOperation::StandaloneCompaction;
@@ -3794,7 +3795,7 @@ fn local_summary_length_replay_preserves_attempt_boundaries() {
             "choices": [{"index": 0, "delta": {"content": text, "reasoning_content": reasoning}, "finish_reason": "length"}]
         }), &mut |_| {}).expect("length event");
         state = state.validate_compaction().expect("provisional output");
-        assert_eq!(state.stop_reason, ProviderStopReason::Length);
+        assert_eq!(state.stop_reason(), ProviderStopReason::Length);
         created
             .local_summary_continuation
             .push(tau_proto::LocalSummaryContinuationStep {
@@ -4834,7 +4835,7 @@ fn length_finish_reason_maps_to_length_stop_reason() {
     )
     .expect("stream event should apply");
 
-    assert_eq!(state.stop_reason, ProviderStopReason::Length);
+    assert_eq!(state.stop_reason(), ProviderStopReason::Length);
 }
 
 /// Full reasoning from a length-stopped response must replay as the immediately
@@ -4853,7 +4854,7 @@ fn full_reasoning_length_replays_exactly_before_continuation_instruction() {
         &mut |_| {},
     )
     .expect("length stream event");
-    assert_eq!(state.stop_reason, ProviderStopReason::Length);
+    assert_eq!(state.stop_reason(), ProviderStopReason::Length);
     let items = state.output_items();
     assert!(matches!(
         items.as_slice(),
@@ -4940,7 +4941,7 @@ fn summary_only_length_reasoning_has_no_replay_authority() {
         &mut |_| {},
     )
     .expect("length stream event");
-    assert_eq!(state.stop_reason, ProviderStopReason::Length);
+    assert_eq!(state.stop_reason(), ProviderStopReason::Length);
     let items = state.output_items();
     // The adapter exposes streamed reasoning as Full by default in this
     // fixture; replace it with the summary form the harness marks ineligible.
@@ -5091,7 +5092,7 @@ fn tool_call_turn_is_accepted_without_text() {
     // Tool-call turns often have no assistant text; they are valid as long as a
     // parsed tool call is present.
     let mut state = StreamState::new();
-    state.stop_reason = ProviderStopReason::ToolCalls;
+    state.observed_finish_reason = Some(ProviderStopReason::ToolCalls);
     let call = state.tool_call_at_mut(0);
     call.id = "call-1".to_owned();
     call.name = "shell".to_owned();

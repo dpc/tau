@@ -42,10 +42,16 @@ message. The adapter lowers later System or Developer transcript messages to
 chronological enveloped user messages for that route, retaining their canonical
 authority without hoisting them into the initial message. Standalone ToolData
 also uses a user carrier; only real linked tool results use native tool messages.
-Stream termination accepts absent/null finish
-reasons and the known `stop`, `tool_calls`, and `length` values. Any other
-non-null finish reason is a terminal protocol error rather than successful
-completion with unknown semantics.
+
+Ordinary streams require `[DONE]` or a known finish reason (`stop`, `tool_calls`,
+or `length`). Absent or null reasons are compatible with `[DONE]`; bare EOF
+without either signal is a retryable transport failure. A known finish freezes
+output but allows trailing usage, metadata, and identical finish reasons.
+Conflicting or unsupported non-null reasons are terminal protocol errors.
+
+Each tool slot retains its first nonempty ID and name. An omitted or null index
+can refer only to a lone slot zero. Ambiguous or conflicting fragments reject
+the response, as do populated unnamed calls unless `length` cut them off.
 
 ## Typed OpenAI prompt-cache lowering
 
