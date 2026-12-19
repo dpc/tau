@@ -933,7 +933,6 @@ impl Harness {
                     .selected_head_for_agent(&cid)
                     .unwrap_or(tau_proto::AgentHead::Root),
                 reducer,
-                owned_publication: None,
             }
         } else {
             let tool_effect = if requested_tool_calls {
@@ -990,7 +989,6 @@ impl Harness {
                     .selected_head_for_agent(&cid)
                     .unwrap_or(tau_proto::AgentHead::Root),
                 disposition,
-                owned_publication: None,
             }
         };
         self.publish_finished_response_for_agent(&cid, source, &response, Some(completion), false);
@@ -1477,7 +1475,6 @@ impl Harness {
                     checkpoint,
                     source: source.clone(),
                 },
-                owned_publication: None,
             }),
             false,
         );
@@ -1657,7 +1654,6 @@ impl Harness {
             Some(AgentPublishCompletion::ReactiveContextRecoveryStart {
                 checkpoint: checkpoint.clone(),
                 failure_after_commit: Some(Box::new(failure)),
-                owned_publication: None,
             }),
             false,
         );
@@ -1735,7 +1731,6 @@ impl Harness {
             Some(AgentPublishCompletion::ReactiveContextRecoveryStart {
                 checkpoint: checkpoint.clone(),
                 failure_after_commit: None,
-                owned_publication: None,
             }),
             false,
         );
@@ -1771,9 +1766,7 @@ impl Harness {
             cid,
             None,
             event,
-            Some(AgentPublishCompletion::RollingCompactionStart {
-                owned_publication: None,
-            }),
+            Some(AgentPublishCompletion::RollingCompactionStart),
             false,
         );
     }
@@ -2120,7 +2113,6 @@ impl Harness {
                     }
                 },
                 finished_prompt_to_clear: Some(response.agent_prompt_id.clone()),
-                owned_publication: None,
             }),
             false,
         );
@@ -2247,7 +2239,6 @@ impl Harness {
                         response: Box::new(retained_response),
                         source: source.cloned(),
                     },
-                    owned_publication: None,
                 }),
                 false,
             );
@@ -2483,7 +2474,6 @@ impl Harness {
             Some(AgentPublishCompletion::OwedCompactionFact {
                 batch_parent,
                 finished_prompt_to_clear: None,
-                owned_publication: None,
             }),
             false,
         );
@@ -3297,7 +3287,6 @@ impl Harness {
                     identity.1,
                     StandaloneAccountingPublicationPhase::Initial,
                 ),
-                owned_publication: None,
             }),
             false,
         );
@@ -3423,7 +3412,6 @@ impl Harness {
                     identity.1,
                     StandaloneAccountingPublicationPhase::Initial,
                 ),
-                owned_publication: None,
             }),
             false,
         );
@@ -3445,10 +3433,7 @@ impl Harness {
             cid,
             Some(crate::harness::harness_connection_id()),
             Event::ProviderStandaloneExecutionAccountingCorrected(corrected),
-            Some(AgentPublishCompletion::StandaloneExecutionAccounting {
-                key,
-                owned_publication: None,
-            }),
+            Some(AgentPublishCompletion::StandaloneExecutionAccounting { key }),
             false,
         );
     }
@@ -3544,10 +3529,7 @@ impl Harness {
                     finality: tau_proto::StandaloneExecutionAccountingFinality::Final,
                 },
             ),
-            Some(AgentPublishCompletion::StandaloneExecutionAccounting {
-                key,
-                owned_publication: None,
-            }),
+            Some(AgentPublishCompletion::StandaloneExecutionAccounting { key }),
             false,
         );
     }
@@ -4495,7 +4477,6 @@ impl Harness {
                 batch_parent: self
                     .selected_head_for_agent(cid)
                     .unwrap_or(tau_proto::AgentHead::Root),
-                owned_publication: None,
             };
             self.fold_pending_prompts_as_steered_with_completion(cid, Some(completion));
             self.dispatch_activation_after_publish_idle(cid);
@@ -5029,7 +5010,8 @@ impl Harness {
                 self.prompt_coordination
                     .prompt_runtime
                     .pending_publish_completions
-                    .values(),
+                    .values()
+                    .map(|entry| &entry.completion),
             )
             .filter_map(AgentPublishCompletion::frozen_tool_calls)
         {

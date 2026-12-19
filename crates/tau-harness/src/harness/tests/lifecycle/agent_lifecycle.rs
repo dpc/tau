@@ -194,9 +194,9 @@ fn output_length_steer_append_failure_retains_pending_cancellation() {
             .prompt_runtime
             .pending_publish_completions
             .values()
-            .any(|completion| {
+            .any(|entry| {
                 matches!(
-                    completion,
+                    &entry.completion,
                     crate::harness::interception::AgentPublishCompletion::OutputLengthSteer { .. }
                 )
             })
@@ -3318,6 +3318,7 @@ fn frozen_tool_declaration_owns_id_until_commit_or_cancel() {
             .prompt_coordination
             .prompt_runtime
             .pending_publish_completions[&first]
+            .completion
             .frozen_tool_calls()
             .expect("retained dispatch")
             .calls[0]
@@ -4118,7 +4119,6 @@ fn earlier_gated_terminal_cannot_claim_later_prompt_cancellation() {
                     reducer: CommittedGatedFinalReducer::Shared,
                 }),
             },
-            owned_publication: None,
         };
         let sync = ConversationHeadSync {
             tool_runtime_reminder: None,

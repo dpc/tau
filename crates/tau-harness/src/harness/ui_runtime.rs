@@ -850,7 +850,8 @@ impl Harness {
                 self.prompt_coordination
                     .prompt_runtime
                     .pending_publish_completions
-                    .get(cid),
+                    .get(cid)
+                    .map(|entry| &entry.completion),
                 Some(AgentPublishCompletion::OutputLengthDormantRepair { .. })
             ) {
                 self.retry_pending_agent_publish_completion(cid);
@@ -1339,7 +1340,6 @@ impl Harness {
                     response: Box::new(response.clone()),
                     assistant_text: None,
                 },
-                owned_publication: None,
             });
             self.publish_finished_response_for_agent(cid, None, &response, completion, false);
             return;
@@ -1515,10 +1515,13 @@ impl Harness {
                 .pending_publish_completions
                 .get(cid)
                 .and_then(|completion| {
-                    let AgentPublishCompletion::OwedCompactionFact {
-                        finished_prompt_to_clear,
-                        owned_publication: Some(publication),
-                        ..
+                    let RetainedAgentPublish {
+                        publication: Some(publication),
+                        completion:
+                            AgentPublishCompletion::OwedCompactionFact {
+                                finished_prompt_to_clear,
+                                ..
+                            },
                     } = completion
                     else {
                         return None;
@@ -1558,7 +1561,6 @@ impl Harness {
                         .selected_head_for_agent(cid)
                         .unwrap_or(tau_proto::AgentHead::Root),
                     finished_prompt_to_clear,
-                    owned_publication: None,
                 }),
                 false,
             );
@@ -2646,7 +2648,7 @@ impl Harness {
             .prompt_runtime
             .pending_publish_completions
             .get(cid)
-            .and_then(|completion| match completion {
+            .and_then(|entry| match &entry.completion {
                 AgentPublishCompletion::ToolTerminal { call_id, .. } => Some(call_id.clone()),
                 _ => None,
             });

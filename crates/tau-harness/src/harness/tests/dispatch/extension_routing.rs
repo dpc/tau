@@ -556,10 +556,13 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
             .pending_publish_completions
             .get(&side_cid)
             .expect("decision-free terminal continuation remains retryable");
-        let AgentPublishCompletion::GatedFinal {
-            disposition: GatedFinalDisposition::Accept { terminal },
-            owned_publication: Some(publication),
-            ..
+        let RetainedAgentPublish {
+            publication: Some(publication),
+            completion:
+                AgentPublishCompletion::GatedFinal {
+                    disposition: GatedFinalDisposition::Accept { terminal },
+                    ..
+                },
         } = retained
         else {
             panic!("pending-message terminal must retain its exact gated acceptance");

@@ -946,7 +946,7 @@ fn assert_retired_exact_provider_report_redrives_cancel(replace: bool) {
         h.prompt_coordination
             .prompt_runtime
             .pending_publish_completions
-            .get(&cid),
+            .get(&cid).map(|entry| &entry.completion),
         Some(super::super::super::interception::AgentPublishCompletion::UncertainSupersession {
             agent_prompt_id,
             ..

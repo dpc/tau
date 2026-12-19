@@ -179,7 +179,6 @@ impl Harness {
                             identity.1,
                             StandaloneAccountingPublicationPhase::Initial,
                         ),
-                        owned_publication: None,
                     }),
                     false,
                 );

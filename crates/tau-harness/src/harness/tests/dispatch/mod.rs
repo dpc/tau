@@ -13,7 +13,9 @@ use tracing_subscriber::prelude::*;
 
 use super::*;
 use crate::agent::{ActivationDispatchState, Agent, AgentTurnState, PendingPrompt};
-use crate::harness::interception::{AgentPublishCompletion, DeferredActivationObligation};
+use crate::harness::interception::{
+    AgentPublishCompletion, DeferredActivationObligation, RetainedAgentPublish,
+};
 use crate::harness::prompt_materialization::{
     PromptSurfaceError, dispatch_provider_sort_count, reset_dispatch_provider_sort_count,
 };
@@ -2519,7 +2521,8 @@ fn assert_settled_delegate_owner(
         .prompt_coordination
         .prompt_runtime
         .pending_publish_completions
-        .get(cid);
+        .get(cid)
+        .map(|entry| &entry.completion);
     let retained_owner = retained.map(|completion| match completion {
         AgentPublishCompletion::ToolTerminal { call_id, .. } => {
             format!("tool terminal {call_id:?}")

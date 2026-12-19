@@ -3728,15 +3728,17 @@ fn agent_unload_discards_registered_input_wait() {
         .pending_publish_completions
         .insert(
             cid.clone(),
-            AgentPublishCompletion::StandaloneContinuation {
-                transaction_id: transaction_id.clone(),
-                model: "test/model".into(),
-                activation_cut: tau_proto::AgentHead::Root,
-                batch_parent: tau_proto::AgentHead::Root,
-                source: None,
-                retry_prompts: vec![PendingPrompt::user("stale unload retry".to_owned())],
-                complete_on_commit: true,
-                owned_publication: None,
+            RetainedAgentPublish {
+                completion: AgentPublishCompletion::StandaloneContinuation {
+                    transaction_id: transaction_id.clone(),
+                    model: "test/model".into(),
+                    activation_cut: tau_proto::AgentHead::Root,
+                    batch_parent: tau_proto::AgentHead::Root,
+                    source: None,
+                    retry_prompts: vec![PendingPrompt::user("stale unload retry".to_owned())],
+                    complete_on_commit: true,
+                },
+                publication: None,
             },
         );
     h.prompt_coordination

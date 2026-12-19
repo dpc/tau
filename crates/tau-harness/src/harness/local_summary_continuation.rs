@@ -79,9 +79,7 @@ impl Harness {
             cid,
             None,
             event,
-            Some(AgentPublishCompletion::RollingCompactionStart {
-                owned_publication: None,
-            }),
+            Some(AgentPublishCompletion::RollingCompactionStart),
             false,
         );
     }

@@ -130,8 +130,9 @@ pub(crate) struct PromptRuntimeState {
     pub(super) pending_uncertain_supersessions: HashMap<AgentId, PendingUncertainSupersession>,
     /// Harness route failures awaiting durable terminal response commit.
     pub(super) local_route_failures: HashSet<AgentPromptId>,
-    /// Rejected completion-bearing steers waiting for branch reselection.
-    pub(super) pending_publish_completions: HashMap<AgentId, AgentPublishCompletion>,
+    /// Approved retries and cold standalone continuations waiting for their
+    /// branch.
+    pub(super) pending_publish_completions: HashMap<AgentId, RetainedAgentPublish>,
     /// Initial prompts awaiting their first materialized provider prompt.
     pub(super) pending_initial_correlations: HashMap<AgentId, InitialPromptCorrelation>,
     /// Provider operation and resume policy for each prompt.

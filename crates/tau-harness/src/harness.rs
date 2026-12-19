@@ -163,7 +163,7 @@ use crate::harness::gated_final::{
 use crate::harness::interception::{
     AgentPublishCompletion, ConversationHeadSync, DeferredPublish, DormantOutputLengthCompletion,
     InterceptorRegistry, PendingIntercept, PostCommitContinuation, PromptDispatchAuthority,
-    PromptDispatchContinuation, PromptDispatchPhase,
+    PromptDispatchContinuation, PromptDispatchPhase, RetainedAgentPublish,
 };
 use crate::harness::output_length_continuation_reducer::CommittedOutputLengthContinuation;
 use crate::harness::peer_messaging::PeerMessagingState;

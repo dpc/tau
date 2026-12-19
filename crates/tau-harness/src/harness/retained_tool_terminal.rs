@@ -145,7 +145,6 @@ impl Harness {
             AgentPublishCompletion::ToolTerminal {
                 finish: retained.finish,
                 call_id,
-                owned_publication: None,
             },
             retained.publication.semantic_parent,
             retained.source.as_ref(),

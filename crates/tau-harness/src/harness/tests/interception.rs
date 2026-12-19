@@ -27,6 +27,7 @@ use super::*;
 use crate::harness::gated_final::{FinalChallenge, GatedFinalDisposition};
 use crate::harness::interception::{
     AgentPublishCompletion, OwnedPublication, OwnedPublicationBranch, OwnedPublicationRetryPolicy,
+    RetainedAgentPublish,
 };
 use crate::harness::{PendingTool, assistant_text_from_output_items};
 
@@ -702,12 +703,14 @@ fn challenged_working_final_append_failure_retains_retry_owner() {
         .expect("retained final-status completion");
     assert!(matches!(
         retained,
-        AgentPublishCompletion::GatedFinal {
-            response_trailers,
-            batch_parent,
-            disposition: GatedFinalDisposition::Challenge { .. },
-            owned_publication: Some(publication),
-            ..
+        RetainedAgentPublish {
+            publication: Some(publication),
+            completion: AgentPublishCompletion::GatedFinal {
+                response_trailers,
+                batch_parent,
+                disposition: GatedFinalDisposition::Challenge { .. },
+                ..
+            },
         } if response_trailers.is_empty() && *batch_parent == owning_head
             && publication.semantic_parent
                 == tau_core::AgentEventParent::from_head(owning_head)
@@ -753,7 +756,8 @@ fn challenged_working_final_append_failure_retains_retry_owner() {
         h.prompt_coordination
             .prompt_runtime
             .pending_publish_completions
-            .contains_key(&cid),
+            .get(&cid)
+            .is_some_and(|entry| entry.owns_provider_terminal(&prompt_id)),
         "off-branch progress must retain the original response"
     );
     h.agent_runtime
@@ -946,18 +950,20 @@ fn retained_working_final_rejects_root_and_descendant_head_drift() {
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
 
-    let make_completion = |batch_parent, suffix: &str| AgentPublishCompletion::GatedFinal {
-        response_trailers: Vec::new(),
-        trailer_admission: None,
-        batch_parent,
-        disposition: GatedFinalDisposition::Challenge {
-            cancellation: Default::default(),
-            challenge: FinalChallenge {
-                status: true,
-                replies: Vec::new(),
+    let make_completion = |batch_parent, suffix: &str| RetainedAgentPublish {
+        completion: AgentPublishCompletion::GatedFinal {
+            response_trailers: Vec::new(),
+            trailer_admission: None,
+            batch_parent,
+            disposition: GatedFinalDisposition::Challenge {
+                cancellation: Default::default(),
+                challenge: FinalChallenge {
+                    status: true,
+                    replies: Vec::new(),
+                },
             },
         },
-        owned_publication: Some(OwnedPublication {
+        publication: Some(OwnedPublication {
             approved_event: Box::new(Event::ProviderResponseFinished(provider_text_response(
                 &tau_proto::AgentPromptId::parse(format!("retry-{suffix}"))
                     .expect("known-safe prompt id"),
@@ -3226,11 +3232,14 @@ fn ordinary_queued_steers_retry_after_capacity_recovery() {
         .pending_publish_completions
         .get(&cid)
         .expect("ordinary steer retained");
-    let AgentPublishCompletion::OrdinarySteer {
-        retry_prompts,
-        resume_suffix_on_commit,
-        owned_publication: Some(publication),
-        ..
+    let RetainedAgentPublish {
+        publication: Some(publication),
+        completion:
+            AgentPublishCompletion::OrdinarySteer {
+                retry_prompts,
+                resume_suffix_on_commit,
+                ..
+            },
     } = retained
     else {
         panic!("ordinary steer owns rejected publication");
@@ -3482,10 +3491,9 @@ fn ordinary_steer_retry_preserves_replacement_and_unrelated_deferred_publish() {
         .pending_publish_completions
         .get(&cid)
         .expect("replacement retained");
-    let AgentPublishCompletion::OrdinarySteer {
-        retry_prompts,
-        owned_publication: Some(publication),
-        ..
+    let RetainedAgentPublish {
+        publication: Some(publication),
+        completion: AgentPublishCompletion::OrdinarySteer { retry_prompts, .. },
     } = retained
     else {
         panic!("ordinary replacement owns retry");
@@ -3640,10 +3648,9 @@ fn ordinary_steer_middle_rejection_preserves_committed_prefix() {
     )
     .expect("reject middle steer admission");
 
-    let AgentPublishCompletion::OrdinarySteer {
-        retry_prompts,
-        owned_publication: Some(publication),
-        ..
+    let RetainedAgentPublish {
+        publication: Some(publication),
+        completion: AgentPublishCompletion::OrdinarySteer { retry_prompts, .. },
     } = h
         .prompt_coordination
         .prompt_runtime
@@ -3814,7 +3821,6 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
         source: None,
         retry_prompts: vec![retry_prompt.clone(), final_retry_prompt],
         complete_on_commit: false,
-        owned_publication: None,
     };
     let interceptor = connect_test_tool(&mut h, "retry-replacement-owner");
     h.handle_extension_event(
@@ -4025,7 +4031,6 @@ fn completion_steer_cannot_steal_queued_activation_ownership() {
             source: None,
             retry_prompts: vec![completion_prompt],
             complete_on_commit: true,
-            owned_publication: None,
         }),
         false,
     );
@@ -4124,7 +4129,6 @@ fn completion_batch_purge_is_scoped_by_agent_and_transaction() {
         source: None,
         retry_prompts: vec![PendingPrompt::user(text.to_owned())],
         complete_on_commit: true,
-        owned_publication: None,
     };
     for (cid, agent_id, text, transaction) in [
         (

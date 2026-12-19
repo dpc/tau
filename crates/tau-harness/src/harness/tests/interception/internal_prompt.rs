@@ -151,7 +151,8 @@ fn source_delivery_coalesced_rejection_retains_selected_successor() {
         h.prompt_coordination
             .prompt_runtime
             .pending_publish_completions
-            .get(&cid),
+            .get(&cid)
+            .map(|entry| &entry.completion),
         Some(AgentPublishCompletion::OrdinarySteer {
             successor: Some(_),
             ..

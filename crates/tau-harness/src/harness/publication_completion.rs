@@ -253,9 +253,9 @@ impl Harness {
             .prompt_runtime
             .pending_publish_completions;
         let matches_transaction = pending.get(cid).is_some_and(|completion| {
-            let AgentPublishCompletion::OwedCompactionFact {
-                owned_publication: Some(publication),
-                ..
+            let RetainedAgentPublish {
+                publication: Some(publication),
+                completion: AgentPublishCompletion::OwedCompactionFact { .. },
             } = completion
             else {
                 return false;
@@ -349,22 +349,7 @@ impl Harness {
                 streams = usage.streams,
                 "semantic persistence capacity recovered; retrying retained publications"
             );
-            let pending_finishes = self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .iter()
-                .filter(|(_, agent)| {
-                    matches!(
-                        agent.turn.outer_turn,
-                        path_crate_agent::OuterTurnRuntimeState::FinishRetry(_)
-                    )
-                })
-                .map(|(cid, _)| cid.clone())
-                .collect::<Vec<_>>();
-            for cid in pending_finishes {
-                self.retry_outer_turn_finish(&cid);
-            }
+            self.retry_pending_outer_turn_finishes();
             self.handle_publication_capacity_ready();
         }
         if let Some(usage) = status.drained {
@@ -409,6 +394,10 @@ impl Harness {
         for cid in pending_cancels {
             self.apply_pending_cancel_for_agent(&cid);
         }
+        self.retry_retained_agent_publications();
+    }
+
+    fn retry_retained_agent_publications(&mut self) {
         let retained = self
             .prompt_coordination
             .prompt_runtime
@@ -612,7 +601,6 @@ impl Harness {
             Some(AgentPublishCompletion::OwedCompactionFact {
                 batch_parent,
                 finished_prompt_to_clear: None,
-                owned_publication: None,
             }),
             false,
         );
@@ -850,7 +838,7 @@ impl Harness {
                 | AgentPublishCompletion::LocalDispatchFailure { .. }
                 | AgentPublishCompletion::OwedCompactionFact { .. }
                 | AgentPublishCompletion::StandaloneExecutionAccounting { .. }
-                | AgentPublishCompletion::RollingCompactionStart { .. }
+                | AgentPublishCompletion::RollingCompactionStart
                 | AgentPublishCompletion::OrdinarySteer { .. }
                 | AgentPublishCompletion::StandaloneContinuation { .. } => None,
             }
@@ -868,7 +856,6 @@ impl Harness {
                         response: Box::new(response.clone()),
                         assistant_text: None,
                     },
-                    owned_publication: None,
                 },
             )));
         }
@@ -1002,7 +989,7 @@ impl Harness {
                     .prompt_runtime
                     .pending_publish_completions
                     .get(cid)
-                    .and_then(AgentPublishCompletion::provider_terminal_prompt_id)
+                    .and_then(RetainedAgentPublish::provider_terminal_prompt_id)
                     .cloned()
             })
     }
@@ -1375,7 +1362,6 @@ impl Harness {
                     response: response.clone(),
                     assistant_text: None,
                 },
-                owned_publication: None,
             });
             self.publish_finished_response_for_agent(cid, None, &response, completion, false);
             return;
@@ -1434,7 +1420,6 @@ impl Harness {
                     Some(AgentPublishCompletion::OwedCompactionFact {
                         batch_parent: through,
                         finished_prompt_to_clear: None,
-                        owned_publication: None,
                     }),
                     false,
                 );
@@ -1462,7 +1447,7 @@ impl Harness {
         if let AgentPublishCompletion::StandaloneExecutionAccounting { .. } = completion {
             return;
         }
-        if let AgentPublishCompletion::RollingCompactionStart { .. } = completion {
+        if let AgentPublishCompletion::RollingCompactionStart = completion {
             return;
         }
         if let AgentPublishCompletion::ToolTerminal { .. }
@@ -1487,7 +1472,6 @@ impl Harness {
                         retry_prompts: Vec::new(),
                         successor: successor.clone(),
                         resume_suffix_on_commit: false,
-                        owned_publication: None,
                     }),
                 );
                 if successor.is_some() {
@@ -1722,14 +1706,12 @@ impl Harness {
         let owning_branch = completion
             .owned_publication_branch()
             .expect("non-retained completions return before ownership capture");
-        *completion
-            .owned_publication_mut()
-            .expect("owed completion must expose publication ownership") = Some(OwnedPublication {
+        let publication = OwnedPublication {
             approved_event: Box::new(event.clone()),
             semantic_parent,
             owning_branch,
             retry_policy: OwnedPublicationRetryPolicy::ApprovedEventWithoutInterception,
-        });
+        };
         if matches!(
             completion,
             AgentPublishCompletion::UncertainSupersession { .. }
@@ -1741,11 +1723,7 @@ impl Harness {
         {
             owner.phase = UncertainSupersessionPhase::RetainedRetry;
         }
-        if let AgentPublishCompletion::StandaloneExecutionAccounting {
-            key,
-            owned_publication: Some(publication),
-        } = completion
-        {
+        if let AgentPublishCompletion::StandaloneExecutionAccounting { key } = completion {
             self.prompt_coordination
                 .standalone_accounting
                 .retained
@@ -1774,7 +1752,13 @@ impl Harness {
         self.prompt_coordination
             .prompt_runtime
             .pending_publish_completions
-            .insert(cid, completion);
+            .insert(
+                cid,
+                RetainedAgentPublish {
+                    completion,
+                    publication: Some(publication),
+                },
+            );
     }
 
     /// Releases runtime de-duplication after semantic persistence rejects an
@@ -1829,7 +1813,7 @@ impl Harness {
         self.retry_tool_outputs(cid);
         self.retry_placeholders(cid);
         self.retry_retained_tool_terminals(cid);
-        let Some(mut completion) = self
+        let Some(mut retained) = self
             .prompt_coordination
             .prompt_runtime
             .pending_publish_completions
@@ -1840,7 +1824,8 @@ impl Harness {
         // A cold continuation has not passed interception yet, so it has no
         // OwnedPublication. Its successful boundary still owns the entire
         // batch.
-        if let AgentPublishCompletion::StandaloneContinuation { batch_parent, .. } = &completion
+        if let AgentPublishCompletion::StandaloneContinuation { batch_parent, .. } =
+            &retained.completion
             && !self
                 .agent_runtime
                 .agent_registry
@@ -1859,21 +1844,22 @@ impl Harness {
             self.prompt_coordination
                 .prompt_runtime
                 .pending_publish_completions
-                .insert(cid.clone(), completion);
+                .insert(cid.clone(), retained);
             return;
         }
         if let AgentPublishCompletion::UncertainSupersession {
             agent_prompt_id, ..
-        } = &completion
+        } = &retained.completion
             && !self.uncertain_supersession_is_eligible(cid, agent_prompt_id)
         {
             self.prompt_coordination
                 .prompt_runtime
                 .pending_publish_completions
-                .insert(cid.clone(), completion);
+                .insert(cid.clone(), retained);
             return;
         }
-        if let AgentPublishCompletion::ReactiveContextRecoveryStart { checkpoint, .. } = &completion
+        if let AgentPublishCompletion::ReactiveContextRecoveryStart { checkpoint, .. } =
+            &retained.completion
         {
             let selected = self
                 .selected_head_for_agent(cid)
@@ -1914,7 +1900,7 @@ impl Harness {
                 return;
             }
         }
-        if let Some(publication) = completion.owned_publication() {
+        if let Some(publication) = retained.publication.as_ref() {
             let selected = self
                 .selected_head_for_agent(cid)
                 .unwrap_or(tau_proto::AgentHead::Root);
@@ -1934,16 +1920,17 @@ impl Harness {
                 self.prompt_coordination
                     .prompt_runtime
                     .pending_publish_completions
-                    .insert(cid.clone(), completion);
+                    .insert(cid.clone(), retained);
                 return;
             }
         }
 
         // An approved event is immutable. Progress or a head move can
         // invalidate only the pivots that have not entered publication yet.
-        let approved = completion.owned_publication().is_some();
+        let approved = retained.publication.is_some();
         if let AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
-        | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } = &mut completion
+        | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } =
+            &mut retained.completion
         {
             let mut keep_approved = approved;
             retry_prompts.retain(|prompt| {
@@ -1952,26 +1939,29 @@ impl Harness {
             if retry_prompts.is_empty() && !approved {
                 if let AgentPublishCompletion::StandaloneContinuation {
                     complete_on_commit, ..
-                } = &mut completion
+                } = &mut retained.completion
                 {
                     *complete_on_commit = true;
                 }
                 let through = self
                     .selected_head_for_agent(cid)
                     .unwrap_or(tau_proto::AgentHead::Root);
-                self.complete_agent_publish(cid, completion, through);
+                self.complete_agent_publish(cid, retained.completion, through);
                 return;
             }
         }
-        let retry_prompts = match &completion {
+        let retry_prompts = match &retained.completion {
             AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
             | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => {
                 Some(retry_prompts.clone())
             }
             _ => None,
         };
-        let retained = completion.owned_publication_mut().and_then(Option::take);
-        if let Some(publication) = retained {
+        let RetainedAgentPublish {
+            mut completion,
+            publication,
+        } = retained;
+        if let Some(publication) = publication {
             let continuation_after_retry = match &completion {
                 AgentPublishCompletion::StandaloneContinuation { .. } => Some(completion.clone()),
                 _ => None,
@@ -2010,11 +2000,8 @@ impl Harness {
             }
             let retry_prompts =
                 retry_prompts.expect("only standalone continuation can retain a prompt suffix");
-            let mut remaining = continuation_after_retry
+            let remaining = continuation_after_retry
                 .expect("only standalone continuations retain a prompt suffix");
-            *remaining
-                .owned_publication_mut()
-                .expect("standalone continuation owns publication") = None;
             self.publish_prompts_as_steered(cid, retry_prompts[1..].to_vec(), Some(remaining));
             return;
         }
@@ -2030,19 +2017,19 @@ impl Harness {
     pub(super) fn retry_pending_agent_publications(&mut self) {
         self.retry_retained_start_terminals();
         self.retry_retained_ui_boundary_facts();
-        let pending = self
-            .prompt_coordination
-            .prompt_runtime
-            .pending_publish_completions
-            .keys()
-            .cloned()
-            .chain(self.retained_tool_terminal_agents())
-            .collect::<HashSet<_>>();
-        for cid in pending {
-            self.retry_pending_agent_publish_completion(&cid);
+        self.retry_retained_agent_publications();
+        self.retry_pending_outer_turn_finishes();
+        if !self
+            .runtime_io
+            .publication
+            .capacity_rejected_activations
+            .is_empty()
+        {
+            self.retry_capacity_rejected_activations();
         }
-        self.retry_pending_standalone_accounting_publications();
-        self.retry_pending_standalone_inference_checkpoints();
+    }
+
+    fn retry_pending_outer_turn_finishes(&mut self) {
         let pending_finishes = self
             .agent_runtime
             .agent_registry
@@ -2059,16 +2046,7 @@ impl Harness {
         for cid in pending_finishes {
             self.retry_outer_turn_finish(&cid);
         }
-        if !self
-            .runtime_io
-            .publication
-            .capacity_rejected_activations
-            .is_empty()
-        {
-            self.retry_capacity_rejected_activations();
-        }
     }
-
     /// Retry exact append-rejected manual compaction starts without deriving a
     /// replacement transaction or dispatching provider work twice.
     fn retry_retained_ui_boundary_facts(&mut self) {
@@ -2109,10 +2087,7 @@ impl Harness {
             else {
                 continue;
             };
-            let completion = AgentPublishCompletion::StandaloneExecutionAccounting {
-                key,
-                owned_publication: None,
-            };
+            let completion = AgentPublishCompletion::StandaloneExecutionAccounting { key };
             self.commit_approved_agent_retry(
                 &retained.cid,
                 *retained.publication.approved_event,
@@ -2144,7 +2119,11 @@ impl Harness {
             return;
         };
         let runtime = &mut self.prompt_coordination.prompt_runtime;
-        match runtime.pending_publish_completions.get(cid) {
+        match runtime
+            .pending_publish_completions
+            .get(cid)
+            .map(|entry| &entry.completion)
+        {
             None
             | Some(
                 AgentPublishCompletion::OutputLengthSteer { .. }
@@ -2305,10 +2284,7 @@ impl Harness {
                 fold_parent: Some(parent),
                 suppress_activation_dispatch: true,
                 continuation: Some(PostCommitContinuation::AgentPublish(Box::new(
-                    AgentPublishCompletion::OutputLengthDormantRepair {
-                        step,
-                        owned_publication: None,
-                    },
+                    AgentPublishCompletion::OutputLengthDormantRepair { step },
                 ))),
                 notify_watchers: false,
             }),
@@ -3586,7 +3562,6 @@ impl Harness {
                             vm: request.vm.clone(),
                             threshold: request.threshold,
                             status_available: request.status_available,
-                            owned_publication: None,
                         }),
                         false,
                     );
@@ -4111,7 +4086,6 @@ impl Harness {
                             Some(AgentPublishCompletion::OwedCompactionFact {
                                 batch_parent,
                                 finished_prompt_to_clear: None,
-                                owned_publication: None,
                             }),
                             false,
                         );
@@ -4139,7 +4113,6 @@ impl Harness {
                                     .and_then(|outcome| outcome.folded_node_id)
                                     .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
                                 finished_prompt_to_clear: None,
-                                owned_publication: None,
                             }),
                             false,
                         );
@@ -4584,7 +4557,6 @@ impl Harness {
                     source: source.cloned(),
                     retry_prompts: Vec::new(),
                     complete_on_commit: true,
-                    owned_publication: None,
                 };
                 if self
                     .fold_pending_prompts_as_steered_with_completion(&cid, Some(completion.clone()))
@@ -5014,9 +4986,9 @@ impl Harness {
                 .prompt_runtime
                 .pending_publish_completions
                 .get(&cid)
-                .is_some_and(|completion| {
+                .is_some_and(|entry| {
                     matches!(
-                        completion,
+                        &entry.completion,
                         AgentPublishCompletion::UncertainSupersession {
                             agent_prompt_id,
                             ..

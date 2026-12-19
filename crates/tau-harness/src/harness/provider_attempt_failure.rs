@@ -238,7 +238,6 @@ impl Harness {
             }),
             Some(AgentPublishCompletion::LocalDispatchFailure {
                 agent_prompt_id: prompt,
-                owned_publication: None,
             }),
             false,
         );
@@ -751,7 +750,6 @@ impl Harness {
             Event::ProviderAttemptFailed(failed),
             Some(AgentPublishCompletion::ProviderAttemptFailed {
                 agent_prompt_id: report.agent_prompt_id,
-                owned_publication: None,
             }),
             false,
         );

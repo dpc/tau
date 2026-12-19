@@ -2163,15 +2163,17 @@ impl Harness {
             .pending_publish_completions
             .insert(
                 target_cid.clone(),
-                AgentPublishCompletion::StandaloneContinuation {
-                    transaction_id: started.transaction_id.clone(),
-                    model: started.model.clone(),
-                    activation_cut: started.cut,
-                    batch_parent,
-                    source: None,
-                    retry_prompts: vec![self_compaction_terminal_pending_prompt(terminal)],
-                    complete_on_commit: true,
-                    owned_publication: None,
+                RetainedAgentPublish {
+                    completion: AgentPublishCompletion::StandaloneContinuation {
+                        transaction_id: started.transaction_id.clone(),
+                        model: started.model.clone(),
+                        activation_cut: started.cut,
+                        batch_parent,
+                        source: None,
+                        retry_prompts: vec![self_compaction_terminal_pending_prompt(terminal)],
+                        complete_on_commit: true,
+                    },
+                    publication: None,
                 },
             );
         self.retry_pending_agent_publish_completion(target_cid);

@@ -475,11 +475,7 @@ impl Harness {
                         cid,
                         source,
                         Event::ProviderToolResult(result),
-                        Some(AgentPublishCompletion::ToolTerminal {
-                            finish,
-                            call_id,
-                            owned_publication: None,
-                        }),
+                        Some(AgentPublishCompletion::ToolTerminal { finish, call_id }),
                         false,
                     );
                 } else {
@@ -595,7 +591,6 @@ impl Harness {
                         Some(AgentPublishCompletion::ToolTerminal {
                             finish: None,
                             call_id,
-                            owned_publication: None,
                         }),
                         false,
                     );
@@ -1417,10 +1412,7 @@ impl Harness {
                         incomplete_response: None,
                     },
                 ),
-                Some(AgentPublishCompletion::LocalDispatchFailure {
-                    agent_prompt_id,
-                    owned_publication: None,
-                }),
+                Some(AgentPublishCompletion::LocalDispatchFailure { agent_prompt_id }),
                 false,
             );
             return;
@@ -2121,10 +2113,7 @@ impl Harness {
             cid,
             None,
             pending.terminal.event(),
-            Some(AgentPublishCompletion::UncertainSupersession {
-                agent_prompt_id,
-                owned_publication: None,
-            }),
+            Some(AgentPublishCompletion::UncertainSupersession { agent_prompt_id }),
             false,
         );
     }
@@ -2396,9 +2385,9 @@ impl Harness {
             .prompt_runtime
             .pending_publish_completions
             .get(cid)
-            .is_some_and(|completion| {
+            .is_some_and(|entry| {
                 matches!(
-                    completion,
+                    &entry.completion,
                     AgentPublishCompletion::UncertainSupersession {
                         agent_prompt_id: owner,
                         ..

@@ -1734,22 +1734,18 @@ impl Harness {
                             AgentPublishCompletion::OrdinarySteer {
                                 retry_prompts: suffix,
                                 resume_suffix_on_commit,
-                                owned_publication,
                                 ..
                             } => {
                                 *suffix = retry_prompts[index..].to_vec();
                                 *resume_suffix_on_commit = false;
-                                *owned_publication = None;
                             }
                             AgentPublishCompletion::StandaloneContinuation {
                                 retry_prompts: suffix,
                                 complete_on_commit,
-                                owned_publication,
                                 ..
                             } => {
                                 *suffix = retry_prompts[index..].to_vec();
                                 *complete_on_commit = index + 1 == prompt_count;
-                                *owned_publication = None;
                             }
                             _ => {}
                         }
@@ -1763,7 +1759,6 @@ impl Harness {
                         retry_prompts: retry_prompts[index..].to_vec(),
                         successor: None,
                         resume_suffix_on_commit: false,
-                        owned_publication: None,
                     })
                 });
             let user_response_baseline = prompt.user_response_baseline;

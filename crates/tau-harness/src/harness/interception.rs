@@ -739,8 +739,6 @@ pub(crate) enum AgentPublishCompletion {
     ProviderAttemptFailed {
         /// Exact finite attempt whose retry obligation must commit.
         agent_prompt_id: tau_proto::AgentPromptId,
-        /// Exact approved boundary, retained without repeating provider work.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Dispatch inline compaction only after its trigger commits. Rejection
     /// abandons this process-local intent rather than creating retry ownership.
@@ -753,16 +751,12 @@ pub(crate) enum AgentPublishCompletion {
     LocalDispatchFailure {
         /// Exact prompt whose terminal requires no further provider outcome.
         agent_prompt_id: tau_proto::AgentPromptId,
-        /// Exact approved terminal retained after semantic admission rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Release one exact ordinary uncertain inference only after Stale commits.
     UncertainSupersession {
         /// Exact old prompt whose marked owner remains authoritative until
         /// commit.
         agent_prompt_id: tau_proto::AgentPromptId,
-        /// Exact interceptor-approved Stale retained after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Retain one canonical foreground tool terminal until its durable append
     /// commits.
@@ -771,8 +765,6 @@ pub(crate) enum AgentPublishCompletion {
         finish: Option<super::exec_final::StagedFinish>,
         /// Exact call whose terminal already won runtime arbitration.
         call_id: tau_proto::ToolCallId,
-        /// Exact interceptor-approved terminal retained after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Resolve the foreground round without a successor only on commit.
     ExecFinal {
@@ -782,8 +774,6 @@ pub(crate) enum AgentPublishCompletion {
         threshold: Option<tau_proto::TokenCount>,
         /// Frozen status capability of the originating prompt.
         status_available: bool,
-        /// Exact approved event after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Install correlation and continue a mixed FIFO cohort after submission.
     SubmittedPrompt {
@@ -814,8 +804,6 @@ pub(crate) enum AgentPublishCompletion {
         batch_parent: tau_proto::AgentHead,
         /// Exact post-commit terminal or continuation behavior.
         disposition: super::gated_final::GatedFinalDisposition,
-        /// Exact interceptor-approved event retained after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Start the single output-length successor only after the planned source
     /// response has committed on its owning branch.
@@ -824,16 +812,12 @@ pub(crate) enum AgentPublishCompletion {
         batch_parent: tau_proto::AgentHead,
         /// Typed post-commit transition for the committed response.
         reducer: super::output_length_continuation_reducer::CommittedOutputLengthContinuation,
-        /// Exact interceptor-approved event retained after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Retain the exact planned continuation steer until its plan branch
     /// accepts the durable append.
     OutputLengthSteer {
         /// Exact planned-response node that this steer must extend.
         batch_parent: tau_proto::AgentHead,
-        /// Exact interceptor-approved steer retained after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Publish one reserved successor failure only after its synthetic
     /// prompt-start authority commits.
@@ -842,25 +826,18 @@ pub(crate) enum AgentPublishCompletion {
         batch_parent: tau_proto::AgentHead,
         /// Harness-synthesized terminal retained across append rejection.
         response: Box<tau_proto::ProviderResponseFinished>,
-        /// Exact interceptor-approved prompt-start retained after rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Advance one explicit-parent dormant output-length repair only after its
     /// exact durable append commits.
     OutputLengthDormantRepair {
         /// Semantically valid next action after commit.
         step: DormantOutputLengthCompletion,
-        /// Exact interceptor-approved repair fact retained after rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Start reactive compaction only after its exact rejection response
     /// commits.
     ReactiveContextRecovery {
         /// Typed post-commit transition for the committed rejection.
         reducer: super::reactive_context_recovery_reducer::CommittedReactiveContextRecovery,
-        /// Exact interceptor-approved rejection retained after append
-        /// rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Retain the exact reactive transaction claim until its start commits.
     ReactiveContextRecoveryStart {
@@ -868,17 +845,12 @@ pub(crate) enum AgentPublishCompletion {
         checkpoint: tau_proto::AgentInferenceDispatchStarted,
         /// Exact failure that must follow this committed synthetic claim.
         failure_after_commit: Option<Box<tau_proto::AgentStandaloneCompactionFailed>>,
-        /// Exact interceptor-approved transaction start retained after
-        /// rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Commit one canonical standalone context rejection before deriving and
     /// appending its typed failure and retreat plan.
     StandaloneContextRejection {
         /// Typed post-commit transition for the committed provider rejection.
         reducer: super::standalone_compaction_terminal_reducer::CommittedStandaloneContextRejection,
-        /// Exact interceptor-approved response retained after append rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Retain one documented owed compaction fact until its semantic append
     /// commits.
@@ -888,23 +860,15 @@ pub(crate) enum AgentPublishCompletion {
         /// Received provider terminal whose route this committed outcome
         /// retires.
         finished_prompt_to_clear: Option<tau_proto::AgentPromptId>,
-        /// Exact interceptor-approved fact retained after rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Retain one standalone accounting fact in its prompt/attempt keyed owner.
     StandaloneExecutionAccounting {
         /// Prompt/attempt/phase key for independent retention.
         key: StandaloneAccountingPublicationKey,
-        /// Exact interceptor-approved fact retained after rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Retain a successful pass's exact rolling successor until its durable
     /// start append commits.
-    RollingCompactionStart {
-        /// Exact interceptor-approved successor start retained after append
-        /// rejection.
-        owned_publication: Option<OwnedPublication>,
-    },
+    RollingCompactionStart,
     /// Retain one ordinary queued steer and its untouched FIFO suffix through
     /// append rejection.
     OrdinarySteer {
@@ -918,9 +882,6 @@ pub(crate) enum AgentPublishCompletion {
         successor: Option<Box<OrdinarySteerSuccessor>>,
         /// Whether commit must resume the untouched suffix and dispatch seam.
         resume_suffix_on_commit: bool,
-        /// Exact interceptor-approved steer retained after persistence
-        /// rejection.
-        owned_publication: Option<OwnedPublication>,
     },
     /// Resume the successful standalone compaction after the final steer in its
     /// completion batch commits.
@@ -939,9 +900,6 @@ pub(crate) enum AgentPublishCompletion {
         retry_prompts: Vec<crate::agent::PendingPrompt>,
         /// Whether this member owns continuation execution after commit.
         complete_on_commit: bool,
-        /// Exact interceptor-approved steer retained after persistence
-        /// rejection.
-        owned_publication: Option<OwnedPublication>,
     },
 }
 
@@ -991,129 +949,6 @@ impl AgentPublishCompletion {
         }
     }
 
-    /// Return the retained owned publication, when admission has rejected it.
-    pub(super) fn owned_publication(&self) -> Option<&OwnedPublication> {
-        match self {
-            Self::ProviderAttemptFailed {
-                owned_publication, ..
-            } => owned_publication.as_ref(),
-            Self::LocalDispatchFailure {
-                owned_publication, ..
-            }
-            | Self::UncertainSupersession {
-                owned_publication, ..
-            }
-            | Self::ExecFinal {
-                owned_publication, ..
-            }
-            | Self::ToolTerminal {
-                owned_publication, ..
-            }
-            | Self::GatedFinal {
-                owned_publication, ..
-            }
-            | Self::OutputLengthContinuation {
-                owned_publication, ..
-            }
-            | Self::OutputLengthSteer {
-                owned_publication, ..
-            }
-            | Self::OutputLengthPreDeliveryFailure {
-                owned_publication, ..
-            }
-            | Self::OutputLengthDormantRepair {
-                owned_publication, ..
-            }
-            | Self::ReactiveContextRecovery {
-                owned_publication, ..
-            }
-            | Self::ReactiveContextRecoveryStart {
-                owned_publication, ..
-            }
-            | Self::StandaloneContextRejection {
-                owned_publication, ..
-            }
-            | Self::OwedCompactionFact {
-                owned_publication, ..
-            }
-            | Self::StandaloneExecutionAccounting {
-                owned_publication, ..
-            }
-            | Self::RollingCompactionStart { owned_publication }
-            | Self::OrdinarySteer {
-                owned_publication, ..
-            }
-            | Self::StandaloneContinuation {
-                owned_publication, ..
-            } => owned_publication.as_ref(),
-            Self::SubmittedPrompt { .. }
-            | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch { .. } => None,
-        }
-    }
-
-    /// Return the single owned-publication slot for event families whose
-    /// existing contract retains an approved publication through rejection.
-    pub(super) fn owned_publication_mut(&mut self) -> Option<&mut Option<OwnedPublication>> {
-        match self {
-            Self::ProviderAttemptFailed {
-                owned_publication, ..
-            } => Some(owned_publication),
-            Self::LocalDispatchFailure {
-                owned_publication, ..
-            }
-            | Self::UncertainSupersession {
-                owned_publication, ..
-            }
-            | Self::ExecFinal {
-                owned_publication, ..
-            }
-            | Self::ToolTerminal {
-                owned_publication, ..
-            }
-            | Self::GatedFinal {
-                owned_publication, ..
-            }
-            | Self::OutputLengthContinuation {
-                owned_publication, ..
-            }
-            | Self::OutputLengthSteer {
-                owned_publication, ..
-            }
-            | Self::OutputLengthPreDeliveryFailure {
-                owned_publication, ..
-            }
-            | Self::OutputLengthDormantRepair {
-                owned_publication, ..
-            }
-            | Self::ReactiveContextRecovery {
-                owned_publication, ..
-            }
-            | Self::ReactiveContextRecoveryStart {
-                owned_publication, ..
-            }
-            | Self::StandaloneContextRejection {
-                owned_publication, ..
-            }
-            | Self::OwedCompactionFact {
-                owned_publication, ..
-            }
-            | Self::StandaloneExecutionAccounting {
-                owned_publication, ..
-            }
-            | Self::RollingCompactionStart { owned_publication }
-            | Self::OrdinarySteer {
-                owned_publication, ..
-            }
-            | Self::StandaloneContinuation {
-                owned_publication, ..
-            } => Some(owned_publication),
-            Self::SubmittedPrompt { .. }
-            | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch { .. } => None,
-        }
-    }
-
     /// Preserve each retained family's existing branch-selection retry guard.
     pub(super) const fn owned_publication_branch(&self) -> Option<OwnedPublicationBranch> {
         match self {
@@ -1137,40 +972,56 @@ impl AgentPublishCompletion {
             | Self::StandaloneContextRejection { .. }
             | Self::OwedCompactionFact { .. }
             | Self::StandaloneExecutionAccounting { .. }
-            | Self::RollingCompactionStart { .. }
+            | Self::RollingCompactionStart
             | Self::OrdinarySteer { .. } => Some(OwnedPublicationBranch::SemanticParent),
             Self::SubmittedPrompt { .. }
             | Self::InitialPromptSubmission { .. }
             | Self::InlineCompactionDispatch { .. } => None,
         }
     }
+}
+/// A completion waiting for an eligible retry in the per-agent slot.
+pub(super) struct RetainedAgentPublish {
+    /// Continuation to run once publication commits.
+    pub(super) completion: AgentPublishCompletion,
+    /// Cold standalone continuations still need interception.
+    pub(super) publication: Option<OwnedPublication>,
+}
+
+impl RetainedAgentPublish {
+    fn approved_response(&self) -> Option<&tau_proto::ProviderResponseFinished> {
+        match self.publication.as_ref()?.approved_event.as_ref() {
+            Event::ProviderResponseFinished(response) => Some(response),
+            _ => None,
+        }
+    }
 
     /// Return the exact provider terminal prompt retained by this completion.
     pub(super) fn provider_terminal_prompt_id(&self) -> Option<&tau_proto::AgentPromptId> {
-        if let Self::ProviderAttemptFailed {
+        if let AgentPublishCompletion::ProviderAttemptFailed {
             agent_prompt_id, ..
         }
-        | Self::LocalDispatchFailure {
+        | AgentPublishCompletion::LocalDispatchFailure {
             agent_prompt_id, ..
-        } = self
+        } = &self.completion
         {
             return Some(agent_prompt_id);
         }
-        let response = match self {
-            Self::GatedFinal {
+        let response = match &self.completion {
+            AgentPublishCompletion::GatedFinal {
                 disposition: GatedFinalDisposition::Accept { terminal },
                 ..
             } => Some(&terminal.response),
-            Self::StandaloneContextRejection { reducer, .. } => Some(reducer.response.as_ref()),
-            Self::OutputLengthContinuation { reducer, .. } => Some(reducer.response.as_ref()),
-            Self::OutputLengthPreDeliveryFailure { response, .. } => Some(response.as_ref()),
-            Self::GatedFinal {
-                owned_publication: Some(publication),
-                ..
-            } => match publication.approved_event.as_ref() {
-                Event::ProviderResponseFinished(response) => Some(response),
-                _ => None,
-            },
+            AgentPublishCompletion::StandaloneContextRejection { reducer, .. } => {
+                Some(reducer.response.as_ref())
+            }
+            AgentPublishCompletion::OutputLengthContinuation { reducer, .. } => {
+                Some(reducer.response.as_ref())
+            }
+            AgentPublishCompletion::OutputLengthPreDeliveryFailure { response, .. } => {
+                Some(response.as_ref())
+            }
+            AgentPublishCompletion::GatedFinal { .. } => self.approved_response(),
             _ => None,
         };
         response.map(|response| &response.agent_prompt_id)
@@ -1190,35 +1041,32 @@ impl AgentPublishCompletion {
         &self,
         agent_prompt_id: &tau_proto::AgentPromptId,
     ) -> bool {
-        let response = match self {
-            Self::OutputLengthContinuation { reducer, .. } => Some(reducer.response.as_ref()),
-            Self::OutputLengthPreDeliveryFailure { response, .. } => Some(response.as_ref()),
-            Self::GatedFinal {
-                owned_publication: Some(publication),
-                ..
-            } => match publication.approved_event.as_ref() {
-                Event::ProviderResponseFinished(response) => Some(response),
-                _ => None,
-            },
-            Self::ProviderAttemptFailed { .. }
-            | Self::LocalDispatchFailure { .. }
-            | Self::ExecFinal { .. }
-            | Self::ToolTerminal { .. }
-            | Self::UncertainSupersession { .. }
-            | Self::SubmittedPrompt { .. }
-            | Self::InitialPromptSubmission { .. }
-            | Self::InlineCompactionDispatch { .. }
-            | Self::GatedFinal { .. }
-            | Self::OutputLengthSteer { .. }
-            | Self::OutputLengthDormantRepair { .. }
-            | Self::ReactiveContextRecovery { .. }
-            | Self::ReactiveContextRecoveryStart { .. }
-            | Self::StandaloneContextRejection { .. }
-            | Self::OwedCompactionFact { .. }
-            | Self::StandaloneExecutionAccounting { .. }
-            | Self::RollingCompactionStart { .. }
-            | Self::OrdinarySteer { .. }
-            | Self::StandaloneContinuation { .. } => None,
+        let response = match &self.completion {
+            AgentPublishCompletion::OutputLengthContinuation { reducer, .. } => {
+                Some(reducer.response.as_ref())
+            }
+            AgentPublishCompletion::OutputLengthPreDeliveryFailure { response, .. } => {
+                Some(response.as_ref())
+            }
+            AgentPublishCompletion::GatedFinal { .. } => self.approved_response(),
+            AgentPublishCompletion::ProviderAttemptFailed { .. }
+            | AgentPublishCompletion::LocalDispatchFailure { .. }
+            | AgentPublishCompletion::ExecFinal { .. }
+            | AgentPublishCompletion::ToolTerminal { .. }
+            | AgentPublishCompletion::UncertainSupersession { .. }
+            | AgentPublishCompletion::SubmittedPrompt { .. }
+            | AgentPublishCompletion::InitialPromptSubmission { .. }
+            | AgentPublishCompletion::InlineCompactionDispatch { .. }
+            | AgentPublishCompletion::OutputLengthSteer { .. }
+            | AgentPublishCompletion::OutputLengthDormantRepair { .. }
+            | AgentPublishCompletion::ReactiveContextRecovery { .. }
+            | AgentPublishCompletion::ReactiveContextRecoveryStart { .. }
+            | AgentPublishCompletion::StandaloneContextRejection { .. }
+            | AgentPublishCompletion::OwedCompactionFact { .. }
+            | AgentPublishCompletion::StandaloneExecutionAccounting { .. }
+            | AgentPublishCompletion::RollingCompactionStart
+            | AgentPublishCompletion::OrdinarySteer { .. }
+            | AgentPublishCompletion::StandaloneContinuation { .. } => None,
         };
         response.is_some_and(|response| {
             &response.agent_prompt_id == agent_prompt_id
@@ -1923,7 +1771,7 @@ impl Harness {
             .prompt_runtime
             .pending_publish_completions
             .get(cid)
-            .and_then(AgentPublishCompletion::owned_publication)
+            .and_then(|entry| entry.publication.as_ref())
             .map(|publication| publication.approved_event.as_ref());
         publication
             .pending_intercept
@@ -1954,7 +1802,8 @@ impl Harness {
             .prompt_coordination
             .prompt_runtime
             .pending_publish_completions
-            .get_mut(cid);
+            .get_mut(cid)
+            .map(|entry| &mut entry.completion);
         publication
             .pending_intercept
             .iter_mut()
@@ -2374,9 +2223,9 @@ impl Harness {
             .retain(|_, completion| {
                 !matches!(
                     completion,
-                    AgentPublishCompletion::OwedCompactionFact {
-                        owned_publication: Some(publication),
-                        ..
+                    RetainedAgentPublish {
+                        completion: AgentPublishCompletion::OwedCompactionFact { .. },
+                        publication: Some(publication),
                     } if matches_request(&publication.approved_event)
                 )
             });
@@ -2648,30 +2497,30 @@ impl Harness {
             }
             _ => DebugEventSensitivity::Ordinary,
         };
-        let notify_watchers = match &completion {
+        let retry_prompt = match &completion {
             AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
-            | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => retry_prompts
-                .first()
-                .is_some_and(path_crate_agent::PendingPrompt::should_notify_watchers),
+            | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => {
+                retry_prompts.first()
+            }
             AgentPublishCompletion::ProviderAttemptFailed { .. }
             | AgentPublishCompletion::LocalDispatchFailure { .. }
             | AgentPublishCompletion::ExecFinal { .. }
             | AgentPublishCompletion::ToolTerminal { .. }
             | AgentPublishCompletion::UncertainSupersession { .. }
-            | AgentPublishCompletion::GatedFinal { .. } => false,
-            AgentPublishCompletion::OutputLengthContinuation { .. } => false,
-            AgentPublishCompletion::OutputLengthSteer { .. } => false,
-            AgentPublishCompletion::OutputLengthPreDeliveryFailure { .. } => false,
-            AgentPublishCompletion::OutputLengthDormantRepair { .. } => false,
-            AgentPublishCompletion::ReactiveContextRecovery { .. } => false,
-            AgentPublishCompletion::ReactiveContextRecoveryStart { .. } => false,
-            AgentPublishCompletion::StandaloneContextRejection { .. } => false,
-            AgentPublishCompletion::OwedCompactionFact { .. } => false,
-            AgentPublishCompletion::StandaloneExecutionAccounting { .. } => false,
-            AgentPublishCompletion::RollingCompactionStart { .. } => false,
-            AgentPublishCompletion::SubmittedPrompt { .. }
-            | AgentPublishCompletion::InitialPromptSubmission { .. } => false,
-            AgentPublishCompletion::InlineCompactionDispatch { .. } => false,
+            | AgentPublishCompletion::GatedFinal { .. }
+            | AgentPublishCompletion::OutputLengthContinuation { .. }
+            | AgentPublishCompletion::OutputLengthSteer { .. }
+            | AgentPublishCompletion::OutputLengthPreDeliveryFailure { .. }
+            | AgentPublishCompletion::OutputLengthDormantRepair { .. }
+            | AgentPublishCompletion::ReactiveContextRecovery { .. }
+            | AgentPublishCompletion::ReactiveContextRecoveryStart { .. }
+            | AgentPublishCompletion::StandaloneContextRejection { .. }
+            | AgentPublishCompletion::OwedCompactionFact { .. }
+            | AgentPublishCompletion::StandaloneExecutionAccounting { .. }
+            | AgentPublishCompletion::RollingCompactionStart
+            | AgentPublishCompletion::SubmittedPrompt { .. }
+            | AgentPublishCompletion::InitialPromptSubmission { .. }
+            | AgentPublishCompletion::InlineCompactionDispatch { .. } => None,
         };
         let agent_id = self.agent_id_for_event(&event).or_else(|| {
             self.agent_runtime
@@ -2685,13 +2534,9 @@ impl Harness {
             AgentPublishCompletion::UncertainSupersession { .. }
                 | AgentPublishCompletion::OrdinarySteer { .. }
         );
-        let user_response_baseline = match &completion {
-            AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
-            | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => retry_prompts
-                .first()
-                .and_then(|prompt| prompt.user_response_baseline),
-            _ => None,
-        };
+        let notify_watchers =
+            retry_prompt.is_some_and(path_crate_agent::PendingPrompt::should_notify_watchers);
+        let user_response_baseline = retry_prompt.and_then(|prompt| prompt.user_response_baseline);
         let persist = event.defaults_to_persist()
             || matches!(
                 &event,
@@ -2722,18 +2567,11 @@ impl Harness {
                 debug_sensitivity,
                 ..PeerPublicationContext::default()
             },
-            event.clone(),
+            event,
             persist,
             Some(ConversationHeadSync {
-                tool_runtime_reminder: match &completion {
-                    AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
-                    | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => {
-                        retry_prompts
-                            .first()
-                            .and_then(path_crate_agent::PendingPrompt::tool_runtime_reminder_id)
-                    }
-                    _ => None,
-                },
+                tool_runtime_reminder: retry_prompt
+                    .and_then(path_crate_agent::PendingPrompt::tool_runtime_reminder_id),
                 user_response_baseline,
                 cid: cid.clone(),
                 agent_id,
@@ -2944,7 +2782,7 @@ impl Harness {
             .prompt_runtime
             .pending_publish_completions
             .get(cid)
-            .is_some_and(owns_batch)
+            .is_some_and(|entry| owns_batch(&entry.completion))
             || self
                 .prompt_coordination
                 .context_discovery

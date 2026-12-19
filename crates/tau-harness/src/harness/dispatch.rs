@@ -474,7 +474,6 @@ impl Harness {
             retry_prompts: Vec::new(),
             successor: Some(Box::new(OrdinarySteerSuccessor { prompt, order })),
             resume_suffix_on_commit: false,
-            owned_publication: None,
         }
     }
 

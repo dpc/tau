@@ -1095,7 +1095,6 @@ impl Harness {
                         response: Box::new(response.clone()),
                         assistant_text: None,
                     },
-                    owned_publication: None,
                 });
                 self.publish_finished_response_for_agent(cid, None, &response, completion, false);
             }
@@ -1121,7 +1120,6 @@ impl Harness {
                     AgentPublishCompletion::OutputLengthPreDeliveryFailure {
                         batch_parent,
                         response: Box::new(response),
-                        owned_publication: None,
                     },
                 ))),
                 notify_watchers: false,
@@ -1238,7 +1236,6 @@ impl Harness {
                     response: Box::new(response.clone()),
                     assistant_text: None,
                 },
-                owned_publication: None,
             });
             self.publish_finished_response_for_agent(cid, None, response, completion, false);
             return;
@@ -1255,10 +1252,7 @@ impl Harness {
                 cid,
                 None,
                 failure,
-                Some(AgentPublishCompletion::LocalDispatchFailure {
-                    agent_prompt_id,
-                    owned_publication: None,
-                }),
+                Some(AgentPublishCompletion::LocalDispatchFailure { agent_prompt_id }),
                 false,
             );
         }

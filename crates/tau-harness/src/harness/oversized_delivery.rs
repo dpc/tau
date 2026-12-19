@@ -130,7 +130,6 @@ impl Harness {
                     response: Box::new(response.clone()),
                     source: None,
                 },
-                owned_publication: None,
             })
         } else if fixed_fits
             && let Some(digest) = digest
@@ -160,7 +159,6 @@ impl Harness {
                         checkpoint: plan.checkpoint,
                         source: None,
                     },
-                    owned_publication: None,
                 })
             }
         } else {
