@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 use tau_proto::{ContextItem, OpaqueProviderItem, ProviderTokenUsage, ValidatedCompactionWindow};
 use tau_provider::retry_policy::{RetryClass, RetryDecision};
 use tau_provider::unknown_diagnostics::UnknownDiagnostics;
+use tau_provider_responses::ResponseAccounting;
 use tokio::runtime::Builder;
 use tokio::time::Instant;
 
@@ -31,10 +32,20 @@ pub enum Outcome {
     /// Validated output ready for the harness transaction.
     Completed(Box<Success>),
     /// The caller canceled before publication.
-    Canceled,
+    Canceled {
+        /// Whether this request may have reached the backend.
+        dispatched: bool,
+        /// Complete envelope evidence independent of discarded output.
+        accounting: Box<ResponseAccounting>,
+    },
     /// A redacted failure; `dispatched` records whether paid work may have
     /// begun.
-    Failed { dispatched: bool },
+    Failed {
+        /// Whether this request may have reached the backend.
+        dispatched: bool,
+        /// Complete envelope evidence independent of rejected output.
+        accounting: Box<ResponseAccounting>,
+    },
     /// Proven transient failure before any complete semantic item was accepted.
     Retryable {
         /// Shared scheduler classification without remote error prose.
@@ -44,13 +55,13 @@ pub enum Outcome {
     },
 }
 
-/// Private failure attribution before the sole complete-response parse.
-#[derive(Debug)]
+/// Private failure attribution for a single finite attempt.
 enum Failure {
     /// Proven request/body transport or absolute deadline failure.
     Transient(RetryDecision),
-    /// Configuration, known status rejection, resource bound, or invalid
-    /// output.
+    /// Complete response with no acceptable replacement.
+    Rejected(Box<ResponseAccounting>),
+    /// Configuration, known status rejection, or resource bound.
     Terminal,
 }
 
@@ -67,12 +78,18 @@ pub fn run(
 ) -> Outcome {
     if is_canceled() {
         diagnostics.finish(false, true);
-        return Outcome::Canceled;
+        return Outcome::Canceled {
+            dispatched: false,
+            accounting: Default::default(),
+        };
     }
     let Ok(runtime) = Builder::new_current_thread().enable_all().build() else {
         diagnostics.failed("runtime_failure");
         diagnostics.finish(false, false);
-        return Outcome::Failed { dispatched: false };
+        return Outcome::Failed {
+            dispatched: false,
+            accounting: Default::default(),
+        };
     };
     let mut dispatched = false;
     let mut response_observed = false;
@@ -126,7 +143,7 @@ pub fn run(
         // complete, bounded response parse can accept the one opaque item.
         // No fallible protocol work follows accepted output; cancellation below
         // may discard it but can never turn it into another paid dispatch.
-        let parsed = parse(&bytes).map_err(|_| Failure::Terminal);
+        let parsed = parse(&bytes).map_err(Failure::Rejected);
         diagnostics.response(&bytes, parsed.is_ok());
         response_observed = true;
         parsed
@@ -137,7 +154,7 @@ pub fn run(
     }
     diagnostics.finish(
         matches!(outcome, Outcome::Completed(_)),
-        matches!(outcome, Outcome::Canceled),
+        matches!(outcome, Outcome::Canceled { .. }),
     );
     outcome
 }
@@ -145,11 +162,29 @@ pub fn run(
 /// Give cancellation precedence over completed or ambiguous provider work.
 fn classify(result: Result<Success, Failure>, canceled: bool, dispatched: bool) -> Outcome {
     if canceled {
-        return Outcome::Canceled;
+        let accounting = match result {
+            Ok(success) => Box::new(ResponseAccounting {
+                usage: success.usage,
+                provider_response_id: success.response_id,
+            }),
+            Err(Failure::Rejected(accounting)) => accounting,
+            Err(Failure::Terminal | Failure::Transient(_)) => Default::default(),
+        };
+        return Outcome::Canceled {
+            dispatched,
+            accounting,
+        };
     }
     match result {
         Ok(success) => Outcome::Completed(Box::new(success)),
-        Err(Failure::Terminal) => Outcome::Failed { dispatched },
+        Err(Failure::Terminal) => Outcome::Failed {
+            dispatched,
+            accounting: Default::default(),
+        },
+        Err(Failure::Rejected(accounting)) => Outcome::Failed {
+            dispatched,
+            accounting,
+        },
         Err(Failure::Transient(decision)) => Outcome::Retryable {
             decision,
             dispatched,
@@ -195,8 +230,9 @@ async fn wait<T>(
     }
 }
 
-/// Select one complete xAI compact item, ignoring unknown auxiliary elements.
-fn parse(bytes: &[u8]) -> Result<Success, ()> {
+/// Trust accounting only on a complete, identified compact envelope. Its
+/// output may still be unsuitable for installation.
+fn parse(bytes: &[u8]) -> Result<Success, Box<ResponseAccounting>> {
     #[derive(Deserialize)]
     /// The documented xAI finite compact envelope.
     struct Response {
@@ -205,23 +241,65 @@ fn parse(bytes: &[u8]) -> Result<Success, ()> {
         /// Identity echoed by the sole output item.
         id: String,
         /// Raw provider items, preserving exact replay syntax.
-        output: Vec<Box<RawValue>>,
+        output: Option<Box<RawValue>>,
         /// Optional provider-reported charged tokens.
         usage: Option<serde_json::Value>,
         /// Additive envelope metadata, ignored without interpreting its values.
         #[serde(flatten)]
         extra: serde_json::Map<String, serde_json::Value>,
     }
-    let response: Response = serde_json::from_slice(bytes).map_err(|_| ())?;
+    let response: Response =
+        serde_json::from_slice(bytes).map_err(|_| Box::<ResponseAccounting>::default())?;
     if response.object != "response.compaction" || response.id.is_empty() {
-        return Err(());
+        return Err(Default::default());
     }
     let mut unknown = UnknownDiagnostics::default();
     for key in response.extra.keys() {
         unknown.observe("grok.compact_field", Some(key));
     }
+    let usage = response.usage.and_then(|usage| {
+        let input = usage["input_tokens"].as_u64()?;
+        let output = usage["output_tokens"].as_u64()?;
+        Some(ProviderTokenUsage {
+            model: None,
+            prompt_sent_tokens: input,
+            // Missing optional cache evidence defaults to zero. A malformed
+            // reported count must not become a known zero.
+            prompt_cached_tokens: match &usage["input_tokens_details"] {
+                serde_json::Value::Null => 0,
+                serde_json::Value::Object(details) => match details.get("cached_tokens") {
+                    None | Some(serde_json::Value::Null) => 0,
+                    Some(count) => count.as_u64()?,
+                },
+                _ => return None,
+            },
+            prompt_cache_read_ceiling_tokens: None,
+            cache: None,
+            response_received_tokens: output,
+        })
+    });
+    match select_output(response.output.as_deref(), &response.id, &mut unknown) {
+        Ok(output) => Ok(Success {
+            output,
+            usage,
+            response_id: Some(response.id),
+        }),
+        Err(()) => Err(Box::new(ResponseAccounting {
+            usage,
+            provider_response_id: Some(response.id),
+        })),
+    }
+}
+
+/// Select one complete xAI compact item, ignoring unknown auxiliary elements.
+fn select_output(
+    output: Option<&RawValue>,
+    id: &str,
+    unknown: &mut UnknownDiagnostics,
+) -> Result<ContextItem, ()> {
+    let items: Vec<&RawValue> = serde_json::from_str(output.ok_or(())?.get()).map_err(|_| ())?;
     let mut selected = None;
-    for raw in response.output {
+    for raw in items {
         let item: serde_json::Value = serde_json::from_str(raw.get()).map_err(|_| ())?;
         unknown.fields(
             "grok.compact_item_field",
@@ -240,7 +318,7 @@ fn parse(bytes: &[u8]) -> Result<Success, ()> {
     let raw = selected.ok_or(())?;
     let fields: serde_json::Value = serde_json::from_str(raw.get()).map_err(|_| ())?;
     if fields["type"] != "compaction"
-        || fields["id"].as_str() != Some(response.id.as_str())
+        || fields["id"].as_str() != Some(id)
         || fields["encrypted_content"]
             .as_str()
             .is_none_or(str::is_empty)
@@ -252,25 +330,7 @@ fn parse(bytes: &[u8]) -> Result<Success, ()> {
     let mut output = ValidatedCompactionWindow::new(vec![item])
         .map_err(|_| ())?
         .into_items();
-    let usage = response.usage.and_then(|usage| {
-        let input = usage["input_tokens"].as_u64()?;
-        let output = usage["output_tokens"].as_u64()?;
-        Some(ProviderTokenUsage {
-            model: None,
-            prompt_sent_tokens: input,
-            prompt_cached_tokens: usage["input_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(0),
-            prompt_cache_read_ceiling_tokens: None,
-            cache: None,
-            response_received_tokens: output,
-        })
-    });
-    Ok(Success {
-        output: output.pop().ok_or(())?,
-        usage,
-        response_id: Some(response.id),
-    })
+    output.pop().ok_or(())
 }
 
 #[cfg(test)]

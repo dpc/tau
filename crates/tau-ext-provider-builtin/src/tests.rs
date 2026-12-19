@@ -5970,6 +5970,97 @@ fn complete_nonzero_standalone_usage(model: &tau_proto::ModelId) -> tau_proto::P
     }
 }
 
+/// Exercise both sides of the race between cancellation and returning a
+/// finished response, including the worker's final targeted rewrite.
+#[test]
+fn responses_cancellation_keeps_usage_before_and_after_worker_commit() {
+    #[derive(Default)]
+    struct Reports(Vec<HarnessInputMessage>);
+    impl ProviderReportSink for Reports {
+        fn send_report(&mut self, message: HarnessInputMessage) -> tau_client::ClientResult<()> {
+            self.0.push(message);
+            Ok(())
+        }
+    }
+
+    let provider = ResponsesProvider::default();
+    let backend = responses_backend(&provider);
+    let usage = complete_nonzero_standalone_usage(&minimal_prompt().model);
+    for already_finished in [true, false] {
+        let (prompt, _, mut finished) = standalone_finished_with_usage(Some(usage.clone()));
+        let attempt = finished.provider_attempt;
+        finished.backend = Some(backend.clone());
+        finished.provider_response_id = Some("cmp_paid".into());
+        let outcome = if already_finished {
+            responses::PromptAttemptOutcome::Finished(Box::new(finished))
+        } else {
+            responses::PromptAttemptOutcome::Canceled {
+                backend_reached: true,
+                progress: tau_provider_responses::AttemptProgress {
+                    accounting: Box::new(tau_provider_responses::ResponseAccounting {
+                        usage: finished.usage,
+                        provider_response_id: finished.provider_response_id,
+                    }),
+                    output_items: Vec::new(),
+                    response_bytes_received: 0,
+                    has_timed_semantic_output: false,
+                },
+            }
+        };
+        let cancellation = Arc::new(CancellationState::default());
+        cancellation.cancel(prompt.agent_prompt_id.clone());
+        let mut reports = Reports::default();
+        let retry = public_backends::finish_responses_attempt(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &provider,
+            responses::Route::Generic,
+            &mut reports,
+            &mut SharedRetryContext {
+                cancellation: cancellation.clone(),
+                current_apid: prompt.agent_prompt_id.clone(),
+                cancel_generation: cancellation.retry_generation(),
+            },
+            None,
+            attempt,
+            outcome,
+        )
+        .expect("report");
+        assert!(retry.is_none());
+        let mut terminals = reports.0.into_iter().filter(|message| matches!(
+            message, HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(), Event::ProviderResponseFinishedReported(_))
+        ));
+        let terminal = terminals.next().expect("terminal");
+        assert!(terminals.next().is_none());
+        let check = |message: &HarnessInputMessage| {
+            let HarnessInputMessage::Emit(emit) = message else {
+                panic!("emit")
+            };
+            let Event::ProviderResponseFinishedReported(report) = emit.event.as_ref() else {
+                panic!("terminal")
+            };
+            assert!(report.output_items.is_empty());
+            assert_eq!(report.stop_reason, ProviderStopReason::Error);
+            assert_eq!(report.backend.as_ref(), Some(&backend));
+            assert_eq!(report.provider_attempt, attempt);
+            assert_eq!(report.provider_response_id, None);
+            assert_eq!(report.usage.as_ref(), Some(&usage));
+        };
+        check(&terminal);
+        let committed = validate_worker_output_for_commit(
+            prepare_worker_report(terminal).expect("prepare"),
+            0,
+            0,
+            false,
+            &prompt.agent_prompt_id,
+            &cancellation,
+        )
+        .expect("rewrite")
+        .expect("commit");
+        check(committed.message());
+    }
+}
+
 /// Targeted cancellation at the worker commit boundary must reject successful
 /// standalone output without discarding its complete billable usage evidence.
 #[test]

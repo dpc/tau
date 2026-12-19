@@ -179,6 +179,32 @@ where
             context.logical_attempt.provider_attempt(),
         ),
     };
+    finish_responses_attempt(
+        agent_prompt_id,
+        prompt,
+        provider,
+        route,
+        writer,
+        retry_ctx,
+        context.prior_backend,
+        context.logical_attempt.provider_attempt(),
+        outcome,
+    )
+}
+
+/// Project one finite Responses outcome onto the worker report boundary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_responses_attempt(
+    agent_prompt_id: &tau_proto::AgentPromptId,
+    prompt: &tau_proto::AgentPromptCreated,
+    provider: &ResponsesProvider,
+    route: responses::Route<'_>,
+    writer: &mut impl ProviderReportSink,
+    retry_ctx: &mut impl TurnAbort,
+    prior_backend: Option<&tau_proto::ProviderBackend>,
+    provider_attempt: tau_proto::ProviderAttempt,
+    outcome: ResponsesAttemptOutcome,
+) -> Result<Option<PromptAttemptRetry>, Box<dyn Error>> {
     match outcome {
         ResponsesAttemptOutcome::Finished(finished) => finish_backend_attempt(
             agent_prompt_id,
@@ -196,7 +222,7 @@ where
             mut finished,
             progress,
         } => {
-            finished.backend = observed_backend(finished.backend.take(), context.prior_backend);
+            finished.backend = observed_backend(finished.backend.take(), prior_backend);
             finish_terminal_attempt(
                 agent_prompt_id,
                 prompt,
@@ -219,7 +245,7 @@ where
                 progress.has_timed_semantic_output,
                 observed_backend(
                     backend_reached.then(|| responses_backend(provider)),
-                    context.prior_backend,
+                    prior_backend,
                 ),
             )?;
             if let Some(retry) = retry.as_mut() {
@@ -235,16 +261,17 @@ where
         ResponsesAttemptOutcome::Canceled {
             progress,
             backend_reached,
-        } => finish_canceled_attempt(
+        } => crate::finish_canceled_attempt_with_usage(
             agent_prompt_id,
             prompt,
             writer,
             progress.has_timed_semantic_output,
             observed_backend(
                 backend_reached.then(|| responses_backend(provider)),
-                context.prior_backend,
+                prior_backend,
             ),
-            context.logical_attempt.provider_attempt(),
+            provider_attempt,
+            progress.accounting.usage,
         ),
     }
 }

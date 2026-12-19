@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn compact_response_preserves_one_opaque_item_and_usage() {
     let raw = r#"{"object":"response.compaction","id":"cmp_1","future":true,"output":[{"type":"future_metadata","payload":"ignored"},{"type":"compaction","id":"cmp_1","encrypted_content":"sealed","extra\u005fkey":1.2300},{"type":"future_notice"}],"usage":{"input_tokens":12000,"input_tokens_details":{"cached_tokens":300},"output_tokens":800}}"#;
-    let success = parse(raw.as_bytes()).expect("valid compact response");
+    let success = parse(raw.as_bytes()).unwrap_or_else(|_| panic!("valid compact response"));
     let ContextItem::Compaction(item) = success.output else {
         panic!("opaque compaction item");
     };
@@ -18,21 +18,71 @@ fn compact_response_preserves_one_opaque_item_and_usage() {
     assert_eq!(usage.response_received_tokens, 800);
 }
 
-/// Never install partial, mixed, missing-ciphertext, or non-compaction output.
+/// Only a complete identified envelope can supply accounting. The replacement
+/// is independently validated, including when cancellation wins over rejection.
 #[test]
-fn compact_response_rejects_invalid_replacements() {
+fn rejected_compact_output_preserves_only_valid_envelope_accounting() {
     for output in [
-        r#"[]"#,
-        r#"[{"type":"message","id":"msg_1"}]"#,
-        r#"[{"type":"compaction","id":"cmp_1"}]"#,
-        r#"[{"type":"compaction","id":"cmp_1","encrypted_content":"x"},{"type":"message"}]"#,
+        "",
+        r#","output":{}"#,
+        r#","output":[]"#,
+        r#","output":[{"type":"message","id":"msg_1"}]"#,
+        r#","output":[{"type":"compaction","id":"cmp_1"}]"#,
+        r#","output":[{"type":"compaction","id":"other","encrypted_content":"x"}]"#,
+        r#","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"x"},{"type":"message"}]"#,
     ] {
-        let response =
-            format!(r#"{{"object":"response.compaction","id":"cmp_1","output":{output}}}"#);
-        assert!(parse(response.as_bytes()).is_err(), "{output}");
+        for (usage, expected) in [
+            ("", None),
+            (
+                r#","usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":"bad"}}"#,
+                None,
+            ),
+            (
+                r#","usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":[]}"#,
+                None,
+            ),
+            (
+                r#","usage":{"input_tokens":0,"output_tokens":0,"input_tokens_details":{"cached_tokens":null}}"#,
+                Some((0, 0)),
+            ),
+            (r#","usage":{"input_tokens":3,"output_tokens":"bad"}"#, None),
+            (
+                r#","usage":{"input_tokens":0,"output_tokens":0}"#,
+                Some((0, 0)),
+            ),
+            (
+                r#","usage":{"input_tokens":120,"output_tokens":9}"#,
+                Some((120, 9)),
+            ),
+        ] {
+            let response =
+                format!(r#"{{"object":"response.compaction","id":"cmp_1"{output}{usage}}}"#);
+            let rejected = parse(response.as_bytes()).err().expect("reject output");
+            let Outcome::Canceled {
+                dispatched: true,
+                accounting,
+            } = classify(Err(Failure::Rejected(rejected)), true, true)
+            else {
+                panic!("canceled rejection")
+            };
+            assert_eq!(accounting.provider_response_id.as_deref(), Some("cmp_1"));
+            assert_eq!(
+                accounting
+                    .usage
+                    .map(|u| (u.prompt_sent_tokens, u.response_received_tokens)),
+                expected
+            );
+        }
     }
-    assert!(parse(br#"{"object":"response.compaction","id":"cmp_other","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"x"}]}"#).is_err());
-    assert!(parse(br#"{"object":"response","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"x"}]}"#).is_err());
+    for invalid in [
+        r#"{"object":"response","id":"cmp_1","usage":{"input_tokens":1,"output_tokens":2}}"#,
+        r#"{"object":"response.compaction","id":"","usage":{"input_tokens":1,"output_tokens":2}}"#,
+        r#"{"object":"response.compaction","id":"cmp_1","usage":{"input_tokens":1,"output_tokens":2}"#,
+    ] {
+        let accounting = parse(invalid.as_bytes()).err().expect("reject envelope");
+        assert!(accounting.usage.is_none());
+        assert!(accounting.provider_response_id.is_none());
+    }
 }
 
 /// A stalled HTTP phase observes cancellation instead of waiting for the
@@ -60,11 +110,30 @@ fn stalled_unary_receive_observes_cancellation() {
 /// output; the wire may be paid, but the transaction cannot install it.
 #[test]
 fn final_cancellation_wins_after_successful_parse() {
-    let success = parse(br#"{"object":"response.compaction","id":"cmp_1","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"sealed"}]}"#)
-        .expect("valid item");
+    let success = parse(br#"{"object":"response.compaction","id":"cmp_1","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"sealed"}],"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":23},"output_tokens":9}}"#)
+        .unwrap_or_else(|_| panic!("valid item"));
+    let Outcome::Canceled {
+        dispatched: true,
+        accounting,
+    } = classify(Ok(success), true, true)
+    else {
+        panic!("cancellation wins")
+    };
+    let usage = accounting.usage.expect("paid attempt");
+    assert_eq!(
+        (
+            usage.prompt_sent_tokens,
+            usage.prompt_cached_tokens,
+            usage.response_received_tokens
+        ),
+        (120, 23, 9)
+    );
     assert!(matches!(
-        classify(Ok(success), true, true),
-        Outcome::Canceled
+        classify(Err(Failure::Terminal), true, false),
+        Outcome::Canceled {
+            dispatched: false,
+            ..
+        }
     ));
 }
 
@@ -97,10 +166,16 @@ fn pre_output_deadline_is_retryable_without_overriding_cancellation() {
             true,
             true
         ),
-        Outcome::Canceled
+        Outcome::Canceled {
+            dispatched: true,
+            ..
+        }
     ));
     assert!(matches!(
         classify(Err(Failure::Terminal), false, true),
-        Outcome::Failed { dispatched: true }
+        Outcome::Failed {
+            dispatched: true,
+            ..
+        }
     ));
 }

@@ -3942,8 +3942,15 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let mut frame_writer = handle_report_sink(handle);
-        emit_canceled_correlated(agent_prompt_id, prompt, &mut frame_writer, None, attempt)
-            .map_err(|error| ClientError::handler(error.to_string()))?;
+        emit_canceled_correlated(
+            agent_prompt_id,
+            prompt,
+            &mut frame_writer,
+            None,
+            attempt,
+            None,
+        )
+        .map_err(|error| ClientError::handler(error.to_string()))?;
         Ok(())
     }
 
@@ -7198,6 +7205,7 @@ where
                 writer,
                 finished.backend,
                 finished.provider_attempt,
+                finished.usage,
             )?;
         } else {
             finish_canceled(agent_prompt_id, prompt, writer)?;
@@ -7263,6 +7271,28 @@ fn finish_canceled_attempt<S: ProviderReportSink>(
     backend: Option<ProviderBackend>,
     provider_attempt: tau_proto::ProviderAttempt,
 ) -> Result<Option<PromptAttemptRetry>, Box<dyn Error>> {
+    finish_canceled_attempt_with_usage(
+        agent_prompt_id,
+        prompt,
+        writer,
+        has_partial_output,
+        backend,
+        provider_attempt,
+        None,
+    )
+}
+
+/// Clear tentative output without losing counters that the backend already
+/// returned.
+fn finish_canceled_attempt_with_usage<S: ProviderReportSink>(
+    agent_prompt_id: &tau_proto::AgentPromptId,
+    prompt: &tau_proto::AgentPromptCreated,
+    writer: &mut S,
+    has_partial_output: bool,
+    backend: Option<ProviderBackend>,
+    provider_attempt: tau_proto::ProviderAttempt,
+    usage: Option<tau_proto::ProviderTokenUsage>,
+) -> Result<Option<PromptAttemptRetry>, Box<dyn Error>> {
     clear_partial_backend_response(
         agent_prompt_id,
         prompt,
@@ -7270,7 +7300,14 @@ fn finish_canceled_attempt<S: ProviderReportSink>(
         has_partial_output,
         "request canceled; discarding partial provider output",
     )?;
-    emit_canceled_correlated(agent_prompt_id, prompt, writer, backend, provider_attempt)?;
+    emit_canceled_correlated(
+        agent_prompt_id,
+        prompt,
+        writer,
+        backend,
+        provider_attempt,
+        usage,
+    )?;
     Ok(None)
 }
 
@@ -7281,6 +7318,7 @@ fn emit_canceled_correlated<S: ProviderReportSink>(
     writer: &mut S,
     backend: Option<ProviderBackend>,
     provider_attempt: tau_proto::ProviderAttempt,
+    usage: Option<tau_proto::ProviderTokenUsage>,
 ) -> Result<(), Box<dyn Error>> {
     let mut finished = simple_finished(
         agent_prompt_id.clone(),
@@ -7289,6 +7327,7 @@ fn emit_canceled_correlated<S: ProviderReportSink>(
         "(cancelled by harness)",
     );
     finished.backend = backend;
+    finished.usage = usage;
     finished.provider_attempt = provider_attempt;
     emit_finished_backend_response(writer, finished)?;
     Ok(())

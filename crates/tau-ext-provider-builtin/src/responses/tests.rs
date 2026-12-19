@@ -788,14 +788,28 @@ fn grok_native_compact_rejects_non_compaction_output_without_fallback() {
         "id": "grok-4.7", "context_window": 500000
     }))
     .expect("native");
-    let body =
-        r#"{"object":"response.compaction","output":[{"type":"message","role":"assistant"}]}"#;
+    let body = r#"{"object":"response.compaction","id":"cmp_bad","output":[{"type":"message","role":"assistant"}],"usage":{"input_tokens":120,"output_tokens":9}}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let (outcome, _) = run_loopback_selected_attempt(&prompt, &model, Some(&native), &response);
-    assert!(matches!(outcome, PromptAttemptOutcome::Terminal { .. }));
+    let PromptAttemptOutcome::Terminal { finished, .. } = outcome else {
+        panic!("invalid replacement must be terminal");
+    };
+    assert!(finished.output_items.is_empty());
+    assert_eq!(
+        finished.failure_kind,
+        Some(tau_proto::ProviderFailureKind::RequestRejected)
+    );
+    assert_eq!(
+        finished
+            .usage
+            .expect("rejected usage")
+            .response_received_tokens,
+        9
+    );
+    assert_eq!(finished.provider_response_id.as_deref(), Some("cmp_bad"));
     let rejected = "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
     let (outcome, _) = run_loopback_selected_attempt(&prompt, &model, Some(&native), rejected);
     assert!(matches!(outcome, PromptAttemptOutcome::Terminal { .. }));
@@ -849,6 +863,51 @@ fn grok_native_compact_transport_preserves_pre_output_retry_evidence() {
         matches!(outcome, PromptAttemptOutcome::Terminal { .. }),
         "known status rejection must not turn into a transport retry when its body breaks"
     );
+}
+
+/// Cancellation during lowering is not evidence of dispatch.
+#[test]
+fn grok_native_compact_pre_dispatch_cancel_has_no_backend() {
+    let mut prompt = crate::openai_tests::prompt();
+    prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    prompt
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![tau_proto::ContextItem::CompactionTrigger],
+            },
+        ));
+    let model: ResponsesModel = serde_json::from_value(serde_json::json!({
+        "id": "grok-4.7", "context_window": 500000
+    }))
+    .expect("model");
+    let native: crate::GrokModel = serde_json::from_value(serde_json::json!({
+        "id": "grok-4.7", "context_window": 500000
+    }))
+    .expect("native");
+    let outcome = run_selected_prompt_attempt(
+        &prompt.agent_prompt_id,
+        &prompt,
+        &ResponsesProvider {
+            base_url: "http://127.0.0.1:0/v1".into(),
+            ..Default::default()
+        },
+        &model,
+        Route::Grok(&native),
+        false,
+        &mut tau_proto::PeerOutputWriter::new(Vec::new()),
+        &mut || true,
+        &tau_provider::OutboundNetworkPolicy::from_environment(Default::default(), None),
+        tau_proto::ProviderAttempt::ONE,
+    );
+    assert!(matches!(
+        outcome,
+        PromptAttemptOutcome::Canceled {
+            backend_reached: false,
+            ..
+        }
+    ));
 }
 
 /// Cancellation just after a complete native reply must not turn the paid

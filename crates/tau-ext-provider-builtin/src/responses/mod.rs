@@ -746,14 +746,17 @@ fn run_grok_compact(
                 provider_attempt,
             )))
         }
-        GrokCompactOutcome::Canceled => PromptAttemptOutcome::Canceled {
+        GrokCompactOutcome::Canceled {
+            dispatched,
+            accounting,
+        } => PromptAttemptOutcome::Canceled {
             progress: tau_provider_responses::AttemptProgress {
-                accounting: Default::default(),
+                accounting,
                 output_items: Vec::new(),
                 response_bytes_received: 0,
                 has_timed_semantic_output: false,
             },
-            backend_reached: true,
+            backend_reached: dispatched,
         },
         GrokCompactOutcome::Retryable {
             decision,
@@ -769,13 +772,17 @@ fn run_grok_compact(
             backend_reached: dispatched,
             canonical_unauthorized: false,
         },
-        GrokCompactOutcome::Failed { dispatched } => invalid_compaction(
+        GrokCompactOutcome::Failed {
+            dispatched,
+            accounting,
+        } => rejected_compaction(
             agent_prompt_id,
             prompt,
             provider,
             "Grok native compaction failed; no replacement was installed",
             dispatched,
             provider_attempt,
+            *accounting,
         ),
     }
 }
@@ -892,6 +899,27 @@ pub(crate) fn invalid_compaction(
     backend_reached: bool,
     provider_attempt: tau_proto::ProviderAttempt,
 ) -> PromptAttemptOutcome {
+    rejected_compaction(
+        agent_prompt_id,
+        prompt,
+        provider,
+        message,
+        backend_reached,
+        provider_attempt,
+        Default::default(),
+    )
+}
+
+/// Rejection discards the replacement, not the response-local accounting.
+fn rejected_compaction(
+    agent_prompt_id: &tau_proto::AgentPromptId,
+    prompt: &tau_proto::AgentPromptCreated,
+    provider: &ResponsesProvider,
+    message: &str,
+    backend_reached: bool,
+    provider_attempt: tau_proto::ProviderAttempt,
+    accounting: tau_provider_responses::ResponseAccounting,
+) -> PromptAttemptOutcome {
     PromptAttemptOutcome::Terminal {
         finished: Box::new(finished(
             agent_prompt_id,
@@ -901,8 +929,8 @@ pub(crate) fn invalid_compaction(
             tau_proto::ProviderStopReason::Error,
             Some(message.to_owned()),
             Some(tau_proto::ProviderFailureKind::RequestRejected),
-            None,
-            None,
+            accounting.usage,
+            accounting.provider_response_id,
             backend_reached,
             provider_attempt,
         )),
