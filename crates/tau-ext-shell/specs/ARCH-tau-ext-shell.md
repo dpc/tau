@@ -239,14 +239,16 @@ so operators must not put secrets in them.
 The in-process `grep` tool does not participate in shell allowlist checks.
 Startup does not prevalidate user shell commands or configured shell/wrapper programs.
 
-When the allowlist is present, the shell-owned prompt fragment also declares
-that enforcement is enabled and lists the effective typed command/workdir
-selector pairs and optional descriptions. The list sorts and de-duplicates complete
-presentation entries but does not alter authored-rule matching. Equal selectors with
-different descriptions therefore remain distinct. It says `none (all shell commands are denied)`
-for an explicit empty allowlist. Omission leaves the existing workdir fragment
-unchanged. Selector strings use JSON escaping, including brace escapes, so
-authored glob syntax remains literal prompt content.
+When an allowlist is present, the shell instance declares enforcement in its
+transient `shell.allowlist` fragment. The fragment lists the effective typed
+command/workdir selector pairs and their optional descriptions. The shell
+sorts and deduplicates complete entries for display, keeping identical
+selectors with different descriptions distinct. This leaves authored-rule
+matching unchanged. For an explicit empty allowlist, the fragment displays
+`none (all shell commands are denied)`. If the allowlist is removed, the shell
+publishes an empty fragment in that slot. The shared `shell.workdir` fragment
+stays static. The shell applies JSON escaping to selector strings, including
+brace escapes, to keep authored glob syntax literal in the prompt.
 
 For `!instance`/`!!instance` work, the extension owns a transient request registry,
 process nonce, duplicate tombstones, cancellation flags, and running snapshots.
@@ -370,8 +372,9 @@ Each scan stages a fresh registry. If a soft refresh fails, the shell keeps the
 last accepted registry. Disconnect and unload invalidate the corresponding reads.
 All discovery publications use `persist=false` metadata and the ordering required by
 [SPEC-session-discovery-declarations-and-readiness](../../../specs/SPEC-session-discovery-declarations-and-readiness.md).
-Its startup `shell.workdir` prompt-fragment event is a transient declaration that
-the harness commits before activating prompt assembly state, as specified by
+The shell declares its `shell.workdir` and `shell.allowlist` prompt fragments
+as transient. The harness commits those declarations before activating prompt
+assembly state, as specified by
 [SPEC-prompt-fragment-declarations-and-projection](../../../specs/SPEC-prompt-fragment-declarations-and-projection.md).
 The harness owns skill-name validation at the protocol boundary, canonical
 winner selection among announced candidates from all sources, model/user

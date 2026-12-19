@@ -48,6 +48,11 @@ shared fragment entirely when the turn's effective tool snapshot contains no
 `shell:workdir` capability, so role/model/tool hiding cannot leave unusable
 guidance behind.
 
+Each connection has its own `shell.allowlist` slot. An empty declaration clears
+that slot's guidance. The harness shows a nonempty fragment only if the
+connection has a reachable `shell:exec` tool, either directly or in the `exec`
+catalog. It labels the fragment with the sorted public aliases of those tools.
+
 This specification implements the prompt-fragment part of
 [SPEC-peer-event-publication](SPEC-peer-event-publication.md)
 under the configured-local-extension boundary in [`SECURITY.md`](../SECURITY.md).

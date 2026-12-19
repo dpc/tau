@@ -174,8 +174,7 @@ impl ShellConfig {
             .map(ShellAllowRule::prompt_selector)
             .collect::<BTreeSet<_>>();
         let mut fragment = String::from(
-            "\n\n### Shell command allowlist\n\n\
-             Shell command enforcement is enabled. A raw shell command and its \
+            "Shell command enforcement is enabled. A raw shell command and its \
              canonical effective workdir must both match one selector pair:",
         );
         if selectors.is_empty() {

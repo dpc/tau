@@ -44,6 +44,7 @@ pub(super) fn boot_locking_shell(state: &Path, reason: tau_proto::SessionStartRe
         })),
         vec![crate::harness::InProcessTool {
             name: "shell",
+            tool_prefix: None,
             runner: |r, w, root| {
                 tau_ext_shell::run_for_test_harness(r, w, root).map_err(|e| e.to_string())
             },

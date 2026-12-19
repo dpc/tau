@@ -420,6 +420,20 @@ impl Output {
         result
     }
 
+    /// Stage initial Configure output before Ready. Detached sends only
+    /// become visible after startup and could miss the first prompt.
+    fn publish_prompt_fragment(&self, fragment: PromptFragment) -> tau_client::ClientResult<()> {
+        let event =
+            Event::ExtPromptFragmentPublish(tau_proto::ExtPromptFragmentPublish { fragment });
+        match &self.inner {
+            OutputInner::Client(handle) => handle.emit_transient(event),
+            #[cfg(test)]
+            OutputInner::Channel(tx) => tx
+                .send(HarnessInputMessage::emit_with_persist(event, false))
+                .map_err(|_| tau_client::ClientError::WriterClosed),
+        }
+    }
+
     fn register_local_tool(
         &self,
         registration: tau_proto::ToolRegistrationDeclared,
@@ -1356,10 +1370,13 @@ impl tau_client::TauExtension for ShellExtension {
                     .handle_scoped_tool_started(cx.invoke.clone(), &local_tool_name)
             });
         }
+        if let Some(body) = self.initial_config.shell.allowlist_prompt_fragment() {
+            builder.publish_prompt_fragment(shell_allowlist_prompt_fragment(body));
+        }
         builder
             .register_context_provider()
             .register_session_context_provider()
-            .publish_prompt_fragment(shell_workdir_prompt_fragment(&self.initial_config.shell))
+            .publish_prompt_fragment(shell_workdir_prompt_fragment())
             .publish_actions(shell_action_schema())
             .on_live::<tau_proto::ToolCancelRequest>(|cx| {
                 cx.state
@@ -3048,8 +3065,17 @@ fn is_echo_tool(_name: &str) -> bool {
     false
 }
 
-fn shell_workdir_prompt_fragment(shell: &config::ShellConfig) -> PromptFragment {
-    let mut template = String::from(
+fn shell_allowlist_prompt_fragment(body: String) -> PromptFragment {
+    PromptFragment::new(
+        "shell.allowlist",
+        PromptPriority::new(900),
+        PromptContent::new(body),
+    )
+    .with_section(tau_proto::PromptSection::Tools)
+}
+
+fn shell_workdir_prompt_fragment() -> PromptFragment {
+    let template = String::from(
         "### Shell workdirs\n\nEach shell extension instance \
          has its own persistent workdir; there is no global shell cwd.\n\
          Normally set the matching workdir tool to the project \
@@ -3057,9 +3083,6 @@ fn shell_workdir_prompt_fragment(shell: &config::ShellConfig) -> PromptFragment 
          in that same instance. The cwd can select configured directory-scoped wrappers, \
           notably `direnv exec .`, and affect other cwd-sensitive wrappers/tools.",
     );
-    if let Some(allowlist) = shell.allowlist_prompt_fragment() {
-        template.push_str(&allowlist);
-    }
     PromptFragment::new(
         "shell.workdir",
         PromptPriority::new(900),

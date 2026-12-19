@@ -3330,7 +3330,7 @@ fn startup_registers_shell_workdir_prompt_fragment() {
                 );
                 let template = publish.fragment.template.as_str();
                 assert!(
-                    !template.contains("### Shell command allowlist"),
+                    !template.contains("Shell command enforcement"),
                     "disabled enforcement must leave the established fragment unchanged"
                 );
                 found_fragment = true;

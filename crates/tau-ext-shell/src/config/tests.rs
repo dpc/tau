@@ -65,8 +65,7 @@ fn allowlist_prompt_lists_typed_selector_pairs() {
     assert_eq!(
         config.allowlist_prompt_fragment(),
         Some(
-            "\n\n### Shell command allowlist\n\n\
-             Shell command enforcement is enabled. A raw shell command and its \
+            "Shell command enforcement is enabled. A raw shell command and its \
              canonical effective workdir must both match one selector pair:\n\
              - command_glob: \"cargo *\"; workdir: \"/srv/project/**\"\n\
              - command_regex: \"jj (?:log|show)\"; workdir: \"/srv/project\""
@@ -115,8 +114,7 @@ fn empty_allowlist_prompt_states_that_all_commands_are_denied() {
     assert_eq!(
         config.allowlist_prompt_fragment(),
         Some(
-            "\n\n### Shell command allowlist\n\n\
-             Shell command enforcement is enabled. A raw shell command and its \
+            "Shell command enforcement is enabled. A raw shell command and its \
              canonical effective workdir must both match one selector pair:\n\
              - none (all shell commands are denied)"
                 .to_owned()

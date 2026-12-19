@@ -1805,6 +1805,7 @@ fn echo_harness_with_dirs_start_reason_and_hook(
         echo_runner,
         vec![crate::harness::InProcessTool {
             name: "shell",
+            tool_prefix: None,
             runner: shell_runner,
         }],
         crate::harness::TestProviderHarnessStartup {

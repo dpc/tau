@@ -447,7 +447,13 @@ fn extension_finds_files() {
 
 #[test]
 fn startup_declares_exact_shell_subscriptions_and_ready_after_publications() {
-    let (mut reader, mut writer) = spawn_extension();
+    let (mut reader, mut writer, _done) = spawn_configured(
+        None,
+        None,
+        tau_proto::json_to_cbor(&serde_json::json!({
+            "shell": {"allowlist": [{"command": "cargo *", "workdir": "/project/**"}]}
+        })),
+    );
 
     let hello = reader
         .read_raw_message()
@@ -538,11 +544,13 @@ fn startup_declares_exact_shell_subscriptions_and_ready_after_publications() {
         assert_eq!(register.tool.name, expected_tool);
     }
 
+    let mut fragments = Vec::new();
     for expected in [
         EventName::EXTENSION_CONTEXT_PROVIDER_REGISTER,
         EventName::EXTENSION_SESSION_CONTEXT_PROVIDER_REGISTER,
         EventName::EXTENSION_PROMPT_FRAGMENT_PUBLISH,
         EventName::ACTION_SCHEMA_DECLARED,
+        EventName::EXTENSION_PROMPT_FRAGMENT_PUBLISH,
     ] {
         let message = reader
             .read_raw_message()
@@ -552,7 +560,21 @@ fn startup_declares_exact_shell_subscriptions_and_ready_after_publications() {
             panic!("expected startup Emit before Ready, got {message:?}");
         };
         assert_eq!(emit.event.name(), expected);
+        if let Event::ExtPromptFragmentPublish(publish) = *emit.event {
+            assert!(!emit.persist);
+            let template = publish.fragment.template;
+            match publish.fragment.name.as_str() {
+                "shell.workdir" => {
+                    assert!(template.contains("### Shell workdirs"));
+                    assert!(!template.contains("cargo *"));
+                }
+                "shell.allowlist" => assert!(template.contains(r#"command_glob: "cargo *""#)),
+                other => panic!("unexpected startup fragment {other}"),
+            }
+            fragments.push(publish.fragment.name);
+        }
     }
+    assert_eq!(fragments, ["shell.workdir", "shell.allowlist"]);
 
     let ready = reader
         .read_raw_message()
@@ -2021,8 +2043,7 @@ fn mandatory_terminal_preparation_failure_exits_production_manual_loop() {
     );
 }
 
-/// Ensures configured command enforcement replaces the startup fragment with
-/// the effective selector pairs that the harness projects into agent prompts.
+/// Reconfiguration replaces just the instance allowlist, including on removal.
 #[test]
 fn configured_allowlist_publishes_effective_prompt_fragment() {
     let workdir = TempDir::new().expect("workdir");
@@ -2037,16 +2058,25 @@ fn configured_allowlist_publishes_effective_prompt_fragment() {
         )],
     );
 
-    let Event::ExtPromptFragmentPublish(publish) = reader
-        .read_event()
-        .expect("read configured prompt fragment")
-        .expect("configured prompt fragment")
-    else {
-        panic!("expected configured prompt fragment publication");
+    let mut next_allowlist = || loop {
+        let HarnessInputMessage::Emit(emit) =
+            reader.read_raw_message().expect("read").expect("emit")
+        else {
+            continue;
+        };
+        assert!(!emit.persist);
+        let Event::ExtPromptFragmentPublish(publish) = *emit.event else {
+            panic!("expected prompt publication");
+        };
+        assert_eq!(publish.fragment.name, "shell.allowlist");
+        assert_eq!(
+            publish.fragment.section,
+            Some(tau_proto::PromptSection::Tools)
+        );
+        break publish.fragment.template;
     };
-    assert_eq!(publish.fragment.name, "shell.workdir");
-    let template = publish.fragment.template.as_str();
-    assert!(template.contains("### Shell command allowlist"));
+    let template = next_allowlist();
+    assert!(template.starts_with("Shell command enforcement"));
     assert!(template.contains("canonical effective workdir must both match one selector pair"));
     assert!(template.contains(&format!(
         r#"command_regex: "printf allowed"; workdir: "{}"; description: "Run only the documented printf form.""#,
@@ -2061,19 +2091,14 @@ fn configured_allowlist_publishes_effective_prompt_fragment() {
             Some("Updated operator guidance."),
         )],
     );
-    let Event::ExtPromptFragmentPublish(reconfigured) = reader
-        .read_event()
-        .expect("read description-only prompt update")
-        .expect("description-only prompt update")
-    else {
-        panic!("expected description-only prompt fragment republication");
-    };
-    assert!(
-        reconfigured
-            .fragment
-            .template
-            .contains(r#"description: "Updated operator guidance.""#)
-    );
+    assert!(next_allowlist().contains(r#"description: "Updated operator guidance.""#));
+
+    send_shell_regex_allowlist_config(&mut writer, vec![]);
+    assert!(next_allowlist().contains("none (all shell commands are denied)"));
+
+    // Omit shell.allowlist entirely to clear this instance's slot.
+    send_dir_lock_config(&mut writer, false);
+    assert!(next_allowlist().is_empty());
 
     writer
         .write_frame(&disconnect_frame(None))

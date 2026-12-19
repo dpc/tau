@@ -185,6 +185,12 @@ instances publish the shared static fragment. Only connections that own an
 effective `shell:workdir` tool contribute their current state to passive ToolData.
 Hiding one prefixed instance does not expose its path through another.
 
+The harness projects `shell.allowlist` independently of `shell:workdir`.
+It groups direct and `exec` catalog aliases for `shell:exec` by winning
+connection. It shows each reachable instance's rules once under its sorted
+public names, including in exec-only mode. See
+[SPEC-prompt-fragment-declarations-and-projection](../../../specs/SPEC-prompt-fragment-declarations-and-projection.md).
+
 The built-in available-agent-roles-for-`agent_start` catalog is prompt-visible
 only when the effective snapshot contains `agent_start`. It applies across role
 groups and renders the currently visible, available delegate role catalog from

@@ -973,6 +973,7 @@ fn echo_tools() -> Vec<crate::harness::InProcessTool> {
     }
     vec![crate::harness::InProcessTool {
         name: "shell",
+        tool_prefix: None,
         runner: shell_runner,
     }]
 }

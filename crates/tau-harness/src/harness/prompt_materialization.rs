@@ -236,7 +236,7 @@ fn hosted_web_search_collides(
 /// Fully compiled provider-visible prompt surface.
 pub(super) struct MaterializedPromptSurface {
     /// Original render inputs retained without repeating one-shot accounting.
-    discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
+    pub(super) discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
     /// Selected grant identities for live outbound checks only; never frozen.
     route_backings: Vec<tau_proto::ToolSpec>,
     /// Authorized and selected ordinary tool metadata.
@@ -2792,13 +2792,6 @@ impl Harness {
         }
         let selection = self.codemode_selection(model);
         let mode = selection.mode;
-        let (prompt_fragments, tool_prompt_fragments) = self
-            .gather_prompt_fragment_groups_for_role_snapshot(
-                selection,
-                role_name,
-                providers,
-                effective_tool_names,
-            );
         let visible_workdir_contributors = providers
             .iter()
             .copied()
@@ -2875,6 +2868,9 @@ impl Harness {
                 .map(|entry| entry.name.to_string()),
         )
         .with_parallel_tool_calls(parallel);
+        // During discovery refresh the snapshot is frozen, but catalog
+        // eligibility still consults the live registry. Record actual owners.
+        let mut catalog_shell_owners = HashMap::new();
         capabilities.tools.exec_only = mode == Codemode::ExecOnly;
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             capabilities.tools.exec_scheme = selection.interpreter == Interpreter::Scheme;
@@ -2892,6 +2888,10 @@ impl Harness {
                         .resolve_provider(spec.name.as_str())?;
                     let projection = self.exec_eligible(spec, provider, agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
+                    if spec.tags.iter().any(|tag| tag.as_str() == "shell:exec") {
+                        catalog_shell_owners
+                            .insert(spec.name.clone(), provider.connection_id.clone());
+                    }
                     // Same public names as the Python worker's is_bare_tool.
                     if selection.interpreter == Interpreter::Python
                         && matches!(
@@ -2954,6 +2954,14 @@ impl Harness {
                 capabilities.tools.exec_shell_command_arg = Some(command_arg);
             }
         }
+        let (prompt_fragments, tool_prompt_fragments) = self
+            .gather_prompt_fragment_groups_for_role_snapshot(
+                selection,
+                role_name,
+                providers,
+                effective_tool_names,
+                &catalog_shell_owners,
+            );
         if let Some(timing) = timing {
             timing.record(
                 MaterializationStage::FragmentsSkillsContext,
@@ -3079,6 +3087,7 @@ impl Harness {
         role_name: &str,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: &HashSet<ToolName>,
+        catalog_shell_owners: &HashMap<ToolName, tau_proto::ConnectionId>,
     ) -> (Vec<PromptFragment>, Vec<ToolPromptFragment>) {
         let (fragments, tool_fragments) = self
             .gather_sourced_prompt_fragment_groups_for_provider_snapshot(
@@ -3086,6 +3095,7 @@ impl Harness {
                 role_name,
                 providers,
                 Some(effective_tool_names),
+                catalog_shell_owners,
             );
         (
             sorted_prompt_fragments(fragments),
@@ -3119,6 +3129,7 @@ impl Harness {
             role_name,
             &providers,
             effective_tool_names.as_ref(),
+            &HashMap::new(),
         )
     }
 
@@ -3130,6 +3141,7 @@ impl Harness {
         role_name: &str,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: Option<&HashSet<ToolName>>,
+        catalog_shell_owners: &HashMap<ToolName, tau_proto::ConnectionId>,
     ) -> (Vec<SourcedPromptFragment>, Vec<SourcedToolPromptFragment>) {
         let provider_enabled = |provider: &tau_core::ToolProvider| {
             !provider.tool.is_route_backing_only()
@@ -3138,28 +3150,28 @@ impl Harness {
                     |names| names.contains(&provider.tool.name),
                 )
         };
-        let shell_workdir_visible = effective_tool_names.map_or_else(
-            || {
-                providers.iter().any(|provider| {
-                    provider_enabled(provider)
-                        && provider
-                            .tool
-                            .tags
-                            .iter()
-                            .any(|tag| tag.as_str() == "shell:workdir")
-                })
-            },
-            |_| {
-                providers.iter().copied().any(|provider| {
-                    provider_enabled(provider)
-                        && provider
-                            .tool
-                            .tags
-                            .iter()
-                            .any(|tag| tag.as_str() == "shell:workdir")
-                })
-            },
-        );
+        let shell_workdir_visible = providers.iter().any(|provider| {
+            provider_enabled(provider)
+                && provider
+                    .tool
+                    .tags
+                    .iter()
+                    .any(|tag| tag.as_str() == "shell:workdir")
+        });
+        let mut shell_aliases = HashMap::<_, BTreeSet<_>>::new();
+        for provider in providers {
+            let spec = &provider.tool;
+            if spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
+                && !self.is_model_hidden_tool(spec)
+                && (provider_enabled(provider)
+                    || catalog_shell_owners.get(&spec.name) == Some(&provider.connection_id))
+            {
+                shell_aliases
+                    .entry(&provider.connection_id)
+                    .or_default()
+                    .insert(self.tool_model_visible_name(spec).as_str());
+            }
+        }
         let mut fragments: Vec<_> = self
             .prompt_coordination
             .context_discovery
@@ -3177,10 +3189,28 @@ impl Harness {
             })
             .collect();
         let mut saw_shell_workdir_fragment = false;
-        fragments.retain(|sourced| {
-            let PromptFragmentSource::Extension { .. } = &sourced.source else {
+        fragments.retain_mut(|sourced| {
+            let PromptFragmentSource::Extension { connection_id } = &sourced.source else {
                 return true;
             };
+            if sourced.fragment.name == "shell.allowlist" {
+                let Some(aliases) = shell_aliases.get(connection_id) else {
+                    return false;
+                };
+                if sourced.fragment.template.trim().is_empty() {
+                    return false;
+                }
+                let aliases = aliases
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                sourced.fragment.template = tau_proto::PromptContent::new(format!(
+                    "### Shell command allowlist ({aliases})\n\n{}",
+                    sourced.fragment.template.as_str()
+                ));
+                return true;
+            }
             if sourced.fragment.name != "shell.workdir" {
                 return true;
             }

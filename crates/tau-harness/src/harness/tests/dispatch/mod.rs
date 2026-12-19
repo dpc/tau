@@ -3064,6 +3064,7 @@ mod queued_user_prompt;
 mod rendered_previews;
 mod runtime_scheduling;
 mod session_lifecycle;
+mod shell_allowlist;
 mod shutdown_tool;
 mod status_reporting;
 mod tool_delivery_receipts;

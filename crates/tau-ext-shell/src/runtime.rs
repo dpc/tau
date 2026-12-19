@@ -338,13 +338,12 @@ impl ShellRuntime {
                     prompt_fragment: None,
                 })?;
         }
-        if previous_allowlist_prompt != self.config.shell.allowlist_prompt_fragment() {
-            self.send(HarnessInputMessage::emit_with_persist(
-                Event::ExtPromptFragmentPublish(tau_proto::ExtPromptFragmentPublish {
-                    fragment: crate::shell_workdir_prompt_fragment(&self.config.shell),
-                }),
-                false,
-            ))?;
+        let allowlist_prompt = self.config.shell.allowlist_prompt_fragment();
+        if previous_allowlist_prompt != allowlist_prompt {
+            self.tx
+                .publish_prompt_fragment(crate::shell_allowlist_prompt_fragment(
+                    allowlist_prompt.unwrap_or_default(),
+                ))?;
         }
         tracing::info!(
             target: "tau_ext_shell",

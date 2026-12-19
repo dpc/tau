@@ -48,6 +48,8 @@ struct HarnessConstructionInputs {
 #[cfg(any(test, feature = "echo-agent"))]
 pub(crate) struct InProcessTool {
     pub(crate) name: &'static str,
+    /// Namespace supplied in the initial Configure, as for supervised tools.
+    pub(crate) tool_prefix: Option<tau_proto::ToolNamePrefix>,
     pub(crate) runner: fn(UnixStream, UnixStream, PathBuf) -> Result<(), String>,
 }
 struct HarnessBaseParts {
@@ -593,7 +595,7 @@ impl Harness {
                             kind: ClientKind::Tool,
                             peer_capabilities: Default::default(),
                             build_identity: None,
-                            tool_prefix: None,
+                            tool_prefix: tool.tool_prefix,
                             require: true,
                             respawn_allowed: true,
                             pid: Some(own_pid),

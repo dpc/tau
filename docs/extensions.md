@@ -650,14 +650,17 @@ environment, `PATH`, or resolved executables; fixed internal subprocesses such
 as `grep`'s `rg` are excluded. This is a best-effort guardrail, not a sandbox or
 security boundary.
 
-When `allowlist` is present, core-shell also adds its effective typed
-`command_glob`/`command_regex` and `workdir` selector pairs plus optional
-descriptions to the model's system prompt. The prompt sorts and de-duplicates complete presentation
-entries, but enforcement still evaluates the authored rules as configured.
-Both selectors in one displayed pair must match. An explicit empty list renders
-`none (all shell commands are denied)`; omission leaves the existing shell
-workdir guidance unchanged. Selector strings use JSON escaping, including
-`\u007b` and `\u007d` for braces, so patterns remain literal prompt content.
+Tau adds an allowlist section to the system prompt only if you configure
+`allowlist` and the shell instance's commands are available directly or through
+the `exec` catalog. The heading lists the instance's reachable command aliases.
+Tau shows the effective selector pairs (`command_glob` or `command_regex`, paired
+with `workdir`) and any descriptions. Both selectors in a pair must match. Tau
+sorts and deduplicates complete entries for display and evaluates the authored
+rules as configured.
+An explicit empty list appears as `none (all shell commands are denied)`.
+Omit `allowlist` to leave out the section. Shell workdir guidance is independent.
+Tau uses JSON escapes in selector strings, including `\u007b` and `\u007d` for
+braces, to keep patterns literal in the prompt.
 
 Configured extension processes are trusted local executables with the user's OS
 authority. Tau limits their protocol authority and injects only declared
