@@ -222,8 +222,9 @@ now use generic `Emit` publication, immutable authenticated
 publisher snapshots, source-aware admission, and downstream processing as
 required by
 [SPEC-peer-event-publication](../../../specs/SPEC-peer-event-publication.md).
-The metadata slice covers request-to-canonical publication; rejection outcomes
-remain unspecified and preserve silent rejection.
+For correlated metadata sets, the harness tracks the requesting extension
+connection through canonical interception so it can return pre-acceptance
+refusals to that connection.
 UI extension-counter inspection uses the dedicated
 `ui_debug_event_stats_request` message with attached-socket-UI authority and a
 directed, non-published notice result. Immediate-UI launches enable a process-local

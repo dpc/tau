@@ -758,6 +758,21 @@ fn locked_retired_metadata_target_rejects_direct_and_retargeted_facts() {
     let live_before = fs::read(&live_journal).expect("read live journal");
     let retired_before = fs::read(&retired_journal).expect("read retired journal");
 
+    let sender =
+        connect_ready_configured_extension(&mut h, "writer", "writer", tau_proto::ClientKind::Tool);
+    let Event::AgentMetadataSet(mut set) = metadata_set(&retired, "correlated") else {
+        unreachable!()
+    };
+    set.mutation_id = Some(tau_proto::AgentMetadataMutationId::parse("locked").expect("token"));
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("writer"),
+        Event::AgentMetadataSetRequest(set),
+    )
+    .expect("request");
+    await_cold_storage(&mut h, &retired);
+    assert!(sender.lock().expect("frames").iter().any(|item| matches!(&item.frame,
+        HarnessOutputMessage::AgentMetadataSetRejected(r) if r.agent_id == retired && r.mutation_id.as_str() == "locked" && r.error.contains("failed to access unloaded agent"))));
+
     h.publish_event(None, metadata_set(&retired, "direct"));
     h.publish_event(None, metadata_unset(&retired, "direct"));
     let interceptor = intercept(

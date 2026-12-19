@@ -63,6 +63,51 @@ fn installed(h: &Harness, agent: &AgentId) -> Vec<u64> {
         .collect()
 }
 
+/// A refused intercepted setter cannot trigger a scan, survive replay or
+/// send a late failure to a replacement instance.
+#[test]
+fn rejected_workdir_set_has_no_discovery_or_replay_effect() {
+    let tmp = TempDir::new().expect("state");
+    let mut h = setup(&tmp);
+    let id = load(&mut h);
+    bind(&mut h, &id, &tmp);
+    ready_source(&mut h, &id, "one");
+    connect_snapshot_interceptor(&mut h, tau_proto::EventName::AGENT_METADATA_SET);
+    let key = tau_proto::AgentMetadataKey::new("ext_one_cwd");
+    let source = crate::test_connection_id("one");
+    h.handle_extension_event_inner(
+        &source,
+        Event::AgentMetadataSetRequest(tau_proto::AgentMetadataSet {
+            agent_id: id.clone(),
+            key: key.clone(),
+            value: tau_proto::CborValue::Text("/refused".to_owned()),
+            mutation_id: Some(tau_proto::AgentMetadataMutationId::parse("refused").expect("token")),
+            inheritable: true,
+        }),
+    )
+    .expect("request");
+    h.handle_disconnect(&source);
+    let successor =
+        connect_ready_configured_extension(&mut h, "new-one", "one", tau_proto::ClientKind::Tool);
+    reject_next_semantic_admission(&h);
+    pass(&mut h);
+    h.handle_publication_capacity_ready();
+    assert!(successor.lock().expect("sink").iter().all(|item| !matches!(
+        &item.frame,
+        HarnessOutputMessage::AgentMetadataSetRejected(_)
+    )));
+    assert!(h.next_discovery_refresh_deadline().is_none());
+    assert!(
+        !h.session_runtime
+            .agent_store
+            .agent(&id)
+            .expect("agent")
+            .metadata()
+            .contains_key(&key)
+    );
+    assert!(!h.session_runtime.agent_store.snapshot_agent_events_for_test(id.as_str()).expect("events").iter().any(|r| matches!(&r.event, Event::AgentMetadataSet(set) | Event::AgentMetadataSetRequest(set) if set.key == key)));
+}
+
 #[test]
 fn deferred_install_cannot_overtake_committed_metadata() {
     for successful_scan in [false, true] {

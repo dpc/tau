@@ -447,6 +447,7 @@ pub(crate) fn dispatch_message<State>(
         | tau_proto::HarnessOutputMessage::Socket(_)
         | tau_proto::HarnessOutputMessage::BlobResult(_)
         | tau_proto::HarnessOutputMessage::SkillRead(_)
+        | tau_proto::HarnessOutputMessage::AgentMetadataSetRejected(_)
         | tau_proto::HarnessOutputMessage::SkillCatalogAccepted(_)
         | tau_proto::HarnessOutputMessage::CliMessageResult(_)
         | tau_proto::HarnessOutputMessage::ExternalAgentMessageResult(_)

@@ -742,6 +742,92 @@ fn workdir_setter_waits_for_committed_metadata_without_a_separate_notice() {
     writer.flush().expect("flush");
 }
 
+/// A directed refusal releases the setter after exactly one terminal, even
+/// if cancellation raced admission. Mismatched refusals must not steal it.
+#[test]
+fn workdir_setter_rejection_is_correlated_and_releases_reservation() {
+    let temp = TempDir::new().expect("tempdir");
+    let (mut reader, mut writer) = spawn_extension();
+    drain_startup(&mut reader);
+    for call_id in ["refused", "cancelled", "accepted"] {
+        writer
+            .write_event(&tool_started(
+                call_id,
+                WORKDIR_TOOL_NAME,
+                cbor_text_map(vec![("path", temp.path().to_str().expect("utf8"))]),
+                "agent-cd-reject",
+            ))
+            .expect("setter");
+        writer.flush().expect("flush");
+        let event = reader.read_event().expect("read").expect("request");
+        let Event::AgentMetadataSetRequest(set) = event else {
+            panic!("expected request, got {event:?}");
+        };
+        let rejection = tau_proto::AgentMetadataSetRejected {
+            agent_id: set.agent_id.clone(),
+            key: set.key.clone(),
+            mutation_id: set.mutation_id.clone().expect("token"),
+            error: "store full".to_owned(),
+        };
+        if call_id == "accepted" {
+            for wrong in [
+                tau_proto::AgentMetadataSetRejected {
+                    key: tau_proto::AgentMetadataKey::new("ext_other_cwd"),
+                    ..rejection.clone()
+                },
+                tau_proto::AgentMetadataSetRejected {
+                    agent_id: tau_proto::AgentId::parse("other").expect("agent"),
+                    ..rejection.clone()
+                },
+                tau_proto::AgentMetadataSetRejected {
+                    mutation_id: tau_proto::AgentMetadataMutationId::parse("other").expect("token"),
+                    ..rejection.clone()
+                },
+            ] {
+                writer
+                    .write_frame(&HarnessOutputMessage::AgentMetadataSetRejected(wrong))
+                    .expect("unrelated refusal");
+            }
+            writer
+                .write_event(&Event::AgentMetadataSet(set))
+                .expect("commit");
+        } else {
+            if call_id == "cancelled" {
+                writer
+                    .write_event(&Event::ToolCancelRequest(ToolCancelRequest {
+                        target_call_id: tau_proto::ToolCallId::new(call_id),
+                    }))
+                    .expect("cancel");
+            }
+            for _ in 0..2 {
+                writer
+                    .write_frame(&HarnessOutputMessage::AgentMetadataSetRejected(
+                        rejection.clone(),
+                    ))
+                    .expect("refusal");
+            }
+        }
+        writer.flush().expect("flush");
+        match reader.read_event().expect("read").expect("terminal") {
+            Event::ToolError(error) if call_id == "refused" => {
+                assert_eq!(error.call_id.as_str(), call_id);
+                assert!(error.explanation().contains("store full"));
+            }
+            Event::ToolCancelled(cancelled) if call_id == "cancelled" => {
+                assert_eq!(cancelled.call_id.as_str(), call_id)
+            }
+            Event::ToolResult(result) if call_id == "accepted" => {
+                assert_eq!(result.call_id.as_str(), call_id)
+            }
+            other => panic!("unexpected terminal for {call_id}: {other:?}"),
+        }
+    }
+    writer
+        .write_frame(&disconnect_frame(None))
+        .expect("disconnect");
+    writer.flush().expect("flush");
+}
+
 /// One agent and instance may have only one outstanding persistent setter.
 #[test]
 fn overlapping_same_agent_workdir_setter_is_rejected_until_first_commit() {

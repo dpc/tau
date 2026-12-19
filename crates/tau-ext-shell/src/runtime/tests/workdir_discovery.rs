@@ -231,6 +231,14 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
                 false,
             )
             .expect("metadata echo");
+        runtime
+            .handle_metadata_set_rejected(&tau_proto::AgentMetadataSetRejected {
+                agent_id: agent_id.clone(),
+                key: runtime.cwd_state.key(),
+                mutation_id: mutation.clone(),
+                error: "late refusal".to_owned(),
+            })
+            .expect("ignore refusal after echo");
         let key = runtime.cwd_state.key();
         let change = match later {
             Some(path) => Event::AgentMetadataSet(tau_proto::AgentMetadataSet {

@@ -559,6 +559,9 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
         HarnessOutputMessage::Socket(_) => "message.socket".to_owned(),
         HarnessOutputMessage::BlobResult(_) => "message.blob_result".to_owned(),
         HarnessOutputMessage::SkillRead(_) => "message.skill_read".to_owned(),
+        HarnessOutputMessage::AgentMetadataSetRejected(_) => {
+            "message.agent_metadata_set_rejected".to_owned()
+        }
         HarnessOutputMessage::SkillCatalogAccepted(_) => {
             "message.skill_catalog_accepted".to_owned()
         }

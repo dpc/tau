@@ -25,7 +25,7 @@ and cross-harness agents do not gain implicit workdir inheritance.
 
 The model-facing `workdir` tool replaces persistent `cd`. Omitting `path` reads
 the remembered path and status. Providing `path` validates and canonicalizes an
-existing directory, then completes only after the matching metadata commit and
+existing directory, then succeeds only after the matching metadata commit and
 the source-local discovery replacement is durably installed. At
 most one setter may be pending for an agent and instance. The request carries an
 opaque correlation id echoed by the committed fact, so an unrelated same-value

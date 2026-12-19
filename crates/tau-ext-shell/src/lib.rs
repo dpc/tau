@@ -1298,6 +1298,12 @@ fn run_shell_manual_loop(
         runtime.state_mut().drain_ordered_starts()?;
         match runtime.try_recv()? {
             tau_client::ManualRuntimePoll::Message(message) => {
+                if let tau_proto::HarnessOutputMessage::AgentMetadataSetRejected(rejection) =
+                    message
+                {
+                    runtime.state().handle_metadata_set_rejected(&rejection)?;
+                    continue;
+                }
                 if let tau_proto::HarnessOutputMessage::SkillCatalogAccepted(id) = message {
                     runtime.state_mut().accept_catalog(id);
                     continue;

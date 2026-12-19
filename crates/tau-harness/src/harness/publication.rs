@@ -2926,6 +2926,13 @@ impl Harness {
         let append_outcome = match append_result {
             Ok(append_outcome) => append_outcome,
             Err(error) => {
+                if let Event::AgentMetadataSet(set) = &event {
+                    self.reject_metadata_set(
+                        peer_context.metadata_requester.as_deref(),
+                        set,
+                        error.to_string(),
+                    );
+                }
                 let rejected_operator_unload = matches!(&event, Event::SessionAgentUnloaded(unloaded)
                         if self.agent_runtime.agent_registry.pending_operator_unloads
                             .contains_key(&unloaded.agent_id));

@@ -739,6 +739,18 @@ impl ShellRuntime {
         Ok(())
     }
 
+    /// Settle a rejected setter without changing the committed cwd or starting
+    /// discovery.
+    pub(crate) fn handle_metadata_set_rejected(
+        &self,
+        rejection: &tau_proto::AgentMetadataSetRejected,
+    ) -> tau_client::ClientResult<()> {
+        if let Some(pending) = self.cwd_state.rejected_pending_workdir_result(rejection) {
+            self.send_pending_workdir_error(pending, &rejection.error)?;
+        }
+        Ok(())
+    }
+
     fn send_pending_workdir_error(
         &self,
         pending: crate::cwd_state::CompletedPendingWorkdir,

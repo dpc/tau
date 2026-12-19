@@ -42,6 +42,139 @@ fn metadata_commits(h: &Harness) -> Vec<(Option<tau_proto::ConnectionId>, Event)
     commits
 }
 
+fn rejections(sink: &Arc<Mutex<Vec<RoutedFrame>>>) -> Vec<tau_proto::AgentMetadataSetRejected> {
+    sink.lock()
+        .expect("sink")
+        .iter()
+        .filter_map(|item| match &item.frame {
+            HarnessOutputMessage::AgentMetadataSetRejected(rejection) => Some(rejection.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+}
+
+/// Capacity refusal settles exactly one attempt; a later wake must not
+/// overwrite newer state.
+#[test]
+fn metadata_full_rejects_only_the_requester_without_retry() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let sender = connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "stable-requester",
+        tau_proto::ClientKind::Tool,
+    );
+    let other = connect_ready_configured_extension(
+        &mut h,
+        "observer",
+        "observer",
+        tau_proto::ClientKind::Tool,
+    );
+    let source = crate::test_connection_id("requester");
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event_inner(&source, set_request(&agent_id, "refused", Some("first")))
+        .expect("request");
+    assert!(matches!(
+        metadata_commits(&h).as_slice(),
+        [(_, Event::AgentMetadataSetRequest(_))]
+    ));
+    h.handle_extension_event_inner(&source, set_request(&agent_id, "newer", Some("second")))
+        .expect("newer request");
+    h.handle_publication_capacity_ready();
+    assert!(
+        matches!(metadata_commits(&h).as_slice(), [_, (_, Event::AgentMetadataSetRequest(_)), (_, Event::AgentMetadataSet(set))] if set.value == CborValue::Text("newer".to_owned()))
+    );
+    assert!(rejections(&other).is_empty());
+    assert!(
+        matches!(rejections(&sender).as_slice(), [r] if r.agent_id == agent_id && r.key.as_str() == "ext_test_value" && r.mutation_id.as_str() == "first" && !r.error.is_empty())
+    );
+}
+
+fn park_correlated_metadata_request(
+    h: &mut Harness,
+    agent_id: &tau_proto::AgentId,
+) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let sender = connect_ready_configured_extension(
+        h,
+        "requester",
+        "stable-requester",
+        tau_proto::ClientKind::Tool,
+    );
+    connect_test_tool(h, "interceptor");
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_METADATA_SET_REQUEST,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("requester"),
+        set_request(agent_id, "small", Some("token")),
+    )
+    .expect("request");
+    sender
+}
+
+/// Shutdown commits the parked observation, but refuses the mutation
+/// while the original requester can still receive a directed outcome.
+#[test]
+fn shutdown_refuses_parked_metadata_request() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let sender = park_correlated_metadata_request(&mut h, &agent_id);
+    h.session_runtime.current_session_generation = h
+        .session_runtime
+        .current_session_generation
+        .saturating_next();
+    h.quiesce_synchronized_publications_for_shutdown();
+    assert!(matches!(
+        metadata_commits(&h).as_slice(),
+        [(_, Event::AgentMetadataSetRequest(_))]
+    ));
+    assert!(
+        matches!(rejections(&sender).as_slice(), [r] if r.agent_id == agent_id && r.mutation_id.as_str() == "token")
+    );
+}
+
+/// An interceptor may change the value, but validation errors still go to
+/// the original writer with its original correlation.
+#[test]
+fn metadata_rejects_oversized_intercepted_value() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let sender = park_correlated_metadata_request(&mut h, &agent_id);
+    let replacement = set_request(
+        &agent_id,
+        &"x".repeat(tau_proto::MAX_AGENT_METADATA_VALUE_BYTES + 1),
+        None,
+    );
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(Some(Box::new(replacement))),
+        })),
+    )
+    .expect("replace");
+    assert!(matches!(
+        metadata_commits(&h).as_slice(),
+        [(_, Event::AgentMetadataSetRequest(_))]
+    ));
+    assert!(
+        matches!(rejections(&sender).as_slice(), [r] if r.agent_id == agent_id && r.mutation_id.as_str() == "token" && r.error.contains("64 KiB"))
+    );
+}
+
 /// A configured extension request commits before a separate harness-authored
 /// canonical fact carrying the validated payload.
 #[test]

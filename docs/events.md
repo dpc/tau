@@ -527,7 +527,8 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
 - **`agent.metadata_set_request`** / **`agent.metadata_unset_request`** —
   Transient-by-default mutation requests accepted from configured extensions and
   attached socket UIs. Valid requests produce separate harness-authored canonical
-  facts; invalid requests currently have no successor.
+  facts. If the harness definitively refuses a correlated extension set before
+  acceptance, it sends `AgentMetadataSetRejected` to the requesting connection.
 - **`agent.metadata_set`** / **`agent.metadata_unset`** — Durable,
   interceptable harness-authored per-agent metadata facts. Keys are strings, values are
   arbitrary CBOR capped at 64 KiB, and `metadata_set` carries an optional opaque

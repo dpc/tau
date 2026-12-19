@@ -349,6 +349,8 @@ pub(super) enum StartGuard {
 /// Source and timing metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Reply address only; canonical metadata remains harness-authored.
+    pub(super) metadata_requester: Option<Box<AuthenticatedExtensionPublication>>,
     /// Journal occurrence represented by this transient terminal display.
     pub(super) derived_agent_observation: Option<tau_proto::ObservationId>,
     /// Original report selection, never inherited by derived events.
@@ -403,6 +405,8 @@ impl PeerPublicationContext {
 /// Inputs that survive setup until the generic publish dispatcher takes
 /// ownership.
 struct EnqueuePublishOptions {
+    /// Original extension awaiting a correlated metadata outcome.
+    metadata_requester: Option<Box<AuthenticatedExtensionPublication>>,
     /// Canonical terminal identity captured before queueing its projection.
     derived_agent_observation: Option<tau_proto::ObservationId>,
     /// Original report selection, never inherited by derived events.
@@ -450,6 +454,7 @@ impl EnqueuePublishOptions {
             prompt_acceptance: None,
             debug_sensitivity: DebugEventSensitivity::Ordinary,
             start_owner: None,
+            metadata_requester: None,
             message_acceptance: None,
             received_at: None,
             tool_cancellation_expiry: false,
@@ -2758,6 +2763,13 @@ impl Harness {
             must_pass: _,
             sync_head_for,
         } = deferred;
+        if let Event::AgentMetadataSet(set) = &event {
+            self.reject_metadata_set(
+                source.peer_context.metadata_requester.as_deref(),
+                set,
+                reason.to_owned(),
+            );
+        }
         self.reject_dropped_start(&source.peer_context);
         self.fail_passive_context_append(&event, reason);
         if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
@@ -3573,6 +3585,27 @@ impl Harness {
         );
     }
 
+    /// Carry a private refusal route through canonical interception without
+    /// transferring publisher identity or changing commit delivery.
+    pub(super) fn enqueue_metadata_set(
+        &mut self,
+        set: tau_proto::AgentMetadataSet,
+        requester: Option<&AuthenticatedExtensionPublication>,
+    ) {
+        let metadata_requester = requester
+            .filter(|_| set.mutation_id.is_some())
+            .cloned()
+            .map(Box::new);
+        self.enqueue_publish_inner(
+            Some(super::harness_connection_id()),
+            Event::AgentMetadataSet(set),
+            EnqueuePublishOptions {
+                metadata_requester,
+                ..EnqueuePublishOptions::new(true, false)
+            },
+        );
+    }
+
     /// Publish membership for the owner of the exact transient writer.
     pub(super) fn enqueue_retired_reload(
         &mut self,
@@ -3868,6 +3901,7 @@ impl Harness {
         }
         self.stamp_exec_terminal_parent(&mut event);
         let EnqueuePublishOptions {
+            metadata_requester,
             derived_agent_observation,
             report_route,
             exec,
@@ -3943,6 +3977,7 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            metadata_requester,
             derived_agent_observation,
             report_route,
             start_guard: match &event {

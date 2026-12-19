@@ -76,6 +76,9 @@ authoritative and fail closed until an explicit absolute setter repairs them.
 See
 [SPEC-agent-metadata-requests-and-canonical-facts](../../../specs/SPEC-agent-metadata-requests-and-canonical-facts.md).
 
+If a matching `AgentMetadataSetRejected` arrives before the echo, the setter
+returns an error or honors a pending cancellation. The cwd stays unchanged.
+The rejection must match the agent, key, and mutation id.
 A pending setter retains its matching live metadata echo until discovery
 installation. A delayed acknowledgement uses that echo and the latest
 cancellation state, even if another write has since changed the cached cwd.

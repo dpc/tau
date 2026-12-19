@@ -48,11 +48,11 @@ struct PendingWorkdirResult {
     awaiting_echo: bool,
     /// First live matching echo, independent of later cache changes.
     echo: Option<WorkdirValue>,
-    /// Cancellation requested after emission, terminalized only on commit.
+    /// Cancellation requested after emission, settled on rejection or commit.
     cancel_requested: bool,
 }
 
-/// Terminal data snapshotted at a correlated commit while the setter
+/// Terminal data snapshotted at a correlated outcome while the setter
 /// reservation remains retained until checked terminal publication succeeds.
 #[derive(Clone)]
 pub(crate) struct CompletedPendingWorkdir {
@@ -66,6 +66,19 @@ pub(crate) struct CompletedPendingWorkdir {
     pub(crate) report_canonical_path: bool,
     /// Whether cancellation was requested after metadata emission.
     pub(crate) cancel_requested: bool,
+}
+
+impl PendingWorkdirResult {
+    /// Preserve the reservation until checked terminal publication succeeds.
+    fn completion(&self, matched_request: bool) -> CompletedPendingWorkdir {
+        CompletedPendingWorkdir {
+            matched_request,
+            report_canonical_path: self.report_canonical_path,
+            cancel_requested: self.cancel_requested,
+            identity: self.identity.clone(),
+            lock_wait_duration_seconds: self.lock_wait_duration_seconds,
+        }
+    }
 }
 
 /// Cloneable, instance-scoped cache of committed per-agent workdirs and pending
@@ -541,15 +554,28 @@ impl CwdState {
             _ => None,
         };
         Some((
-            CompletedPendingWorkdir {
-                matched_request: cwd.as_ref() == Some(&pending.expected_cwd),
-                report_canonical_path: pending.report_canonical_path,
-                cancel_requested: pending.cancel_requested,
-                identity: pending.identity.clone(),
-                lock_wait_duration_seconds: pending.lock_wait_duration_seconds,
-            },
+            pending.completion(cwd.as_ref() == Some(&pending.expected_cwd)),
             cwd,
         ))
+    }
+
+    /// A refusal can settle an emitted request only before its first live echo.
+    pub(crate) fn rejected_pending_workdir_result(
+        &self,
+        rejection: &tau_proto::AgentMetadataSetRejected,
+    ) -> Option<CompletedPendingWorkdir> {
+        if rejection.key != self.key() {
+            return None;
+        }
+        let pending = self
+            .pending_workdir_by_agent
+            .lock()
+            .expect("workdir setter map lock poisoned");
+        let setter = pending.get(&rejection.agent_id)?;
+        (setter.awaiting_echo
+            && setter.echo.is_none()
+            && setter.mutation_id == rejection.mutation_id)
+            .then(|| setter.completion(false))
     }
 
     /// Consume a pending setter because it can no longer complete successfully.

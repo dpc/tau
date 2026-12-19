@@ -12,6 +12,14 @@ The harness rejects 29.x extensions before Configure. Upgrade both harnesses
 for inter-session messaging. UI attachment remains best-effort across majors;
 upgrade the UI for blob operations.
 
+If you send metadata sets with a mutation id, handle
+`HarnessOutputMessage::AgentMetadataSetRejected` in your receive loop. If you
+use the SDK runner, register a handler with `ExtensionBuilder::on_output_message`.
+Match the agent, key, and mutation id to the original request. Surface the
+error without automatically retrying the rejected write. Keep using live
+canonical facts for successful writes and keep your existing handling for
+uncertain outcomes.
+
 Use `BlobOp::Open { key }` and remove `report_missing` from your calls.
 `Open` returns `BlobError::NotFound` only after it confirms the blob is absent.
 It still reports integrity, permission, and I/O failures separately. `Stat`

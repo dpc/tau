@@ -26,7 +26,7 @@ release through the backend that granted them. A swap that wins before a
 queued grant cancels the old waiter. Disabling locking revokes pending manual
 updates even if locking is re-enabled before they register.
 
-The top-level `workdir(path)` setter completes only after the matching committed
+The top-level `workdir(path)` setter succeeds only after the matching committed
 per-agent cwd fact. Call-local shell cwd arguments never update that metadata.
 Relative filesystem-tool paths are resolved against the admission-time
 remembered cwd. The same cwd snapshot determines automatic locks and remains in

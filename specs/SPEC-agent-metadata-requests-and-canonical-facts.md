@@ -5,9 +5,7 @@
 This specification implements the request-to-canonical-fact portion of the
 agent metadata row in
 [SPEC-peer-event-publication](SPEC-peer-event-publication.md).
-Validation failures retain the established behavior: the committed request has
-no canonical successor. A typed or directed rejection interface is not yet
-specified and remains outside this migration slice.
+A rejected request has no canonical successor.
 
 ## Record justification
 
@@ -46,10 +44,15 @@ name. A set request carrying `mutation_id` is must-pass. Replacement preserves
 its agent id, key, mutation id, and inheritance flag while allowing the value
 to change. Request replacements commit before downstream validation and may
 therefore have no canonical successor. Interception alone cannot drop or
-retarget a correlated request. Downstream validation, stale-source rejection,
-or store failure may still produce no canonical echo while rejection outcomes
-remain outside this migration slice. These are the existing canonical-set
-identity protections applied at the request boundary.
+retarget a correlated request. The canonical set preserves the same identity.
+
+If the harness definitively refuses a correlated extension set before
+acceptance, it sends `AgentMetadataSetRejected` with the original agent, key,
+and mutation id, plus the error. This covers a full admission queue as well as
+definite validation or storage refusals. The harness sends the message only to
+the original extension connection if it is still live. The harness neither
+retries nor journals the refusal. This message does not apply to UI or
+uncorrelated requests, uncertain outcomes, or failures after acceptance.
 
 Canonical metadata facts retain their existing interception behavior. This
 slice does not make them generally immutable or must-pass.
@@ -72,10 +75,12 @@ recorded metadata mutations, including their recorded correlation ids, after
 the snapshot. Consumers distinguish history from live commit echoes using the
 delivery's replay marker, not the presence of a mutation id.
 
-`tau-ext-shell` sends explicit transient set requests and completes setters
-only after receiving the correlated canonical commit. Its subscriptions,
-runtime cache, restored fixtures, and inherited metadata continue to consume
-canonical facts. Internal harness metadata publication remains canonical.
+`tau-ext-shell` sends explicit transient set requests. A setter succeeds only
+after the correlated canonical commit and any required discovery installation.
+On a matching refusal, the pending setter returns an error or honors a pending
+cancellation. Shell subscriptions, the runtime cache, restored fixtures, and
+inherited metadata continue to consume canonical facts. Internal harness
+metadata publication remains canonical.
 
 This contract does not change extension kind assignment, Tool-versus-Action/Core
 semantics, the general publisher delivery envelope, or any other authority row.

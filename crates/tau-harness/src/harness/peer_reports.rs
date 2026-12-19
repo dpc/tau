@@ -891,6 +891,13 @@ impl Harness {
             // semantics. Explicitly process-global declarations and
             // current-state reports continue below under exact
             // connection/instance checks.
+            if let Event::AgentMetadataSetRequest(set) = event {
+                self.reject_metadata_set(
+                    peer_context.extension.as_ref(),
+                    set,
+                    "session ended before metadata admission".to_owned(),
+                );
+            }
             self.discard_peer_activation_reservation(peer_context);
             return;
         }
@@ -1149,6 +1156,54 @@ impl Harness {
         }
     }
 
+    fn metadata_requester_is_current(
+        &self,
+        extension: &interception::AuthenticatedExtensionPublication,
+    ) -> bool {
+        self.extensions
+            .entries
+            .get(&extension.source)
+            .is_some_and(|entry| {
+                entry.connection_id == extension.source
+                    && entry.instance_id == extension.instance_id
+                    && entry.name == extension.publisher
+                    && entry.kind == extension.kind
+                    && entry.state != ExtensionState::Disconnected
+            })
+            && self
+                .runtime_io
+                .bus
+                .connection(&extension.source)
+                .is_some_and(|connection| connection.origin != ConnectionOrigin::Socket)
+    }
+
+    /// Settle only definite pre-acceptance refusals, never an asynchronous
+    /// persistence failure after the metadata has been folded.
+    pub(super) fn reject_metadata_set(
+        &mut self,
+        requester: Option<&interception::AuthenticatedExtensionPublication>,
+        set: &tau_proto::AgentMetadataSet,
+        error: String,
+    ) {
+        let (Some(extension), Some(mutation_id)) = (requester, &set.mutation_id) else {
+            return;
+        };
+        if self.metadata_requester_is_current(extension) {
+            let _ = self.runtime_io.bus.send_to(
+                &extension.source,
+                None,
+                HarnessOutputMessage::AgentMetadataSetRejected(
+                    tau_proto::AgentMetadataSetRejected {
+                        agent_id: set.agent_id.clone(),
+                        key: set.key.clone(),
+                        mutation_id: mutation_id.clone(),
+                        error,
+                    },
+                ),
+            );
+        }
+    }
+
     /// Validate one committed metadata request and publish its canonical fact.
     ///
     /// Extension requests retain their exact configured connection generation
@@ -1163,21 +1218,7 @@ impl Harness {
         event: &Event,
     ) {
         let source_is_current = if let Some(extension) = peer_context.extension.as_ref() {
-            self.extensions
-                .entries
-                .get(&extension.source)
-                .is_some_and(|entry| {
-                    entry.connection_id == extension.source
-                        && entry.instance_id == extension.instance_id
-                        && entry.name == extension.publisher
-                        && entry.kind == extension.kind
-                        && entry.state != ExtensionState::Disconnected
-                })
-                && self
-                    .runtime_io
-                    .bus
-                    .connection(&extension.source)
-                    .is_some_and(|connection| connection.origin != ConnectionOrigin::Socket)
+            self.metadata_requester_is_current(extension)
         } else {
             source.is_some_and(|source_id| self.is_attached_socket_ui(source_id))
         };
@@ -1186,10 +1227,12 @@ impl Harness {
         }
         let canonical = match event {
             Event::AgentMetadataSetRequest(set) => {
-                if self.validate_agent_metadata_set(set).is_err() {
-                    return;
+                let requester = peer_context.extension.as_ref();
+                match self.validate_agent_metadata_set(set) {
+                    Ok(()) => self.enqueue_metadata_set(set.clone(), requester),
+                    Err(error) => self.reject_metadata_set(requester, set, error),
                 }
-                Event::AgentMetadataSet(set.clone())
+                return;
             }
             Event::AgentMetadataUnsetRequest(unset) => {
                 if self.validate_agent_metadata_unset(unset).is_err() {

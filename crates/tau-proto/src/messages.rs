@@ -1926,6 +1926,20 @@ impl HarnessInputMessage {
     }
 }
 
+/// Definite refusal before accepting a configured extension's correlated
+/// metadata set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentMetadataSetRejected {
+    /// Original metadata target.
+    pub agent_id: crate::AgentId,
+    /// Original key within the agent.
+    pub key: crate::AgentMetadataKey,
+    /// Caller-supplied correlation token.
+    pub mutation_id: crate::AgentMetadataMutationId,
+    /// Diagnostic from validation or storage admission.
+    pub error: String,
+}
+
 /// Messages the harness sends to connected peers (UI clients and extensions).
 ///
 /// Event delivery is represented by [`HarnessOutputMessage::Deliver`]. The
@@ -1934,6 +1948,8 @@ impl HarnessInputMessage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "message", content = "payload", rename_all = "snake_case")]
 pub enum HarnessOutputMessage {
+    /// Terminal refusal directed only to the requesting extension connection.
+    AgentMetadataSetRejected(AgentMetadataSetRejected),
     /// The correlated snapshot was installed. Promote this owner's staged scan
     /// without promoting earlier dropped or superseded declarations.
     SkillCatalogAccepted(crate::skill_catalog::CatalogId),

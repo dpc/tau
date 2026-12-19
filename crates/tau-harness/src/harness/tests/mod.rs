@@ -149,6 +149,9 @@ impl TestProtocolItem {
 
     fn from_output_message(message: HarnessOutputMessage) -> Self {
         match message {
+            HarnessOutputMessage::AgentMetadataSetRejected(_) => {
+                panic!("metadata tests inspect directed frames")
+            }
             HarnessOutputMessage::SkillCatalogAccepted(_) => {
                 panic!("catalog tests inspect directed frames")
             }
