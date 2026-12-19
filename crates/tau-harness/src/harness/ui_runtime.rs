@@ -1514,30 +1514,13 @@ impl Harness {
                 .prompt_runtime
                 .pending_publish_completions
                 .get(cid)
-                .and_then(|completion| {
-                    let RetainedAgentPublish {
-                        publication: Some(publication),
-                        completion:
-                            AgentPublishCompletion::OwedCompactionFact {
-                                finished_prompt_to_clear,
-                                ..
-                            },
-                    } = completion
-                    else {
-                        return None;
-                    };
-                    let matches_transaction = match publication.approved_event.as_ref() {
-                        Event::AgentCompacted(outcome) => {
-                            outcome.agent_id == agent_id && outcome.transaction_id == transaction_id
-                        }
-                        Event::AgentStandaloneCompactionFailed(outcome) => {
-                            outcome.agent_id == agent_id && outcome.transaction_id == transaction_id
-                        }
-                        _ => false,
-                    };
-                    matches_transaction
-                        .then(|| finished_prompt_to_clear.clone())
-                        .flatten()
+                .filter(|retained| retained.matches_compaction_outcome(&agent_id, &transaction_id))
+                .and_then(|retained| match &retained.completion {
+                    AgentPublishCompletion::OwedCompactionFact {
+                        finished_prompt_to_clear,
+                        ..
+                    } => finished_prompt_to_clear.clone(),
+                    _ => None,
                 });
             self.publish_awaiting_cancelled_standalone_accounting(prompt_id);
             self.publish_event_for_agent_with_completion(

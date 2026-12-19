@@ -423,6 +423,33 @@ struct EnqueuePublishOptions {
     debug_sensitivity: DebugEventSensitivity,
     /// Optional single-event startup outcome owner.
     start_owner: Option<StartPhaseOwner>,
+    /// Directed message request awaiting acceptance.
+    message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
+    /// Explicit receipt cut, including a recovered receive with no live clock.
+    received_at: Option<PublicationReceipt>,
+    /// Whether a scheduled expiry owns this cancellation request.
+    tool_cancellation_expiry: bool,
+}
+
+impl EnqueuePublishOptions {
+    fn new(persist: bool, must_pass: bool) -> Self {
+        Self {
+            persist,
+            must_pass,
+            report_route: None,
+            exec: None,
+            reload: None,
+            ui_interaction: None,
+            sync_head_for: None,
+            admission: None,
+            prompt_acceptance: None,
+            debug_sensitivity: DebugEventSensitivity::Ordinary,
+            start_owner: None,
+            message_acceptance: None,
+            received_at: None,
+            tool_cancellation_expiry: false,
+        }
+    }
 }
 
 /// Source envelope retained through generic interception and commit.
@@ -989,6 +1016,31 @@ pub(super) struct RetainedAgentPublish {
 }
 
 impl RetainedAgentPublish {
+    /// An owed outcome belongs to its transaction even without a provider
+    /// route.
+    pub(super) fn matches_compaction_outcome(
+        &self,
+        agent_id: &tau_proto::AgentId,
+        transaction_id: &tau_proto::CompactionTransactionId,
+    ) -> bool {
+        let RetainedAgentPublish {
+            publication: Some(publication),
+            completion: AgentPublishCompletion::OwedCompactionFact { .. },
+        } = self
+        else {
+            return false;
+        };
+        match publication.approved_event.as_ref() {
+            Event::AgentCompacted(outcome) => {
+                &outcome.agent_id == agent_id && &outcome.transaction_id == transaction_id
+            }
+            Event::AgentStandaloneCompactionFailed(outcome) => {
+                &outcome.agent_id == agent_id && &outcome.transaction_id == transaction_id
+            }
+            _ => false,
+        }
+    }
+
     fn approved_response(&self) -> Option<&tau_proto::ProviderResponseFinished> {
         match self.publication.as_ref()?.approved_event.as_ref() {
             Event::ProviderResponseFinished(response) => Some(response),
@@ -3458,21 +3510,14 @@ impl Harness {
         event: Event,
         intent: super::codemode_routing::ExecPublication,
     ) {
+        let persist = false;
+        let must_pass = false;
         self.enqueue_publish_inner(
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
-                report_route: None,
                 exec: Some(Arc::new(intent)),
-                reload: None,
-                ui_interaction: None,
-                persist: false,
-                must_pass: false,
-                sync_head_for: None,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3492,17 +3537,8 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass,
                 sync_head_for,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3513,25 +3549,19 @@ impl Harness {
         reload: Arc<super::retired_agent_storage::ReloadTicket>,
         start: Option<tau_proto::StartOperationId>,
     ) {
+        let persist = true;
+        let must_pass = false;
         self.enqueue_publish_inner(
             Some(super::harness_connection_id()),
             Event::SessionAgentLoaded(reload.loaded.clone()),
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
                 reload: Some(reload),
-                ui_interaction: None,
-                persist: true,
-                must_pass: false,
-                sync_head_for: None,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
                 start_owner: start.map(|start_id| StartPhaseOwner {
                     start_id,
                     expected_phase: StartPhase::AwaitLoadedCommit,
                     expected_event: tau_proto::EventName::SESSION_AGENT_LOADED,
                 }),
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3549,17 +3579,8 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass,
-                sync_head_for: None,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
                 start_owner: Some(owner),
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3578,17 +3599,9 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass,
                 sync_head_for,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
                 start_owner: Some(owner),
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3607,17 +3620,9 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass,
                 sync_head_for,
-                admission: None,
-                prompt_acceptance: None,
                 debug_sensitivity,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3651,17 +3656,10 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass,
                 sync_head_for,
-                admission: None,
                 prompt_acceptance: Some(prompt_acceptance),
                 debug_sensitivity,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3680,17 +3678,9 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass,
                 sync_head_for,
                 admission: Some(admission),
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3701,21 +3691,15 @@ impl Harness {
         event: Event,
         route: super::message_routing::ReportRoute,
     ) {
+        let persist = true;
+        let must_pass = true;
         self.enqueue_publish_inner(
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
                 admission: Some(route.admission.clone()),
                 report_route: Some(Arc::new(route)),
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist: true,
-                must_pass: true,
-                sync_head_for: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
         );
     }
@@ -3730,33 +3714,15 @@ impl Harness {
     ) {
         // Unlike a prompt admission fact, a requested branch move is droppable.
         let must_pass = !matches!(event, Event::AgentHeadMoved(_));
+        let persist = true;
         self.enqueue_publish_inner(
             None,
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
                 ui_interaction: Some(Box::new(owner)),
-                persist: true,
-                must_pass,
                 sync_head_for: Some(sync),
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
-        );
-    }
-
-    fn enqueue_publish_inner(
-        &mut self,
-        source: Option<&tau_proto::ConnectionId>,
-        event: Event,
-        options: EnqueuePublishOptions,
-    ) {
-        self.enqueue_publish_inner_with_message_acceptance(
-            source, event, options, None, None, false,
         );
     }
 
@@ -3768,25 +3734,14 @@ impl Harness {
     ) {
         let event = Event::ToolCancelRequest(tau_proto::ToolCancelRequest { target_call_id });
         let persist = event.defaults_to_persist();
-        self.enqueue_publish_inner_with_message_acceptance(
+        let must_pass = false;
+        self.enqueue_publish_inner(
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist,
-                must_pass: false,
-                sync_head_for: None,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                tool_cancellation_expiry: true,
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
-            None,
-            None,
-            true,
         );
     }
 
@@ -3806,25 +3761,17 @@ impl Harness {
         message: tau_proto::AgentMessageReceived,
         received_at: Option<Instant>,
     ) {
-        self.enqueue_publish_inner_with_message_acceptance(
+        let persist = true;
+        let must_pass = false;
+        self.enqueue_publish_inner(
             Some(super::harness_connection_id()),
             Event::AgentMessageReceived(message),
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist: true,
-                must_pass: false,
-                sync_head_for: None,
-                admission: None,
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                received_at: Some(
+                    received_at.map_or(PublicationReceipt::Recovered, PublicationReceipt::Live),
+                ),
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
-            None,
-            Some(received_at.map_or(PublicationReceipt::Recovered, PublicationReceipt::Live)),
-            false,
         );
     }
 
@@ -3834,38 +3781,26 @@ impl Harness {
         event: Event,
         pending: super::message_acceptance::PendingMessageAcceptance,
     ) {
-        self.enqueue_publish_inner_with_message_acceptance(
+        let persist = true;
+        let must_pass = true;
+        self.enqueue_publish_inner(
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
-                report_route: None,
-                exec: None,
-                reload: None,
-                ui_interaction: None,
-                persist: true,
-                must_pass: true,
-                sync_head_for: None,
                 admission: Some(pending.admission.clone()),
-                prompt_acceptance: None,
-                debug_sensitivity: DebugEventSensitivity::Ordinary,
-                start_owner: None,
+                message_acceptance: Some(Box::new(pending)),
+                ..EnqueuePublishOptions::new(persist, must_pass)
             },
-            Some(Box::new(pending)),
-            None,
-            false,
         );
     }
 
     /// Common enqueue implementation with optional private acceptance
     /// correlation.
-    fn enqueue_publish_inner_with_message_acceptance(
+    fn enqueue_publish_inner(
         &mut self,
         source: Option<&tau_proto::ConnectionId>,
         mut event: Event,
         options: EnqueuePublishOptions,
-        message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
-        received_at: Option<PublicationReceipt>,
-        tool_cancellation_expiry: bool,
     ) {
         if !self.claim_print_terminal(&event) {
             return;
@@ -3883,6 +3818,9 @@ impl Harness {
             prompt_acceptance,
             debug_sensitivity,
             mut start_owner,
+            message_acceptance,
+            received_at,
+            tool_cancellation_expiry,
         } = options;
         if start_owner.is_none() {
             start_owner = self.start_phase_owner_for_event(&event);

@@ -252,25 +252,10 @@ impl Harness {
             .prompt_coordination
             .prompt_runtime
             .pending_publish_completions;
-        let matches_transaction = pending.get(cid).is_some_and(|completion| {
-            let RetainedAgentPublish {
-                publication: Some(publication),
-                completion: AgentPublishCompletion::OwedCompactionFact { .. },
-            } = completion
-            else {
-                return false;
-            };
-            match publication.approved_event.as_ref() {
-                Event::AgentCompacted(outcome) => {
-                    &outcome.agent_id == agent_id && &outcome.transaction_id == transaction_id
-                }
-                Event::AgentStandaloneCompactionFailed(outcome) => {
-                    &outcome.agent_id == agent_id && &outcome.transaction_id == transaction_id
-                }
-                _ => false,
-            }
-        });
-        if matches_transaction {
+        if pending
+            .get(cid)
+            .is_some_and(|retained| retained.matches_compaction_outcome(agent_id, transaction_id))
+        {
             pending.remove(cid);
         }
     }
