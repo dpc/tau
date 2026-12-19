@@ -104,7 +104,7 @@ fn shutdown_waits_for_committed_success_and_cold_resume_does_not_repeat_it() {
     park_shutdown_result(&mut h, &prompt);
     assert!(!h.ui_runtime.shutdown_requested);
     reject_next_semantic_admission(&h);
-    release_shutdown_result(&mut h);
+    release_intercepted_result(&mut h);
     assert!(!h.ui_runtime.shutdown_requested);
     assert!(!event_log_contains_any_source(&h, is_shutdown_result));
 
@@ -150,7 +150,7 @@ fn shutdown_commit_stops_publish_idle_inference_for_other_agents() {
     )
     .expect("admit second agent's input during interception");
 
-    release_shutdown_result(&mut h);
+    release_intercepted_result(&mut h);
     assert!(h.agent_shutdown_requested());
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,
@@ -187,7 +187,7 @@ fn shutdown_commit_rejects_a_checkpoint_queued_behind_the_result() {
             .enqueued_inference_checkpoints
             .contains(&(other_id.clone(), transaction))
     );
-    release_shutdown_result(&mut h);
+    release_intercepted_result(&mut h);
     assert!(h.agent_shutdown_requested());
     assert!(!event_log_contains_any_source(&h, |event| matches!(
         event,
@@ -208,6 +208,17 @@ fn shutdown_commit_rejects_a_checkpoint_queued_behind_the_result() {
 }
 
 fn park_shutdown_result(h: &mut Harness, prompt: &AgentPromptCreated) {
+    intercept_shutdown_result(h);
+    h.handle_provider_response_finished(provider_tool_response(
+        prompt,
+        CALL,
+        "shutdown",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("park successful terminal");
+}
+
+fn intercept_shutdown_result(h: &mut Harness) {
     connect_test_tool(h, "shutdown-interceptor");
     h.handle_extension_event(
         "shutdown-interceptor",
@@ -219,16 +230,9 @@ fn park_shutdown_result(h: &mut Harness, prompt: &AgentPromptCreated) {
         })),
     )
     .expect("intercept terminal");
-    h.handle_provider_response_finished(provider_tool_response(
-        prompt,
-        CALL,
-        "shutdown",
-        CborValue::Map(Vec::new()),
-    ))
-    .expect("park successful terminal");
 }
 
-fn release_shutdown_result(h: &mut Harness) {
+fn release_intercepted_result(h: &mut Harness) {
     h.handle_extension_event(
         "shutdown-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
@@ -332,4 +336,241 @@ fn is_shutdown_result(event: &Event) -> bool {
     matches!(event, Event::ProviderToolResult(result)
         if result.call_id.as_str() == CALL
             && matches!(&result.result, CborValue::Text(text) if text == "Session shutdown requested."))
+}
+
+/// Recall may finish after the checkpoint but before another agent's shutdown
+/// commits. The checkpoint must survive for interrupted retry, without a send.
+#[test]
+fn shutdown_commit_stops_materialization_queued_by_recall() {
+    use super::super::compaction_recall::{compact, completion};
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    set_shutdown_grant(&mut h, true);
+    let (cid, compact_prompt) = compact(&mut h);
+    let id = h.parked_recall_prompt_id(&cid).expect("parked").clone();
+    let done = completion(&mut h);
+    let other = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let other_id = durable_agent_id_for_conversation(&h, &other);
+    finish_test_agent_context_wait(&mut h, &other_id);
+    h.dispatch_prompt_for_agent(&other, PendingPrompt::user("finish".into()))
+        .expect("dispatch");
+    let shutdown = read_nth_prompt_created(&h, 2);
+    park_shutdown_result(&mut h, &shutdown);
+    h.handle_harness_command(HarnessCommand::RecallCompleted(done))
+        .expect("recall");
+    assert!(h.runtime_io.publication.deferred.iter().any(
+        |p| matches!(p.event(), Event::AgentPromptStarted(start) if start.agent_prompt_id == id)
+    ));
+    release_intercepted_result(&mut h);
+    assert!(h.agent_shutdown_requested());
+    assert!(!event_log_contains_any_source(&h, |event| match event {
+        Event::AgentPromptStarted(start) => start.agent_prompt_id == id,
+        Event::AgentPromptCreated(created) => created.agent_prompt_id == id,
+        Event::ProviderResponseFinished(response) => response.agent_prompt_id == id,
+        _ => false,
+    }));
+    h.shutdown().expect("stop");
+    drop(h);
+    wait_for_session_unlock(td.path(), "s1");
+    let mut resumed =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let journal = resumed
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(compact_prompt.agent_id.as_str())
+        .expect("journal");
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|r| matches!(
+                &r.event,
+                Event::ProviderResponseFinished(response)
+                    if response.agent_prompt_id == id && response.interrupted_retry
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        event_log_count(
+            &resumed,
+            |event| matches!(event, Event::AgentPromptCreated(created) if created.agent_id == compact_prompt.agent_id && created.agent_prompt_id != id)
+        ),
+        1
+    );
+    resumed.shutdown().expect("cleanup");
+}
+
+/// A sibling already running can settle, but starts queued behind shutdown
+/// must reach neither the internal handler nor the extension.
+#[test]
+fn shutdown_commit_stops_deferred_sibling_launches() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    set_shutdown_grant(&mut h, true);
+    let frames =
+        connect_ready_configured_extension(&mut h, "owner", "owner", tau_proto::ClientKind::Tool);
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("owner"),
+        shared_test_tool_spec("slow"),
+    );
+    let prompt = start_prompt(&mut h);
+    intercept_shutdown_result(&mut h);
+    let call = |id, name| provider_tool_response(&prompt, id, name, CborValue::Map(Vec::new()));
+    let mut response = call("running", "slow");
+    for (id, name) in [
+        (CALL, "shutdown"),
+        ("internal", "shutdown"),
+        ("external", "slow"),
+    ] {
+        response.output_items.extend(call(id, name).output_items);
+    }
+    h.handle_provider_response_finished(response)
+        .expect("tool calls");
+    for id in ["internal", "external"] {
+        assert!(
+            h.runtime_io.publication.deferred.iter().any(
+                |p| matches!(p.event(), Event::ToolStarted(start) if start.call_id.as_str() == id)
+            ),
+            "{id}"
+        );
+    }
+    h.handle_extension_event(
+        "owner",
+        TestProtocolItem::Event(Event::ToolResultReported(final_tool_result(
+            "running", "slow", "done",
+        ))),
+    )
+    .expect("late result");
+    release_intercepted_result(&mut h);
+    assert!(h.agent_shutdown_requested());
+    // The same interceptor now holds the running sibling's result.
+    release_intercepted_result(&mut h);
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event, Event::ProviderToolResult(result) if result.call_id.as_str() == "running"
+    )));
+    assert!(!event_log_contains_any_source(&h, |event| match event {
+        Event::ToolRequest(request) => matches!(request.call_id.as_str(), "internal" | "external"),
+        Event::ToolStarted(start) => matches!(start.call_id.as_str(), "internal" | "external"),
+        Event::ProviderToolError(error) => error.call_id.as_str() == "internal",
+        _ => false,
+    }));
+    assert_eq!(
+        frames
+            .lock()
+            .expect("tool frames")
+            .iter()
+            .filter_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::ToolStarted(start)) => Some(start.call_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["running", CALL]
+    );
+    h.shutdown().expect("stop");
+    assert_shutdown_preceded_by_result(&h);
+    drop(h);
+    wait_for_session_unlock(td.path(), "s1");
+    let mut resumed =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let journal = resumed
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(prompt.agent_id.as_str())
+        .expect("journal");
+    for id in ["internal", "external"] {
+        assert_eq!(
+            journal.iter().filter(|r| matches!(
+                &r.event,
+                Event::ProviderToolError(error)
+                    if error.call_id.as_str() == id && error.message.contains("interrupted due to session restart")
+            )).count(),
+            1
+        );
+    }
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|r| matches!(
+                &r.event,
+                Event::ProviderToolResult(result) if result.call_id.as_str() == "running"
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|r| is_shutdown_result(&r.event))
+            .count(),
+        1
+    );
+    assert_eq!(
+        event_log_count(&resumed, |event| matches!(
+            event,
+            Event::AgentPromptCreated(_)
+        )),
+        1
+    );
+    assert!(!resumed.ui_runtime.shutdown_requested);
+    resumed.shutdown().expect("cleanup");
+}
+
+/// Exercise the other half of prompt dispatch: start already committed,
+/// delivery still awaiting interception when teardown wins.
+#[test]
+fn shutdown_stops_parked_delivery_after_prompt_start() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    connect_test_tool(&mut h, "delivery");
+    h.handle_extension_event(
+        "delivery",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_CREATED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept delivery");
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("ordinary".into()))
+        .expect("dispatch");
+    let pending = h
+        .runtime_io
+        .publication
+        .pending_intercept
+        .as_ref()
+        .expect("parked");
+    let Event::AgentPromptCreated(prompt) = &pending.event else {
+        panic!("expected delivery");
+    };
+    let id = prompt.agent_prompt_id.clone();
+    assert!(event_log_contains_any_source(
+        &h,
+        |event| matches!(event, Event::AgentPromptStarted(start) if start.agent_prompt_id == id)
+    ));
+    h.request_canonical_shutdown(crate::event::ShutdownCause::AgentToolRequest);
+    h.handle_extension_event(
+        "delivery",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release delivery");
+    assert!(!event_log_contains_any_source(&h, |event| matches!(
+        event,
+        Event::AgentPromptCreated(_) | Event::ProviderResponseFinished(_)
+    )));
+    assert!(
+        !h.prompt_coordination
+            .prompt_runtime
+            .agents
+            .contains_key(&id)
+    );
+    h.shutdown().expect("cleanup");
 }

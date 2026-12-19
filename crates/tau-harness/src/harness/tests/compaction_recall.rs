@@ -7,7 +7,7 @@ use crate::blob_worker::BlobWorker;
 use crate::event::HarnessCommand;
 
 /// Starts reactive compaction through its normal provider terminal path.
-fn compact(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
+pub(super) fn compact(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
     h.prompt_coordination
         .prompt_runtime
         .recall_eager_test_delivery = false;
@@ -42,7 +42,7 @@ fn compact(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
 }
 
 /// Receives a physical archive result while retaining its charged permit.
-fn completion(h: &mut Harness) -> Box<crate::compaction_recall::RecallCompleted> {
+pub(super) fn completion(h: &mut Harness) -> Box<crate::compaction_recall::RecallCompleted> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(Instant::now() < deadline, "recall completion missing");

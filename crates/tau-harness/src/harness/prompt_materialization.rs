@@ -773,7 +773,7 @@ impl Harness {
         cid: &AgentId,
         timing: Option<PromptMaterializationTiming>,
     ) -> Option<AgentPromptId> {
-        if self.agent_has_open_foreground_tool_round(cid) {
+        if self.agent_shutdown_requested() || self.agent_has_open_foreground_tool_round(cid) {
             return None;
         }
         let (

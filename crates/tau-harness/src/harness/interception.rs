@@ -4144,6 +4144,27 @@ impl Harness {
         encoded.len()
     }
 
+    /// Shutdown can commit while a launch waits for interception or commit.
+    /// Leave durable owners for restart instead of failing the prompt or
+    /// starting more work while draining the queue.
+    pub(super) fn discard_launch_after_agent_shutdown(
+        &mut self,
+        event: &Event,
+        peer: &PeerPublicationContext,
+        sync: Option<&ConversationHeadSync>,
+    ) -> bool {
+        let Some(sync) = sync.filter(|_| self.agent_shutdown_requested()) else {
+            return false;
+        };
+        if let Some(authority) = sync.prompt_dispatch() {
+            self.dispose_prompt_dispatch_bookkeeping(&authority.started.agent_prompt_id);
+            return true;
+        }
+        // Peer requests and their starts are unsynchronized. Exec has its
+        // own launch and settlement protocol.
+        peer.exec.is_none() && matches!(event, Event::ToolRequest(_) | Event::ToolStarted(_))
+    }
+
     /// One step through the interception chain for a single publish.
     ///
     /// `cursor` is `None` on the first dispatch and `Some` on subsequent steps
@@ -4164,6 +4185,13 @@ impl Harness {
         mut sync_head_for: Option<ConversationHeadSync>,
         mut cursor: Option<InterceptorCursor>,
     ) {
+        if self.discard_launch_after_agent_shutdown(
+            &event,
+            &source.peer_context,
+            sync_head_for.as_ref(),
+        ) {
+            return;
+        }
         if cursor.is_none()
             && let Event::AgentInitializationContextSet(context) = &event
             && !self.discovery_install_is_current(context)

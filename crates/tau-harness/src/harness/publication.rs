@@ -2527,6 +2527,9 @@ impl Harness {
         mut sync_head_for: Option<ConversationHeadSync>,
         owners: interception::PublicationOutcomeOwners,
     ) {
+        if self.discard_launch_after_agent_shutdown(&event, peer_context, sync_head_for.as_ref()) {
+            return;
+        }
         let interception::PublicationOutcomeOwners {
             mut ui_interaction,
             mut prompt_acceptance,
