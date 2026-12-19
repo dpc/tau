@@ -6222,6 +6222,93 @@ fn renderer_agent_maps_retain_typed_ids_across_watch_lifecycle_boundaries() {
     );
 }
 
+#[test]
+fn shell_finish_after_switch_retires_the_original_row() {
+    for (case, overview, scoped) in [
+        ("agent to agent", false, false),
+        ("overview to agent", true, false),
+        ("scoped to hidden agent", false, true),
+    ] {
+        let (_term, handle, vt) = crate::tests::setup(100, 24);
+        let mut renderer = super::EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            crate::tests::cli_test_theme(),
+        );
+        let owner = agent_id("agent-a");
+        renderer.switch_agent(owner.clone());
+        if overview {
+            // Use the persistent overview rather than initial startup
+            // scrollback.
+            renderer.clear_selected_agent();
+        }
+        let start = tau_proto::UiShellCommand {
+            session_id: "session-one".parse().expect("session"),
+            command_id: "command-one".parse().expect("command"),
+            command: "printf result".to_owned(),
+            include_in_context: false,
+            target_agent_id: scoped.then_some(owner.clone()),
+        };
+        let generation = vt.frame_generation();
+        renderer.handle(&tau_proto::Event::UiShellCommand(start.clone()));
+        let generation = vt.wait_for_frame_containing_after(generation, "running");
+        renderer.switch_agent(agent_id("agent-b"));
+        vt.wait_for_frame_containing_after(generation, "Write a message to @agent-b");
+        let generation = vt.frame_generation();
+        renderer.handle(&tau_proto::Event::ShellCommandFinished(
+            tau_proto::ShellCommandFinished {
+                session_id: start.session_id,
+                command_id: start.command_id.clone(),
+                command: start.command,
+                target_agent_id: start.target_agent_id,
+                include_in_context: false,
+                output: "unique-output".to_owned(),
+                exit_code: Some(0),
+                cancelled: false,
+            },
+        ));
+        if !scoped {
+            let visible = vt.wait_for_frame_after(generation).join("\n");
+            assert!(
+                visible.contains("Write a message to @agent-b"),
+                "{case}: {visible}"
+            );
+            assert!(!visible.contains("running"), "{case}: {visible}");
+            assert_eq!(
+                visible.matches("unique-output").count(),
+                1,
+                "{case}: {visible}"
+            );
+        }
+        let generation = vt.frame_generation();
+        if overview {
+            renderer.clear_selected_agent();
+        } else {
+            renderer.switch_agent(owner);
+        }
+        let placeholder = if overview {
+            "Overview — select an agent"
+        } else {
+            "Write a message to @agent-a"
+        };
+        let generation = vt.wait_for_frame_containing_after(generation, placeholder);
+        let restored = vt.wait_for_frame_after(generation - 1).join("\n");
+        assert!(!restored.contains("running"), "{case}: {restored}");
+        assert_eq!(
+            restored.matches("unique-output").count(),
+            usize::from(scoped),
+            "{case}: {restored}"
+        );
+        assert!(
+            !renderer
+                .transcript
+                .runtime
+                .shell_blocks
+                .contains_key(&start.command_id)
+        );
+    }
+}
+
 /// unknown events without sharing generic tool correlations.
 #[test]
 fn shell_ownership_uses_typed_protocol_ids_across_renderer_lifecycles() {

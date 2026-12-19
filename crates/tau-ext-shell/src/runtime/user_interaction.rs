@@ -160,20 +160,11 @@ impl ShellRuntime {
                 Ok(())
             }
             Operation::Running => {
-                let commands: Vec<_> = self
-                    .user_commands
-                    .lock()
-                    .expect("user command registry")
-                    .active
-                    .values()
-                    .filter(|active| active.pending_lease.is_none())
-                    .map(|active| active.snapshot.clone())
-                    .collect();
-                for command in commands {
+                self.publish_running(|command| {
                     let mut scoped = request.clone();
                     scoped.context.agent_id = command.command.target_agent_id.clone();
-                    self.reply(&scoped, Response::Running { command })?;
-                }
+                    self.reply(&scoped, Response::Running { command })
+                })?;
                 self.reply(&request, Response::RunningComplete)
             }
             Operation::Complete { token, matching } => {
@@ -181,6 +172,22 @@ impl ShellRuntime {
             }
             Operation::Discover => Ok(()),
         }
+    }
+
+    /// Workers remove commands before sending Finished. Hold the registry
+    /// through all checked row sends so a terminal cannot overtake a recovery
+    /// row.
+    fn publish_running(
+        &self,
+        mut publish: impl FnMut(RunningCommand) -> tau_client::ClientResult<()>,
+    ) -> tau_client::ClientResult<()> {
+        let registry = self.user_commands.lock().expect("user command registry");
+        for active in registry.active.values() {
+            if active.pending_lease.is_none() {
+                publish(active.snapshot.clone())?;
+            }
+        }
+        Ok(())
     }
 
     /// Deduplicate before queueing or publishing acceptance. A command ID is

@@ -106,6 +106,14 @@ impl EventRenderer {
             self.resources.handle.remove_block(state.block_id);
             state.include_in_context
         } else {
+            if finished.target_agent_id.is_none()
+                && !self
+                    .event_owners
+                    .shell_agents
+                    .contains_key(&finished.command_id)
+            {
+                self.remove_detached_shell_rows(&finished.command_id, None);
+            }
             // Session replay may contain only the durable terminal event.
             // Render it from the self-contained payload instead of
             // dropping it.
@@ -168,53 +176,9 @@ impl EventRenderer {
                 });
             }
             if start.target_agent_id.is_none() {
-                let agent_ids = self
-                    .selection
-                    .agents_ui_state
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                for agent_id in agent_ids {
-                    if let Some(mut state) = self.selection.agents_ui_state.remove(&agent_id) {
-                        if let Some(shell) =
-                            state.transcript.runtime.shell_blocks.remove(command_id)
-                        {
-                            self.resources
-                                .handle
-                                .select_detached(std::mem::take(&mut state.output));
-                            self.resources.handle.remove_block(shell.block_id);
-                            state.output = self.resources.handle.take_detached();
-                        }
-                        self.selection.agents_ui_state.insert(agent_id, state);
-                    }
-                }
-                let mut no_agent = std::mem::take(&mut self.selection.no_agent_ui_state);
-                if let Some(shell) = no_agent.transcript.runtime.shell_blocks.remove(command_id) {
-                    self.resources
-                        .handle
-                        .select_detached(std::mem::take(&mut no_agent.output));
-                    self.resources.handle.remove_block(shell.block_id);
-                    no_agent.output = self.resources.handle.take_detached();
-                }
-                self.selection.no_agent_ui_state = no_agent;
-            }
-            if start
-                .target_agent_id
-                .as_ref()
-                .is_some_and(|target| self.selection.displayed_agent_id.as_ref() != Some(target))
-            {
-                if let Some(target) = start.target_agent_id.as_ref()
-                    && let Some(mut state) = self.selection.agents_ui_state.remove(target)
-                {
-                    if let Some(shell) = state.transcript.runtime.shell_blocks.remove(command_id) {
-                        self.resources
-                            .handle
-                            .select_detached(std::mem::take(&mut state.output));
-                        self.resources.handle.remove_block(shell.block_id);
-                        state.output = self.resources.handle.take_detached();
-                    }
-                    self.selection.agents_ui_state.insert(target.clone(), state);
-                }
+                self.remove_detached_shell_rows(command_id, None);
+            } else if start.target_agent_id != self.selection.displayed_agent_id {
+                self.remove_detached_shell_rows(command_id, start.target_agent_id.as_ref());
                 self.event_owners.shell_agents.remove(command_id);
                 continue;
             }
@@ -225,6 +189,32 @@ impl EventRenderer {
         }
         if !starts.is_empty() {
             self.resources.handle.redraw();
+        }
+    }
+
+    /// An unscoped start belongs to whichever transcript was visible then.
+    fn remove_detached_shell_rows(
+        &mut self,
+        command_id: &tau_proto::ShellCommandId,
+        target: Option<&tau_proto::AgentId>,
+    ) {
+        let mut remove = |state: &mut super::AgentUiState| {
+            if let Some(shell) = state.transcript.runtime.shell_blocks.remove(command_id) {
+                let handle = &mut self.resources.handle;
+                handle.select_detached(std::mem::take(&mut state.output));
+                handle.remove_block(shell.block_id);
+                state.output = handle.take_detached();
+            }
+        };
+        if let Some(target) = target {
+            if let Some(state) = self.selection.agents_ui_state.get_mut(target) {
+                remove(state);
+            }
+        } else {
+            for state in self.selection.agents_ui_state.values_mut() {
+                remove(state);
+            }
+            remove(&mut self.selection.no_agent_ui_state);
         }
     }
 

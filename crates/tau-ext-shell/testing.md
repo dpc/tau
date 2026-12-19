@@ -121,6 +121,8 @@ Endpoint tests cover explicit instance selection, stale-session/process rejectio
 targeted execution, owner-bound cancellation, bounded IDs, duplicate execution
 rejection, and exactly one terminal result. Capture tests compare interleaved UI output,
 source-labeled agent output, and the bounded recovery file.
+Recovery tests check that a racing worker sends its terminal after its
+running row and that the next snapshot omits the finished command.
 Prompt coverage asserts the shell-owned declaration and prose, default/prefixed
 and unavailable rendering, effective-capability and contributor filtering,
 shared-fragment coalescing/lifecycle, and the cold-resume prompt oracle.

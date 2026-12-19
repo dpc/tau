@@ -263,6 +263,10 @@ terminal publication. For `!!`, it waits for the append to report success or fai
 outcomes do not release or retry automatically; disconnect retires all holds.
 See [SPEC-extension-activity-leases](../../../specs/SPEC-extension-activity-leases.md).
 
+Running recovery holds the active registry lock through the checked row sends,
+then releases it before the completion marker. Workers remove entries before
+sending terminals, so a terminal cannot overtake its recovery row.
+
 The extension sends the checked terminal before requesting an activating context
 append for `!!`. The agent view uses model-shell line capture and final rendering
 limits, with a source-labeled recovery file separate from the plain UI spill.

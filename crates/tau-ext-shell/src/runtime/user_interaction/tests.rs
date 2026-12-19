@@ -42,11 +42,10 @@ fn acknowledge_lease(runtime: &mut ShellRuntime, request: &Request) {
         .expect("acquire ACK");
 }
 
-/// Recovery rows must retain their original agent scope for generic debug-log
-/// suppression, even when an attaching UI queries all running commands.
-#[test]
-fn running_recovery_scopes_each_command_instead_of_mixing_agents() {
-    let temp = tempfile::tempdir().expect("tempdir");
+/// Seed two accepted commands for an attaching UI.
+fn recovery_fixture(
+    temp: &tempfile::TempDir,
+) -> (ShellRuntime, Request, mpsc::Receiver<HarnessInputMessage>) {
     let (tx, rx) = mpsc::channel();
     let mut runtime = ShellRuntime::new_for_test_harness(
         Output::channel(tx),
@@ -89,6 +88,113 @@ fn running_recovery_scopes_each_command_instead_of_mixing_agents() {
         target: Some(runtime.interaction_target.clone()),
         operation: Operation::Running,
     };
+    (runtime, request, rx)
+}
+
+#[test]
+fn running_recovery_orders_rows_before_racing_terminals_and_omits_finished_work() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (mut runtime, request, rx) = recovery_fixture(&temp);
+    // Finish whichever row will be sent second, while the first is publishing.
+    let command = runtime
+        .user_commands
+        .lock()
+        .expect("registry")
+        .active
+        .values()
+        .nth(1)
+        .expect("second command")
+        .snapshot
+        .command
+        .clone();
+    let worker = UserShellOutput {
+        context: Context {
+            session_id: command.session_id.clone(),
+            agent_id: command.target_agent_id.clone(),
+            request_id: command.command_id.to_string(),
+        },
+        target: runtime.interaction_target.clone(),
+        registry: runtime.user_commands.clone(),
+    };
+    let output = runtime.tx.clone();
+    let id = command.command_id.clone();
+    let (started, pause) = mpsc::sync_channel(0);
+    let (checked, resume) = mpsc::sync_channel(0);
+    let finish = std::thread::spawn(move || {
+        for _ in 0..2 {
+            pause.recv().expect("running row");
+            assert!(matches!(
+                worker.registry.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            checked.send(()).expect("resume snapshot");
+        }
+        worker
+            .finish(
+                &output,
+                tau_proto::ShellCommandFinished {
+                    session_id: command.session_id,
+                    command_id: command.command_id,
+                    command: command.command,
+                    target_agent_id: command.target_agent_id,
+                    include_in_context: false,
+                    output: String::new(),
+                    exit_code: Some(0),
+                    cancelled: false,
+                },
+                None,
+            )
+            .expect("send terminal");
+    });
+    runtime
+        .publish_running(|command| {
+            started.send(()).expect("probe registry");
+            resume.recv().expect("registry checked");
+            runtime.reply(&request, Response::Running { command })
+        })
+        .expect("publish rows");
+    drop(started);
+    finish.join().expect("finisher");
+    runtime
+        .handle_interaction(&delivered(&request))
+        .expect("second snapshot");
+    let replies: Vec<_> = rx
+        .try_iter()
+        .filter_map(|msg| {
+            let HarnessInputMessage::Emit(emit) = msg else {
+                return None;
+            };
+            Some(tau_shell_interaction::decode_reply(&emit.event)?.response)
+        })
+        .collect();
+    let [
+        Response::Running { .. },
+        Response::Running { command },
+        Response::Finished(terminal),
+        Response::Running { command: remaining },
+        Response::RunningComplete,
+    ] = replies.as_slice()
+    else {
+        panic!("unexpected recovery sequence: {replies:?}");
+    };
+    assert_eq!(command.command.command_id, id);
+    assert_eq!(terminal.command_id, id);
+    assert_ne!(remaining.command.command_id, id);
+    runtime
+        .user_commands
+        .lock()
+        .expect("registry")
+        .active
+        .clear();
+    runtime.final_shutdown();
+}
+
+/// Recovery rows must retain their original agent scope for generic debug-log
+/// suppression, even when an attaching UI queries all running commands.
+#[test]
+fn running_recovery_scopes_each_command_instead_of_mixing_agents() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (mut runtime, request, rx) = recovery_fixture(&temp);
     runtime
         .handle_interaction(&delivered(&request))
         .expect("snapshot");

@@ -29,7 +29,9 @@ the same transcript presentation model that rendered their start block, even if
 the user switches viewed agents before completion arrives. Hidden completion
 folding updates or removes the live block directly in the owning agent or
 no-agent model without replacing the actually visible transcript or publishing
-hidden prompt-editor context.
+hidden prompt-editor context. An unscoped shell command completes by removing
+its running row from the original transcript and showing the result once in
+the current view. Scoped results stay in the owning agent's transcript.
 
 While an event folds into a hidden transcript, shared input-loop mirrors and
 cloned terminal handles must continue to expose and append to the actually
