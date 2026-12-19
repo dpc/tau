@@ -433,7 +433,7 @@ impl SharedState {
             left
         };
         self.select(left..right, backward);
-        self.sync_buffer_to_history_nav();
+        self.finish_buffer_edit();
     }
 }
 

@@ -8,6 +8,9 @@ fn prose_paths_preserve_draft_and_cursor_on_reply() {
     let literal = "./README.md looks like shit. It supposed to be a human-facing informative, high level intro to\nproject, and instead it's full of commits and super low level dev details. You can look how ";
     for (before, word, prefix, after) in [
         (literal, "./", "./", ""),
+        ("check users' ", "./src", "./src", ""),
+        ("open ", "./users'", "./users'", " secret prose"),
+        ("open ", "'./hé", "'./hé", " existing tail"),
         ("doesn't trigger ", "./", "./", ""),
         ("l'été\nopen ", "'./hé llo'", "'./hé", " résumé"),
         ("it's ", "./héllo", "./hé", " 世界"),

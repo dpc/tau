@@ -23,6 +23,9 @@ fn prose_apostrophes_do_not_hide_later_path_rules() {
     for (buffer, cursor) in [
         (literal, "./README.md".len()),
         (literal, literal.len()),
+        ("check users' ./src", "check users' ./src".len()),
+        ("open './hé existing tail", "open './hé".len()),
+        ("!remote cat '.'/file", "!remote cat '.'/file".len()),
         ("doesn't trigger ./", "doesn't trigger ./".len()),
         ("l'été\nopen './hé llo' tail", "l'été\nopen './hé".len()),
         ("it's ./héllo tail", "it's ./hé".len()),
@@ -40,6 +43,12 @@ fn prose_apostrophes_do_not_hide_later_path_rules() {
             );
             assert_eq!(calls.lock().expect("calls").len(), before + 1);
         }
+    }
+
+    for buffer in ["open \"'./hé", "open './hé existing tail"] {
+        let before = calls.lock().expect("calls").len();
+        build_candidates(&[], &data, buffer, buffer.len());
+        assert_eq!(calls.lock().expect("calls").len(), before);
     }
     // A cursor inside a UTF-8 scalar must not route a malformed path request.
     let buffer = "it's ./hé";

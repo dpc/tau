@@ -54,6 +54,8 @@ impl PreparedExecution {
 /// cache.
 #[derive(Default)]
 pub struct ClientUpdate {
+    /// An authenticated endpoint was added, replaced, or removed.
+    pub changed_endpoint: Option<ExtensionName>,
     /// This live passive append is already represented by a validated terminal
     /// card. Historical generic append facts are never suppressed.
     pub suppress_event: bool,
@@ -430,6 +432,7 @@ impl Client {
             if changed {
                 self.retire(name, &mut update);
             }
+            update.changed_endpoint = Some(name.clone());
             self.endpoints.insert(
                 name.clone(),
                 Endpoint {
@@ -582,7 +585,9 @@ impl Client {
     }
 
     fn retire(&mut self, name: &ExtensionName, update: &mut ClientUpdate) {
-        self.endpoints.remove(name);
+        if self.endpoints.remove(name).is_some() {
+            update.changed_endpoint = Some(name.clone());
+        }
         self.running_queries
             .retain(|_, target| &target.instance != name);
         for command in self.commands.values_mut() {

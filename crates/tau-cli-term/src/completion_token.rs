@@ -25,17 +25,16 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
     let mut start = 0;
     let mut end = buffer.len();
     let mut quote = None;
+    let mut unfinished = false;
     let mut escaped = false;
     let mut decoded = String::new();
     let shell = buffer.starts_with('!');
     let mut previous = None;
-    let mut chars = buffer.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        let apostrophe = !shell
-            && ch == '\''
-            && previous.is_some_and(char::is_alphanumeric)
-            && chars.peek().is_some_and(|(_, next)| next.is_alphanumeric());
-        if !escaped && quote.is_none() && ch.is_whitespace() {
+    for (index, ch) in buffer.char_indices() {
+        let apostrophe = !shell && ch == '\'' && previous.is_some_and(char::is_alphanumeric);
+        if !escaped && (quote.is_none() || unfinished) && ch.is_whitespace() {
+            quote = None;
+            unfinished = false;
             if cursor <= index {
                 end = index;
                 break;
@@ -57,6 +56,9 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
         } else if quote == Some(ch) {
             quote = None;
         } else if quote.is_none() && matches!(ch, '\'' | '"') && !apostrophe {
+            // In prose an unfinished quote still introduces a path, but
+            // cannot make unrelated words part of that path.
+            unfinished = !shell && !has_closing_quote(&buffer[index + 1..], ch);
             quote = Some(ch);
         } else if index < cursor {
             decoded.push(ch);
@@ -70,4 +72,18 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
         after: &buffer[end..],
         decoded,
     })
+}
+
+/// Look through only this quoted segment, respecting double-quote escapes.
+fn has_closing_quote(rest: &str, quote: char) -> bool {
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == quote {
+            return true;
+        }
+        if quote == '"' && ch == '\\' {
+            chars.next();
+        }
+    }
+    false
 }

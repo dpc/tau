@@ -46,6 +46,8 @@ struct Pending {
 struct State {
     /// Generation of the last lookup, also retained for instance-name menus.
     menu_generation: Option<u64>,
+    /// Active instance-name lookup, independent of the selected agent.
+    selector_prefix: Option<String>,
     /// Incremented on every input invalidation, including revisiting old text.
     revision: u64,
     /// Current cache key.
@@ -65,6 +67,64 @@ pub(super) struct ShellCompletion {
     state: Arc<Mutex<State>>,
 }
 
+impl State {
+    fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.draft = None;
+        self.selector_prefix = None;
+        self.pending.clear();
+        self.results.clear();
+    }
+
+    fn retire(&mut self, handle: &TermHandle) {
+        if let Some(generation) = self.menu_generation.take() {
+            handle.retire_completion(generation);
+        }
+        self.invalidate();
+    }
+}
+
+/// A timeout alone is not a snapshot: an edit may have queued another wake
+/// before we acquired the cache lock. Consume that wake and restart the timer.
+fn quiet_snapshot<'a>(
+    receiver: &mpsc::Receiver<()>,
+    client: &'a Mutex<Client>,
+    state: &'a Mutex<State>,
+    mut wait: impl FnMut() -> Result<(), mpsc::RecvTimeoutError>,
+) -> Option<(
+    std::sync::MutexGuard<'a, Client>,
+    std::sync::MutexGuard<'a, State>,
+)> {
+    loop {
+        match wait() {
+            Ok(()) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let client = client.lock().expect(MUTEX_POISONED);
+        let state = state.lock().expect(MUTEX_POISONED);
+        if receiver.try_recv().is_err() {
+            return Some((client, state));
+        }
+    }
+}
+
+fn path_targets(client: &Client, buffer: &str) -> Vec<Target> {
+    let selector_end = buffer.find(char::is_whitespace).unwrap_or(buffer.len());
+    let selected = buffer
+        .starts_with('!')
+        .then(|| buffer[..selector_end].trim_start_matches('!'));
+    client
+        .endpoints()
+        .filter(|endpoint| {
+            endpoint.complete
+                && selected.is_none_or(|name| endpoint.target.instance.as_str() == name)
+        })
+        .take(32)
+        .map(|endpoint| endpoint.target.clone())
+        .collect()
+}
+
 impl ShellCompletion {
     /// Start one bounded worker. It never executes commands or retries
     /// requests.
@@ -74,10 +134,12 @@ impl ShellCompletion {
         let (wake, receiver) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             while receiver.recv().is_ok() {
-                // Restart the debounce window when another edit wakes us.
-                while receiver.recv_timeout(Duration::from_millis(80)).is_ok() {}
-                let Some(state) = weak.upgrade() else { break };
-                let mut state = state.lock().expect(MUTEX_POISONED);
+                let Some(shared) = weak.upgrade() else { break };
+                let Some((client, mut state)) = quiet_snapshot(&receiver, &client, &shared, || {
+                    receiver.recv_timeout(Duration::from_millis(80))
+                }) else {
+                    break;
+                };
                 let Some(draft) = state.draft.clone() else {
                     continue;
                 };
@@ -86,7 +148,6 @@ impl ShellCompletion {
                 };
                 let revision = state.revision;
                 let requests = {
-                    let client = client.lock().expect(MUTEX_POISONED);
                     draft
                         .targets
                         .iter()
@@ -105,6 +166,7 @@ impl ShellCompletion {
                         })
                         .collect::<Vec<_>>()
                 };
+                drop(client);
                 for request in &requests {
                     state.pending.insert(
                         request.context.request_id.clone(),
@@ -116,6 +178,7 @@ impl ShellCompletion {
                     );
                 }
                 drop(state);
+                drop(shared);
                 for request in requests {
                     // A changed draft can abandon enumeration, never execution.
                     if weak.upgrade().is_none_or(|state| {
@@ -130,13 +193,26 @@ impl ShellCompletion {
         Self { wake, state }
     }
 
-    /// Invalidate even when the new buffer no longer matches a completion rule.
-    pub(super) fn invalidate(&self) {
+    /// Called with the client locked, before publishing a changed inventory.
+    pub(super) fn inventory_changed(&self, client: &Client, name: &str, handle: &TermHandle) {
         let mut state = self.state.lock().expect(MUTEX_POISONED);
-        state.revision = state.revision.wrapping_add(1);
-        state.draft = None;
-        state.pending.clear();
-        state.results.clear();
+        let affected = if let Some(draft) = &state.draft {
+            // Replacement may change authenticated publisher even if the
+            // advertised target itself compares equal.
+            draft
+                .targets
+                .iter()
+                .any(|target| target.instance.as_str() == name)
+                || draft.targets != path_targets(client, &draft.buffer)
+        } else {
+            state
+                .selector_prefix
+                .as_deref()
+                .is_some_and(|prefix| name.starts_with(prefix))
+        };
+        if affected {
+            state.retire(handle);
+        }
     }
 
     /// Build an immediate cache lookup; no I/O runs on the terminal thread.
@@ -147,19 +223,38 @@ impl ShellCompletion {
         handle: TermHandle,
     ) -> RemoteCompleter {
         let this = self.clone();
+        // Lookups take locks in selection -> client -> cache -> editor
+        // order. A context change cannot miss a concurrently published lookup.
+        let cache = self.clone();
+        let terminal = handle.clone();
+        let retire = move || {
+            let mut state = cache.state.lock().expect(MUTEX_POISONED);
+            if state.draft.is_some() {
+                state.retire(&terminal);
+            }
+        };
+        routing
+            .current_agent_state
+            .lock()
+            .expect(MUTEX_POISONED)
+            .on_agent_change = Some(Arc::new(retire));
         Arc::new(move |buffer, cursor, fuzzy| {
-            let generation = handle.completion_refresh_generation();
-            this.state.lock().expect(MUTEX_POISONED).menu_generation = Some(generation);
             if !buffer.is_char_boundary(cursor) {
                 return Vec::new();
             }
+            let selection = routing.current_agent_state.lock().expect(MUTEX_POISONED);
             let client = client.lock().expect(MUTEX_POISONED);
+            let mut state = this.state.lock().expect(MUTEX_POISONED);
+            let generation = handle.completion_refresh_generation();
+            state.menu_generation = Some(generation);
             let selector_end = buffer.find(char::is_whitespace).unwrap_or(buffer.len());
             if fuzzy.is_none() {
+                state.invalidate();
                 let bangs = if buffer.starts_with("!!") { "!!" } else { "!" };
                 let Some(prefix) = buffer.get(bangs.len()..cursor) else {
                     return Vec::new();
                 };
+                state.selector_prefix = Some(prefix.to_owned());
                 return client
                     .endpoints()
                     .filter(|endpoint| {
@@ -178,32 +273,17 @@ impl ShellCompletion {
                     })
                     .collect();
             }
-            let selected = buffer
-                .starts_with('!')
-                .then(|| buffer[..selector_end].trim_start_matches('!'));
-            let targets = client
-                .endpoints()
-                .filter(|endpoint| {
-                    endpoint.complete
-                        && selected.is_none_or(|name| endpoint.target.instance.as_str() == name)
-                })
-                .take(32)
-                .map(|endpoint| endpoint.target.clone())
-                .collect();
-            drop(client);
+            let targets = path_targets(&client, buffer);
             let draft = Draft {
                 generation,
                 buffer: buffer.to_owned(),
                 cursor,
-                agent: routing.selected_side_agent_id(),
+                agent: selection.selected_agent_id().cloned(),
                 targets,
                 fuzzy: fuzzy.expect("path mode"),
             };
-            let mut state = this.state.lock().expect(MUTEX_POISONED);
             if state.draft.as_ref() != Some(&draft) {
-                state.revision = state.revision.wrapping_add(1);
-                state.pending.clear();
-                state.results.clear();
+                state.invalidate();
                 state.draft = Some(draft);
                 let _ = this.wake.try_send(());
             }
@@ -231,14 +311,6 @@ impl ShellCompletion {
         {
             handle
                 .request_completion_refresh_if_generation(generation.expect("checked generation"));
-        }
-    }
-
-    /// Refresh only the interaction that last consulted this source; inventory
-    /// changes cannot reopen a menu dismissed since that lookup.
-    pub(super) fn refresh(&self, handle: &TermHandle) {
-        if let Some(generation) = self.state.lock().expect(MUTEX_POISONED).menu_generation {
-            handle.request_completion_refresh_if_generation(generation);
         }
     }
 

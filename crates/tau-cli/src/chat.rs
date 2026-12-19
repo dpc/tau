@@ -1881,21 +1881,19 @@ fn spawn_renderer_thread(
                                 |_| {},
                             );
                             renderer.abandon_shell_starts(&abandoned_shell_starts);
-                            let update = shell_client.lock().expect(MUTEX_POISONED).observe_parts(
-                                &event,
-                                publisher.as_ref(),
-                                replay,
-                            );
-                            if !update.requests.is_empty() {
-                                shell_completion.refresh(&completion_handle);
-                            }
-                            if matches!(
-                                event.as_ref(),
-                                Event::ExtensionReady(_) | Event::ExtensionExited(_)
-                            ) {
-                                shell_completion.invalidate();
-                                shell_completion.refresh(&completion_handle);
-                            }
+                            let update = {
+                                let mut client = shell_client.lock().expect(MUTEX_POISONED);
+                                let update =
+                                    client.observe_parts(&event, publisher.as_ref(), replay);
+                                if let Some(name) = &update.changed_endpoint {
+                                    shell_completion.inventory_changed(
+                                        &client,
+                                        name.as_str(),
+                                        &completion_handle,
+                                    );
+                                }
+                                update
+                            };
                             for (context, target, candidates) in update.completions {
                                 shell_completion.observe(
                                     context,

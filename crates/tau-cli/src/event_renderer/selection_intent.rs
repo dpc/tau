@@ -124,8 +124,10 @@ pub(super) struct DraftRecovery {
 }
 
 /// Current input target and requester-directed create ownership.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub(crate) struct SelectionIntent {
+    /// Retire agent-dependent lookups before publishing a new target.
+    pub(crate) on_agent_change: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Monotonic local-selection claim epoch.
     epoch: u64,
     /// Explicit input target mode.
@@ -192,6 +194,12 @@ impl SelectionIntent {
     /// Advances to one explicit target and returns its claimed epoch.
     pub(crate) fn set_target(&mut self, target: UiTarget) -> u64 {
         self.advance_epoch();
+        if self.target != target
+            && (self.selected_agent_id().is_some() || matches!(target, UiTarget::Viewing(_)))
+            && let Some(retire) = &self.on_agent_change
+        {
+            retire();
+        }
         self.target = target;
         self.epoch
     }
@@ -226,9 +234,7 @@ impl SelectionIntent {
         if self.epoch != 0 || !matches!(self.target, UiTarget::InitialOverview) {
             return None;
         }
-        self.epoch = 1;
-        self.target = UiTarget::Viewing(agent_id);
-        Some(self.epoch)
+        Some(self.set_target(UiTarget::Viewing(agent_id)))
     }
 
     /// Returns whether attach completion still owns untouched startup.
@@ -449,6 +455,7 @@ impl SelectionIntent {
         Self {
             epoch,
             target: UiTarget::Creating,
+            on_agent_change: None,
             pending_create: Some(PendingUiCreate {
                 shell: None,
                 request,
@@ -473,6 +480,7 @@ impl SelectionIntent {
         Self {
             epoch,
             target: UiTarget::Viewing(agent_id),
+            on_agent_change: None,
             pending_create: Some(PendingUiCreate {
                 shell: None,
                 request,
@@ -497,6 +505,7 @@ impl SelectionIntent {
         Self {
             epoch,
             target: UiTarget::Viewing(agent_id.clone()),
+            on_agent_change: None,
             pending_create: None,
             pending_initial_prompt: Some(PendingInitialPrompt {
                 agent_id,

@@ -553,10 +553,14 @@ impl CompletionRules {
         ])
     }
 
-    fn matching_rule(&self, token_prefix: &str) -> Option<&CompletionRule> {
-        self.rules
-            .iter()
-            .find(|rule| token_prefix.starts_with(&rule.prefix))
+    fn matching_rule(&self, token: &PathToken<'_>) -> Option<&CompletionRule> {
+        self.rules.iter().find(|rule| {
+            let prefix = match rule.kind {
+                CompletionRuleKind::Path | CompletionRuleKind::PathFuzzy => token.decoded.as_str(),
+                _ => token.prefix.trim_start_matches(['\'', '"']),
+            };
+            prefix.starts_with(&rule.prefix)
+        })
     }
 
     /// Returns the argv and replacement surroundings for an exact command
@@ -685,7 +689,7 @@ pub fn build_candidates_with_rules(
     let Some(token) = word_token(buffer, cursor) else {
         return Vec::new();
     };
-    let Some(rule) = rules.matching_rule(token.prefix.trim_start_matches(['\'', '"'])) else {
+    let Some(rule) = rules.matching_rule(&token) else {
         return if buffer.starts_with('!') {
             Vec::new()
         } else {

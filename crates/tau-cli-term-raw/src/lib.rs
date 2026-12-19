@@ -339,6 +339,8 @@ struct HistoryNav {
 
 /// State for an open completion menu.
 struct CompletionMenu {
+    /// Lookup interaction, retained across preview cycling.
+    source_generation: u64,
     candidates: Vec<Candidate>,
     /// `None` = menu open but no preview (buffer == `original_buffer`);
     /// `Some(i)` = candidate `i` is previewed in the buffer.
@@ -383,6 +385,7 @@ impl SharedState {
     /// Invalidates guarded asynchronous completion refreshes from older input
     /// interactions.
     fn advance_completion_generation(&mut self) {
+        self.editor.retired_preview = None;
         self.editor.completion_generation = self.editor.completion_generation.wrapping_add(1);
     }
 
@@ -598,10 +601,12 @@ impl SharedState {
         self.editor.current_redo.clear();
     }
 
-    /// Mirrors edits made to `buffer` and undo state into the live
-    /// history-nav slot so navigating Down then Up returns to the
-    /// user's edited copy. No-op when not navigating history.
-    fn sync_buffer_to_history_nav(&mut self) {
+    /// Retire the previous token range under the same lock as the edit
+    /// so concurrent retirement cannot restore over it. Mirror edits in
+    /// the live history slot so Down then Up returns the edited copy.
+    fn finish_buffer_edit(&mut self) {
+        self.editor.retired_preview = None;
+        self.editor.completion = None;
         let draft = self.current_draft();
         if let Some(nav) = self.editor.history_nav.as_mut() {
             nav.entries[nav.index].draft = draft.clone();
@@ -761,7 +766,7 @@ impl SharedState {
         self.editor.current_redo.push(self.current_snapshot());
         self.editor.buffer = snapshot.buffer;
         self.write_cursor(snapshot.cursor.min(self.editor.buffer.len()));
-        self.sync_buffer_to_history_nav();
+        self.finish_buffer_edit();
         true
     }
 
@@ -772,7 +777,7 @@ impl SharedState {
         self.editor.current_undo.push(self.current_snapshot());
         self.editor.buffer = snapshot.buffer;
         self.write_cursor(snapshot.cursor.min(self.editor.buffer.len()));
-        self.sync_buffer_to_history_nav();
+        self.finish_buffer_edit();
         true
     }
 
@@ -814,6 +819,15 @@ impl SharedState {
         true
     }
 
+    /// Move on the original draft, never implicitly accepting a preview.
+    fn restore_preview(&mut self) -> bool {
+        self.editor
+            .completion
+            .as_ref()
+            .is_some_and(|menu| menu.selected.is_some())
+            && self.dismiss_completion()
+    }
+
     /// Closes the completion menu. If a candidate was previewed,
     /// restores the original buffer; otherwise leaves the buffer
     /// alone. Returns `true` if a menu was open.
@@ -834,6 +848,11 @@ impl SharedState {
     /// Returns `true` if a candidate was accepted (i.e. the menu had a
     /// selection).
     fn accept_completion(&mut self) -> bool {
+        if self.editor.retired_preview.take().is_some() {
+            // The original draft has already been restored. This key was
+            // meant to accept a preview, not submit the draft.
+            return true;
+        }
         let Some(menu) = self.editor.completion.take() else {
             return false;
         };
@@ -1648,6 +1667,36 @@ impl TermHandle {
     /// before requesting a guarded menu refresh.
     pub fn completion_refresh_generation(&self) -> u64 {
         self.lock().editor.completion_generation
+    }
+
+    /// Retire a source lookup synchronously, even if its menu has since
+    /// been previewed. Only the input owner may recompute candidates.
+    pub fn retire_completion(&self, generation: u64) {
+        let mut st = self.lock();
+        // A refresh may already own the current generation while an
+        // older menu is still visible (e.g. after a boundary key).
+        let menu = st.editor.completion.as_ref();
+        if st.editor.completion_generation != generation
+            && !menu.is_some_and(|menu| menu.source_generation == generation)
+        {
+            return;
+        }
+        let preview = menu.is_some_and(|menu| menu.selected.is_some());
+        let awaiting_key = st.editor.retired_preview == Some(st.editor.completion_generation);
+        if !st.dismiss_completion() {
+            st.advance_completion_generation();
+        }
+        let generation = st.editor.completion_generation;
+        if preview || awaiting_key {
+            st.editor.retired_preview = Some(generation);
+        }
+        drop(st);
+        let _ = self
+            .input_tx
+            .send(InputMessage::Raw(RawEvent::CompletionRetired {
+                generation,
+                preview,
+            }));
     }
 
     /// Requests a completion refresh only if the input interaction still
@@ -2547,6 +2596,13 @@ pub enum RawEvent {
     /// Re-evaluate completion only if the captured interaction is still
     /// current.
     CompletionRefreshIfGeneration(u64),
+    /// Sync a retired menu and propagate any restored draft to the caller.
+    CompletionRetired {
+        /// Interaction after retiring the menu.
+        generation: u64,
+        /// Whether retirement restored a preview.
+        preview: bool,
+    },
 }
 
 enum InputMessage {
@@ -3053,7 +3109,15 @@ impl Term {
                             // external editors, and submission alike.
                             continue;
                         }
+                        // Carry retirement through exactly one key dispatch,
+                        // including bindings handled above the raw terminal.
+                        // Only an actual acceptance consumes it.
+                        let retired = st
+                            .editor
+                            .retired_preview
+                            .filter(|&generation| generation == st.editor.completion_generation);
                         st.advance_completion_generation();
+                        st.editor.retired_preview = retired;
                         if key.code != KeyCode::Char('c')
                             || !key.modifiers.contains(KeyModifiers::CONTROL)
                         {
@@ -3133,7 +3197,7 @@ impl Term {
                             let cursor = st.editor.cursor;
                             st.editor.buffer.insert_str(cursor, &reference);
                             st.write_after_insertion(cursor + reference.len());
-                            st.sync_buffer_to_history_nav();
+                            st.finish_buffer_edit();
                         }
                     }
                     drop(st);
@@ -3142,16 +3206,36 @@ impl Term {
                     return Ok(Event::BufferChanged);
                 }
                 RawEvent::CompletionRefresh => {
-                    let paste_busy = {
+                    let busy = {
                         let st = self.handle.lock();
-                        st.editor.pending_paste.is_some() || st.editor.clipboard.busy()
+                        st.editor.pending_paste.is_some()
+                            || st.editor.clipboard.busy()
+                            || st
+                                .editor
+                                .completion
+                                .as_ref()
+                                .is_some_and(|menu| menu.selected.is_some())
                     };
-                    if paste_busy {
+                    if busy {
                         continue;
                     }
                     self.refresh_completion();
                     self.handle.redraw();
                     return Ok(Event::CompletionRefresh);
+                }
+                RawEvent::CompletionRetired {
+                    generation,
+                    preview,
+                } => {
+                    if self.handle.completion_refresh_generation() == generation {
+                        self.refresh_completion();
+                    }
+                    self.handle.redraw();
+                    return Ok(if preview {
+                        Event::BufferChanged
+                    } else {
+                        Event::CompletionRefresh
+                    });
                 }
                 RawEvent::CompletionRefreshIfGeneration(generation) => {
                     let eligible = {
@@ -3429,7 +3513,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.insert_str(cursor, &text);
             st.write_after_insertion(cursor + text.len());
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
             tracing::trace!(
                 target: "tau_cli_term_raw::frontend_progress",
                 editor_revision = st.editor.revision,
@@ -3574,6 +3658,7 @@ impl Term {
             st.editor.completion = None;
         } else {
             st.editor.completion = Some(CompletionMenu {
+                source_generation: generation,
                 candidates,
                 selected: None,
                 original_buffer: buffer,
@@ -4051,43 +4136,41 @@ impl Term {
         }
     }
 
-    fn move_cursor_left(&self) -> bool {
-        let mut st = self.handle.lock();
-        if st.editor.cursor == 0 {
-            return false;
-        }
-        let prev = prev_char_boundary(&st.editor.buffer, st.editor.cursor);
-        st.write_cursor(prev);
-        true
+    /// Retire the previous token range before releasing the editor lock.
+    fn finish_motion(&self, mut st: SharedStateGuard<'_>) {
+        st.editor.completion = None;
+        st.advance_completion_generation();
+        drop(st);
+        self.refresh_completion();
     }
 
-    fn move_cursor_right(&self) -> bool {
+    fn horizontal_motion(&self, code: KeyCode, raw: bool) -> Option<Event> {
         let mut st = self.handle.lock();
-        if st.editor.buffer.len() <= st.editor.cursor {
-            return false;
+        let restored = st.restore_preview();
+        let cursor = st.editor.cursor;
+        let buffer = &st.editor.buffer;
+        let next = match code {
+            KeyCode::Left if cursor > 0 => prev_char_boundary(buffer, cursor),
+            KeyCode::Right if cursor < buffer.len() => next_char_boundary(buffer, cursor),
+            KeyCode::Home => 0,
+            KeyCode::End => buffer.len(),
+            _ => cursor,
+        };
+        // Raw Home/End reset the sticky column even at the boundary.
+        if next != cursor || (raw && matches!(code, KeyCode::Home | KeyCode::End)) {
+            st.write_cursor(next);
         }
-        let next = next_char_boundary(&st.editor.buffer, st.editor.cursor);
-        st.write_cursor(next);
-        true
-    }
-
-    fn move_cursor_start(&self) -> bool {
-        let mut st = self.handle.lock();
-        if st.editor.cursor == 0 {
-            return false;
+        if next == cursor && !restored {
+            return None;
         }
-        st.write_cursor(0);
-        true
-    }
-
-    fn move_cursor_end(&self) -> bool {
-        let mut st = self.handle.lock();
-        let len = st.editor.buffer.len();
-        if st.editor.cursor == len {
-            return false;
+        self.finish_motion(st);
+        if restored || !raw {
+            Some(Event::BufferChanged)
+        } else {
+            self.completion_source
+                .is_some()
+                .then_some(Event::CompletionRefresh)
         }
-        st.write_cursor(len);
-        true
     }
 
     fn delete_backward(&self) -> bool {
@@ -4101,7 +4184,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.drain(prev..cursor);
             st.write_cursor(prev);
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
             true
         };
         self.refresh_completion();
@@ -4119,7 +4202,7 @@ impl Term {
             let next = next_char_boundary(&st.editor.buffer, cursor);
             st.editor.buffer.drain(cursor..next);
             st.write_cursor(cursor);
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
             true
         };
         self.refresh_completion();
@@ -4183,7 +4266,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.drain(..cursor);
             st.write_cursor(0);
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
             true
         };
         self.refresh_completion();
@@ -4201,7 +4284,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.drain(new_end..cursor);
             st.write_cursor(new_end);
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
             true
         };
         self.refresh_completion();
@@ -4210,12 +4293,15 @@ impl Term {
 
     fn move_cursor_vertical_event(&self, delta: isize) -> Option<Event> {
         let mut st = self.handle.lock();
+        let restored = st.restore_preview();
         let target_col = st.vertical_target_col();
         if let Some(new_cursor) = move_cursor_vertical(&st, delta, target_col) {
             st.write_cursor_keep_sticky(new_cursor);
-            return Some(Event::BufferChanged);
+        } else if !restored {
+            return None;
         }
-        None
+        self.finish_motion(st);
+        Some(Event::BufferChanged)
     }
 
     fn cycle_or_move_up(&self) -> Option<Event> {
@@ -4226,6 +4312,7 @@ impl Term {
         let target_col = st.vertical_target_col();
         if let Some(new_cursor) = move_cursor_vertical(&st, -1, target_col) {
             st.write_cursor_keep_sticky(new_cursor);
+            self.finish_motion(st);
             return Some(Event::BufferChanged);
         }
         if st.step_history(-1) {
@@ -4242,6 +4329,7 @@ impl Term {
         let target_col = st.vertical_target_col();
         if let Some(new_cursor) = move_cursor_vertical(&st, 1, target_col) {
             st.write_cursor_keep_sticky(new_cursor);
+            self.finish_motion(st);
             return Some(Event::BufferChanged);
         }
         if st.step_history(1) {
@@ -4312,19 +4400,19 @@ impl Term {
     }
 
     fn move_cursor_end_action(&self) -> Option<Event> {
-        self.move_cursor_end().then_some(Event::BufferChanged)
+        self.horizontal_motion(KeyCode::End, false)
     }
 
     fn move_cursor_left_action(&self) -> Option<Event> {
-        self.move_cursor_left().then_some(Event::BufferChanged)
+        self.horizontal_motion(KeyCode::Left, false)
     }
 
     fn move_cursor_right_action(&self) -> Option<Event> {
-        self.move_cursor_right().then_some(Event::BufferChanged)
+        self.horizontal_motion(KeyCode::Right, false)
     }
 
     fn move_cursor_start_action(&self) -> Option<Event> {
-        self.move_cursor_start().then_some(Event::BufferChanged)
+        self.horizontal_motion(KeyCode::Home, false)
     }
 
     fn delete_backward_action(&self) -> Option<Event> {
@@ -4385,7 +4473,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.insert(cursor, '\n');
             st.write_after_insertion(cursor + 1);
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
         }
         self.refresh_completion();
         Event::BufferChanged
@@ -4459,17 +4547,6 @@ impl Term {
         }
     }
 
-    fn write_cursor_start_raw(&self) {
-        let mut st = self.handle.lock();
-        st.write_cursor(0);
-    }
-
-    fn write_cursor_end_raw(&self) {
-        let mut st = self.handle.lock();
-        let len = st.editor.buffer.len();
-        st.write_cursor(len);
-    }
-
     fn kill_to_start_raw_event(&self) -> Event {
         {
             let mut st = self.handle.lock();
@@ -4477,7 +4554,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.drain(..cursor);
             st.write_cursor(0);
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
         }
         self.refresh_completion();
         Event::BufferChanged
@@ -4526,14 +4603,8 @@ impl Term {
             'c' => Ok(Some(self.handle_ctrl_c_key())),
             'u' => Ok(Some(self.kill_to_start_raw_event())),
             'w' => Ok(self.kill_word_left().then_some(Event::BufferChanged)),
-            'a' => {
-                self.write_cursor_start_raw();
-                Ok(None)
-            }
-            'e' => {
-                self.write_cursor_end_raw();
-                Ok(None)
-            }
+            'a' => Ok(self.horizontal_motion(KeyCode::Home, true)),
+            'e' => Ok(self.horizontal_motion(KeyCode::End, true)),
             'o' | 'g' => Ok(Some(Event::ExternalEditor)),
             'j' => self.step_history_event(1),
             'k' => self.step_history_event(-1),
@@ -4548,7 +4619,7 @@ impl Term {
             let cursor = st.editor.cursor;
             st.editor.buffer.insert(cursor, ch);
             st.write_after_insertion(cursor + ch.len_utf8());
-            st.sync_buffer_to_history_nav();
+            st.finish_buffer_edit();
         }
         self.refresh_completion();
         Event::BufferChanged
@@ -4559,24 +4630,6 @@ impl Term {
             KeyCode::Backspace => self.delete_backward().then_some(Event::BufferChanged),
             KeyCode::Delete => self.delete_forward().then_some(Event::BufferChanged),
             _ => None,
-        }
-    }
-
-    fn handle_plain_cursor_key(&self, code: KeyCode) {
-        match code {
-            KeyCode::Left => {
-                self.move_cursor_left();
-            }
-            KeyCode::Right => {
-                self.move_cursor_right();
-            }
-            KeyCode::Home => {
-                self.write_cursor_start_raw();
-            }
-            KeyCode::End => {
-                self.write_cursor_end_raw();
-            }
-            _ => {}
         }
     }
 
@@ -4603,8 +4656,7 @@ impl Term {
             KeyCode::Char(ch) => Ok(Some(self.insert_char_event(ch))),
             KeyCode::Backspace | KeyCode::Delete => Ok(self.handle_plain_edit_key(key.code)),
             KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
-                self.handle_plain_cursor_key(key.code);
-                Ok(None)
+                Ok(self.horizontal_motion(key.code, true))
             }
             KeyCode::Up | KeyCode::Down => self.handle_vertical_key(key.code, ctrl),
             KeyCode::BackTab => Ok(Some(Event::BackTab)),

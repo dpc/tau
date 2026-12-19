@@ -37,6 +37,8 @@ pub(super) struct PromptEditorState {
     /// Generation guarding asynchronous completion refreshes against stale
     /// input interactions.
     pub(super) completion_generation: u64,
+    /// Interaction in which a preview was asynchronously restored.
+    pub(super) retired_preview: Option<u64>,
     /// Exact post-clear revision captured for the most recently submitted line.
     pub(super) last_submitted_revision: Option<u64>,
     /// Byte offset of the input cursor.
@@ -93,6 +95,7 @@ impl PromptEditorState {
             display_actions: &[],
             revision: 0,
             completion_generation: 0,
+            retired_preview: None,
             last_submitted_revision: None,
             cursor: 0,
             sticky_col: None,

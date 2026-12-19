@@ -1167,7 +1167,7 @@ fn recalled_aggregate_overflow_is_redacted_before_retention() {
         assert!(state.enter_history_nav(0));
         state.editor.buffer.push_str(" secret");
         state.editor.cursor = state.editor.buffer.len();
-        state.sync_buffer_to_history_nav();
+        state.finish_buffer_edit();
     }
     assert!(matches!(
         term.submit_or_accept_completion(PromptSubmission::Submit),
@@ -1210,7 +1210,7 @@ fn recalled_aggregate_overflow_is_bounded_when_navigation_exits() {
         assert!(state.enter_history_nav(0));
         state.editor.buffer.push_str(" overflow");
         state.editor.cursor = state.editor.buffer.len();
-        state.sync_buffer_to_history_nav();
+        state.finish_buffer_edit();
         assert!(state.advance_history_nav(1, 0));
         assert!(!state.advance_history_nav(1, 0));
     }
@@ -1243,7 +1243,7 @@ fn overbudget_recalled_navigation() -> (Term, TermHandle, path_std_sync::mpsc::S
         assert!(state.enter_history_nav(0));
         state.editor.buffer.push_str(" overflow");
         state.editor.cursor = state.editor.buffer.len();
-        state.sync_buffer_to_history_nav();
+        state.finish_buffer_edit();
     }
     (term, handle, input_tx)
 }
@@ -1345,7 +1345,7 @@ fn queued_recall_preserves_source_identity_for_final_redaction() {
         let mut state = handle.lock();
         state.editor.buffer.push_str(" secret");
         state.editor.cursor = state.editor.buffer.len();
-        state.sync_buffer_to_history_nav();
+        state.finish_buffer_edit();
     }
     assert!(matches!(
         term.submit_or_accept_completion(PromptSubmission::Submit),
@@ -3819,6 +3819,7 @@ fn prompt_input_completion_menu_keeps_priority_over_local_scroll() {
     {
         let mut st = handle.lock();
         st.editor.completion = Some(CompletionMenu {
+            source_generation: 0,
             candidates: vec![Candidate {
                 label: "x".to_owned(),
                 description: "candidate".to_owned(),
@@ -7821,6 +7822,7 @@ fn completion_accept_preserves_suffix_and_explicit_cursor() {
     {
         let mut st = handle.lock();
         st.editor.completion = Some(CompletionMenu {
+            source_generation: 0,
             candidates: vec![Candidate {
                 label: "日本".to_owned(),
                 description: "candidate".to_owned(),
@@ -7871,6 +7873,7 @@ fn completion_accept_replaces_preview_only_after_explicit_acceptance() {
     {
         let mut st = handle.lock();
         st.editor.completion = Some(CompletionMenu {
+            source_generation: 0,
             candidates: vec![Candidate {
                 label: "~/alpha".to_owned(),
                 description: "file".to_owned(),
@@ -8610,4 +8613,174 @@ fn stall_warning_limiter_rate_limits_deterministically() {
     assert!(limiter.admit(start));
     assert!(!limiter.admit(start + Duration::from_millis(4_999)));
     assert!(limiter.admit(start + Duration::from_secs(5)));
+}
+
+/// Both raw and configured editor motion must retire whole-buffer
+/// replacements without interfering with vertical menu cycling.
+#[test]
+fn completion_motion_rechecks_token_and_restores_preview_text() {
+    let (mut term, handle, input) =
+        Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    term.set_completion_source(Some(Box::new(|buffer: &str, cursor: usize| {
+        let (replacement, cursor) = match &buffer[..cursor] {
+            "open ./a ./b" => ("open ./a ./beta", 15),
+            "open ./a" => ("open ./alpha ./b", 12),
+            _ => return vec![],
+        };
+        vec![Candidate {
+            label: replacement.into(),
+            replacement: replacement.into(),
+            cursor,
+            description: String::new(),
+            acceptance: None,
+        }]
+    })));
+    let key = |code, modifiers| {
+        input
+            .send(RawEvent::Key(KeyEvent::new(code, modifiers)))
+            .expect("send")
+    };
+    handle.set_buffer("open ./a ./b".into(), 12);
+    handle.request_completion_refresh();
+    assert!(matches!(
+        term.get_next_event().expect("input event"),
+        Event::CompletionRefresh
+    ));
+    for _ in 0..4 {
+        key(KeyCode::Left, KeyModifiers::NONE);
+        assert!(matches!(
+            term.get_next_event().expect("input event"),
+            Event::CompletionRefresh
+        ));
+    }
+    assert_eq!(handle.get_cursor(), 8);
+    key(KeyCode::Down, KeyModifiers::NONE);
+    assert!(matches!(
+        term.get_next_event().expect("input event"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), "open ./alpha ./b");
+    term.trigger_named_action("cursor-left").expect("motion");
+    assert_eq!(handle.get_buffer(), "open ./a ./b");
+    assert_eq!(handle.get_cursor(), 7);
+    assert!(handle.completion_state().is_none());
+
+    handle.set_buffer("open ./a ./b".into(), 12);
+    for (code, modifiers) in [
+        (KeyCode::Home, KeyModifiers::NONE),
+        (KeyCode::Char('a'), KeyModifiers::CONTROL),
+    ] {
+        handle.request_completion_refresh();
+        term.get_next_event().expect("input event");
+        assert!(handle.completion_state().is_some());
+        key(code, modifiers);
+        assert!(matches!(
+            term.get_next_event().expect("input event"),
+            Event::CompletionRefresh
+        ));
+        assert!(
+            term.trigger_named_action("select-completion-next")
+                .is_none()
+        );
+        assert_eq!(handle.get_buffer(), "open ./a ./b");
+        key(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            term.get_next_event().expect("input event"),
+            Event::CompletionRefresh
+        ));
+        assert!(handle.completion_state().is_some());
+    }
+}
+
+/// Simulate retirement between source return and install while an older
+/// lookup for the same token is still displayed.
+#[test]
+fn completion_retirement_fences_inflight_refresh_over_older_menu() {
+    let (mut term, handle, _input) =
+        Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    handle.set_buffer("!sh".to_owned(), 3);
+    let first = handle.completion_refresh_generation();
+    let owner = handle.clone();
+    term.set_completion_source(Some(Box::new(move |_: &str, _: usize| {
+        let generation = owner.completion_refresh_generation();
+        if generation != first {
+            owner.retire_completion(generation);
+        }
+        vec![Candidate {
+            label: "!shell".into(),
+            description: String::new(),
+            replacement: "!shell ".into(),
+            cursor: 7,
+            acceptance: None,
+        }]
+    })));
+    handle.request_completion_refresh();
+    term.get_next_event().expect("open");
+    assert!(handle.completion_state().is_some());
+    handle
+        .input_tx
+        .send(InputMessage::Raw(RawEvent::Key(KeyEvent::new(
+            KeyCode::Right,
+            KeyModifiers::NONE,
+        ))))
+        .expect("boundary key");
+    handle.request_completion_refresh();
+    term.get_next_event().expect("racing refresh");
+    assert_ne!(first, handle.completion_refresh_generation());
+    assert!(handle.completion_state().is_none());
+}
+
+/// Retirement follows the next actual acceptance, including a binding
+/// dispatched outside the raw terminal. A newline edit ends that protection.
+#[test]
+fn completion_retirement_handles_bound_queue_and_newline() {
+    for newline in [false, true] {
+        let (mut term, handle, _input) =
+            Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+        term.set_bindings([("C-s".to_owned(), "queue-prompt".to_owned())]);
+        handle.set_buffer("./".into(), 2);
+        term.set_completion_source(Some(Box::new(|_: &str, _: usize| {
+            vec![Candidate {
+                label: "./path".into(),
+                description: String::new(),
+                replacement: "./path".into(),
+                cursor: 6,
+                acceptance: None,
+            }]
+        })));
+        handle.request_completion_refresh();
+        term.get_next_event().expect("open");
+        let generation = handle.completion_refresh_generation();
+        term.trigger_named_action("select-completion-next")
+            .expect("preview");
+        let key = |code, modifiers| {
+            handle
+                .input_tx
+                .send(InputMessage::Raw(RawEvent::Key(KeyEvent::new(
+                    code, modifiers,
+                ))))
+                .expect("send key")
+        };
+        if newline {
+            key(KeyCode::Enter, KeyModifiers::ALT);
+        }
+        key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        handle.retire_completion(generation);
+        if newline {
+            assert!(matches!(
+                term.get_next_event().expect("newline"),
+                Event::BufferChanged
+            ));
+        }
+        assert!(
+            matches!(term.get_next_event().expect("binding"),Event::Binding(action) if action == "queue-prompt")
+        );
+        let queued = term.trigger_queue_or_accept_completion();
+        if newline {
+            assert!(matches!(queued,Event::Line(text,PromptSubmission::Queue) if text=="./\n"));
+        } else {
+            assert!(matches!(queued, Event::CompletionAccept));
+            assert_eq!(handle.get_buffer(), "./");
+        }
+    }
 }
