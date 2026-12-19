@@ -98,8 +98,12 @@ impl ImageRuntime for Runtime {
         &mut self,
         mut call: ImageCall,
         originals: Vec<Vec<u8>>,
-        _: &ClientHandle,
+        handle: &ClientHandle,
     ) -> ClientResult<()> {
+        if call.expired() {
+            return call.time_out(handle);
+        }
+        let deadline = call.deadline_at;
         let id = call.started.call_id.clone();
         let (cmd, cancel, tx, wake) = (
             self.command.clone(),
@@ -113,7 +117,7 @@ impl ImageRuntime for Runtime {
         self.tools.workers.insert(id.clone());
         let key = id.clone();
         let worker = std::thread::spawn(move || {
-            let result = adapter::execute(&cmd, prompt, originals, &cancel);
+            let result = adapter::execute(&cmd, prompt, originals, &cancel, deadline);
             let _ = tx.send(Completion::Generated(id, result));
             wake.wake();
         });

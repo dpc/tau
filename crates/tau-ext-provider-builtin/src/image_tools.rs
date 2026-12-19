@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tau_client::{BlobClient, BlobUpload, ClientHandle, ClientResult, ToolNameScope};
 use tau_proto::{
@@ -46,8 +46,9 @@ pub(super) struct ImageTools {
     calls: HashMap<ToolCallId, ImageCall>,
     /// Exactly one outstanding blob operation per call.
     requests: HashMap<BlobRequestId, ToolCallId>,
-    /// Open allocation cleanup survives cancellation; orphan slots bound churn.
-    opens: HashMap<BlobRequestId, SessionId>,
+    /// Open and Begin allocation cleanup survives cancellation; orphan slots
+    /// bound churn.
+    allocations: HashMap<BlobRequestId, Allocation>,
     /// Worker slots survive cancellation until their finite completion arrives.
     workers: HashSet<ToolCallId>,
     /// Backend function; tests replace it without live endpoint access.
@@ -61,7 +62,7 @@ impl Default for ImageTools {
             session: None,
             calls: HashMap::new(),
             requests: HashMap::new(),
-            opens: HashMap::new(),
+            allocations: HashMap::new(),
             workers: HashSet::new(),
             executor: image_generation::generate_with_images,
         }
@@ -82,6 +83,8 @@ pub(super) struct ImageCall {
     attachments: Vec<BlobKey>,
     /// Shared latched worker cancellation.
     cancel: Arc<GenerationCancellation>,
+    /// One monotonic cutoff, independent of timer delivery order.
+    deadline_at: Instant,
     /// Dropping a completed call wakes its deadline thread immediately.
     deadline: Option<mpsc::Sender<()>>,
     /// Current sequential transfer or paid-operation ownership.
@@ -92,8 +95,61 @@ pub(super) struct ImageCall {
 enum Phase {
     Availability,
     Resolving(Inputs),
+    Credentials {
+        request_id: String,
+        originals: Vec<Vec<u8>>,
+        profiles: Box<BuiltinProviderProfiles>,
+        /// Most recent synchronous observation that read past this reply.
+        superseded_by: Option<crate::CredentialObservation>,
+    },
     Generating,
     Uploading(BlobUpload),
+}
+
+/// Keep only the original session and kind of allocation after retirement.
+enum Allocation {
+    Open(SessionId),
+    Begin(SessionId),
+}
+
+impl Allocation {
+    fn release(self, result: &BlobResult, handle: &ClientHandle) {
+        let (session, op) = match (self, &result.result) {
+            (Self::Open(session), Ok(BlobValue::Opened { read, .. }))
+                if tau_proto::blob_identifier(read) =>
+            {
+                (session, BlobOp::Close { read: read.clone() })
+            }
+            (Self::Begin(session), Ok(BlobValue::Upload { upload }))
+                if tau_proto::blob_identifier(upload) =>
+            {
+                (
+                    session,
+                    BlobOp::Abort {
+                        upload: upload.clone(),
+                    },
+                )
+            }
+            _ => return,
+        };
+        let _ = BlobClient::new(handle.clone()).start_request(session, op);
+    }
+}
+
+impl ImageCall {
+    fn expired(&self) -> bool {
+        Instant::now() >= self.deadline_at
+    }
+
+    fn time_out(self, handle: &ClientHandle) -> ClientResult<()> {
+        self.cancel.cancel();
+        abort_transfers(&self, handle);
+        report_error(
+            &self.started,
+            "image generation or blob publication timed out; generation will not be retried",
+            handle,
+        )
+    }
 }
 
 /// Pure declaration projection also used by credential-free inspection.
@@ -146,18 +202,45 @@ fn declaration(
 }
 
 impl ImageTools {
+    /// Synchronous hydration may read past queued replies on the same
+    /// transport.
+    /// Pin that exact observation here: a queued prompt can republish an
+    /// older generation in the model declaration before our reply arrives.
+    pub(super) fn supersede_credentials(
+        &mut self,
+        selected: Option<&ProviderName>,
+        observations: &std::collections::BTreeMap<ProviderName, crate::CredentialObservation>,
+    ) {
+        for call in self.calls.values_mut() {
+            if let Some(provider) = &call.provider
+                && selected.is_none_or(|name| provider == name)
+                && let Phase::Credentials { superseded_by, .. } = &mut call.phase
+            {
+                *superseded_by = Some(
+                    observations
+                        .get(provider)
+                        .cloned()
+                        .unwrap_or(crate::CredentialObservation::Unavailable),
+                );
+            }
+        }
+    }
+
+    /// Match an asynchronous read against at most four live calls.
+    pub(super) fn take_credentials(&mut self, request: &str) -> Option<ImageCall> {
+        let id = self.calls.iter().find_map(|(id, call)| {
+            matches!(&call.phase, Phase::Credentials { request_id, .. } if request_id == request)
+                .then(|| id.clone())
+        })?;
+        self.calls.remove(&id)
+    }
+
     pub(super) fn timeout(&mut self, id: &ToolCallId, handle: &ClientHandle) -> ClientResult<()> {
         let Some(call) = self.calls.remove(id) else {
             return Ok(());
         };
         self.requests.retain(|_, owner| owner != id);
-        call.cancel.cancel();
-        abort_transfers(&call, handle);
-        report_error(
-            &call.started,
-            "image generation or blob publication timed out; generation will not be retried",
-            handle,
-        )
+        call.time_out(handle)
     }
     pub(super) fn configure(
         &mut self,
@@ -202,7 +285,7 @@ impl ImageTools {
         };
         if self.calls.len()
             + self
-                .opens
+                .allocations
                 .keys()
                 .filter(|id| !self.requests.contains_key(*id))
                 .count()
@@ -215,6 +298,7 @@ impl ImageTools {
         {
             return report_error(&started, "image generation capacity is busy", handle);
         }
+        let deadline_at = Instant::now() + Duration::from_secs(420);
         handle.report_tool_progress(tau_proto::ToolProgress {
             call_id: started.call_id.clone(),
             tool_name: started.tool_name.clone(),
@@ -234,6 +318,7 @@ impl ImageTools {
                 prompt,
                 attachments,
                 cancel: Arc::new(GenerationCancellation::default()),
+                deadline_at,
                 deadline: None,
                 phase: Phase::Availability,
             },
@@ -268,6 +353,9 @@ impl ImageTools {
             .calls
             .remove(&call_id)
             .expect("checked generating call");
+        if call.expired() {
+            return call.time_out(handle);
+        }
         let bytes = match result {
             Ok(bytes) => bytes,
             Err(error) => return report_error(&call.started, &error, handle),
@@ -280,6 +368,9 @@ impl ImageTools {
     }
 
     fn submit_upload(&mut self, call: ImageCall, handle: &ClientHandle) -> ClientResult<()> {
+        if call.expired() {
+            return call.time_out(handle);
+        }
         let Phase::Uploading(upload) = &call.phase else {
             unreachable!("upload phase");
         };
@@ -311,10 +402,32 @@ impl ImageTools {
                 originator: call.started.originator,
             });
         }
-        let request = BlobClient::new(handle.clone()).start_request(
-            call.session.clone(),
-            upload.next_op().expect("unfinished upload"),
-        )?;
+        let op = upload.next_op().expect("unfinished upload");
+        self.submit_transfer(call, op, handle)
+    }
+
+    fn submit_transfer(
+        &mut self,
+        call: ImageCall,
+        op: BlobOp,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        let allocation = match op {
+            BlobOp::Open { .. } => Some(Allocation::Open(call.session.clone())),
+            BlobOp::Begin { .. } => Some(Allocation::Begin(call.session.clone())),
+            _ => None,
+        };
+        let request = match BlobClient::new(handle.clone()).start_request(call.session.clone(), op)
+        {
+            Ok(request) => request,
+            Err(error) => {
+                abort_transfers(&call, handle);
+                return Err(error);
+            }
+        };
+        if let Some(allocation) = allocation {
+            self.allocations.insert(request.clone(), allocation);
+        }
         self.requests.insert(request, call.started.call_id.clone());
         self.calls.insert(call.started.call_id.clone(), call);
         Ok(())
@@ -356,7 +469,7 @@ impl ImageTools {
         }
         self.calls.clear();
         self.requests.clear();
-        self.opens.clear();
+        self.allocations.clear();
         // In-flight workers retain capacity until completion, even on restart.
     }
 }
@@ -390,12 +503,15 @@ pub(super) trait ImageRuntime {
         {
             let (finished, completion) = mpsc::channel();
             call.deadline = Some(finished);
+            let deadline = call.deadline_at;
+            let cancel = call.cancel.clone();
             std::thread::spawn(move || {
-                if completion.recv_timeout(Duration::from_secs(420))
+                if completion.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     != Err(mpsc::RecvTimeoutError::Timeout)
                 {
                     return;
                 }
+                cancel.cancel();
                 notify();
             });
         }
@@ -406,27 +522,36 @@ pub(super) trait ImageRuntime {
         result: BlobResult,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        let Some(id) = self.tools().requests.remove(&result.request_id) else {
-            if let Some(session) = self.tools().opens.remove(&result.request_id) {
-                close_opened(&session, &result, handle);
+        let allocation = self.tools().allocations.remove(&result.request_id);
+        let Some(mut call) = self
+            .tools()
+            .requests
+            .remove(&result.request_id)
+            .and_then(|id| self.tools().calls.remove(&id))
+        else {
+            if let Some(allocation) = allocation {
+                allocation.release(&result, handle);
             }
             return Ok(());
         };
-        let opened_session = self.tools().opens.remove(&result.request_id);
-        let Some(mut call) = self.tools().calls.remove(&id) else {
-            return Ok(());
-        };
         let frame = tau_proto::HarnessOutputMessage::BlobResult(Box::new(result.clone()));
-        if !tau_proto::blob_frame_fits(&frame) {
-            if let Some(session) = &opened_session {
-                close_opened(session, &result, handle);
+        if !tau_proto::blob_frame_fits(&frame) || call.expired() {
+            if let Some(allocation) = allocation {
+                allocation.release(&result, handle);
+            }
+            if call.expired() {
+                return call.time_out(handle);
             }
             abort_transfers(&call, handle);
             return report_error(&call.started, "image blob response exceeded limits", handle);
         }
         // An Open may allocate even if its descriptor fails validation.
         let opened_read = match &result.result {
-            Ok(BlobValue::Opened { read, .. }) if opened_session.is_some() => Some(read.clone()),
+            Ok(BlobValue::Opened { read, .. })
+                if matches!(allocation, Some(Allocation::Open(_))) =>
+            {
+                Some(read.clone())
+            }
             _ => None,
         };
         let Ok(value) = result.result else {
@@ -482,31 +607,14 @@ pub(super) trait ImageRuntime {
         mut call: ImageCall,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
+        if call.expired() {
+            return call.time_out(handle);
+        }
         let Phase::Resolving(inputs) = &call.phase else {
             unreachable!("input phase")
         };
         if let Some(op) = inputs.next_op() {
-            let is_open = matches!(op, BlobOp::Open { .. });
-            let request =
-                match BlobClient::new(handle.clone()).start_request(call.session.clone(), op) {
-                    Ok(request) => request,
-                    Err(error) => {
-                        abort_transfers(&call, handle);
-                        return Err(error);
-                    }
-                };
-            if is_open {
-                self.tools()
-                    .opens
-                    .insert(request.clone(), call.session.clone());
-            }
-            self.tools()
-                .requests
-                .insert(request, call.started.call_id.clone());
-            self.tools()
-                .calls
-                .insert(call.started.call_id.clone(), call);
-            Ok(())
+            self.tools().submit_transfer(call, op, handle)
         } else {
             let Phase::Resolving(inputs) = std::mem::replace(&mut call.phase, Phase::Availability)
             else {
@@ -550,7 +658,97 @@ where
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let provider = call.provider.as_ref().expect("scoped provider declaration");
-        let profiles = self.load_selected_profile(provider, handle)?;
+        self.supersede_quota_reads(Some(provider));
+        let profiles = crate::load_fresh_provider_profiles(
+            &mut self.load_prompt_profiles,
+            &self.configuration.codemode,
+            provider,
+        );
+        if let (Some(crate::ProviderCredential::Stored(reference)), Some(client)) = (
+            profiles.credentials.get(provider),
+            &self.extension_data_client,
+        ) {
+            let request_id = client.start_request(
+                tau_proto::ExtensionDataScope::Secret,
+                tau_proto::ExtensionDataRequestOp::ReadFile {
+                    path: reference.path().clone(),
+                },
+            )?;
+            call.phase = Phase::Credentials {
+                request_id,
+                originals,
+                profiles: Box::new(profiles),
+                superseded_by: None,
+            };
+            self.images
+                .tools
+                .calls
+                .insert(call.started.call_id.clone(), call);
+            return Ok(());
+        }
+        self.dispatch_image(call, originals, &profiles, handle)
+    }
+}
+
+impl<F> ProviderRuntime<F>
+where
+    F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
+{
+    /// Only a live, correlated call can observe this generation or start work.
+    pub(super) fn finish_image_credentials(
+        &mut self,
+        mut call: ImageCall,
+        result: tau_proto::ExtensionDataResult,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        if call.expired() {
+            return call.time_out(handle);
+        }
+        let Phase::Credentials {
+            mut profiles,
+            originals,
+            superseded_by,
+            ..
+        } = std::mem::replace(&mut call.phase, Phase::Availability)
+        else {
+            unreachable!("matched Secret request")
+        };
+        let provider = call.provider.as_ref().expect("selected account");
+        let observations = crate::hydrate_selected_reply(&mut profiles, result.result);
+        if let Some(current) = superseded_by {
+            if !matches!(current, crate::CredentialObservation::Contents(_))
+                || observations.get(provider) != Some(&current)
+            {
+                return report_error(
+                    &call.started,
+                    "selected image account changed during credential lookup",
+                    handle,
+                );
+            }
+        } else {
+            self.configuration.exports.observe_async(
+                provider,
+                &result.request_id,
+                &profiles,
+                &observations,
+            );
+            self.publish_selected_models_if_changed(provider, &profiles, observations, handle)?;
+        }
+        self.dispatch_image(call, originals, &profiles, handle)
+    }
+
+    fn dispatch_image(
+        &mut self,
+        mut call: ImageCall,
+        originals: Vec<Vec<u8>>,
+        profiles: &BuiltinProviderProfiles,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        if call.expired() {
+            return call.time_out(handle);
+        }
+        let deadline = call.deadline_at;
+        let provider = call.provider.as_ref().expect("selected account");
         let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(provider)
         else {
             return report_error(
@@ -588,12 +786,12 @@ where
             let result = (|| {
                 let mut images = Vec::with_capacity(originals.len());
                 for original in originals {
-                    if cancel.is_cancelled() {
+                    if cancel.is_cancelled() || Instant::now() >= deadline {
                         return Err(GenerationError::Cancelled);
                     }
                     images.push(InputImage::validate(original)?);
                 }
-                if cancel.is_cancelled() {
+                if cancel.is_cancelled() || Instant::now() >= deadline {
                     return Err(GenerationError::Cancelled);
                 }
                 executor(credentials, &prompt, id.as_str(), &network, &cancel, images)
@@ -699,13 +897,6 @@ fn abort_transfers(call: &ImageCall, handle: &ClientHandle) {
         && let Some(op) = upload.abort_op()
     {
         let _ = BlobClient::new(handle.clone()).start_request(call.session.clone(), op);
-    }
-}
-
-/// Closes only a correlated Open allocation; malformed identifiers are ignored.
-fn close_opened(session: &SessionId, result: &BlobResult, handle: &ClientHandle) {
-    if let Ok(BlobValue::Opened { read, .. }) = &result.result {
-        close_read(session, BlobOp::Close { read: read.clone() }, handle);
     }
 }
 

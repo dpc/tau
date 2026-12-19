@@ -2456,6 +2456,20 @@ enum CredentialObservation {
     Contents(blake3::Hash),
 }
 
+/// Apply the single Secret read for a selected profile, preserving the same
+/// missing-login and observation rules as synchronous hydration.
+fn hydrate_selected_reply(
+    profiles: &mut BuiltinProviderProfiles,
+    payload: tau_proto::ExtensionDataResultPayload,
+) -> BTreeMap<ProviderName, CredentialObservation> {
+    hydrate_profile_credentials_with(profiles, |_| match payload.clone() {
+        tau_proto::ExtensionDataResultPayload::Ok { value } => Ok(value),
+        tau_proto::ExtensionDataResultPayload::Error { kind, message } => {
+            Err(tau_client::ExtensionDataRpcError::Harness { kind, message })
+        }
+    })
+}
+
 /// Hydrates the supplied profiles with credential records returned by Secret
 /// storage.
 fn hydrate_profile_credentials_with(
@@ -3086,6 +3100,9 @@ where
                                     .state_mut()
                                     .handle_image_blob_result(result, &handle)?;
                             }
+                            runtime
+                                .state_mut()
+                                .drain_workers_and_start_prompts(&handle)?;
                             continue;
                         }
                         if let tau_proto::HarnessOutputMessage::ExtensionDataResult(result) = frame
@@ -3303,6 +3320,7 @@ where
         profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
+            self.images.tools.supersede_credentials(None, &observations);
             self.configuration.exports.observe_sync(
                 None,
                 &profiles,
@@ -3329,6 +3347,9 @@ where
         profiles.apply_codemode(&self.configuration.codemode);
         if let Some(client) = &self.extension_data_client {
             let observations = hydrate_profile_credentials(client, &mut profiles);
+            self.images
+                .tools
+                .supersede_credentials(Some(provider), &observations);
             self.configuration.exports.observe_sync(
                 Some(provider),
                 &profiles,
@@ -4062,13 +4083,7 @@ where
             };
             observation.secret_finished(bytes);
         }
-        let observations =
-            hydrate_profile_credentials_with(&mut admission.profiles, |_| match payload.clone() {
-                tau_proto::ExtensionDataResultPayload::Ok { value } => Ok(value),
-                tau_proto::ExtensionDataResultPayload::Error { kind, message } => {
-                    Err(tau_client::ExtensionDataRpcError::Harness { kind, message })
-                }
-            });
+        let observations = hydrate_selected_reply(&mut admission.profiles, payload);
         self.configuration.exports.observe_async(
             &admission.kind.model().provider,
             &result.request_id,

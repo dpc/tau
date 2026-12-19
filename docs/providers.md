@@ -2401,13 +2401,14 @@ needs a private local copy. No inline image or host storage path is returned by
 generation.
 
 Generation has a five-minute network deadline and a seven-minute overall
-availability/input-resolution/generation/publication deadline. It uses ordinary automatic
-background, wait, and cancellation handling. Failures and uncertain completion
+deadline covering availability, input and credential resolution, generation,
+and publication. It uses ordinary automatic background, wait, and cancellation
+handling. Failures and uncertain completion
 never retry generation; cancellation racing blob finalization can leave
 an unreferenced original. Four concurrent image calls are admitted per provider
-process; excess calls fail busy. Canceled workers and pending Open allocations
-retain capacity until completion/late cleanup or transport closure, so cancel
-churn cannot accumulate unbounded decoding work or cleanup state.
+process; excess calls fail busy. Canceled workers and pending `Open` or
+`Begin` allocations retain capacity until completion, late cleanup, or transport
+closure, so cancel churn cannot accumulate unbounded decoding work or cleanup state.
 
 ### Local image command fallback
 

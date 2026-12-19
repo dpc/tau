@@ -80,12 +80,14 @@ bounded call admission, cancellation, sequential original downloads and correlat
 blob upload on the main loop. Optional ordered blob attachments select
 editing; omitted or empty attachments preserve generation. Tau verifies input
 transfer size, digest and Close before resolving selected-profile credentials.
+The Secret read stays on the live call so cancellation and the overall
+deadline can revoke dispatch while the reply is pending.
 The backend worker validates static PNG/JPEG/WebP originals under finite
 byte/decode budgets, then performs one finite Images request and returns
 original PNG bytes privately. It does not save files, publish events, or retry
-generation or editing. Canceled pending Opens retain bounded cleanup ownership
-until their reply or connection closure, and canceled workers retain admission
-slots until completion. Blob failures terminate the call without account fallback;
+generation or editing. Pending Open and Begin requests retain admission slots after
+cancellation until their reply or connection closure. Late allocations trigger
+best-effort Close or Abort. Canceled workers retain slots until completion. Blob failures terminate the call without account fallback;
 publication racing cancellation may leave a shared original. See
 [SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md) and
 [SPEC-tool-declarations-and-canonical-state](../../../specs/SPEC-tool-declarations-and-canonical-state.md).

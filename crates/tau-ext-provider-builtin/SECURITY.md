@@ -319,8 +319,8 @@ verify exact size/digest and acknowledged Close before dispatch; the worker
 fully decodes supported static media before paid work. Tau does not use previews,
 scan history, fetch external URLs or upload files to OpenAI. Missing, expired,
 corrupt, animated or over-budget inputs fail without generation fallback.
-Canceled pending Opens keep bounded late-Close authority, and canceled workers
-retain finite admission slots until completion.
+Canceled Open and Begin requests retain bounded authority to Close or Abort
+late allocations. Canceled workers retain admission slots until completion.
 An authenticated Available blob reply must precede the paid effect. The
 fixed subscription endpoint and `gpt-image-2` model never fall back to another
 account, an API key, or another generation attempt. Quota, authentication,

@@ -315,6 +315,7 @@ pub(super) fn call(phase: Phase) -> ImageCall {
         prompt: "leaf".into(),
         attachments: Vec::new(),
         cancel: Arc::new(GenerationCancellation::default()),
+        deadline_at: Instant::now() + Duration::from_secs(420),
         deadline: None,
         phase,
     }
@@ -674,7 +675,7 @@ fn image_input_failures_terminalize_before_paid_work() {
                 }
             }
             assert!(runtime.images.tools.calls.is_empty());
-            assert!(runtime.images.tools.opens.is_empty());
+            assert!(runtime.images.tools.allocations.is_empty());
             assert!(runtime.worker_rx.try_recv().is_err());
         });
         assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
@@ -790,7 +791,7 @@ fn image_input_cancel_and_timeout_revoke_late_replies() {
                     )
                     .expect("late");
                 assert!(runtime.images.tools.calls.is_empty());
-                assert!(runtime.images.tools.opens.is_empty());
+                assert!(runtime.images.tools.allocations.is_empty());
                 assert!(runtime.worker_rx.try_recv().is_err());
             });
             assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. }))).count(), if phase == 2 { 2 } else { 1 });
@@ -819,13 +820,13 @@ fn image_canceled_open_capacity_is_bounded_until_late_cleanup() {
                     .expect("cancel");
             }
             assert!(runtime.images.tools.calls.is_empty());
-            assert!(runtime.images.tools.opens.len() <= MAX_CALLS);
+            assert!(runtime.images.tools.allocations.len() <= MAX_CALLS);
         }
-        assert_eq!(runtime.images.tools.opens.len(), MAX_CALLS);
+        assert_eq!(runtime.images.tools.allocations.len(), MAX_CALLS);
         for request_id in runtime
             .images
             .tools
-            .opens
+            .allocations
             .keys()
             .cloned()
             .collect::<Vec<_>>()
@@ -848,7 +849,7 @@ fn image_canceled_open_capacity_is_bounded_until_late_cleanup() {
             .expect("capacity restored");
         assert_eq!(runtime.images.tools.calls.len(), 1);
         runtime.images.tools.abandon_all();
-        assert!(runtime.images.tools.opens.is_empty());
+        assert!(runtime.images.tools.allocations.is_empty());
     });
 }
 
@@ -1213,3 +1214,5 @@ fn image_upload_failure_aborts_without_regeneration() {
     assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Abort { .. }))).count(), 1);
     assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
 }
+
+mod lifecycle;

@@ -136,6 +136,9 @@ where
         result: tau_proto::ExtensionDataResult,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
+        if let Some(call) = self.images.tools.take_credentials(&result.request_id) {
+            return self.finish_image_credentials(call, result, handle);
+        }
         let Some((provider, mut read)) = self.take_quota_read(&result.request_id) else {
             return self.handle_extension_data_result(result);
         };
@@ -157,13 +160,7 @@ where
             self.retry_quota_read(provider);
             return Ok(());
         }
-        let observations =
-            hydrate_profile_credentials_with(&mut read.profiles, |_| match result.result.clone() {
-                tau_proto::ExtensionDataResultPayload::Ok { value } => Ok(value),
-                tau_proto::ExtensionDataResultPayload::Error { kind, message } => {
-                    Err(tau_client::ExtensionDataRpcError::Harness { kind, message })
-                }
-            });
+        let observations = crate::hydrate_selected_reply(&mut read.profiles, result.result);
         self.configuration.exports.observe_async(
             &provider,
             &result.request_id,

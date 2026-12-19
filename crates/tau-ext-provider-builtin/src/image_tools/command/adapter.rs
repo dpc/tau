@@ -6,6 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use rustix_v1::process::{Pid, Signal, kill_process_group};
 use tokio::process::Command as AsyncCommand;
@@ -20,6 +21,7 @@ pub(super) fn execute(
     prompt: String,
     originals: Vec<Vec<u8>>,
     cancel: &GenerationCancellation,
+    deadline: Instant,
 ) -> Result<Vec<u8>, &'static str> {
     let setup = "image command setup failed";
     let dir = tempfile::Builder::new()
@@ -42,6 +44,9 @@ pub(super) fn execute(
         .process_group(0)
         .arg("output.png");
     for (index, original) in originals.into_iter().enumerate() {
+        if cancel.is_cancelled() || Instant::now() >= deadline {
+            return Err("image command cancelled");
+        }
         let (mime, bytes) = InputImage::validate(original)
             .map_err(|_| "invalid image command input")?
             .into_original();
@@ -55,19 +60,23 @@ pub(super) fn execute(
         std::fs::write(dir.path().join(&name), bytes).map_err(|_| setup)?;
         child.arg(name);
     }
-    wait_for_adapter(child, cancel)?;
+    wait_for_adapter(child, cancel, deadline)?;
     read_output(&dir.path().join("output.png"))
 }
 
 /// Wait for child exit or the shared call deadline/cancellation notification.
-fn wait_for_adapter(command: Command, cancel: &GenerationCancellation) -> Result<(), &'static str> {
+fn wait_for_adapter(
+    command: Command,
+    cancel: &GenerationCancellation,
+    deadline: Instant,
+) -> Result<(), &'static str> {
     let setup = "image command setup failed";
     let rt = Builder::new_current_thread()
         .enable_io()
         .build()
         .map_err(|_| setup)?;
     rt.block_on(async {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || Instant::now() >= deadline {
             return Err("image command cancelled");
         }
         let mut child = AsyncCommand::from(command)
