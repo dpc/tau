@@ -3525,18 +3525,6 @@ where
         self.worker_waker = Some(waker);
     }
 
-    /// Rehydrates and republishes after a ChatGPT resolver may rotate
-    /// credentials.
-    fn observe_all_oauth_resolutions(
-        &mut self,
-        observes_oauth_refresh: bool,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        observe_oauth_resolution_with(observes_oauth_refresh, || {
-            self.load_all_profiles(handle).map(|_| ())
-        })
-    }
-
     /// Rehydrates one provider after its resolver may rotate or adopt an OAuth
     /// credential generation.
     fn observe_selected_oauth_resolution(
@@ -5152,7 +5140,11 @@ where
                     .insert(model, config.inference_identity());
             }
         }
-        self.observe_all_oauth_resolutions(observes_oauth_refresh, handle)?;
+        if observes_oauth_refresh {
+            // This reload can change unrelated providers as well as the failed
+            // route.
+            profiles = self.load_all_profiles(handle)?;
+        }
         if compact_negative_identity_is_owned(identity, &self.compact_profile_identities) {
             let changed = self.unavailable_compact_identities.insert(identity);
             if !changed {

@@ -1913,6 +1913,215 @@ impl ProductionCredentialReply {
     }
 }
 
+/// A compact-route downgrade must not resurrect an unrelated logged-out
+/// provider.
+#[test]
+fn compact_reconciliation_preserves_sibling_withdrawal() {
+    assert_compact_reconciliation(true, false, false);
+}
+
+/// A compact-route downgrade must not drop a sibling that just logged in.
+#[test]
+fn compact_reconciliation_preserves_sibling_addition() {
+    assert_compact_reconciliation(false, true, false);
+}
+
+/// The second read may also withdraw the failed route's ownership by rotating
+/// its credential; then no downgrade should follow the refreshed declaration.
+#[test]
+fn compact_reconciliation_retires_rotated_identity() {
+    assert_compact_reconciliation(true, true, true);
+}
+
+/// Drives the real Secret request/reply loop with two scripted reads and checks
+/// the entire sequence of model declarations, including the final downgrade.
+fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rotate: bool) {
+    use std::os::unix::net::UnixStream;
+
+    use tau_client::TauExtensionRunner;
+
+    let chatgpt = ProviderName::new("chatgpt");
+    let sibling = ProviderName::new("sibling");
+    let model_id = ModelId::new(chatgpt.clone(), ModelName::new("gpt-5.6-sol"));
+    let auth = OpenAiAuth {
+        access_token: oauth_test_jwt("account-a"),
+        refresh_token: "synthetic-refresh".to_owned(),
+        expires_at_ms: u64::MAX,
+        account_id: Some("account-a".to_owned()),
+    };
+    let mut profiles = profiles_with_chatgpt_auth(auth.clone());
+    let plan = cli_setup_plan("sibling");
+    let (profile, credential) =
+        parse_settings_profile(&sibling, &plan.settings).expect("sibling settings");
+    profiles.providers.insert(sibling.clone(), profile);
+    profiles.credentials.insert(sibling.clone(), credential);
+    let credential_path = |provider: &ProviderName| match &profiles.credentials[provider] {
+        ProviderCredential::Stored(reference) => reference.path().as_str().to_owned(),
+        ProviderCredential::Keyless => panic!("expected a stored credential"),
+    };
+    let oauth_path = credential_path(&chatgpt);
+    let sibling_path = credential_path(&sibling);
+    let Some(PromptBackend::Responses(config)) = resolve_prompt_backend_without_refresh(
+        &model_id,
+        &mut profiles,
+        &mut OAuthRefreshRejectionCache::default(),
+    ) else {
+        panic!("expected a native compact route");
+    };
+    let identity = config.inference_identity();
+
+    let oauth_reply = |auth| {
+        ProductionCredentialReply::Contents(
+            serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(auth))
+                .expect("synthetic OAuth record"),
+        )
+    };
+    let sibling_reply = |available| {
+        if available {
+            ProductionCredentialReply::Contents(
+                serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+                    "synthetic-key".to_owned(),
+                ))
+                .expect("synthetic API key record"),
+            )
+        } else {
+            ProductionCredentialReply::Missing
+        }
+    };
+    let first = oauth_reply(auth.clone());
+    let mut refreshed = auth;
+    if rotate {
+        refreshed.access_token = oauth_test_jwt("account-b");
+        refreshed.account_id = Some("account-b".to_owned());
+    }
+    let mut replies = VecDeque::from([
+        (oauth_path.clone(), first),
+        (sibling_path.clone(), sibling_reply(sibling_before)),
+        (oauth_path, oauth_reply(refreshed)),
+        (sibling_path, sibling_reply(sibling_after)),
+    ]);
+    let (provider_socket, harness_socket) = UnixStream::pair().expect("protocol socket pair");
+    harness_socket
+        .set_read_timeout(Some(path_std_time::Duration::from_secs(10)))
+        .expect("bound scripted harness reads");
+    let provider_reader = provider_socket.try_clone().expect("provider reader");
+    let provider_writer = provider_socket.try_clone().expect("provider writer");
+    let harness = std::thread::spawn(move || {
+        let mut writer = tau_proto::HarnessOutputWriter::new(
+            harness_socket.try_clone().expect("harness writer"),
+        );
+        let mut reader =
+            tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(harness_socket));
+        writer
+            .write_message(&tau_proto::HarnessOutputMessage::Configure(
+                tau_proto::Configure {
+                    purpose: tau_proto::ConfigurePurpose::Runtime,
+                    blob_limits: Default::default(),
+                    harness_protocol_version: None,
+                    tool_prefix: None,
+                    config: tau_proto::CborValue::Map(Vec::new()),
+                    instance_name: tau_proto::ExtensionName::parse("provider-builtin")
+                        .expect("extension name"),
+                    state_dir: None,
+                    secrets: BTreeMap::new(),
+                    absent_optional_secrets: Default::default(),
+                    settings_files: Default::default(),
+                },
+            ))
+            .expect("configure provider");
+        writer.flush().expect("flush Configure");
+        let mut declarations = Vec::new();
+        while let Some(frame) = reader.read_message().expect("read provider frame") {
+            match frame {
+                HarnessInputMessage::ExtensionDataRequest(request) => {
+                    let (path, reply) = replies.pop_front().expect("scripted Secret reply");
+                    assert_production_credential_read(&request, &path);
+                    writer
+                        .write_message(&tau_proto::HarnessOutputMessage::ExtensionDataResult(
+                            Box::new(tau_proto::ExtensionDataResult {
+                                request_id: request.request_id,
+                                result: reply.into_payload(),
+                            }),
+                        ))
+                        .expect("send Secret reply");
+                    writer.flush().expect("flush Secret reply");
+                }
+                HarnessInputMessage::Emit(emit) => {
+                    if let Event::ProviderModelsDeclared(declaration) = *emit.event {
+                        declarations.push(declaration.models);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(replies.is_empty(), "both full Secret reads must run");
+        declarations
+    });
+
+    let extension = ProviderExtension::new(
+        Arc::new(Mutex::new(BuiltinProviderProfiles::default())),
+        None,
+    );
+    let mut runtime = TauExtensionRunner::new(extension)
+        .start_manual_loop_with_state(provider_reader, provider_writer, |_| {
+            observation_test_runtime_with(move |_: Option<&ProviderName>| profiles.clone())
+        })
+        .expect("configured runtime");
+    let handle = runtime.handle();
+    let client = runtime.extension_data_client();
+    let state = runtime.state_mut();
+    state.extension_data_client = Some(client);
+    state
+        .worker_tx
+        .send(WorkerMessage::CompactRouteUnavailable { identity })
+        .expect("queue native route negative");
+    state
+        .drain_worker_messages(&handle)
+        .expect("reconcile route");
+    assert_eq!(
+        state.unavailable_compact_identities.contains(&identity),
+        !rotate
+    );
+    let state = runtime.finish().expect("finish runtime");
+    provider_socket
+        .shutdown(Shutdown::Write)
+        .expect("end provider output");
+    let declarations = harness.join().expect("scripted harness");
+
+    let observed: Vec<_> = declarations
+        .iter()
+        .map(|models| {
+            let chatgpt_route = models
+                .iter()
+                .find(|model| model.id == model_id)
+                .expect("ChatGPT route in every declaration");
+            assert!(chatgpt_route.supports_standalone_compaction);
+            (
+                models.iter().any(|model| model.id.provider == sibling),
+                chatgpt_route.standalone_compaction_threshold.is_some(),
+            )
+        })
+        .collect();
+    let mut expected = vec![(sibling_before, true), (sibling_after, true)];
+    if !rotate {
+        expected.push((sibling_after, false));
+    }
+    assert_eq!(observed, expected);
+    assert_eq!(state.declared.models.as_ref(), declarations.last());
+    let observations = state
+        .declared
+        .credential_observations
+        .expect("credential observations");
+    if sibling_after {
+        assert!(matches!(
+            observations[&sibling],
+            CredentialObservation::Contents(_)
+        ));
+    } else {
+        assert_eq!(observations[&sibling], CredentialObservation::Unavailable);
+    }
+}
+
 /// Proves successful production Secret hydration precedes the initial
 /// declaration and Ready, then a changed usable generation publishes a full
 /// replacement with the same model list.
@@ -4521,12 +4730,17 @@ pub(super) fn stage_prompt_oauth_test_flight(
 /// Builds an inert runtime owner for focused credential-admission transitions.
 pub(super) fn observation_test_runtime()
 -> ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles> {
+    observation_test_runtime_with(|_: Option<&ProviderName>| BuiltinProviderProfiles::default())
+}
+
+/// Builds the same inert runtime with an explicit profile source.
+fn observation_test_runtime_with<F>(load_prompt_profiles: F) -> ProviderRuntime<F> {
     let (worker_tx, worker_rx) = mpsc::channel();
     ProviderRuntime {
         images: ProviderImages::default(),
         searches: Default::default(),
         configuration: ProviderConfigurationState::default(),
-        load_prompt_profiles: |_: Option<&ProviderName>| BuiltinProviderProfiles::default(),
+        load_prompt_profiles,
         prompt_concurrency_limit: 0,
         prompt_executor: production_prompt_executor(),
         prewarm_executor: production_prewarm_executor(),
