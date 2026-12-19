@@ -77,7 +77,7 @@ pub(crate) fn run_prompt_stdin(
         let role = prompt_stdin_role(startup_role);
         let submitted =
             submit_after_subscription(&mut reader, &mut writer, session_id, role, prompt)?;
-        let (messages, mut output) = admit_prompt(reader, submitted, None)?;
+        let (messages, mut output) = admit_prompt(reader, session_id, submitted, None)?;
         read_one_shot_result(&messages, &mut output)?;
         output.write(stdout_policy, stderr_policy)?;
         Ok(())
@@ -135,7 +135,7 @@ pub(crate) fn run_exec(
             CliError::Participant("harness did not announce a startup role".to_owned())
         })?;
         let submitted = submit_prompt(&mut writer, session_id, role, prompt, schema)?;
-        let (messages, mut output) = admit_prompt(reader, submitted, Some(control))?;
+        let (messages, mut output) = admit_prompt(reader, session_id, submitted, Some(control))?;
         let root = output.agent_id.clone().expect("admitted agent");
         let _ = agent_id.set(root.clone());
         if let Some(tx) = &control.notices {
@@ -143,10 +143,7 @@ pub(crate) fn run_exec(
         }
         let mut corrections = 0;
         loop {
-            output.settlement = Some(Settlement::new(
-                session_id.clone(),
-                control.progress.clone(),
-            ));
+            output.settlement = Some(Settlement::new(control.progress.clone()));
             let answer = settled_answer(&messages, output, control)?;
             let correction = schema
                 .map(|schema| schema.correction(&answer, corrections))
@@ -215,6 +212,7 @@ fn submit_correction(
     };
     send_literal_prompt(writer, Event::UiPromptSubmitted(prompt))?;
     Ok(OneShotOutput {
+        session_id: Some(session_id.clone()),
         agent_id: Some(root.clone()),
         ctx_id: Some(ctx_id),
         ..OneShotOutput::default()
@@ -223,23 +221,20 @@ fn submit_correction(
 
 fn admit_prompt(
     reader: OneShotReader,
+    session_id: &tau_proto::SessionId,
     submitted: SubmittedPrompt,
     control: Option<&ExecControl>,
 ) -> Result<(PromptStdinMessages, OneShotOutput), CliError> {
     let messages = spawn_prompt_stdin_reader(reader);
-    let admission = wait_for_create_agent_admission(
-        &messages,
-        &submitted.request_id,
-        &submitted.ctx_id,
-        control,
-    )?;
+    let admission =
+        wait_for_create_agent_admission(&messages, &submitted.request_id, session_id, control)?;
     Ok((
         messages,
         OneShotOutput {
             request_id: Some(submitted.request_id),
-            agent_id: Some(admission.agent_id),
+            agent_id: Some(admission),
             ctx_id: Some(submitted.ctx_id),
-            initial_prompt_index: admission.initial_prompt_index,
+            session_id: Some(session_id.clone()),
             ..OneShotOutput::default()
         },
     ))
@@ -295,14 +290,13 @@ fn subscribe_to_prompt_stdin_events(writer: &mut OneShotWriter, exec: bool) -> i
         EventSelector::Exact(EventName::AGENT_PROMPT_STARTED),
         EventSelector::Exact(EventName::AGENT_PROMPT_TERMINATED),
         EventSelector::Exact(EventName::AGENT_PROMPT_FAILED),
-        EventSelector::Exact(EventName::AGENT_PROMPT_CREATED),
+        EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED),
         EventSelector::Exact(EventName::UI_CREATE_AGENT_RESULT),
     ];
     if exec {
         selectors.extend([
             EventSelector::Exact(EventName::HARNESS_ROLE_SELECTED),
             EventSelector::Exact(EventName::PROVIDER_ATTEMPT_FAILED),
-            EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED),
         ]);
     }
     crate::ui_client::subscribe(writer, selectors)
@@ -399,13 +393,13 @@ fn spawn_prompt_stdin_reader(mut reader: OneShotReader) -> PromptStdinMessages {
 fn wait_for_create_agent_admission(
     messages: &PromptStdinMessages,
     request_id: &str,
-    ctx_id: &str,
+    session_id: &tau_proto::SessionId,
     control: Option<&ExecControl>,
-) -> Result<CreateAgentAdmission, CliError> {
+) -> Result<tau_proto::AgentId, CliError> {
     wait_for_create_agent_admission_inner(
         messages,
         request_id,
-        ctx_id,
+        session_id,
         path_std_time::Instant::now() + CREATE_AGENT_ADMISSION_TIMEOUT,
         control,
     )
@@ -415,20 +409,19 @@ fn wait_for_create_agent_admission(
 fn wait_for_create_agent_admission_until(
     messages: &PromptStdinMessages,
     request_id: &str,
-    ctx_id: &str,
+    session_id: &tau_proto::SessionId,
     deadline: std::time::Instant,
-) -> Result<CreateAgentAdmission, CliError> {
-    wait_for_create_agent_admission_inner(messages, request_id, ctx_id, deadline, None)
+) -> Result<tau_proto::AgentId, CliError> {
+    wait_for_create_agent_admission_inner(messages, request_id, session_id, deadline, None)
 }
 
 fn wait_for_create_agent_admission_inner(
     messages: &PromptStdinMessages,
     request_id: &str,
-    ctx_id: &str,
+    session_id: &tau_proto::SessionId,
     deadline: std::time::Instant,
     control: Option<&ExecControl>,
-) -> Result<CreateAgentAdmission, CliError> {
-    let mut initial_prompt = None;
+) -> Result<tau_proto::AgentId, CliError> {
     loop {
         let remaining = deadline.saturating_duration_since(path_std_time::Instant::now());
         if remaining.is_zero() {
@@ -461,24 +454,20 @@ fn wait_for_create_agent_admission_inner(
         };
         match message {
             HarnessOutputMessage::Deliver(delivery) => match delivery.into_event() {
-                Event::AgentPromptCreated(prompt) if prompt.ctx_id.as_deref() == Some(ctx_id) => {
-                    if initial_prompt.is_none()
-                        && let Some(index) = parse_agent_prompt_index(&prompt.agent_prompt_id)
-                    {
-                        initial_prompt = Some((prompt.agent_id, index));
-                    }
-                }
-                Event::UiCreateAgentResult(result) if result.request_id == request_id => {
+                Event::UiCreateAgentResult(result)
+                    if result.request_id == request_id && &result.session_id == session_id =>
+                {
                     return match result.outcome {
-                        UiCreateAgentOutcome::Created { agent_id, .. } => {
-                            let initial_prompt_index = initial_prompt
-                                .filter(|(prompt_agent_id, _)| prompt_agent_id == &agent_id)
-                                .map(|(_, index)| index);
-                            Ok(CreateAgentAdmission {
-                                agent_id,
-                                initial_prompt_index,
-                            })
-                        }
+                        UiCreateAgentOutcome::Created {
+                            agent_id,
+                            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Queued,
+                        } => Ok(agent_id),
+                        UiCreateAgentOutcome::Created {
+                            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Absent,
+                            ..
+                        } => Err(CliError::Participant(
+                            "create-agent result did not queue the initial prompt".to_owned(),
+                        )),
                         UiCreateAgentOutcome::Rejected {
                             reason, message, ..
                         } => Err(CliError::PromptStdin(PromptStdinError::Rejected {
@@ -508,15 +497,6 @@ fn disconnected(exec: bool, message: String) -> CliError {
     } else {
         CliError::Participant(message)
     }
-}
-
-#[derive(Debug)]
-/// Accepted create identity retained across the provider-response phase.
-struct CreateAgentAdmission {
-    /// Agent that exclusively owns accepted one-shot output.
-    agent_id: tau_proto::AgentId,
-    /// First correlated prompt counter, when materialized before admission.
-    initial_prompt_index: Option<u64>,
 }
 
 fn read_one_shot_result(
@@ -556,14 +536,14 @@ fn handle_prompt_stdin_message(
                 Ok(false)
             }
             Event::ProviderResponseFinished(finished) => {
-                if let Some(state) = &mut output.settlement
-                    && output.agent_id.as_ref() == Some(&finished.agent_id)
-                    && output.prompt_id.as_ref() == Some(&finished.agent_prompt_id)
-                {
+                if !output.owns_finished(&finished) {
+                    return Ok(false);
+                }
+                if let Some(state) = &mut output.settlement {
                     state.retry = None;
                     *crate::locked(&state.progress) = None;
                 }
-                if output.settlement.is_some() && finished.recovery_disposition.plans_compaction() {
+                if finished.recovery_disposition.plans_compaction() {
                     // The harness owns recovery; this failed inference is not
                     // the outcome of its still-active outer turn.
                     return Ok(false);
@@ -573,13 +553,11 @@ fn handle_prompt_stdin_message(
                         message,
                     }))
                 } else {
-                    if output.owns_finished(&finished)
-                        && matches!(
-                            finished.output_length_disposition,
-                            tau_proto::OutputLengthDisposition::ContinuationPlanned { .. }
-                        )
-                        && let Some(message) =
-                            crate::output_length::chat_reasoning_length_message(&finished)
+                    if matches!(
+                        finished.output_length_disposition,
+                        tau_proto::OutputLengthDisposition::ContinuationPlanned { .. }
+                    ) && let Some(message) =
+                        crate::output_length::chat_reasoning_length_message(&finished)
                     {
                         let _ = writeln!(io::stderr().lock(), "{message}");
                     }
@@ -612,48 +590,27 @@ fn handle_prompt_stdin_message(
             Event::AgentOuterTurnFinished(finished)
                 if output.agent_id.as_ref() == Some(&finished.agent_id)
                     && output.outer_turn_id.as_ref() == Some(&finished.outer_turn_id)
-                    && output
-                        .settlement
-                        .as_ref()
-                        .is_some_and(|state| state.session_id == finished.session_id) =>
+                    && output.session_id.as_ref() == Some(&finished.session_id) =>
             {
-                if output
-                    .settlement
-                    .as_ref()
-                    .is_some_and(|state| state.terminal_received)
-                {
-                    Ok(true)
-                } else {
-                    Err(CliError::Exec(ExecError::MissingResult))
+                match &output.settlement {
+                    Some(state) if state.terminal_received => Ok(true),
+                    Some(_) => Err(CliError::Exec(ExecError::MissingResult)),
+                    None => Err(CliError::PromptStdin(PromptStdinError::ExecutionFailed {
+                        message: "outer turn ended without a final answer".to_owned(),
+                    })),
                 }
-            }
-            Event::AgentPromptCreated(prompt)
-                if output.initial_prompt_index.is_none()
-                    && output.agent_id.as_ref() == Some(&prompt.agent_id)
-                    && output.ctx_id.as_deref() == prompt.ctx_id.as_deref() =>
-            {
-                output.initial_prompt_index = parse_agent_prompt_index(&prompt.agent_prompt_id);
-                Ok(false)
             }
             Event::AgentPromptTerminated(terminated)
-                if output
-                    .agent_id
-                    .as_ref()
-                    .is_none_or(|agent_id| agent_id == &terminated.agent_id) =>
+                if output.owns_prompt(&terminated.agent_id, &terminated.agent_prompt_id) =>
             {
-                if output.prompt_is_in_owned_chain(&terminated.agent_prompt_id) {
-                    if output.settlement.is_some() && terminated.originator.is_user() {
-                        Err(CliError::Exec(ExecError::Canceled(
-                            terminated_reason(&terminated).to_owned(),
-                        )))
-                    } else {
-                        handle_prompt_terminated(&terminated)
-                    }
+                if output.settlement.is_some() && terminated.originator.is_user() {
+                    Err(CliError::Exec(ExecError::Canceled(
+                        terminated_reason(&terminated).to_owned(),
+                    )))
                 } else {
-                    Ok(false)
+                    handle_prompt_terminated(&terminated)
                 }
             }
-            Event::AgentPromptTerminated(_) => Ok(false),
             // Follow-up prompts have no create request or AgentPromptFailed.
             // Only the private exec UI can receive this direct rejection.
             Event::HarnessNotice(notice)
@@ -691,8 +648,6 @@ fn handle_prompt_stdin_message(
 
 /// Tracks exec's deadline evidence and waits for the owned turn to settle.
 struct Settlement {
-    /// Session bound during the exact UI handshake.
-    session_id: tau_proto::SessionId,
     /// The current turn produced a successful final answer.
     terminal_received: bool,
     /// Retry evidence applies only to its exact successor, not later tool
@@ -703,9 +658,8 @@ struct Settlement {
 }
 
 impl Settlement {
-    fn new(session_id: tau_proto::SessionId, progress: Arc<Mutex<Option<String>>>) -> Self {
+    fn new(progress: Arc<Mutex<Option<String>>>) -> Self {
         Self {
-            session_id,
             terminal_received: false,
             retry: None,
             progress,
@@ -783,8 +737,8 @@ struct OneShotOutput {
     agent_id: Option<tau_proto::AgentId>,
     /// Distinct correlation id copied through prompt materialization.
     ctx_id: Option<String>,
-    /// Lowest prompt counter belonging to this invocation's provider chain.
-    initial_prompt_index: Option<u64>,
+    /// Session bound during the exact UI handshake.
+    session_id: Option<tau_proto::SessionId>,
     /// Durable outer turn from the first inference with the submitted context
     /// ID.
     outer_turn_id: Option<tau_proto::AgentOuterTurnId>,
@@ -805,10 +759,7 @@ impl OneShotOutput {
     /// successor prompt across tool calls, retries, and recovery.
     fn observe_start(&mut self, started: tau_proto::AgentPromptStarted) {
         if self.agent_id.as_ref() != Some(&started.agent_id)
-            || self
-                .settlement
-                .as_ref()
-                .is_some_and(|state| started.session_id != state.session_id)
+            || self.session_id.as_ref() != Some(&started.session_id)
         {
             return;
         }
@@ -828,11 +779,7 @@ impl OneShotOutput {
 
     fn capture_update(&mut self, update: &ProviderResponseUpdated) {
         if !update.originator.is_user()
-            || self
-                .agent_id
-                .as_ref()
-                .is_some_and(|agent_id| agent_id != &update.agent_id)
-            || !self.prompt_is_in_owned_chain(&update.agent_prompt_id)
+            || !self.owns_prompt(&update.agent_id, &update.agent_prompt_id)
         {
             return;
         }
@@ -907,11 +854,11 @@ impl OneShotOutput {
 
     fn owns_finished(&self, finished: &ProviderResponseFinished) -> bool {
         finished.originator.is_user()
-            && self
-                .agent_id
-                .as_ref()
-                .is_none_or(|agent_id| agent_id == &finished.agent_id)
-            && self.prompt_is_in_owned_chain(&finished.agent_prompt_id)
+            && self.owns_prompt(&finished.agent_id, &finished.agent_prompt_id)
+    }
+
+    fn owns_prompt(&self, agent: &tau_proto::AgentId, prompt: &tau_proto::AgentPromptId) -> bool {
+        self.agent_id.as_ref() == Some(agent) && self.prompt_id.as_ref() == Some(prompt)
     }
 
     fn capture_finished(&mut self, finished: &ProviderResponseFinished) -> bool {
@@ -944,16 +891,6 @@ impl OneShotOutput {
                     .flatten()
             });
         true
-    }
-
-    fn prompt_is_in_owned_chain(&self, prompt_id: &tau_proto::AgentPromptId) -> bool {
-        if self.settlement.is_some() {
-            return self.prompt_id.as_ref() == Some(prompt_id);
-        }
-        self.ctx_id.is_none()
-            || self.initial_prompt_index.is_some_and(|initial| {
-                parse_agent_prompt_index(prompt_id).is_some_and(|current| initial <= current)
-            })
     }
 
     fn write(&self, stdout_policy: OutputPolicy, stderr_policy: OutputPolicy) -> io::Result<()> {
@@ -1045,10 +982,6 @@ fn sanitize_prompt_stdin_error(error: CliError, policy: OutputPolicy) -> CliErro
         error @ PromptStdinError::AdmissionTimeout { .. } => error,
     };
     CliError::PromptStdin(error)
-}
-
-fn parse_agent_prompt_index(prompt_id: &tau_proto::AgentPromptId) -> Option<u64> {
-    prompt_id.as_str().rsplit_once('-')?.1.parse().ok()
 }
 
 fn write_text_block(

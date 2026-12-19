@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::os::unix::net::UnixStream;
 use std::time as path_std_time;
 
-use tau_proto::{AgentPromptCreated, MessageItem, PromptOriginator, ProviderStopReason};
+use tau_proto::{MessageItem, PromptOriginator, ProviderStopReason};
 
 use super::*;
 
@@ -142,28 +142,21 @@ fn create_result(
     }))
 }
 
-fn prompt_created(agent_id: &str, prompt_id: &str, ctx_id: &str) -> AgentPromptCreated {
-    AgentPromptCreated {
-        response_schema: None,
-        reusable_system_prompt_bytes: None,
-        agent_prompt_id: prompt_id.parse().expect("prompt id"),
-        agent_id: tau_proto::AgentId::parse(agent_id).expect("agent id"),
-        session_id: tau_proto::SessionId::parse("session-1").expect("session id"),
-        system_prompt: String::new(),
-        context: tau_proto::PromptContext::default(),
-        tools: Vec::new(),
-        tools_ref: None,
-        local_summary_continuation: Vec::new(),
-        summary_time: None,
-        hosted_tools: Vec::new(),
-        model: "test/model".parse().expect("model id"),
-        model_params: tau_proto::ModelParams::default(),
-        tool_choice: Default::default(),
-        originator: PromptOriginator::User,
-        ctx_id: Some(ctx_id.to_owned()),
-        compaction: None,
-        operation: tau_proto::PromptOperation::Inference,
-    }
+#[test]
+fn prompt_stdin_subscribes_to_turn_boundaries_without_prompt_bodies() {
+    let (client, server) = UnixStream::pair().expect("pair");
+    let mut writer = OneShotWriter::new(io::BufWriter::new(Box::new(client)));
+    subscribe_to_prompt_stdin_events(&mut writer, false).expect("subscribe");
+    drop(writer);
+    let mut reader = tau_proto::HarnessInputReader::new(server);
+    let Some(HarnessInputMessage::Subscribe(sub)) = reader.read_message().expect("subscription")
+    else {
+        panic!("missing subscription");
+    };
+    let selectors = sub.live_selectors;
+    assert!(selectors.contains(&EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED)));
+    assert!(selectors.contains(&EventSelector::Exact(EventName::AGENT_PROMPT_STARTED)));
+    assert!(!selectors.contains(&EventSelector::Exact(EventName::AGENT_PROMPT_CREATED)));
 }
 
 /// A matching create rejection must terminate admission immediately while an
@@ -192,7 +185,7 @@ fn prompt_stdin_admission_reports_matching_rejection() {
     let error = wait_for_create_agent_admission_until(
         &rx,
         "wanted",
-        "wanted-prompt",
+        &"session-1".parse().expect("valid id"),
         path_std_time::Instant::now() + Duration::from_secs(1),
     )
     .expect_err("rejection must fail");
@@ -210,7 +203,7 @@ fn prompt_stdin_admission_timeout_is_bounded() {
     let error = wait_for_create_agent_admission_until(
         &rx,
         "wanted",
-        "wanted-prompt",
+        &"session-1".parse().expect("valid id"),
         path_std_time::Instant::now()
             .checked_sub(Duration::from_secs(1))
             .expect("past deadline"),
@@ -238,71 +231,58 @@ fn prompt_stdin_admission_accepts_created_result() {
     wait_for_create_agent_admission_until(
         &rx,
         "wanted",
-        "wanted-prompt",
+        &"session-1".parse().expect("valid id"),
         path_std_time::Instant::now() + Duration::from_secs(1),
     )
     .expect("created admission");
 }
 
-/// A foreign agent that reuses the prompt correlation before admission cannot
-/// bind the created agent's provider-chain floor.
 #[test]
-fn prompt_stdin_admission_rejects_foreign_same_ctx_binding() {
+fn admission_ignores_wrong_session_and_requires_queued_prompt() {
     let (tx, rx) = mpsc::channel();
+    let agent_id = "main".parse::<tau_proto::AgentId>().expect("valid id");
     tx.send(Ok(Some(HarnessOutputMessage::deliver(
-        Event::AgentPromptCreated(prompt_created("other", "ap-other-9", "prompt-1")),
+        Event::UiCreateAgentResult(tau_proto::UiCreateAgentResult {
+            request_id: "wanted".to_owned(),
+            session_id: "other".parse().expect("valid id"),
+            outcome: UiCreateAgentOutcome::Created {
+                agent_id: agent_id.clone(),
+                initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Queued,
+            },
+        }),
     ))))
-    .expect("foreign prompt");
+    .expect("foreign result");
     tx.send(Ok(Some(create_result(
-        "request-1",
-        tau_proto::UiCreateAgentOutcome::Created {
-            agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
-            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Queued,
+        "wanted",
+        UiCreateAgentOutcome::Created {
+            agent_id,
+            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Absent,
         },
     ))))
-    .expect("created result");
-
-    let admission = wait_for_create_agent_admission_until(
+    .expect("absent result");
+    let err = wait_for_create_agent_admission_until(
         &rx,
-        "request-1",
-        "prompt-1",
+        "wanted",
+        &"session-1".parse().expect("valid id"),
         path_std_time::Instant::now() + Duration::from_secs(1),
     )
-    .expect("created admission");
-    assert_eq!(admission.initial_prompt_index, None);
+    .expect_err("must reject");
+    assert!(err.to_string().contains("did not queue"));
 }
 
-/// After admission, prompt-stdin binds the first matching created-agent prompt
-/// exactly once and ignores same-ctx prompts from foreign agents.
-#[test]
-fn prompt_stdin_binds_owned_same_ctx_prompt_once() {
-    let mut output = OneShotOutput {
-        agent_id: Some(tau_proto::AgentId::parse("main").expect("agent id")),
-        ctx_id: Some("prompt-1".to_owned()),
+fn bound_output(prompt: &str) -> OneShotOutput {
+    OneShotOutput {
+        agent_id: Some("main".parse().expect("valid id")),
+        prompt_id: Some(prompt.parse().expect("valid id")),
         ..OneShotOutput::default()
-    };
-    for prompt in [
-        prompt_created("other", "ap-other-8", "prompt-1"),
-        prompt_created("main", "ap-main-2", "prompt-1"),
-        prompt_created("main", "ap-main-7", "prompt-1"),
-    ] {
-        handle_prompt_stdin_message(
-            HarnessOutputMessage::deliver(Event::AgentPromptCreated(prompt)),
-            &mut output,
-        )
-        .expect("created prompt");
     }
-    assert_eq!(output.initial_prompt_index, Some(2));
 }
 
 /// A user-originated terminal response from another agent cannot complete an
 /// admitted prompt-stdin invocation on a busy shared daemon.
 #[test]
 fn prompt_stdin_ignores_unrelated_agent_after_admission() {
-    let mut output = OneShotOutput {
-        agent_id: Some(tau_proto::AgentId::parse("main").expect("agent id")),
-        ..OneShotOutput::default()
-    };
+    let mut output = bound_output("ap-main-1");
     let mut unrelated =
         assistant_finished("ap-other-1", "foreign answer", ProviderStopReason::EndTurn);
     unrelated.agent_id = tau_proto::AgentId::parse("other").expect("agent id");
@@ -337,10 +317,8 @@ fn exec_turn(control: &ExecControl) -> (OneShotOutput, tau_proto::AgentPromptSta
     let output = OneShotOutput {
         agent_id: Some(agent_id.clone()),
         ctx_id: Some("prompt-1".to_owned()),
-        settlement: Some(Settlement::new(
-            session_id.clone(),
-            control.progress.clone(),
-        )),
+        session_id: Some(session_id.clone()),
+        settlement: Some(Settlement::new(control.progress.clone())),
         ..OneShotOutput::default()
     };
     let started = tau_proto::AgentPromptStarted {
@@ -356,6 +334,229 @@ fn exec_turn(control: &ExecControl) -> (OneShotOutput, tau_proto::AgentPromptSta
         ctx_id: Some("prompt-1".to_owned()),
     };
     (output, started)
+}
+
+fn deliver(output: &mut OneShotOutput, event: Event) -> Result<bool, CliError> {
+    handle_prompt_stdin_message(HarnessOutputMessage::deliver(event), output)
+}
+
+fn started_turn(exec: bool) -> (OneShotOutput, tau_proto::AgentPromptStarted) {
+    let (mut output, started) = exec_turn(&ExecControl::new(Duration::ZERO));
+    if !exec {
+        output.settlement = None;
+    }
+    assert!(
+        !deliver(&mut output, Event::AgentPromptStarted(started.clone())).expect("prompt start")
+    );
+    (output, started)
+}
+
+fn successor(start: &tau_proto::AgentPromptStarted, id: &str) -> tau_proto::AgentPromptStarted {
+    tau_proto::AgentPromptStarted {
+        agent_prompt_id: id.parse().expect("valid id"),
+        ctx_id: None,
+        ..start.clone()
+    }
+}
+
+fn turn_end(start: &tau_proto::AgentPromptStarted) -> Event {
+    Event::AgentOuterTurnFinished(tau_proto::AgentOuterTurnFinished {
+        session_id: start.session_id.clone(),
+        agent_id: start.agent_id.clone(),
+        outer_turn_id: start.outer_turn_id.clone().expect("turn"),
+        disposition: tau_proto::AgentOuterTurnDisposition::Settled,
+        automatic_compaction_decision: None,
+    })
+}
+
+fn canceled(start: &tau_proto::AgentPromptStarted) -> Event {
+    Event::AgentPromptTerminated(AgentPromptTerminated {
+        agent_id: start.agent_id.clone(),
+        agent_prompt_id: start.agent_prompt_id.clone(),
+        reason: tau_proto::AgentPromptTerminationReason::Canceled,
+        originator: PromptOriginator::User,
+        automatic_compaction_decision: None,
+    })
+}
+
+#[test]
+fn one_shot_only_follows_the_submitted_turn_across_retry_and_tools() -> Result<(), CliError> {
+    for exec in [false, true] {
+        let (mut output, start) = exec_turn(&ExecControl::new(Duration::ZERO));
+        if !exec {
+            output.settlement = None;
+        }
+        let mut foreign = successor(&start, "ap-main-9");
+        foreign.outer_turn_id = Some(tau_proto::AgentOuterTurnId::for_prompt(
+            &foreign.agent_prompt_id,
+        ));
+        for unrelated in [
+            foreign.clone(),
+            tau_proto::AgentPromptStarted {
+                agent_id: "other".parse().expect("valid id"),
+                ..start.clone()
+            },
+            tau_proto::AgentPromptStarted {
+                session_id: "other".parse().expect("valid id"),
+                ..start.clone()
+            },
+        ] {
+            output.observe_start(unrelated);
+            assert!(output.prompt_id.is_none());
+        }
+        output.observe_start(start.clone());
+        foreign.ctx_id = start.ctx_id.clone();
+        output.observe_start(foreign.clone());
+        assert!(!deliver(&mut output, canceled(&foreign))?);
+        assert!(!deliver(&mut output, turn_end(&foreign))?);
+        let retry = successor(&start, "ap-main-2");
+        output.observe_start(retry);
+        for id in ["ap-main-9", "ap-main-1"] {
+            assert!(!deliver(
+                &mut output,
+                Event::ProviderResponseUpdated(user_update(id, "foreign", Some("foreign")))
+            )?);
+            assert!(!deliver(
+                &mut output,
+                Event::ProviderResponseFinished(assistant_finished(
+                    id,
+                    "foreign",
+                    ProviderStopReason::EndTurn
+                ))
+            )?);
+        }
+        assert!(output.response_by_prompt.is_empty());
+        assert!(output.thinking_by_prompt.is_empty());
+        assert!(output.final_response.is_none());
+        assert!(!deliver(
+            &mut output,
+            Event::ProviderResponseFinished(assistant_finished(
+                "ap-main-2",
+                "",
+                ProviderStopReason::ToolCalls
+            ))
+        )?);
+        output.observe_start(successor(&start, "ap-main-3"));
+        assert_eq!(
+            deliver(
+                &mut output,
+                Event::ProviderResponseFinished(assistant_finished(
+                    "ap-main-3",
+                    "owned",
+                    ProviderStopReason::EndTurn
+                ))
+            )?,
+            !exec
+        );
+        if exec {
+            assert!(deliver(&mut output, turn_end(&start))?);
+        }
+        assert_eq!(output.final_response.as_deref(), Some("owned"));
+    }
+    Ok(())
+}
+
+#[test]
+fn prompt_stdin_fails_on_rewind_or_tool_turn_ending_without_an_answer() -> Result<(), CliError> {
+    let (mut output, start) = started_turn(false);
+    assert!(deliver(&mut output, canceled(&start)).is_err());
+    let (mut output, start) = started_turn(false);
+    assert!(!deliver(
+        &mut output,
+        Event::ProviderResponseFinished(assistant_finished(
+            "ap-main-1",
+            "",
+            ProviderStopReason::ToolCalls
+        ))
+    )?);
+    assert!(matches!(
+        deliver(&mut output, turn_end(&start)),
+        Err(CliError::PromptStdin(
+            PromptStdinError::ExecutionFailed { .. }
+        ))
+    ));
+    Ok(())
+}
+
+#[test]
+fn oversized_delivery_without_prompt_created_reports_unplanned_failure() -> Result<(), CliError> {
+    for exec in [false, true] {
+        let (mut output, start) = started_turn(exec);
+        let mut failed = assistant_finished("ap-main-2", "", ProviderStopReason::Error);
+        failed.failure_kind = Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge);
+        assert!(!deliver(
+            &mut output,
+            Event::ProviderResponseFinished(failed.clone())
+        )?);
+        failed.agent_prompt_id = start.agent_prompt_id;
+        let error =
+            deliver(&mut output, Event::ProviderResponseFinished(failed)).expect_err("must reject");
+        assert!(error.to_string().contains("encoded_message_too_large"));
+    }
+    Ok(())
+}
+
+#[test]
+fn one_shot_waits_through_planned_recovery_until_resumption_or_turn_end() -> Result<(), CliError> {
+    use tau_proto::{ContextRecoveryDisposition as Recovery, ProviderFailureKind as Failure};
+    for exec in [false, true] {
+        for (failure, plan) in [
+            (
+                Failure::ContextWindowExceeded,
+                Recovery::ReactiveCompactionPlanned,
+            ),
+            (
+                Failure::EncodedMessageTooLarge,
+                Recovery::OversizedDeliveryCompactionPlanned([0; 32]),
+            ),
+        ] {
+            let mut overflow = assistant_finished("ap-main-1", "", ProviderStopReason::Error);
+            overflow.failure_kind = Some(failure);
+            overflow.recovery_disposition = plan;
+            let (mut output, start) = started_turn(exec);
+            assert!(!deliver(
+                &mut output,
+                Event::ProviderResponseFinished(overflow.clone())
+            )?);
+            assert!(deliver(&mut output, turn_end(&start)).is_err());
+
+            let (mut output, start) = started_turn(exec);
+            assert!(!deliver(
+                &mut output,
+                Event::ProviderResponseFinished(overflow)
+            )?);
+            output.observe_start(tau_proto::AgentPromptStarted {
+                operation: tau_proto::PromptOperation::StandaloneCompaction,
+                outer_turn_id: None,
+                ..successor(&start, "ap-main-2")
+            });
+            assert!(!deliver(
+                &mut output,
+                Event::ProviderResponseFinished(assistant_finished(
+                    "ap-main-2",
+                    "summary",
+                    ProviderStopReason::EndTurn
+                ))
+            )?);
+            output.observe_start(successor(&start, "ap-main-3"));
+            assert_eq!(
+                deliver(
+                    &mut output,
+                    Event::ProviderResponseFinished(assistant_finished(
+                        "ap-main-3",
+                        "recovered",
+                        ProviderStopReason::EndTurn
+                    ))
+                )?,
+                !exec
+            );
+            if exec {
+                assert!(deliver(&mut output, turn_end(&start))?);
+            }
+            assert_eq!(output.final_response.as_deref(), Some("recovered"));
+        }
+    }
+    Ok(())
 }
 
 /// Deadline owner and worker report the same observation without provider text.
@@ -536,10 +737,7 @@ fn prompt_stdin_accepts_only_fully_correlated_prompt_failure() {
 /// printing partial output and exiting successfully.
 #[test]
 fn prompt_stdin_reports_owned_provider_failure() {
-    let mut output = OneShotOutput {
-        agent_id: Some(tau_proto::AgentId::parse("main").expect("agent id")),
-        ..OneShotOutput::default()
-    };
+    let mut output = bound_output("ap-main-1");
     let mut finished = assistant_finished("ap-main-1", "partial", ProviderStopReason::Error);
     finished.error = Some("provider unavailable".to_owned());
 
@@ -654,7 +852,7 @@ fn assistant_finished(
 /// A reasoning-only length failure reports volume without quoting reasoning.
 #[test]
 fn prompt_stdin_reports_reasoning_only_length_volume() {
-    let output = OneShotOutput::default();
+    let output = bound_output("sp-length");
     let mut finished = assistant_finished("sp-length", "", ProviderStopReason::Length);
     finished.backend = Some(tau_proto::ProviderBackend {
         kind: tau_proto::ProviderBackendKind::ChatCompletions,
@@ -689,7 +887,7 @@ fn prompt_stdin_reports_reasoning_only_length_volume() {
 /// and the final answer only once the agent is done.
 #[test]
 fn one_shot_output_waits_through_tool_calls_and_keeps_final_snapshots() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-tool");
     output.capture_update(&user_update("sp-tool", "", Some("plan v1")));
     output.capture_update(&user_update("sp-tool", "", Some(" final")));
 
@@ -729,6 +927,7 @@ fn one_shot_output_waits_through_tool_calls_and_keeps_final_snapshots() {
         })
     );
 
+    output.prompt_id = Some("sp-final".parse().expect("valid id"));
     output.capture_update(&user_update(
         "sp-final",
         "streamed answer",
@@ -748,7 +947,7 @@ fn one_shot_output_waits_through_tool_calls_and_keeps_final_snapshots() {
 /// text is never substituted for the final-answer summary, even from deltas.
 #[test]
 fn one_shot_waits_for_explicit_continuation_and_excludes_partial_summary() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-partial");
     output.capture_update(&user_update("sp-partial", "Stable fragment", None));
     let mut partial = assistant_finished(
         "sp-partial",
@@ -765,6 +964,7 @@ fn one_shot_waits_for_explicit_continuation_and_excludes_partial_summary() {
     partial.stop_reason = ProviderStopReason::EndTurn;
     assert!(output.capture_finished(&partial));
     assert!(output.final_response.is_none());
+    output.prompt_id = Some("sp-final".parse().expect("valid id"));
     assert!(output.capture_finished(&assistant_finished(
         "sp-final",
         "Final",
@@ -777,11 +977,12 @@ fn one_shot_waits_for_explicit_continuation_and_excludes_partial_summary() {
 /// waiting, and never restore consumed control text from provisional deltas.
 #[test]
 fn one_shot_final_response_trailer_waits_for_acceptance() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-working");
     let mut candidate =
         assistant_finished("sp-working", "Still working", ProviderStopReason::EndTurn);
     candidate.final_status_disposition = tau_proto::FinalStatusDisposition::Challenged;
     assert!(!output.capture_finished(&candidate));
+    output.prompt_id = Some("sp-done".parse().expect("valid id"));
     output.capture_update(&user_update("sp-done", "tau-status: done - Finished", None));
     assert!(output.capture_finished(&assistant_finished(
         "sp-done",
@@ -796,7 +997,7 @@ fn one_shot_final_response_trailer_waits_for_acceptance() {
 /// successful assistant answer.
 #[test]
 fn one_shot_output_waits_for_length_successor_and_preserves_incomplete_reasoning() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-length-source");
     let mut source = assistant_finished("sp-length-source", "", ProviderStopReason::Length);
     source.output_items = vec![ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
         kind: tau_proto::ReasoningTextKind::Full,
@@ -812,6 +1013,7 @@ fn one_shot_output_waits_for_length_successor_and_preserves_incomplete_reasoning
     assert_eq!(output.thinking_blocks, vec!["source reasoning"]);
     assert_eq!(output.final_response, None);
 
+    output.prompt_id = Some("sp-length-successor".parse().expect("valid id"));
     let mut successor = assistant_finished("sp-length-successor", "", ProviderStopReason::Length);
     successor.output_items = vec![ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
         kind: tau_proto::ReasoningTextKind::Full,
@@ -837,7 +1039,7 @@ fn one_shot_output_waits_for_length_successor_and_preserves_incomplete_reasoning
 /// complete only from the reserved successor.
 #[test]
 fn prompt_stdin_planned_length_waits_then_successor_succeeds() {
-    let mut output = OneShotOutput::default();
+    let (mut output, started) = started_turn(false);
     let mut source = assistant_finished("ap-main-1", "", ProviderStopReason::Length);
     source.output_items = vec![ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
         kind: tau_proto::ReasoningTextKind::Full,
@@ -856,6 +1058,7 @@ fn prompt_stdin_planned_length_waits_then_successor_succeeds() {
         )
         .expect("planned source remains pending")
     );
+    output.observe_start(successor(&started, "ap-main-2"));
     assert!(
         handle_prompt_stdin_message(
             HarnessOutputMessage::deliver(Event::ProviderResponseFinished(assistant_finished(
@@ -903,7 +1106,7 @@ fn prompt_stdin_terminal_length_variants_fail_with_exact_diagnostic() {
     ));
 
     for (finished, diagnostic) in cases {
-        let mut output = OneShotOutput::default();
+        let mut output = bound_output(finished.agent_prompt_id.as_str());
         let error = handle_prompt_stdin_message(
             HarnessOutputMessage::deliver(Event::ProviderResponseFinished(finished)),
             &mut output,
@@ -923,7 +1126,7 @@ fn prompt_stdin_terminal_length_variants_fail_with_exact_diagnostic() {
 /// printing nothing.
 #[test]
 fn one_shot_output_falls_back_to_latest_streaming_text() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-final");
     output.capture_update(&user_update("sp-final", "partial", None));
     output.capture_update(&user_update("sp-final", "complete", None));
 
@@ -970,7 +1173,7 @@ fn one_shot_output_falls_back_to_latest_streaming_text() {
 /// so one-shot mode does not print reasoning or answer text from replaced work.
 #[test]
 fn one_shot_output_status_clear_resets_streaming_fallback() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-final");
     output.capture_update(&user_update("sp-final", "bad", Some("bad plan")));
     output.capture_update(&user_status_clear_update("sp-final"));
     output.capture_update(&user_update("sp-final", "good", Some("good plan")));
@@ -1052,7 +1255,7 @@ fn one_shot_terminal_items_sanitize_each_terminal_destination_independently() {
             text: HOSTILE_TEXT.to_owned(),
         }),
     );
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-final");
     assert!(output.capture_finished(&finished));
 
     for (stdout_policy, stderr_policy, expected_stdout, expected_stderr) in [
@@ -1083,7 +1286,7 @@ fn one_shot_terminal_items_sanitize_each_terminal_destination_independently() {
 /// items, including two-block reasoning separators and each trailing LF.
 #[test]
 fn one_shot_streaming_fallback_uses_destination_policy_and_existing_framing() {
-    let mut output = OneShotOutput::default();
+    let mut output = bound_output("sp-tool");
     output.capture_update(&user_update("sp-tool", "", Some(HOSTILE_TEXT)));
     assert!(!output.capture_finished(&ProviderResponseFinished {
         automatic_compaction_decision: None,
@@ -1091,6 +1294,7 @@ fn one_shot_streaming_fallback_uses_destination_policy_and_existing_framing() {
         stop_reason: ProviderStopReason::ToolCalls,
         ..assistant_finished("sp-tool", "", ProviderStopReason::ToolCalls)
     }));
+    output.prompt_id = Some("sp-final".parse().expect("valid id"));
     output.capture_update(&user_update("sp-final", HOSTILE_TEXT, Some(HOSTILE_TEXT)));
     assert!(output.capture_finished(&ProviderResponseFinished {
         automatic_compaction_decision: None,
@@ -1216,7 +1420,7 @@ fn exec_schema_reaches_both_submissions() -> Result<(), CliError> {
         Some(&schema),
     )?;
     let text = schema.correction("false", 0)?.expect("correction");
-    let followup = submit_correction(&mut writer, &session, &agent, 1, text, Some(&schema))?;
+    let mut followup = submit_correction(&mut writer, &session, &agent, 1, text, Some(&schema))?;
     drop(writer);
     let mut reader = tau_proto::HarnessInputReader::new(server);
     let mut next = || {
@@ -1238,6 +1442,14 @@ fn exec_schema_reaches_both_submissions() -> Result<(), CliError> {
     assert_ne!(task.ctx_id, correction.ctx_id);
     assert_eq!(correction.agent_id, agent);
     assert_eq!(correction.session_id, session);
+    let (_, mut started) = exec_turn(&ExecControl::new(Duration::ZERO));
+    started.agent_id = agent;
+    started.ctx_id = correction.ctx_id;
+    followup.observe_start(started.clone());
+    assert!(followup.prompt_id.is_none());
+    started.session_id = session;
+    followup.observe_start(started);
+    assert!(followup.prompt_id.is_some());
     Ok(())
 }
 
