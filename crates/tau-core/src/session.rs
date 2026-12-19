@@ -2513,6 +2513,12 @@ impl AgentTree {
         !self.pending_tool_rounds.is_empty()
     }
 
+    /// Returns the declaring assistant node for a call in the open tool round.
+    #[must_use]
+    pub fn pending_tool_call_round_node_id(&self, call_id: &ToolCallId) -> Option<NodeId> {
+        self.tool_call_rounds.get(call_id).copied()
+    }
+
     /// Returns a terminal tool result by call id, including results retained in
     /// an incomplete parallel round that has not materialized its aggregate
     /// transcript node yet.
@@ -8649,7 +8655,7 @@ impl AgentTree {
     }
 
     fn record_terminal_tool_result(&mut self, item: ToolResultItem) -> Option<NodeId> {
-        let Some(assistant_node_id) = self.tool_call_rounds.get(&item.call_id).copied() else {
+        let Some(assistant_node_id) = self.pending_tool_call_round_node_id(&item.call_id) else {
             panic!(
                 "terminal tool result for unknown or already-closed call_id: {}",
                 item.call_id

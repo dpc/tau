@@ -304,6 +304,12 @@ fn run_tool_result(
     tool_name: &str,
     result: CborValue,
 ) -> ToolResultItem {
+    start_call(h, cid, call_id, tool_name);
+    report_result(h, call_id, tool_name, result);
+    recorded_item(h, cid, call_id).clone()
+}
+
+fn start_call(h: &mut Harness, cid: &AgentId, call_id: &str, tool_name: &str) {
     if !h.extensions.entries.contains_key("shell") {
         let _shell = connect_ready_configured_extension(
             h,
@@ -335,13 +341,24 @@ fn run_tool_result(
         .tool_runtime
         .pending_tool_providers
         .insert(call_id_typed.clone(), crate::test_connection_id("shell"));
+}
+
+fn recorded_item<'a>(h: &'a Harness, cid: &AgentId, call_id: &str) -> &'a ToolResultItem {
+    let tree = agent_tree_for_conversation(h, cid);
+    let id: ToolCallId = call_id.into();
+    let node = tree.terminal_tool_result_node_id(&id).expect("aggregate");
+    tree.terminal_tool_result_at(node, &id)
+        .expect("recorded result")
+}
+
+fn report_result(h: &mut Harness, call_id: &str, tool_name: &str, result: CborValue) {
     h.handle_extension_event(
         "shell",
         TestProtocolItem::Event(Event::ToolResultReported(ToolResult {
             captured_output: None,
             presentation: Default::default(),
-            call_id: call_id_typed.clone(),
-            tool_name: name,
+            call_id: call_id.into(),
+            tool_name: ToolName::new(tool_name),
             tool_type: tau_proto::ToolType::Function,
             result,
             provider_content: Vec::new(),
@@ -352,30 +369,6 @@ fn run_tool_result(
         })),
     )
     .expect("tool result");
-
-    let agent_id = h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get(cid)
-        .and_then(|conv| conv.identity.agent_id.as_deref())
-        .expect("conversation agent id");
-    let tree = h
-        .session_runtime
-        .agent_store
-        .agent(agent_id)
-        .expect("agent tree");
-    tree.nodes()
-        .iter()
-        .rev()
-        .find_map(|node| match &node.entry {
-            AgentEntry::ToolResults { items } => items
-                .iter()
-                .find(|item| item.call_id.as_str() == call_id)
-                .cloned(),
-            _ => None,
-        })
-        .expect("recorded result item for call_id")
 }
 
 /// Like [`run_tool_result`] but for `ToolError`.
@@ -388,44 +381,25 @@ fn run_tool_error(
     message: String,
     details: Option<CborValue>,
 ) -> ToolResultItem {
-    if !h.extensions.entries.contains_key("shell") {
-        let _shell = connect_ready_configured_extension(
-            h,
-            "shell",
-            "configured-shell",
-            tau_proto::ClientKind::Tool,
-        );
-    }
-    let call_id_typed: ToolCallId = call_id.into();
-    let _ = h.ensure_agent_id_for_agent(cid);
-    let name = ToolName::new(tool_name);
-    seed_assistant_tool_round(h, cid, &[(call_id, tool_name)]);
-    h.tool_routing
-        .tool_runtime
-        .tool_agents
-        .insert(call_id_typed.clone(), cid.clone());
-    h.tool_routing.tool_runtime.pending_tools.insert(
-        call_id_typed.clone(),
-        PendingTool {
-            cancellable: true,
-            name: name.clone(),
-            internal_name: name.clone(),
-            tool_type: tau_proto::ToolType::Function,
-            provider_media: None,
-            image_storage: Default::default(),
-        },
-    );
-    h.tool_routing
-        .tool_runtime
-        .pending_tool_providers
-        .insert(call_id_typed.clone(), crate::test_connection_id("shell"));
+    start_call(h, cid, call_id, tool_name);
+    report_error(h, call_id, tool_name, message, details);
+    recorded_item(h, cid, call_id).clone()
+}
+
+fn report_error(
+    h: &mut Harness,
+    call_id: &str,
+    tool_name: &str,
+    message: String,
+    details: Option<CborValue>,
+) {
     h.handle_extension_event(
         "shell",
         TestProtocolItem::Event(Event::ToolErrorReported(tau_proto::ToolError {
             captured_output: None,
             presentation: Default::default(),
-            call_id: call_id_typed.clone(),
-            tool_name: name,
+            call_id: call_id.into(),
+            tool_name: ToolName::new(tool_name),
             tool_type: tau_proto::ToolType::Function,
             message,
             details,
@@ -435,30 +409,6 @@ fn run_tool_error(
         })),
     )
     .expect("tool error");
-
-    let agent_id = h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get(cid)
-        .and_then(|conv| conv.identity.agent_id.as_deref())
-        .expect("conversation agent id");
-    let tree = h
-        .session_runtime
-        .agent_store
-        .agent(agent_id)
-        .expect("agent tree");
-    tree.nodes()
-        .iter()
-        .rev()
-        .find_map(|node| match &node.entry {
-            AgentEntry::ToolResults { items } => items
-                .iter()
-                .find(|item| item.call_id.as_str() == call_id)
-                .cloned(),
-            _ => None,
-        })
-        .expect("recorded result item for call_id")
 }
 
 /// Complete one successful standalone compaction through normal publication.
@@ -815,24 +765,33 @@ fn same_round_identical_results_collapse_to_first_call() {
             .insert(call_id, crate::test_connection_id("shell"));
     }
     let big = CborValue::Text("parallel payload".repeat(200));
-    for (call_id, tool_name) in calls {
-        h.handle_extension_event(
-            "shell",
-            TestProtocolItem::Event(Event::ToolResultReported(ToolResult {
-                captured_output: None,
-                presentation: Default::default(),
-                call_id: call_id.into(),
-                tool_name: ToolName::new(tool_name),
-                tool_type: tau_proto::ToolType::Function,
-                result: big.clone(),
-                provider_content: Vec::new(),
-                kind: tau_proto::ToolResultKind::Final,
-                display: None,
-                originator: tau_proto::PromptOriginator::User,
-            })),
-        )
-        .expect("parallel tool result");
-    }
+    let mut first = ToolResult {
+        captured_output: None,
+        presentation: Default::default(),
+        call_id: calls[0].0.into(),
+        tool_name: ToolName::new(calls[0].1),
+        tool_type: tau_proto::ToolType::Function,
+        result: big.clone(),
+        provider_content: Vec::new(),
+        kind: tau_proto::ToolResultKind::Final,
+        display: None,
+        originator: tau_proto::PromptOriginator::User,
+    };
+    h.handle_extension_event(
+        "shell",
+        TestProtocolItem::Event(Event::ToolResultReported(first.clone())),
+    )
+    .expect("first parallel result");
+
+    // While the first call is still a pending anchor, a repeated intake
+    // must not point it at itself. Only the second call gets a pointer.
+    h.dedup_tool_result(&cid, &mut first);
+    assert_eq!(first.result, big);
+    assert_eq!(
+        first.presentation,
+        tau_proto::ToolResultPresentation::ToolPayload
+    );
+    report_result(&mut h, calls[1].0, calls[1].1, big.clone());
 
     let agent_id = h.agent_runtime.agent_registry.agents[&cid]
         .identity
@@ -1163,45 +1122,267 @@ fn dedup_is_scoped_to_a_single_branch() {
     h.shutdown().expect("shutdown");
 }
 
-/// A self-pointer is a defensive no-op: if the same call_id somehow
-/// reaches the dedup intake twice (a tracking-map bug, not a model
-/// behavior), the second pass must NOT replace the result with a
-/// pointer to itself — that would be unrecoverable for the model.
-#[test]
-fn dedup_refuses_to_self_point() {
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
+fn navigate(h: &mut Harness, cid: &AgentId, head: tau_proto::AgentHead) {
+    let (ui, _reader) = super::lifecycle::connect_socket_ui(h);
+    h.handle_ui_navigate_tree(
+        &ui,
+        tau_proto::UiNavigateTree {
+            session_id: "s1".parse().expect("session"),
+            target_agent_id: Some(durable_agent_id_for_conversation(h, cid)),
+            target: match head {
+                tau_proto::AgentHead::Root => tau_proto::UiTreeNavigationTarget::Root,
+                tau_proto::AgentHead::Node(id) => tau_proto::UiTreeNavigationTarget::Node(id),
+            },
+        },
+    )
+    .expect("navigate");
+    assert_eq!(h.selected_head_for_agent(cid), Some(head));
+}
 
-    let cid = ensure_test_user_agent(&mut h);
-    let big = CborValue::Text("s".repeat(2048));
-
-    let _first = run_tool_result(&mut h, "s1", &cid, "call_solo", "read", big.clone());
-
-    // Manually run the dedup intake again on a result with the same
-    // call_id and same content. Without the self-pointer guard this
-    // would produce a dedup pointer to `call_solo` —
-    // a pointer to itself.
-    let mut replay = ToolResult {
-        captured_output: None,
-        presentation: Default::default(),
-        call_id: "call_solo".into(),
-        tool_name: ToolName::new("read"),
-        tool_type: tau_proto::ToolType::Function,
-        result: big.clone(),
-        provider_content: Vec::new(),
-        kind: tau_proto::ToolResultKind::Final,
-        originator: tau_proto::PromptOriginator::User,
-
-        display: None,
-    };
-    h.dedup_tool_result(&cid, &mut replay);
-    assert_eq!(
-        replay.result, big,
-        "self-pointer guard must leave content untouched when the existing \
-         dedup-map entry already points at the same call_id; got: {:?}",
-        replay.result,
+fn fold_prompt(h: &mut Harness, cid: &AgentId) {
+    let before = h.selected_head_for_agent(cid);
+    h.publish_for_agent(
+        cid,
+        Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
+            delayed: false,
+            inference_activation: false,
+            agent_id: durable_agent_id_for_conversation(h, cid),
+            text: "continue this conversation".to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: tau_proto::PromptMessageClass::User,
+            internal_kind: None,
+            originator: tau_proto::PromptOriginator::User,
+            submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+            display_name: None,
+            ctx_id: None,
+        }),
     );
+    assert_ne!(h.selected_head_for_agent(cid), before);
+}
 
+fn resume(mut h: Harness, state: &std::path::Path) -> Harness {
     h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(state, "s1");
+    quiet_provider_harness_with_start_reason(state, tau_proto::SessionStartReason::Resume)
+        .expect("resume")
+}
+
+fn assert_visible(
+    h: &Harness,
+    cid: &AgentId,
+    call: &str,
+    status: ToolResultStatus,
+    raw: &CborValue,
+    presentation: tau_proto::ToolResultPresentation,
+) {
+    let stored = recorded_item(h, cid, call);
+    assert_eq!(stored.presentation, presentation);
+    assert_eq!(stored.status, status);
+    assert_eq!(&stored.output.raw, raw);
+    let tree = agent_tree_for_conversation(h, cid);
+    let context = crate::prompt::assemble_prompt_context_from(tree, tree.head());
+    let projected = context
+        .context
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            tau_proto::ContextBlock::ToolResults(results) => results
+                .items
+                .iter()
+                .find(|item| item.call_id.as_str() == call),
+            _ => None,
+        })
+        .expect("visible tool result");
+    assert_eq!(projected.status, status);
+    assert_eq!(&projected.output.raw, raw);
+    assert_eq!(
+        projected
+            .output
+            .headers
+            .iter()
+            .any(|header| header.key == "status" && header.value == "duplicate"),
+        presentation == tau_proto::ToolResultPresentation::HarnessDedupPointer
+    );
+}
+
+fn sibling_repeat(error: bool, navigate_during_call: bool) {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let mut h = quiet_provider_harness(&state).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let payload = CborValue::Text("x".repeat(2048));
+    let report = |h: &mut Harness, id: &str| {
+        if error {
+            report_error(h, id, "read", "failure".into(), Some(payload.clone()));
+        } else {
+            report_result(h, id, "read", payload.clone());
+        }
+    };
+    start_call(&mut h, &cid, "original", "read");
+    report(&mut h, "original");
+    // A separate round promotes the first call to an exact node anchor.
+    run_tool_result(&mut h, "s1", &cid, "small", "read", CborValue::Null);
+    let map = &h.agent_runtime.agent_registry.agents[&cid]
+        .execution
+        .result_dedup;
+    assert_eq!((map.len(), map.pending_len()), (1, 0));
+    let sibling = h.selected_head_for_agent(&cid).expect("selected head");
+    navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+    fold_prompt(&mut h, &cid);
+    start_call(&mut h, &cid, "repeat", "read");
+    let assistant = h.selected_head_for_agent(&cid).expect("selected head");
+    if navigate_during_call {
+        navigate(&mut h, &cid, sibling);
+    }
+    report(&mut h, "repeat");
+    if navigate_during_call {
+        assert_eq!(h.selected_head_for_agent(&cid), Some(sibling));
+        let tree = agent_tree_for_conversation(&h, &cid);
+        let aggregate = tree
+            .terminal_tool_result_node_id(&"repeat".into())
+            .expect("aggregate node");
+        assert_eq!(
+            tree.node(aggregate).expect("aggregate node").parent_id,
+            assistant.as_option()
+        );
+        navigate(&mut h, &cid, tau_proto::AgentHead::Node(aggregate));
+    }
+    let check = |h: &Harness| {
+        let status = if error {
+            ToolResultStatus::Error {
+                message: "failure".into(),
+            }
+        } else {
+            ToolResultStatus::Success
+        };
+        assert_visible(
+            h,
+            &cid,
+            "repeat",
+            status,
+            &payload,
+            tau_proto::ToolResultPresentation::ToolPayload,
+        );
+    };
+    check(&h);
+    let mut h = resume(h, &state);
+    check(&h);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn navigation_drops_sibling_anchors_before_linear_folds() {
+    sibling_repeat(false, false);
+    sibling_repeat(true, false);
+}
+
+#[test]
+fn late_foreground_results_ignore_selected_sibling_anchors() {
+    sibling_repeat(false, true);
+    sibling_repeat(true, true);
+}
+
+#[test]
+fn unmatched_late_result_does_not_seed_selected_branch() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    run_tool_result(&mut h, "s1", &cid, "first", "read", CborValue::Null);
+    let sibling = h.selected_head_for_agent(&cid).expect("selected head");
+    navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+    start_call(&mut h, &cid, "late", "read");
+    navigate(&mut h, &cid, sibling);
+    report_result(&mut h, "late", "read", CborValue::Text("x".repeat(2048)));
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .result_dedup
+            .pending_len(),
+        0
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn navigation_to_compacted_branch_excludes_shared_anchor() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let mut h = quiet_provider_harness(&state).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let payload = CborValue::Text("s".repeat(2048));
+    run_tool_result(&mut h, "s1", &cid, "shared", "read", payload.clone());
+    let trunk = h.selected_head_for_agent(&cid).expect("selected head");
+    publish_test_compaction(&mut h, &cid, trunk, trunk, "dedup-nav");
+    let compacted = h.selected_head_for_agent(&cid).expect("selected head");
+    navigate(&mut h, &cid, trunk);
+    run_tool_result(&mut h, "s1", &cid, "small", "read", CborValue::Null);
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .result_dedup
+            .len(),
+        1
+    );
+    navigate(&mut h, &cid, compacted);
+    fold_prompt(&mut h, &cid);
+    run_tool_result(&mut h, "s1", &cid, "repeat", "read", payload.clone());
+    let check = |h: &Harness| {
+        assert_visible(
+            h,
+            &cid,
+            "repeat",
+            ToolResultStatus::Success,
+            &payload,
+            tau_proto::ToolResultPresentation::ToolPayload,
+        )
+    };
+    check(&h);
+    let mut h = resume(h, &state);
+    check(&h);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn navigation_rebuilds_visible_destination_and_shared_anchors_like_restore() {
+    for restore_before_intake in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        let mut h = quiet_provider_harness(&state).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        let shared = CborValue::Text("s".repeat(2048));
+        let unique = CborValue::Text("u".repeat(2048));
+        run_tool_result(&mut h, "s1", &cid, "shared", "read", shared.clone());
+        let trunk = h.selected_head_for_agent(&cid).expect("selected head");
+        run_tool_result(&mut h, "s1", &cid, "unique", "read", unique.clone());
+        let destination = h.selected_head_for_agent(&cid).expect("selected head");
+        navigate(&mut h, &cid, trunk);
+        run_tool_result(&mut h, "s1", &cid, "small", "read", CborValue::Null);
+        navigate(&mut h, &cid, destination);
+        fold_prompt(&mut h, &cid);
+        if restore_before_intake {
+            h = resume(h, &state);
+        }
+        run_tool_result(&mut h, "s1", &cid, "repeat_unique", "read", unique);
+        run_tool_result(&mut h, "s1", &cid, "repeat_shared", "read", shared);
+        let check = |h: &Harness| {
+            for original in ["unique", "shared"] {
+                let pointer =
+                    path_crate_dedup::build_pointer_value(&original.into(), &ToolName::new("read"));
+                assert_visible(
+                    h,
+                    &cid,
+                    &format!("repeat_{original}"),
+                    ToolResultStatus::Success,
+                    &pointer,
+                    tau_proto::ToolResultPresentation::HarnessDedupPointer,
+                );
+            }
+        };
+        check(&h);
+        let mut h = resume(h, &state);
+        check(&h);
+        h.shutdown().expect("shutdown");
+    }
 }

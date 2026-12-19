@@ -26,95 +26,59 @@ impl Harness {
             .cloned()
     }
 
-    /// If the agent's dedup map's "built for" cursor doesn't
-    /// match its current `head`, rebuild it from the assembled branch.
-    /// O(branch_len) on rebuild; O(1) on the steady-state hot path
-    /// where the linear-extension hook in [`Self::commit_event`] keeps
-    /// `built_for` in sync after every fold.
-    ///
-    /// `None` is returned only if the conversation no longer exists
-    /// (the caller raced its own teardown), and the caller treats that
-    /// as "skip dedup, just publish".
-    pub(super) fn ensure_dedup_built_for_branch(&mut self, cid: &AgentId) -> Option<()> {
-        let head = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)?
-            .identity
-            .head;
-        let needs = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .map(|c| c.execution.result_dedup.needs_rebuild(head))
-            .unwrap_or(false);
-        if !needs {
-            return Some(());
-        }
-        let agent_id = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)?
-            .identity
-            .agent_id
-            .clone();
-        let mut rebuilt = ResultDedupMap::new();
-        if let Some(tree) = agent_id
-            .as_deref()
-            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
+    /// Prepare anchors only when the selected branch will receive this result.
+    /// Navigation during a foreground call leaves its aggregate attached to
+    /// the declaring assistant, not the newly selected branch.
+    fn prepare_tool_dedup(
+        &mut self,
+        cid: &AgentId,
+        call_id: &tau_proto::ToolCallId,
+    ) -> Option<(&mut ResultDedupMap, &tau_core::AgentTree)> {
+        // Stream terminals contain only the new tail, not a repeatable
+        // aggregate.
+        if self
+            .tool_routing
+            .tool_runtime
+            .output_lanes
+            .contains_key(call_id)
         {
-            let active_transcript = tree.active_provider_window(head).transcript;
-            rebuilt.rebuild_from_transcript(
-                active_transcript.into_iter().rev(),
-                head,
+            return None;
+        }
+        let agent = self.agent_runtime.agent_registry.agents.get_mut(cid)?;
+        let head = agent.identity.head?;
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(agent.identity.agent_id.as_deref()?)?;
+        if tree.pending_tool_call_round_node_id(call_id) != Some(head) {
+            return None;
+        }
+
+        let map = &mut agent.execution.result_dedup;
+        if map.needs_rebuild(Some(head)) {
+            let window = tree.active_provider_window(Some(head));
+            map.rebuild_from_transcript(
+                window.transcript.into_iter().rev(),
+                Some(head),
                 DEFAULT_THRESHOLD_BYTES,
             );
-        } else {
-            rebuilt.rebuild_from_transcript(std::iter::empty(), head, DEFAULT_THRESHOLD_BYTES);
         }
-        let conv = self.agent_runtime.agent_registry.agents.get_mut(cid)?;
-        conv.execution.result_dedup = rebuilt;
-        Some(())
-    }
-
-    /// Resolves pending parallel-round anchors after their aggregate node
-    /// folds.
-    fn resolve_pending_dedup_anchors(&mut self, cid: &AgentId) {
-        let agent_id = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .and_then(|agent| agent.identity.agent_id.clone());
-        let Some(tree) = agent_id
-            .as_deref()
-            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
-        else {
-            return;
-        };
-        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
-            return;
-        };
-        let built_for = agent.identity.head;
-        agent.execution.result_dedup.resolve_pending(|call_id| {
+        // Parallel-round anchors acquire a node only once the aggregate folds.
+        map.resolve_pending(|call_id| {
             if tree.pending_terminal_tool_result(call_id).is_some() {
                 return None;
             }
             Some(
                 tree.terminal_tool_result_node_id(call_id)
                     .filter(|node_id| {
-                        built_for.is_some_and(|head| {
-                            tree.is_ancestor_head(
-                                tau_proto::AgentHead::Node(*node_id),
-                                tau_proto::AgentHead::Node(head),
-                            )
-                        })
+                        tree.active_provider_window_contains(
+                            tau_proto::AgentHead::Node(head),
+                            tau_proto::AgentHead::Node(*node_id),
+                        )
                     }),
             )
         });
+        Some((map, tree))
     }
 
     /// Replace `result.result` with a pointer if a previous tool
@@ -123,40 +87,19 @@ impl Harness {
     /// modified) value, which is what gets folded into the tree and
     /// what the LLM sees on the next turn.
     pub(super) fn dedup_tool_result(&mut self, cid: &AgentId, result: &mut tau_proto::ToolResult) {
-        // Stream terminals contain only the new tail, not a repeatable
-        // aggregate.
-        if self
-            .tool_routing
-            .tool_runtime
-            .output_lanes
-            .contains_key(&result.call_id)
-        {
+        let Some((map, tree)) = self.prepare_tool_dedup(cid, &result.call_id) else {
             return;
-        }
-        if self.ensure_dedup_built_for_branch(cid).is_none() {
-            return;
-        }
-        self.resolve_pending_dedup_anchors(cid);
+        };
         let fingerprint = fingerprint_value(&result.result);
         if fingerprint.encoded_len < DEFAULT_THRESHOLD_BYTES {
             return;
         }
-        let Some(conv) = self.agent_runtime.agent_registry.agents.get(cid) else {
-            return;
-        };
-        let tree = conv
-            .identity
-            .agent_id
-            .as_deref()
-            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id));
-        let original_call_id = conv
-            .execution
-            .result_dedup
+        let original_call_id = map
             .find_matching(&fingerprint.hash, |node_id, call_id| {
-                tree.and_then(|tree| match node_id {
+                match node_id {
                     Some(node_id) => tree.terminal_tool_result_at(node_id, call_id),
                     None => tree.pending_terminal_tool_result(call_id),
-                })
+                }
                 .is_some_and(|item| {
                     item.presentation != ToolResultPresentation::NativeCapturedOutput
                         && matches!(item.status, ToolResultStatus::Success)
@@ -164,9 +107,6 @@ impl Harness {
                 })
             })
             .cloned();
-        let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
-            return;
-        };
         if let Some(original_call_id) = original_call_id {
             // Belt-and-suspenders: refuse to point a call at itself.
             // This can't happen in practice — `tool_agents`
@@ -189,9 +129,7 @@ impl Harness {
             result.result = build_pointer_value(&original_call_id, &result.tool_name);
             result.presentation = tau_proto::ToolResultPresentation::HarnessDedupPointer;
         } else {
-            conv.execution
-                .result_dedup
-                .insert(fingerprint.hash, result.call_id.clone());
+            map.insert(fingerprint.hash, result.call_id.clone());
         }
     }
 
@@ -200,38 +138,19 @@ impl Harness {
     /// message, same `details`) into a pointer back to the first
     /// occurrence on this branch.
     pub(super) fn dedup_tool_error(&mut self, cid: &AgentId, error: &mut tau_proto::ToolError) {
-        if self
-            .tool_routing
-            .tool_runtime
-            .output_lanes
-            .contains_key(&error.call_id)
-        {
+        let Some((map, tree)) = self.prepare_tool_dedup(cid, &error.call_id) else {
             return;
-        }
-        if self.ensure_dedup_built_for_branch(cid).is_none() {
-            return;
-        }
-        self.resolve_pending_dedup_anchors(cid);
+        };
         let fingerprint = fingerprint_error(&error.message, error.details.as_ref());
         if fingerprint.encoded_len < DEFAULT_THRESHOLD_BYTES {
             return;
         }
-        let Some(conv) = self.agent_runtime.agent_registry.agents.get(cid) else {
-            return;
-        };
-        let tree = conv
-            .identity
-            .agent_id
-            .as_deref()
-            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id));
-        let original_call_id = conv
-            .execution
-            .result_dedup
+        let original_call_id = map
             .find_matching(&fingerprint.hash, |node_id, call_id| {
-                tree.and_then(|tree| match node_id {
+                match node_id {
                     Some(node_id) => tree.terminal_tool_result_at(node_id, call_id),
                     None => tree.pending_terminal_tool_result(call_id),
-                })
+                }
                 .is_some_and(|item| {
                     if item.presentation == ToolResultPresentation::NativeCapturedOutput {
                         return false;
@@ -250,9 +169,6 @@ impl Harness {
                 })
             })
             .cloned();
-        let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
-            return;
-        };
         if let Some(original_call_id) = original_call_id {
             if original_call_id == error.call_id {
                 return;
@@ -270,9 +186,7 @@ impl Harness {
             error.details = None;
             error.presentation = tau_proto::ToolResultPresentation::HarnessDedupPointer;
         } else {
-            conv.execution
-                .result_dedup
-                .insert(fingerprint.hash, error.call_id.clone());
+            map.insert(fingerprint.hash, error.call_id.clone());
         }
     }
 
@@ -3261,6 +3175,7 @@ impl Harness {
                 (Event::AgentHeadMoved(moved), _) => {
                     c.dispatch.invalidate_inline_compaction();
                     c.identity.head = moved.head.as_option();
+                    c.execution.result_dedup.invalidate_active_transcript();
                     c.identity.branch_generation = c.identity.branch_generation.saturating_add(1);
                     c.execution.loop_guard.invalidate_branch();
                     c.dispatch

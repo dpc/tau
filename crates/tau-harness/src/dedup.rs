@@ -24,8 +24,8 @@
 //!
 //! 1. **Branch isolation.** The map is per-conversation and rebuilt from the
 //!    conversation's branch when the cursor moves non-linearly (e.g.
-//!    `UiNavigateTree` to a sibling tip). A pointer can never reference a
-//!    `call_id` the model can't see in its own assembled history.
+//!    `UiNavigateTree` to a sibling tip). At emission, a pointer must refer to
+//!    a `call_id` visible in that branch’s provider context.
 //!
 //! 2. **First-write-only.** Replacement happens at result-intake time, before
 //!    the result is folded into the agent tree. Once recorded the entry is
@@ -239,7 +239,7 @@ impl ResultDedupMap {
     /// Forces the next intake to rebuild after the logical provider window
     /// changes.
     pub(crate) fn invalidate_active_transcript(&mut self) {
-        self.built_for = None;
+        *self = Self::new();
     }
 
     #[cfg(test)]

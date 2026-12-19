@@ -478,3 +478,22 @@ fn off_branch_pending_anchor_is_pruned() {
     assert_eq!(map.pending_len(), 0);
     assert!(map.find_matching(&hash, |_, _| true).is_none());
 }
+
+#[test]
+fn invalidation_clears_materialized_and_pending_anchors_even_at_root() {
+    let mut map = ResultDedupMap::new();
+    let entry = result_entry("first", &"x".repeat(2048));
+    let node = NodeId::new(5);
+    map.rebuild_from_transcript([(node, &entry)], Some(node), DEFAULT_THRESHOLD_BYTES);
+    map.insert(
+        fingerprint_value(&cbor_text("pending")).hash,
+        "second".into(),
+    );
+    assert_eq!((map.len(), map.pending_len()), (2, 1));
+    map.invalidate_active_transcript();
+    assert_eq!((map.len(), map.pending_len()), (0, 0));
+    assert!(!map.needs_rebuild(None));
+    let next = NodeId::new(6);
+    map.note_head_advanced_to(next);
+    assert!(map.needs_rebuild(Some(next)));
+}
