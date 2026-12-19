@@ -17,6 +17,7 @@ use super::*;
 
 mod cache_diagnostics;
 mod context_authority;
+mod function_calls;
 mod prepared_sse;
 mod retry_evidence;
 

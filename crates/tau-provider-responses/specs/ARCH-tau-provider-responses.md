@@ -90,8 +90,9 @@ replaces streamed slots in array/index order while retaining exact raw item
 sidecars; a terminal without that array accepts only a contiguous accumulated
 sequence. Invalid indices, gaps, and non-array terminal output fail the finite
 attempt rather than inventing an order.
-Unknown items occupy nonsemantic placeholders at their original wire indices;
-they do not overwrite a recognized slot. Unknown parts are omitted from semantic
+During streaming, unknown items reserve their wire indices without overwriting
+recognized slots. In a terminal replacement array, each unknown item occupies
+a fresh nonsemantic placeholder at its wire index. Unknown parts are omitted from semantic
 projection without renumbering recognized reasoning parts. Unknown events need
 no semantic sidecar schema, while recognized item/terminal events retain exact
 raw-index validation. Assistant and reasoning sidecars preserve unknown parts

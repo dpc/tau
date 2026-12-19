@@ -1365,12 +1365,23 @@ enum SlotState {
     Empty,
     /// Assistant message content owns this slot.
     Message,
-    /// Function-call content owns this slot.
-    FunctionCall,
+    /// Raw arguments are accumulating; the typed value is provisional.
+    FunctionCallAdded,
+    /// Arguments are sealed, but a full item may still follow.
+    FunctionCallArgumentsSealed,
+    /// An authoritative item supplied validated arguments.
+    FunctionCallCompleted,
+    /// A cutoff sealed the item without granting execution authority.
+    FunctionCallIncomplete,
     /// Plain reasoning streams display text but lacks durable completion.
     ReasoningAdded,
     /// Plain reasoning has an immutable durable replay authority.
     ReasoningCompleted,
+}
+
+fn parse_arguments(raw: &str) -> Result<tau_proto::CborValue, Error> {
+    let value = serde_json::from_str::<Value>(raw).map_err(|_| Error::Json)?;
+    Ok(tau_proto::json_to_cbor(&value))
 }
 
 impl Slot {
@@ -1505,6 +1516,109 @@ impl Slot {
         Ok(())
     }
 
+    fn apply_function_call(&mut self, item: &Value, phase: OutputItemPhase) -> Result<bool, Error> {
+        use SlotState::{
+            Empty, FunctionCallAdded, FunctionCallArgumentsSealed, FunctionCallCompleted,
+            FunctionCallIncomplete,
+        };
+
+        let state = match (self.state, phase) {
+            (Empty, OutputItemPhase::Added) => FunctionCallAdded,
+            (Empty, OutputItemPhase::IncompleteFallback) => FunctionCallIncomplete,
+            (
+                Empty | FunctionCallAdded | FunctionCallArgumentsSealed,
+                OutputItemPhase::Completed,
+            ) if item["status"] == "incomplete" => FunctionCallIncomplete,
+            (Empty, OutputItemPhase::TerminalFallback) if item["status"] == "incomplete" => {
+                return Err(Error::UnsupportedOutput);
+            }
+            (
+                Empty | FunctionCallAdded | FunctionCallArgumentsSealed,
+                OutputItemPhase::Completed,
+            )
+            | (Empty, OutputItemPhase::TerminalFallback) => FunctionCallCompleted,
+            _ => return Err(Error::UnsupportedOutput),
+        };
+        let raw = match item.get("arguments") {
+            Some(Value::String(raw)) => raw.as_str(),
+            None if state != FunctionCallCompleted => "",
+            _ => return Err(Error::UnsupportedOutput),
+        };
+        let arguments = match state {
+            FunctionCallAdded => tau_proto::CborValue::Null,
+            FunctionCallIncomplete => parse_arguments(raw).unwrap_or(tau_proto::CborValue::Null),
+            _ => parse_arguments(raw)?,
+        };
+        let call_id = item["call_id"].as_str().ok_or(Error::InvalidRequest)?;
+        let name = item["name"].as_str().ok_or(Error::InvalidRequest)?;
+        let call = ToolCallItem {
+            call_id: tau_proto::ToolCallId::new(call_id),
+            name: tau_proto::ToolName::try_new(name.to_owned()).ok_or(Error::InvalidRequest)?,
+            tool_type: ToolType::Function,
+            arguments,
+            raw_arguments_json: Some(raw.to_owned()),
+            responses_envelope: Some(ResponsesToolCallEnvelope {
+                item_id: item["id"].as_str().map(ToOwned::to_owned),
+                status: item["status"].as_str().map(ToOwned::to_owned),
+                extra_fields: tool_call_extra_fields(item),
+            }),
+        };
+        let changed = match &self.item {
+            ContextItem::ToolCall(previous) => {
+                previous.name != call.name || previous.raw_arguments_json != call.raw_arguments_json
+            }
+            _ => true,
+        };
+        let qualifies = changed && (!call.name.as_str().is_empty() || !raw.is_empty());
+        self.item = ContextItem::ToolCall(call);
+        self.state = state;
+        Ok(qualifies)
+    }
+
+    fn finish_arguments(&mut self, arguments: &str) -> Result<bool, Error> {
+        let ContextItem::ToolCall(call) = &mut self.item else {
+            return Err(Error::UnsupportedOutput);
+        };
+        let changed = call.raw_arguments_json.as_deref() != Some(arguments);
+        match self.state {
+            SlotState::FunctionCallAdded => {
+                call.arguments = parse_arguments(arguments)?;
+                if changed {
+                    call.raw_arguments_json = Some(arguments.to_owned());
+                }
+                self.state = SlotState::FunctionCallArgumentsSealed;
+                Ok(changed)
+            }
+            SlotState::FunctionCallArgumentsSealed | SlotState::FunctionCallCompleted
+                if !changed =>
+            {
+                Ok(false)
+            }
+            _ => Err(Error::UnsupportedOutput),
+        }
+    }
+
+    /// Some streams omit both done events. Parse their accumulated bytes once
+    /// before a successful terminal can expose a dispatchable call.
+    fn finalize_for_execution(&mut self) -> Result<(), Error> {
+        match self.state {
+            SlotState::FunctionCallIncomplete => return Err(Error::UnsupportedOutput),
+            SlotState::FunctionCallAdded => {
+                let ContextItem::ToolCall(call) = &mut self.item else {
+                    return Err(Error::UnsupportedOutput);
+                };
+                call.arguments = parse_arguments(
+                    call.raw_arguments_json
+                        .as_deref()
+                        .ok_or(Error::UnsupportedOutput)?,
+                )?;
+                self.state = SlotState::FunctionCallArgumentsSealed;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn apply_item(
         &mut self,
         item: &Value,
@@ -1550,53 +1664,7 @@ impl Slot {
                 self.state = SlotState::Message;
                 qualifies
             }
-            "function_call" => {
-                if !matches!(self.state, SlotState::Empty | SlotState::FunctionCall) {
-                    return Err(Error::UnsupportedOutput);
-                }
-                let arguments = item["arguments"].as_str().unwrap_or("{}");
-                let call_id = item["call_id"].as_str().ok_or(Error::InvalidRequest)?;
-                let name = item["name"].as_str().ok_or(Error::InvalidRequest)?;
-                let call = ToolCallItem {
-                    call_id: tau_proto::ToolCallId::new(call_id),
-                    name: tau_proto::ToolName::try_new(name.to_owned())
-                        .ok_or(Error::InvalidRequest)?,
-                    tool_type: ToolType::Function,
-                    arguments: if arguments.is_empty() {
-                        tau_proto::CborValue::Null
-                    } else if phase == OutputItemPhase::IncompleteFallback {
-                        serde_json::from_str::<Value>(arguments)
-                            .map(|value| tau_proto::json_to_cbor(&value))
-                            .unwrap_or(tau_proto::CborValue::Null)
-                    } else {
-                        tau_proto::json_to_cbor(
-                            &serde_json::from_str::<Value>(arguments).map_err(|_| Error::Json)?,
-                        )
-                    },
-                    raw_arguments_json: Some(arguments.to_owned()),
-                    responses_envelope: Some(ResponsesToolCallEnvelope {
-                        item_id: item["id"].as_str().map(ToOwned::to_owned),
-                        status: item["status"].as_str().map(ToOwned::to_owned),
-                        extra_fields: tool_call_extra_fields(item),
-                    }),
-                };
-                let changed = match &self.item {
-                    ContextItem::ToolCall(previous) => {
-                        previous.name != call.name
-                            || previous.raw_arguments_json != call.raw_arguments_json
-                    }
-                    _ => true,
-                };
-                let qualifies = changed
-                    && (!call.name.as_str().is_empty()
-                        || call
-                            .raw_arguments_json
-                            .as_deref()
-                            .is_some_and(|arguments| !arguments.is_empty()));
-                self.item = ContextItem::ToolCall(call);
-                self.state = SlotState::FunctionCall;
-                qualifies
-            }
+            "function_call" => self.apply_function_call(item, phase)?,
             "reasoning" => {
                 if phase != OutputItemPhase::Added && raw_json.is_none() {
                     return Err(Error::UnsupportedOutput);
@@ -1948,6 +2016,11 @@ impl State {
     /// provider-defined sequence.
     fn terminalize(&mut self, terminal: TerminalKind) -> Result<(), Error> {
         self.validate_contiguous_output_indices()?;
+        if terminal == TerminalKind::Completed {
+            for slot in &mut self.items {
+                slot.finalize_for_execution()?;
+            }
+        }
         self.terminal = Some(terminal);
         Ok(())
     }
@@ -2133,7 +2206,9 @@ impl State {
         let Some(slot) = self.items.iter().find(|slot| slot.index == index) else {
             return Err(Error::UnsupportedOutput);
         };
-        if slot.state != SlotState::FunctionCall || !matches!(slot.item, ContextItem::ToolCall(_)) {
+        if slot.state != SlotState::FunctionCallAdded
+            || !matches!(slot.item, ContextItem::ToolCall(_))
+        {
             return Err(Error::UnsupportedOutput);
         }
         self.guard_delta(
@@ -2357,7 +2432,7 @@ impl State {
             }
             "response.function_call_arguments.delta" => {
                 let index = output_index(event)?;
-                let delta = event["delta"].as_str().unwrap_or("");
+                let delta = event["delta"].as_str().ok_or(Error::UnsupportedOutput)?;
                 self.append_function_arguments_delta(index, delta)?
             }
             "response.function_call_arguments.done" => {
@@ -2365,23 +2440,7 @@ impl State {
                 let arguments = event["arguments"]
                     .as_str()
                     .ok_or(Error::UnsupportedOutput)?;
-                let parsed = tau_proto::json_to_cbor(
-                    &serde_json::from_str::<Value>(arguments).map_err(|_| Error::Json)?,
-                );
-                self.update_existing_slot(index, |slot| {
-                    if slot.state != SlotState::FunctionCall {
-                        return Err(Error::UnsupportedOutput);
-                    }
-                    if let ContextItem::ToolCall(call) = &mut slot.item {
-                        let qualifying_progress = !arguments.is_empty()
-                            && call.raw_arguments_json.as_deref() != Some(arguments);
-                        call.raw_arguments_json = Some(arguments.to_owned());
-                        call.arguments = parsed;
-                        Ok(qualifying_progress)
-                    } else {
-                        Ok(false)
-                    }
-                })?
+                self.update_existing_slot(index, |slot| slot.finish_arguments(arguments))?
             }
             "response.reasoning_text.delta" => {
                 let index = output_index(event)?;
@@ -2441,15 +2500,7 @@ impl State {
                         self.observe_item(item);
                         let index =
                             u32::try_from(position).map_err(|_| Error::UnsupportedOutput)?;
-                        let mut slot = if known_output_item(item) {
-                            Slot::new(index)
-                        } else {
-                            self.items
-                                .iter()
-                                .find(|slot| slot.index == index)
-                                .cloned()
-                                .unwrap_or_else(|| Slot::new(index))
-                        };
+                        let mut slot = Slot::new(index);
                         let phase = if terminal != TerminalKind::Completed {
                             OutputItemPhase::IncompleteFallback
                         } else {
