@@ -3146,15 +3146,7 @@ impl Harness {
             }
         }
         for cid in restored_output_length_steers {
-            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
-                agent
-                    .dispatch
-                    .pending_prompts
-                    .push_back(PendingPrompt::output_length_continuation());
-                agent.turn.turn_state = AgentTurnState::Idle;
-            }
-            self.fold_pending_prompts_as_steered(&cid);
-            self.dispatch_activation_after_publish_idle(&cid);
+            self.publish_output_length_steer(&cid);
         }
         for cid in restored_output_length_dormant {
             self.repair_dormant_output_length_lineage(&cid);

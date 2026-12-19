@@ -2939,61 +2939,9 @@ impl Harness {
         self.session_runtime
             .agent_store
             .agent_events(agent_id)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flat_map(|record| {
-                let decision = match &record.event {
-                    Event::ProviderResponseFinished(response) => {
-                        response.automatic_compaction_decision.as_ref()
-                    }
-                    Event::AgentPromptTerminated(terminated) => {
-                        terminated.automatic_compaction_decision.as_ref()
-                    }
-                    _ => None,
-                }
-                .map(|decision| decision.transaction_id.to_string());
-                let retry = match &record.event {
-                    Event::ProviderAttemptFailed(failed) => {
-                        Some(failed.retry.successor_agent_prompt_id.to_string())
-                    }
-                    _ => None,
-                };
-                let primary = match record.event {
-                    Event::AgentPromptStarted(prompt) => Some(prompt.agent_prompt_id.to_string()),
-                    Event::ProviderResponseFinished(response) => {
-                        Some(response.agent_prompt_id.to_string())
-                    }
-                    Event::ProviderAttemptFailed(failed) => {
-                        Some(failed.agent_prompt_id.to_string())
-                    }
-                    Event::AgentPromptTerminated(terminated) => {
-                        Some(terminated.agent_prompt_id.to_string())
-                    }
-                    Event::AgentInferenceDispatchStarted(checkpoint) => {
-                        Some(checkpoint.agent_prompt_id.to_string())
-                    }
-                    Event::AgentStandaloneCompactionStarted(started) => {
-                        Some(started.transaction_id.to_string())
-                    }
-                    Event::AgentStandaloneCompactionFailed(failed) => failed
-                        .context_retreat
-                        .as_ref()
-                        .map(|plan| &plan.transaction_id)
-                        .or_else(|| {
-                            failed
-                                .output_length_continuation
-                                .as_ref()
-                                .map(|plan| &plan.transaction_id)
-                        })
-                        .map(ToString::to_string),
-                    _ => None,
-                };
-                primary.into_iter().chain(decision).chain(retry)
+            .map_or(0, |records| {
+                tau_core::AgentStore::next_prompt_index_in(&records)
             })
-            .filter_map(|id| id.rsplit('-').next()?.parse::<u64>().ok())
-            .max()
-            .map_or(0, |index| index.saturating_add(1))
     }
 }
 

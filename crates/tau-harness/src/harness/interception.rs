@@ -2996,7 +2996,7 @@ impl Harness {
         cid: &AgentId,
         captured_activation_cut: Option<tau_proto::AgentHead>,
     ) {
-        if self.agent_shutdown_requested() {
+        if self.agent_shutdown_requested() || self.has_retained_output_length_repair(cid) {
             return;
         }
         if self.turn_is_paced(cid)
@@ -3461,6 +3461,9 @@ impl Harness {
         activation_cut: tau_proto::AgentHead,
         steer: tau_proto::AgentHead,
     ) {
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.dispatch.pending_replay_activation = false;
+        }
         self.runtime_io
             .publication
             .idle_dispatches

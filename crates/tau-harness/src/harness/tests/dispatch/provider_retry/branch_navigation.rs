@@ -460,3 +460,267 @@ fn navigation_to_retained_owner_preserves_only_matching_retry_preparation() {
         h.shutdown().expect("shutdown");
     }
 }
+
+/// Interception with queued unrelated traffic leaves no committed watermark
+/// to protect the steer while the provider is still preparing the successor.
+#[test]
+fn output_length_admission_reserves_cut_ahead_of_queued_and_fresh_input() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("begin".into()))
+        .expect("dispatch");
+    let initial = read_nth_prompt_created(&h, 0);
+    let (source, frames) = admission_provider(&mut h);
+    let executed = |req: &tau_proto::ProviderAttemptPreparation| {
+        frames
+            .lock()
+            .expect("frames")
+            .iter()
+            .find_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::AgentProviderAttemptExecuteRequested(e))
+                    if e.admission_id == req.admission_id =>
+                {
+                    Some(e.prompt.clone())
+                }
+                _ => None,
+            })
+            .expect("delivered request")
+    };
+    connect_test_tool(&mut h, "hold-steer");
+    h.handle_extension_event(
+        "hold-steer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_STEERED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    h.handle_provider_response_finished(reasoning_only_length_response(&initial, 7))
+        .expect("plan");
+    h.publish_event(None, draft_event("other traffic"));
+    h.handle_intercept_reply(
+        &crate::test_connection_id("hold-steer"),
+        InterceptReply {
+            action: InterceptAction::Pass(None),
+        },
+    )
+    .expect("commit steer");
+    let cut = head(&h, &cid);
+    let request = h.prompt_coordination.provider_admission.pending[&cid]
+        .request
+        .clone();
+    h.handle_extension_event_inner(
+        &source,
+        Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
+            provider: request.model.provider.clone(),
+            profile_epoch: 1,
+        }),
+    )
+    .expect("profile");
+    let agent = &h.agent_runtime.agent_registry.agents[&cid];
+    assert!(matches!(
+        agent.turn.output_length_continuation,
+        crate::agent::OutputLengthContinuationState::OwnerReady(_)
+    ));
+    assert!(!agent.dispatch.pending_replay_activation);
+    assert!(matches!(
+        agent.dispatch.activation_dispatch,
+        crate::agent::ActivationDispatchState::None
+    ));
+    assert!(!h.has_deferred_prompt_dispatch_for(&cid));
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch
+        .pending_prompts
+        .push_back(PendingPrompt::user("queued-first".into()));
+    h.submit_user_prompt(test_session_id("s1"), "submitted-next".into())
+        .expect("submit");
+    h.try_advance_queue();
+    assert_eq!(head(&h, &cid), cut);
+    assert_eq!(
+        h.prompt_coordination.provider_admission.pending[&cid]
+            .request
+            .admission_id,
+        request.admission_id
+    );
+    for stage in [Prepared, Ready] {
+        report_admission(&mut h, &source, &request, 1, stage);
+    }
+    assert_eq!(checkpoints(&h).len(), 2);
+    let successor = executed(&request);
+    let context = format!("{:?}", successor.context);
+    assert!(context.contains(tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION));
+    assert!(!context.contains("queued-first") && !context.contains("submitted-next"));
+    h.handle_disconnect(&crate::test_connection_id("hold-steer"));
+    h.handle_provider_response_finished(provider_text_response(
+        &successor.agent_prompt_id,
+        successor.agent_id,
+        "done",
+    ))
+    .expect("finish");
+    let next = h.prompt_coordination.provider_admission.pending[&cid]
+        .request
+        .clone();
+    for stage in [Prepared, Ready] {
+        report_admission(&mut h, &source, &next, 1, stage);
+    }
+    assert_eq!(checkpoints(&h).len(), 3);
+    let ordinary = executed(&next);
+    let context = format!("{:?}", ordinary.context);
+    assert!(
+        context.find("queued-first").expect("queued")
+            < context.find("submitted-next").expect("fresh")
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Neither a restored steer nor a rejected live checkpoint grants a passive
+/// sibling a replay activation when the original turn is retired.
+#[test]
+fn output_length_retired_owner_does_not_activate_passive_sibling() {
+    for cold in [true, false] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("initial".into()))
+            .expect("dispatch");
+        let initial = read_nth_prompt_created(&h, 0);
+        if !cold {
+            connect_test_tool(&mut h, "hold-owner");
+            h.handle_extension_event(
+                "hold-owner",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors: vec![EventSelector::Exact(
+                        tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+                    )],
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("intercept");
+        }
+        h.handle_provider_response_finished(reasoning_only_length_response(&initial, 7))
+            .expect("plan");
+        if cold {
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(initial.agent_id.as_str())
+                .expect("records");
+            let end = records
+                .iter()
+                .position(|record| matches!(&record.event, Event::AgentPromptSteered(_)))
+                .expect("steer")
+                + 1;
+            h.shutdown().expect("shutdown");
+            drop(h);
+            rewrite_agent_records(temp.path(), &initial.agent_id, &records[..end]);
+            h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+                "s1",
+                temp.path(),
+                tau_proto::SessionStartReason::Resume,
+                crate::HarnessStorageMode::Durable,
+                Some(Box::new(|h| {
+                    admission_provider(h);
+                })),
+            )
+            .expect("cold restore");
+        } else {
+            reject_next_semantic_admission(&h);
+            h.handle_intercept_reply(
+                &crate::test_connection_id("hold-owner"),
+                InterceptReply {
+                    action: InterceptAction::Pass(None),
+                },
+            )
+            .expect("reject owner");
+        }
+        let cid = h.agent_runtime.agent_registry.agent_routes[initial.agent_id.as_str()].clone();
+        if cold {
+            assert!(
+                h.prompt_coordination
+                    .provider_admission
+                    .pending
+                    .contains_key(&cid)
+            );
+        } else {
+            assert!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_replay_activation
+            );
+        }
+        let sibling = h
+            .append_direct_agent_semantic_event(
+                initial.agent_id.as_str(),
+                tau_core::AgentEventParent::Root,
+                Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+                    discovery_context: None,
+                    agent_id: initial.agent_id.clone(),
+                    text: "sibling".into(),
+                    inference_activation: false,
+                    message_class: Default::default(),
+                }),
+            )
+            .expect("sibling")
+            .selected_head_id
+            .expect("node");
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: initial.agent_id.clone(),
+                head: Node(sibling),
+            }),
+        );
+        if !cold {
+            h.handle_disconnect(&crate::test_connection_id("hold-owner"));
+        }
+        h.drain_publish_idle_dispatches();
+        h.try_advance_queue();
+        assert!(
+            !h.prompt_coordination
+                .provider_admission
+                .pending
+                .contains_key(&cid)
+        );
+        let events = event_log_events(&h);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::AgentOuterTurnFinished(_)))
+                .count(),
+            1
+        );
+        assert_eq!(checkpoints(&h).len(), if cold { 1 } else { 2 });
+        h.submit_user_prompt(test_session_id("s1"), "real sibling work".into())
+            .expect("submit");
+        if cold {
+            let req = h.prompt_coordination.provider_admission.pending[&cid]
+                .request
+                .clone();
+            let source = crate::test_connection_id("retry-provider");
+            h.handle_extension_event_inner(
+                &source,
+                Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
+                    provider: req.model.provider.clone(),
+                    profile_epoch: 1,
+                }),
+            )
+            .expect("profile");
+            for stage in [Prepared, Ready] {
+                report_admission(&mut h, &source, &req, 1, stage);
+            }
+        }
+        assert_eq!(checkpoints(&h).len(), if cold { 2 } else { 3 });
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptStarted(_))),
+            if cold { 1 } else { 2 }
+        );
+        h.shutdown().expect("shutdown");
+    }
+}

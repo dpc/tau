@@ -818,6 +818,9 @@ impl Harness {
                     agent.identity.originator.clone(),
                 ))
             })?;
+        if self.dormant_repair_owns_prompt(cid, &owned_prompt_id) {
+            return None;
+        }
         if owned_operation == tau_proto::PromptOperation::Inference
             && self
                 .inference_compaction_failure(cid, Some(&owned_model))
@@ -1009,6 +1012,9 @@ impl Harness {
         else {
             return false;
         };
+        if self.dormant_repair_owns_prompt(cid, &continuation.plan.agent_prompt_id) {
+            return true;
+        }
         let model_params = self
             .agent_runtime
             .agent_registry

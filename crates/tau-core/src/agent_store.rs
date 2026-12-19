@@ -1078,13 +1078,19 @@ impl AgentStore {
             })
     }
 
+    /// Derive the same reservation-aware prompt cursor from uncached history.
+    #[must_use]
+    pub fn next_prompt_index_in(records: &[PersistedAgentEvent]) -> u64 {
+        AgentHistory::next_prompt_index_in(records)
+    }
+
     /// Returns the next numeric prompt suffix without reading a managed
     /// journal.
     ///
-    /// The cursor includes normal prompts, provider responses, dispatch starts,
-    /// and standalone-compaction transaction ids (started or reserved by a
-    /// failure or automatic terminal decision), including unselected branches
-    /// and closed decisions that never started.
+    /// The cursor includes normal prompts, reserved successors, dispatch
+    /// starts, and standalone-compaction transaction ids (started or reserved
+    /// by a failure or automatic terminal decision), including unselected
+    /// branches and closed decisions that never started.
     #[must_use]
     pub fn loaded_next_prompt_index(&self, agent_id: &AgentId) -> Option<u64> {
         self.managed_projections

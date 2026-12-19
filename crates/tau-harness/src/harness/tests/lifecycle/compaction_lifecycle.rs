@@ -3,7 +3,7 @@
 use super::super::dispatch::compaction_reactive_rolling::append_capacity_history;
 use super::super::dispatch::{
     context_overflow_response, enable_remote_compaction_for_test_model, provider_text_response,
-    standalone_compaction_success_response,
+    provider_tool_response, standalone_compaction_success_response,
 };
 use super::*;
 
@@ -1429,6 +1429,15 @@ fn output_length_continuation_delivers_exactly_one_captured_successor() {
 /// ordinary inference.
 #[test]
 fn output_length_reactive_compaction_terminalizes_exact_descendant() {
+    check_reactive_descendant(false);
+}
+
+#[test]
+fn output_length_reactive_descendant_tool_round_rearms_budget() {
+    check_reactive_descendant(true);
+}
+
+fn check_reactive_descendant(tool_round: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("start");
     enable_remote_compaction_for_test_model(&mut h);
@@ -1529,6 +1538,60 @@ fn output_length_reactive_compaction_terminalizes_exact_descendant() {
     ))
     .expect("compaction succeeds");
     let descendant = read_nth_prompt_created(&h, 3);
+    if tool_round {
+        h.handle_provider_response_finished(provider_tool_response(
+            &descendant,
+            "length-tool",
+            "self_info",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("tool round");
+        let next = read_nth_prompt_created(&h, 4);
+        let assert_rearmed = |tree: &tau_core::AgentTree| {
+            assert!(
+                tree.outer_turn_is_open(
+                    tree.prompt_started(&descendant.agent_prompt_id)
+                        .expect("start")
+                        .outer_turn_id
+                        .as_ref()
+                        .expect("turn")
+                )
+            );
+            assert!(tree.output_length_budget_spent_outer_turn().is_none());
+        };
+        assert_rearmed(
+            h.session_runtime
+                .agent_store
+                .agent(source.agent_id.as_str())
+                .expect("tree"),
+        );
+        let events = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(source.agent_id.as_str())
+            .expect("records");
+        assert_rearmed(
+            &tau_core::AgentTree::try_from_events(source.agent_id.clone(), &events)
+                .expect("replay"),
+        );
+        h.handle_provider_response_finished(reasoning_only_length_response(&next, 7))
+            .expect("new plan");
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(source.agent_id.as_str())
+            .expect("history");
+        let plans = records.iter().filter(|record| {
+            matches!(
+                &record.event, Event::ProviderResponseFinished(response)
+                if matches!(response.output_length_disposition,
+                    tau_proto::OutputLengthDisposition::ContinuationPlanned { .. })
+            )
+        });
+        assert_eq!(plans.count(), 2);
+        h.shutdown().expect("shutdown");
+        return;
+    }
     h.shutdown().expect("shutdown at reactive descendant cut");
     drop(h);
     let mut h =
@@ -1855,4 +1918,53 @@ fn deferred_compaction_wait_claim_cleanup_is_silent_and_not_logged() {
             .iter()
             .all(|event| !matches!(event, Event::HarnessNotice(_)))
     );
+}
+
+/// A transaction checkpoint without an existing length owner cannot reserve
+/// an ordinary successor. Its canonical response must still commit.
+#[test]
+fn output_length_after_ordinary_compaction_commits_without_plan() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    h.submit_user_prompt(test_session_id("s1"), "recover".into())
+        .expect("submit");
+    let initial = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(context_overflow_response(&initial))
+        .expect("overflow");
+    let compact = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(provider_text_response(
+        &compact.agent_prompt_id,
+        compact.agent_id,
+        "compact replacement",
+    ))
+    .expect("compact");
+    let resumed = read_nth_prompt_created(&h, 2);
+    h.handle_provider_response_finished(reasoning_only_length_response(&resumed, 7))
+        .expect("length");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(initial.agent_id.as_str())
+        .expect("records");
+    let terminals = records.iter().filter(|record| {
+        matches!(
+            &record.event, Event::ProviderResponseFinished(response)
+            if response.agent_prompt_id == resumed.agent_prompt_id
+                && response.output_length_disposition == tau_proto::OutputLengthDisposition::None
+        )
+    });
+    assert_eq!(terminals.count(), 1);
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .is_empty()
+    );
+    h.shutdown().expect("shutdown");
 }

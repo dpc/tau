@@ -7627,6 +7627,13 @@ fn output_length_rearm_boundary_rejects_non_action_responses() {
     let mut compact_checkpoint = checkpoint.clone();
     compact_checkpoint.transaction_id =
         Some(tau_proto::CompactionTransactionId::parse("ct-rearm").expect("transaction id"));
+    // The resumed inference can open a tool round. The compaction itself
+    // cannot.
+    assert!(super::output_length_response_rearms_budget(
+        &compact_checkpoint,
+        &response
+    ));
+    compact_checkpoint.operation = tau_proto::PromptOperation::StandaloneCompaction;
     assert!(!super::output_length_response_rearms_budget(
         &compact_checkpoint,
         &response

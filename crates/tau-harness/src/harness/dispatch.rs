@@ -723,15 +723,28 @@ impl Harness {
             }
 
             let has_ready_initial_prompt = selected.initial_prompt_correlation.is_some();
-            let has_durable_activation = !has_ready_initial_prompt
-                && self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&agent_id)
-                    .is_some_and(|agent| {
-                        agent.dispatch.pending_replay_activation || selected.had_ready_message_wake
-                    });
+            let output_length_owner_ready = self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(&agent_id)
+                .is_some_and(|agent| {
+                    matches!(
+                        agent.turn.output_length_continuation,
+                        path_crate_agent::OutputLengthContinuationState::OwnerReady(_)
+                    )
+                });
+            let has_durable_activation = output_length_owner_ready
+                || !has_ready_initial_prompt
+                    && self
+                        .agent_runtime
+                        .agent_registry
+                        .agents
+                        .get(&agent_id)
+                        .is_some_and(|agent| {
+                            agent.dispatch.pending_replay_activation
+                                || selected.had_ready_message_wake
+                        });
             if has_durable_activation {
                 let before_discovery = self.selected_head_for_agent(&agent_id);
                 if self.deliver_exec_reset_for_activation(&agent_id)
@@ -756,17 +769,6 @@ impl Harness {
                     .filter(|owner| self.capacity_rejected_activation_is_current(&agent_id, owner))
                     .cloned();
                 let _ = self.ensure_agent_id_for_agent(&agent_id);
-                let output_length_owner_ready = self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&agent_id)
-                    .is_some_and(|agent| {
-                        matches!(
-                            agent.turn.output_length_continuation,
-                            path_crate_agent::OutputLengthContinuationState::OwnerReady(_)
-                        )
-                    });
                 // A restored continuation already owns an exact through cut.
                 // Leave ordinary restore/input notices for the following turn.
                 if !output_length_owner_ready {
@@ -1205,6 +1207,11 @@ impl Harness {
                 })
                 .is_some_and(|operation| operation.phase != StartPhase::AwaitDispatchCommit);
             if conv.dispatch.turn_not_before.is_some()
+                || matches!(
+                    conv.turn.output_length_continuation,
+                    path_crate_agent::OutputLengthContinuationState::Planned(_)
+                        | path_crate_agent::OutputLengthContinuationState::OwnerPending(_)
+                )
                 || startup_blocks_other_activation
                 || self.inference_compaction_failure(agent_id, None).is_some()
                 || excluded.contains(agent_id)
@@ -1221,6 +1228,7 @@ impl Harness {
                     conv.dispatch.activation_dispatch,
                     crate::agent::ActivationDispatchState::None
                 )
+                || self.has_retained_output_length_repair(agent_id)
                 || self.publication_blocks_queue_selection(agent_id, allowed.is_some())
                 || self.agent_has_open_foreground_tool_round(agent_id)
             {
@@ -1433,6 +1441,13 @@ impl Harness {
         match self.agent_runtime.agent_registry.agents.get(agent_id) {
             Some(conv) => {
                 conv.dispatch.terminating
+                    || matches!(
+                        conv.turn.output_length_continuation,
+                        path_crate_agent::OutputLengthContinuationState::Planned(_)
+                            | path_crate_agent::OutputLengthContinuationState::OwnerReady(_)
+                            | path_crate_agent::OutputLengthContinuationState::OwnerPending(_)
+                    )
+                    || self.has_retained_output_length_repair(agent_id)
                     || conv.dispatch.discovery_fold_pending
                     || conv
                         .dispatch

@@ -6,6 +6,7 @@ use tau_config::settings::Codemode;
 
 use super::*;
 use crate::harness::interception::PostCommitContinuation;
+use crate::harness::tests::compaction_recall;
 use crate::harness::tests::dispatch::{
     enable_remote_compaction_for_test_model, provider_text_response,
     standalone_compaction_success_response,
@@ -1687,7 +1688,7 @@ fn check_checkpoint_callback(compacted: bool) {
         skill(&tmp.path().join("old.md"), "old", None),
     );
     if compacted {
-        crate::harness::tests::compaction_recall::compact_to_idle(&mut h);
+        compaction_recall::compact_to_idle(&mut h);
     }
     let prior = prompt_created_count(&h);
     connect_snapshot_interceptor(
@@ -2168,4 +2169,175 @@ fn scoped_user_instructions_follow_committed_workdir_and_keep_provenance()
     assert!(!updated.contains(".config/agents"));
     resumed.shutdown()?;
     Ok(())
+}
+
+/// A parked checkpoint must lose to dormant terminal publication even under
+/// backpressure, including a return to the original branch before retry.
+#[test]
+fn output_length_parked_owner_loses_to_dormant_terminal() {
+    check_dormant_terminal(false);
+}
+
+#[test]
+fn output_length_return_during_dormant_terminal_still_finishes() {
+    check_dormant_terminal(true);
+}
+
+fn check_dormant_terminal(return_before_retry: bool) {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(tmp.path()).expect("harness");
+    connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
+    register_discovery_test_provider(&mut h, "one");
+    let role = h.config.selected_role.clone();
+    let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let user = skill(&tmp.path().join("user.md"), "user", None);
+    initialize_source(
+        &mut h,
+        &agent,
+        "one",
+        user.clone(),
+        skill(&tmp.path().join("old.md"), "old", None),
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("checkpoint".to_owned()))
+        .expect("dispatch");
+    let source = read_nth_prompt_created(&h, 0);
+    connect_snapshot_interceptor(
+        &mut h,
+        tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+    );
+    h.handle_provider_response_finished(reasoning_only_length_response(&source, 17))
+        .expect("plan");
+    let parked = h
+        .runtime_io
+        .publication
+        .pending_intercept
+        .take()
+        .expect("checkpoint");
+    let Event::AgentInferenceDispatchStarted(checkpoint) = &parked.event else {
+        panic!("checkpoint");
+    };
+    let successor = checkpoint.agent_prompt_id.clone();
+    let original = checkpoint.through;
+    let revision = commit_cwd(&mut h, &agent, "one", "checkpoint");
+    h.enqueue_publish(
+        None,
+        parked.event,
+        parked.persist,
+        parked.must_pass,
+        parked.sync_head_for,
+    );
+    let pass = |h: &mut Harness| {
+        h.handle_extension_event(
+            "snapshot-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit");
+    };
+    pass(&mut h);
+    assert!(
+        h.prompt_coordination
+            .context_discovery
+            .parked_materializations
+            .contains_key(&agent)
+    );
+    h.handle_extension_event(
+        "snapshot-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("hold dormant terminal");
+    let sibling = h
+        .append_direct_agent_semantic_event(
+            agent.as_str(),
+            tau_core::AgentEventParent::Root,
+            Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+                discovery_context: None,
+                agent_id: agent.clone(),
+                text: "passive sibling".to_owned(),
+                inference_activation: false,
+                message_class: Default::default(),
+            }),
+        )
+        .expect("sibling")
+        .selected_head_id
+        .expect("node");
+    let navigate = |h: &mut Harness, head| {
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: agent.clone(),
+                head,
+            }),
+        )
+    };
+    navigate(&mut h, tau_proto::AgentHead::Node(sibling));
+    reject_next_semantic_admission(&h);
+    pass(&mut h);
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    if return_before_retry {
+        // Admit navigation but keep the approved terminal under pressure.
+        h.session_runtime
+            .persistence_owner
+            .as_ref()
+            .expect("owner")
+            .reject_admissions_after_for_test(1, 1);
+        navigate(&mut h, original);
+        assert!(
+            h.prompt_coordination
+                .prompt_runtime
+                .pending_publish_completions
+                .contains_key(&cid)
+        );
+        h.handle_cancel_prompt(
+            crate::harness::harness_connection_id(),
+            &tau_proto::UiCancelPrompt {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(agent.clone()),
+                agent_prompt_id: None,
+            },
+        );
+    }
+    refresh_reply(&mut h, &agent, "one", revision, vec![user]);
+    h.resume_discovery_dispatches(&agent);
+    h.retry_pending_agent_publications();
+    h.resume_discovery_dispatches(&agent);
+    let events = event_log_events(&h);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::AgentPromptStarted(s) if s.agent_prompt_id == successor))
+    );
+    assert_eq!(prompt_created_count(&h), 1);
+    let terminals = events.iter().filter(|event| {
+        matches!(event,
+            Event::ProviderResponseFinished(r) if r.agent_prompt_id == successor && matches!(
+                r.output_length_disposition,
+                tau_proto::OutputLengthDisposition::ContinuationTerminal {
+                    outcome: tau_proto::OutputLengthContinuationOutcome::Failed,
+                    ..
+                }
+            )
+        )
+    });
+    assert_eq!(terminals.count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentOuterTurnFinished(_)))
+            .count(),
+        1
+    );
+    h.shutdown().expect("shutdown");
 }

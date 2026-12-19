@@ -812,8 +812,7 @@ fn output_length_response_rearms_budget(
     checkpoint: &tau_proto::AgentInferenceDispatchStarted,
     response: &tau_proto::ProviderResponseFinished,
 ) -> bool {
-    checkpoint.transaction_id.is_none()
-        && checkpoint.operation == tau_proto::PromptOperation::Inference
+    checkpoint.operation == tau_proto::PromptOperation::Inference
         && response.originator.is_user()
         && response.error.is_none()
         && response.failure_kind.is_none()
@@ -7047,6 +7046,20 @@ impl AgentTree {
     /// plan that is no longer an ancestor of the selected transcript head.
     #[must_use]
     pub fn output_length_dormant_repair(&self) -> Option<OutputLengthDormantRepair> {
+        self.output_length_repair_step(true)
+    }
+
+    /// Continue an already committed synthetic sequence even if navigation
+    /// returned to the original branch while a step awaited admission.
+    #[must_use]
+    pub fn continue_output_length_dormant_repair(&self) -> Option<OutputLengthDormantRepair> {
+        self.output_length_repair_step(false)
+    }
+
+    fn output_length_repair_step(
+        &self,
+        require_deselection: bool,
+    ) -> Option<OutputLengthDormantRepair> {
         let active = self.outer_turns.active.as_ref()?;
         let selected = self
             .head
@@ -7078,7 +7091,9 @@ impl AgentTree {
             return None;
         };
         let plan_node = source.output_length_plan_node?;
-        if self.is_ancestor_head(tau_proto::AgentHead::Node(plan_node), selected) {
+        if require_deselection
+            && self.is_ancestor_head(tau_proto::AgentHead::Node(plan_node), selected)
+        {
             return None;
         }
         let Some(steer_node) = source.output_length_steer_node else {

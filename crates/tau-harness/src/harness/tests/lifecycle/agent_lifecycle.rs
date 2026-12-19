@@ -5063,3 +5063,246 @@ fn output_length_successor_terminal_matrix_is_exact() {
         h.shutdown().expect("shutdown");
     }
 }
+
+fn hold_length_steps(h: &mut Harness) {
+    connect_test_tool(h, "length-steps");
+    h.handle_extension_event(
+        "length-steps",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![
+                EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_STEERED),
+                EventSelector::Exact(tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED),
+            ],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept steer and owner");
+}
+
+fn pass_length_step(h: &mut Harness) {
+    h.handle_intercept_reply(
+        &crate::test_connection_id("length-steps"),
+        InterceptReply {
+            action: InterceptAction::Pass(None),
+        },
+    )
+    .expect("release step");
+}
+
+#[test]
+fn output_length_cancel_after_steer_retention_retries_only_approved_write() {
+    let td = TempDir::new().expect("temp");
+    let mut h = echo_harness(td.path()).expect("harness");
+    h.submit_user_prompt(test_session_id("s1"), "cancel after rejection".into())
+        .expect("submit");
+    let source = read_nth_prompt_created(&h, 0);
+    hold_length_steps(&mut h);
+    h.handle_provider_response_finished(reasoning_only_length_response(&source, 5))
+        .expect("plan");
+    reject_next_semantic_admission(&h);
+    pass_length_step(&mut h);
+    assert_eq!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .len(),
+        1
+    );
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(source.agent_id),
+            agent_prompt_id: None,
+        },
+    );
+    h.retry_pending_agent_publications();
+    assert!(
+        matches!(
+            h.runtime_io
+                .publication
+                .pending_intercept
+                .as_ref()
+                .map(|p| &p.event),
+            Some(Event::AgentInferenceDispatchStarted(_))
+        ),
+        "approved steer never repeats interception"
+    );
+    pass_length_step(&mut h);
+    let events = event_log_events(&h);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentPromptSteered(_)))
+            .count(),
+        1
+    );
+    let terminals = events.iter().filter(|event| {
+        matches!(event,
+            Event::ProviderResponseFinished(r) if matches!(
+                r.output_length_disposition,
+                tau_proto::OutputLengthDisposition::ContinuationTerminal {
+                    outcome: tau_proto::OutputLengthContinuationOutcome::Cancelled,
+                    ..
+                }
+            )
+        )
+    });
+    assert_eq!(terminals.count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentOuterTurnFinished(_)))
+            .count(),
+        1
+    );
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .is_empty()
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn output_length_return_during_dormant_steer_still_finishes() {
+    check_length_repair(Some(tau_proto::EventName::AGENT_PROMPT_STEERED));
+}
+
+#[test]
+fn output_length_return_during_dormant_owner_still_finishes() {
+    check_length_repair(Some(tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED));
+}
+
+#[test]
+fn output_length_cold_steer_retry_does_not_activate_sibling() {
+    check_length_repair(None);
+}
+
+fn check_length_repair(reselect_at: Option<tau_proto::EventName>) {
+    let td = TempDir::new().expect("temp");
+    let mut h = echo_harness(td.path()).expect("harness");
+    h.submit_user_prompt(test_session_id("s1"), "restart before steer".into())
+        .expect("submit");
+    let source = read_nth_prompt_created(&h, 0);
+    hold_length_steps(&mut h);
+    h.handle_provider_response_finished(reasoning_only_length_response(&source, 5))
+        .expect("plan");
+    if reselect_at.is_none() {
+        h.runtime_io
+            .publication
+            .pending_intercept
+            .take()
+            .expect("steer");
+        h.runtime_io.publication.idle_dispatches.clear();
+        h.agent_runtime.agent_registry.agents.clear();
+        h.agent_runtime.agent_registry.agent_routes.clear();
+        h.agent_runtime.agent_registry.session_loaded.clear();
+        h.rehydrate_agents_from_session()
+            .expect("rehydrate at plan");
+    }
+    let cid = h.agent_runtime.agent_registry.agent_routes[source.agent_id.as_str()].clone();
+    let original = h.selected_head_for_agent(&cid).expect("plan");
+    reject_next_semantic_admission(&h);
+    pass_length_step(&mut h);
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    let navigate = |h: &mut Harness, head| {
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: source.agent_id.clone(),
+                head,
+            }),
+        )
+    };
+    let sibling = h
+        .append_direct_agent_semantic_event(
+            source.agent_id.as_str(),
+            tau_core::AgentEventParent::Root,
+            Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+                discovery_context: None,
+                agent_id: source.agent_id.clone(),
+                text: "passive sibling".into(),
+                inference_activation: false,
+                message_class: Default::default(),
+            }),
+        )
+        .expect("sibling")
+        .selected_head_id
+        .expect("node");
+    navigate(&mut h, tau_proto::AgentHead::Node(sibling));
+    h.retry_pending_agent_publications();
+    let mut returned = false;
+    for _ in 0..3 {
+        let Some(p) = h.runtime_io.publication.pending_intercept.as_ref() else {
+            break;
+        };
+        if Some(p.event.name()) == reselect_at {
+            let head = if let Event::AgentInferenceDispatchStarted(owner) = &p.event {
+                owner.through
+            } else {
+                original
+            };
+            reject_next_semantic_admission(&h);
+            pass_length_step(&mut h);
+            assert!(
+                h.prompt_coordination
+                    .prompt_runtime
+                    .pending_publish_completions
+                    .contains_key(&cid)
+            );
+            navigate(&mut h, head);
+            returned = true;
+        } else {
+            pass_length_step(&mut h);
+        }
+    }
+    h.retry_pending_agent_publications();
+    h.drain_publish_idle_dispatches();
+    h.try_advance_queue();
+    assert_eq!(returned, reselect_at.is_some());
+    let events = event_log_events(&h);
+    let events = &events[events
+        .iter()
+        .position(|e| matches!(e, Event::AgentHeadMoved(_)))
+        .expect("navigation")..];
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentOuterTurnFinished(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentInferenceDispatchStarted(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentPromptSteered(_)))
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::AgentPromptCreated(_) | Event::AgentPromptStarted(_)
+    )));
+    assert!(h.runtime_io.publication.pending_intercept.is_none());
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .is_empty()
+    );
+    h.shutdown().expect("shutdown");
+}

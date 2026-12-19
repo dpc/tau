@@ -241,16 +241,21 @@ impl AgentHistory {
                 .parse::<u64>()
                 .ok()
         });
-        let retry_index = match &record.event {
-            Event::ProviderAttemptFailed(failed) => failed
-                .retry
-                .successor_agent_prompt_id
-                .as_str()
-                .rsplit('-')
-                .next()
-                .and_then(|suffix| suffix.parse::<u64>().ok()),
+        // Both reservations consume the successor id before its checkpoint.
+        let successor_index = match &record.event {
+            Event::ProviderAttemptFailed(failed) => Some(&failed.retry.successor_agent_prompt_id),
+            Event::ProviderResponseFinished(response) => {
+                match &response.output_length_disposition {
+                    tau_proto::OutputLengthDisposition::ContinuationPlanned {
+                        successor_agent_prompt_id,
+                        ..
+                    } => Some(successor_agent_prompt_id),
+                    _ => None,
+                }
+            }
             _ => None,
-        };
+        }
+        .and_then(|id| id.as_str().rsplit('-').next()?.parse::<u64>().ok());
         let transaction_id;
         let prompt_id = match &record.event {
             Event::AgentPromptStarted(prompt) => prompt.agent_prompt_id.as_str(),
@@ -286,7 +291,7 @@ impl AgentHistory {
             .and_then(|suffix| suffix.parse::<u64>().ok())
             .into_iter()
             .chain(reserved_index)
-            .chain(retry_index)
+            .chain(successor_index)
             .max()
             .map(|index| index.saturating_add(1))
     }

@@ -1359,11 +1359,17 @@ impl Harness {
                     ..
                 } => {
                     self.retire_dormant_output_length_activation(cid, activation_cut, steer);
-                    self.repair_dormant_output_length_lineage(cid);
+                    self.advance_output_length_repair(
+                        cid,
+                        tau_core::AgentTree::continue_output_length_dormant_repair,
+                    );
                 }
                 DormantOutputLengthCompletion::Steer { .. }
                 | DormantOutputLengthCompletion::Terminal { .. } => {
-                    self.repair_dormant_output_length_lineage(cid);
+                    self.advance_output_length_repair(
+                        cid,
+                        tau_core::AgentTree::continue_output_length_dormant_repair,
+                    );
                 }
                 DormantOutputLengthCompletion::Finish { .. } => {
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
@@ -2086,6 +2092,14 @@ impl Harness {
     /// Advance one core-projected dormant output-length repair step, restoring
     /// the selected sibling before deriving the next step.
     pub(super) fn repair_dormant_output_length_lineage(&mut self, cid: &AgentId) {
+        self.advance_output_length_repair(cid, tau_core::AgentTree::output_length_dormant_repair);
+    }
+
+    fn advance_output_length_repair(
+        &mut self,
+        cid: &AgentId,
+        project: fn(&tau_core::AgentTree) -> Option<tau_core::OutputLengthDormantRepair>,
+    ) {
         let Some((agent_id, repair)) =
             self.agent_runtime
                 .agent_registry
@@ -2093,11 +2107,8 @@ impl Harness {
                 .get(cid)
                 .and_then(|agent| {
                     let agent_id = agent.identity.agent_id.clone()?;
-                    let repair = self
-                        .session_runtime
-                        .agent_store
-                        .agent(agent_id.as_str())?
-                        .output_length_dormant_repair()?;
+                    let repair =
+                        project(self.session_runtime.agent_store.agent(agent_id.as_str())?)?;
                     Some((agent_id, repair))
                 })
         else {
@@ -2185,6 +2196,22 @@ impl Harness {
                 )
             }
             tau_core::OutputLengthDormantRepair::Terminal { owner, parent } => {
+                // The synthetic terminal now owns this pre-start checkpoint,
+                // even if persistence rejects the first append.
+                let parked = &mut self
+                    .prompt_coordination
+                    .context_discovery
+                    .parked_materializations;
+                if parked
+                    .get(&agent_id)
+                    .is_some_and(|p| p.cid == *cid && p.prompt_id == owner.agent_prompt_id)
+                {
+                    parked.remove(&agent_id);
+                }
+                if self.parked_recall_prompt_id(cid) == Some(&owner.agent_prompt_id) {
+                    self.cancel_prompt_recall(cid);
+                }
+                self.release_provider_attempt_for_agent(cid);
                 let continuation = owner
                     .output_length_continuation
                     .expect("dormant terminal owner carries continuation");

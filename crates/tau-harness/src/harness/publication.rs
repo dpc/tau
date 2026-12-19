@@ -1449,6 +1449,47 @@ impl Harness {
         }
     }
 
+    /// Navigation can return to the original branch while a synthetic step
+    /// still owns the reservation. Only that exact write may advance it.
+    pub(super) fn has_retained_output_length_repair(&self, cid: &AgentId) -> bool {
+        self.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .get(cid)
+            .is_some_and(|entry| {
+                matches!(
+                    entry.completion,
+                    AgentPublishCompletion::OutputLengthDormantRepair { .. }
+                )
+            })
+    }
+
+    /// A retained dormant failure owns the exact pre-start successor even
+    /// after navigation back to its original branch.
+    pub(super) fn dormant_repair_owns_prompt(&self, cid: &AgentId, prompt: &AgentPromptId) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return false;
+        };
+        if !matches!(
+            &agent.turn.output_length_continuation,
+            path_crate_agent::OutputLengthContinuationState::Active(owner)
+                if owner.plan.agent_prompt_id == *prompt
+        ) {
+            return false;
+        }
+        if self.has_retained_output_length_repair(cid) {
+            return true;
+        }
+        let repair = agent
+            .identity
+            .agent_id
+            .as_deref()
+            .and_then(|id| self.session_runtime.agent_store.agent(id))
+            .and_then(tau_core::AgentTree::output_length_dormant_repair);
+        matches!(repair, Some(tau_core::OutputLengthDormantRepair::Terminal { owner, .. })
+            if owner.agent_prompt_id == *prompt)
+    }
+
     pub(super) fn prompt_dispatch_runtime_matches(
         &self,
         sync: &ConversationHeadSync,
@@ -1518,7 +1559,11 @@ impl Harness {
             }
             _ => false,
         };
-        if !owner_matches {
+        if !owner_matches
+            || (!require_compact_fact
+                && self
+                    .dormant_repair_owns_prompt(&sync.cid, &continuation.started.agent_prompt_id))
+        {
             return false;
         }
         !require_compact_fact

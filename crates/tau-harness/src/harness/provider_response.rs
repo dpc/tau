@@ -107,6 +107,54 @@ fn provider_terminal_timing_tool_call_count(response: &ProviderResponseFinished)
 }
 
 impl Harness {
+    /// Live, restored and cancelled plans share one exact steer publication.
+    pub(super) fn publish_output_length_steer(&mut self, cid: &AgentId) {
+        if self
+            .prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .get(cid)
+            .is_some_and(|entry| {
+                matches!(
+                    entry.completion,
+                    AgentPublishCompletion::OutputLengthSteer { .. }
+                )
+            })
+        {
+            self.retry_pending_agent_publish_completion(cid);
+            return;
+        }
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
+            return;
+        };
+        agent.turn.turn_state = AgentTurnState::Idle;
+        if !agent
+            .dispatch
+            .pending_prompts
+            .iter()
+            .any(PendingPrompt::is_output_length_continuation)
+        {
+            agent
+                .dispatch
+                .pending_prompts
+                .push_back(PendingPrompt::output_length_continuation());
+        }
+        let already_owned = agent.dispatch.discovery_fold_pending
+            && self
+                .prompt_coordination
+                .context_discovery
+                .deferred_folds
+                .get(cid)
+                .is_some_and(|fold| fold.completion.is_some());
+        let completion = (!already_owned).then(|| AgentPublishCompletion::OutputLengthSteer {
+            batch_parent: self
+                .selected_head_for_agent(cid)
+                .unwrap_or(tau_proto::AgentHead::Root),
+        });
+        self.fold_pending_prompts_as_steered_with_completion(cid, completion);
+        self.dispatch_activation_after_publish_idle(cid);
+    }
+
     /// Clones one terminal response while recording only enabled, content-free
     /// work counters for the owning source-order phase.
     fn clone_finished_response_for_timing(
@@ -4463,23 +4511,7 @@ impl Harness {
             response.output_length_disposition,
             tau_proto::OutputLengthDisposition::ContinuationPlanned { .. }
         ) {
-            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-                agent
-                    .dispatch
-                    .pending_prompts
-                    .push_back(PendingPrompt::output_length_continuation());
-                // This is an inference round boundary, not an outer-turn
-                // running-to-idle transition. Keep lifecycle and the committed
-                // continuation reservation active while the steer is folded.
-                agent.turn.turn_state = AgentTurnState::Idle;
-            }
-            let completion = AgentPublishCompletion::OutputLengthSteer {
-                batch_parent: self
-                    .selected_head_for_agent(cid)
-                    .unwrap_or(tau_proto::AgentHead::Root),
-            };
-            self.fold_pending_prompts_as_steered_with_completion(cid, Some(completion));
-            self.dispatch_activation_after_publish_idle(cid);
+            self.publish_output_length_steer(cid);
             return;
         }
         if response.stop_reason == ProviderStopReason::RepetitionDetected {
