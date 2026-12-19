@@ -1,6 +1,7 @@
 //! Publication-failure and provenance coverage for generic passive output.
 
 use super::*;
+use crate::event::HarnessEvent;
 
 /// A canonical append that is dropped or rejected by storage must produce an
 /// operation-correlated failure, with no context and no inference activation.
@@ -122,4 +123,195 @@ fn passive_context_canonical_output_is_immutable_and_harness_owned() {
         event, Event::AgentPassiveContextAppended(appended) if appended.text == "forged output"
     )));
     h.shutdown().expect("shutdown");
+}
+
+/// Passive request interception can edit the body but cannot change its
+/// recipient or operation identity, including across storage policies.
+#[test]
+fn passive_context_interception_preserves_request_identity_and_privacy() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let debug_path = h
+        .enable_debug_log(&tmp.path().join("debug"))
+        .expect("enable debug log");
+    let session_id = h.session_runtime.current_session_id.clone();
+    let cid = ensure_test_user_agent(&mut h);
+    let durable = durable_agent_id_for_conversation(&h, &cid);
+    h.handle_ui_create_agent_from(
+        &crate::test_connection_id("ui-create-test"),
+        tau_proto::UiCreateAgent {
+            response_schema: None,
+            request_id: "create-private-recipient".to_owned(),
+            literal: false,
+            session_id: session_id.clone(),
+            role: "engineer".to_owned(),
+            model_override: None,
+            effort_override: None,
+            metadata: Vec::new(),
+            initial_prompt: None,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+            parent_agent: None,
+            ephemeral: true,
+        },
+    )
+    .expect("create ephemeral agent");
+    let ephemeral = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::AgentStarted(started) if started.ephemeral => Some(started.agent_id),
+            _ => None,
+        })
+        .expect("ephemeral agent id");
+
+    let writer = crate::test_connection_id("writer");
+    connect_ready_configured_extension(&mut h, "writer", "publisher", tau_proto::ClientKind::Tool);
+    let control = tau_proto::ExtPassiveContextAppendRequest {
+        kind: tau_proto::PassiveContextKind::ExtensionOutput,
+        inference_activation: false,
+        session_id: session_id.clone(),
+        agent_id: durable.clone(),
+        operation_id: "durable-control".to_owned(),
+        body: "durable output control marker".to_owned(),
+    };
+    h.handle_extension_event_inner(
+        &writer,
+        Event::ExtPassiveContextAppendRequest(control.clone()),
+    )
+    .expect("publish durable control");
+
+    connect_test_tool(&mut h, "passive-interceptor");
+    h.handle_extension_event(
+        "passive-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::EXT_PASSIVE_CONTEXT_APPEND_REQUEST,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register request interception");
+
+    let original_body = "private passive original marker";
+    let edited_body = "private passive edited marker";
+    let operation_ids = [
+        "private-passive-agent",
+        "private-passive-session",
+        "private-passive-operation",
+        "private-passive-body",
+    ];
+    for operation_id in operation_ids {
+        let request = tau_proto::ExtPassiveContextAppendRequest {
+            agent_id: ephemeral.clone(),
+            operation_id: operation_id.to_owned(),
+            body: original_body.to_owned(),
+            ..control.clone()
+        };
+        let mut replacement = request.clone();
+        match operation_id {
+            "private-passive-agent" => replacement.agent_id = durable.clone(),
+            "private-passive-session" => {
+                replacement.session_id = "other-session".parse().expect("session id");
+            }
+            "private-passive-operation" => {
+                replacement.operation_id = "private-passive-rewritten-id".to_owned();
+            }
+            "private-passive-body" => replacement.body = edited_body.to_owned(),
+            _ => unreachable!(),
+        }
+        h.handle_extension_event_inner(&writer, Event::ExtPassiveContextAppendRequest(request))
+            .expect("publish passive request");
+        let reply = InterceptReply {
+            action: InterceptAction::Pass(Some(Box::new(Event::ExtPassiveContextAppendRequest(
+                replacement,
+            )))),
+        };
+        h.log_event(&HarnessEvent::from_connection_for_test(
+            crate::test_connection_id("passive-interceptor"),
+            tau_proto::HarnessInputMessage::InterceptReply(reply.clone()),
+        ));
+        h.handle_extension_event(
+            "passive-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(reply)),
+        )
+        .expect("handle replacement");
+    }
+
+    let appends = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(ephemeral.as_str())
+        .expect("in-memory agent journal");
+    let appends = appends
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::AgentPassiveContextAppended(appended) => Some(appended),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        appends
+            .iter()
+            .map(|fact| fact.operation_id.as_str())
+            .collect::<Vec<_>>(),
+        operation_ids
+    );
+    for fact in appends {
+        assert_eq!(fact.session_id, session_id);
+        assert_eq!(fact.agent_id, ephemeral);
+        assert_eq!(fact.publisher.as_str(), "publisher");
+        let expected_body = if fact.operation_id == "private-passive-body" {
+            edited_body
+        } else {
+            original_body
+        };
+        assert!(fact.text.contains(expected_body), "{fact:?}");
+    }
+    let results = event_log_events(&h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ExtPassiveContextAppendResult(result)
+                if result.operation_id != control.operation_id =>
+            {
+                Some(result)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result.operation_id.as_str())
+            .collect::<Vec<_>>(),
+        operation_ids
+    );
+    for result in results {
+        assert_eq!(result.session_id, session_id);
+        assert_eq!(result.agent_id, ephemeral);
+        assert_eq!(result.publisher.as_str(), "publisher");
+        assert_eq!(
+            result.outcome,
+            tau_proto::PassiveContextAppendOutcome::Committed
+        );
+    }
+
+    let debug = std::fs::read_to_string(debug_path).expect("read debug log");
+    assert!(debug.contains(&control.body));
+    assert!(!debug.contains("private passive"));
+    assert!(!debug.contains("private-passive-"));
+
+    h.shutdown().expect("shutdown");
+    let durable_journal = tau_core::AgentStore::open(tmp.path().join("agents"))
+        .expect("cold agent store")
+        .snapshot_agent_events_for_test(durable.as_str())
+        .expect("durable agent journal");
+    let durable_append_ids = durable_journal
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::AgentPassiveContextAppended(appended) => Some(appended.operation_id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(durable_append_ids, [control.operation_id.as_str()]);
 }
