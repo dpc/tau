@@ -1637,7 +1637,7 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         let cid = ensure_test_user_agent(&mut h);
         let agent = durable_agent_id_for_conversation(&h, &cid);
         start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
-        let _interceptor = connect_test_tool(&mut h, "terminal-interceptor");
+        let interceptor = connect_test_tool(&mut h, "terminal-interceptor");
         let dual = tau_proto::ToolOutput::new()
             .body("machine-only capture")
             .stream_tail("reserved-tail")
@@ -1681,23 +1681,41 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         h.handle_extension_event(
             "terminal-interceptor",
             TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-                selectors: vec![EventSelector::Exact(selector)],
+                selectors: vec![EventSelector::Exact(selector.clone())],
                 priority: InterceptionPriority::new(0),
             })),
         )
         .expect("intercept report");
         h.handle_extension_event_inner(&crate::test_connection_id("stream-worker"), terminal)
             .expect("park report");
-        let parked = &h
-            .runtime_io
-            .publication
-            .pending_intercept
-            .as_ref()
-            .expect("intercept")
-            .event;
-        let visible = serde_json::to_string(parked).expect("interceptor payload");
+        let mut intercepted = interceptor
+            .lock()
+            .expect("interceptor sink")
+            .iter()
+            .find_map(|frame| match &frame.frame {
+                tau_proto::HarnessOutputMessage::InterceptRequest(request) => {
+                    Some(request.event.clone())
+                }
+                _ => None,
+            })
+            .expect("delivered report");
+        let visible = serde_json::to_string(&intercepted).expect("interceptor payload");
         assert!(visible.contains("reserved-tail"));
-        assert!(!visible.contains("machine-only"));
+        assert_eq!(
+            visible.contains("machine-only"),
+            !matches!(intercepted.as_ref(), Event::ToolCancelledReported(_))
+        );
+        // Invalid replacement details must fall back to the complete original.
+        let action = if let Event::ToolErrorReported(error) = intercepted.as_mut() {
+            error.message = "invalid replacement".into();
+            let Some(tau_proto::CborValue::Map(fields)) = &mut error.details else {
+                unreachable!()
+            };
+            fields.push(("shell_capture".into(), tau_proto::CborValue::Null));
+            InterceptAction::Pass(Some(intercepted))
+        } else {
+            InterceptAction::Pass(None)
+        };
         h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
         assert!(
             h.tool_routing
@@ -1713,11 +1731,18 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         );
         h.handle_extension_event(
             "terminal-interceptor",
-            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-                action: InterceptAction::Pass(None),
-            })),
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
         )
         .expect("release report before queued placeholder");
+        let events = event_log_events(&h);
+        let committed = events
+            .iter()
+            .find(|event| event.name() == selector)
+            .expect("committed report");
+        let observed = serde_json::to_string(committed).expect("observer payload");
+        assert!(observed.contains("reserved-tail"));
+        assert!(!observed.contains("machine-only"));
+        assert!(!observed.contains("invalid replacement"));
         let records = h
             .session_runtime
             .agent_store
@@ -1747,6 +1772,7 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("cold background");
         let source = materialized_source_text(&cold);
         assert_eq!(source.matches("reserved-tail").count(), 1);
+        assert!(!source.contains("machine-only"));
         assert!(source.contains("<tool_output "));
         assert!(
             h.tool_routing

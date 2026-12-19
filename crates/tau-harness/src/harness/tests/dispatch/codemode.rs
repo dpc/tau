@@ -1477,63 +1477,74 @@ assert 'data' not in result
         )
         .into_cbor()
         .expect("valid shell result");
-    connect_test_tool(&mut h, "interceptor");
-    h.handle_extension_event(
-        "interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::TOOL_RESULT_REPORTED,
-            )],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("intercept reports");
+    let [first, second] = [("interceptor", 0), ("downstream", 1)].map(|(name, priority)| {
+        let sink = connect_test_tool(&mut h, name);
+        h.handle_extension_event(
+            name,
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::TOOL_RESULT_REPORTED,
+                )],
+                priority: InterceptionPriority::new(priority),
+            })),
+        )
+        .expect("intercept reports");
+        move || {
+            sink.lock()
+                .expect("sink")
+                .drain(..)
+                .find_map(|frame| match frame.frame {
+                    tau_proto::HarnessOutputMessage::InterceptRequest(request) => {
+                        Some(*request.event)
+                    }
+                    _ => None,
+                })
+        }
+    });
     for drop_report in [true, false] {
         h.handle_extension_event_inner(&owner, Event::ToolResultReported(result.clone()))
             .expect("report shell terminal");
-        let mut selected = h
-            .runtime_io
-            .publication
-            .pending_intercept
-            .as_ref()
-            .expect("pending report")
-            .event
-            .clone();
-        let Event::ToolResultReported(report) = &mut selected else {
+        let mut complete = first().expect("first interceptor sees the report");
+        let Event::ToolResultReported(report) = &mut complete else {
             unreachable!()
         };
-        assert!(!tau_proto::ToolOutput::has_report_capture(&report.result));
-        let output = tau_proto::ToolOutput::from_cbor(&report.result).expect("selected output");
-        let data = output.machine_data().expect("aggregate");
-        let mut streams: tau_proto::ShellCapture = tau_proto::cbor_field(data, "shell_capture")
-            .expect("split capture")
-            .deserialized()
-            .expect("typed streams");
+        assert_eq!(report.result, result.result);
+        let output = tau_proto::ToolOutput::from_cbor(&report.result).expect("complete output");
+        assert!(output.aggregate_text().starts_with("out first\n"));
+        assert!(!output.body_text().contains("out first"));
+        let mut streams: tau_proto::ShellCapture =
+            tau_proto::cbor_field(&report.result, "shell_capture")
+                .expect("split capture")
+                .deserialized()
+                .expect("typed streams");
         assert_eq!(streams.stderr, "tail\n");
         let action = if drop_report {
             InterceptAction::Drop
         } else {
             streams.stderr = "replacement\n".into();
-            let preview = tau_proto::cbor_field(data, "captured_output")
-                .expect("preview")
-                .clone();
             report.result = output
-                .data(tau_proto::CborValue::Map(vec![
-                    ("captured_output".into(), preview),
-                    (
-                        "shell_capture".into(),
-                        tau_proto::CborValue::serialized(&streams).expect("streams"),
-                    ),
-                ]))
+                .shell_capture(streams)
                 .into_cbor()
                 .expect("replacement");
-            InterceptAction::Pass(Some(Box::new(selected)))
+            InterceptAction::Pass(Some(Box::new(complete.clone())))
         };
         h.handle_extension_event(
             "interceptor",
             TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
         )
         .expect("resolve intercept");
+        if drop_report {
+            assert!(second().is_none());
+            continue;
+        }
+        assert_eq!(second(), Some(complete));
+        h.handle_extension_event(
+            "downstream",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass complete replacement");
     }
     assert_snippet_result(&mut h, "stream then aggregate");
     h.shutdown().expect("shutdown");

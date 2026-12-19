@@ -86,6 +86,38 @@ impl ToolReportView {
         }
     }
 
+    /// Check report-only fields before interception without choosing a view.
+    pub fn validate_report_capture(event: &crate::Event) -> Result<(), &'static str> {
+        let value = match event {
+            crate::Event::ToolResultReported(result) => &result.result,
+            crate::Event::ToolErrorReported(error) => {
+                let Some(details) = &error.details else {
+                    return Ok(());
+                };
+                details
+            }
+            _ => return Ok(()),
+        };
+        Self::decode_capture(value).map(|_| ())
+    }
+
+    /// Decode only reports that need lowering, rejecting explicit null
+    /// captures.
+    fn decode_capture(value: &CborValue) -> Result<Option<(ToolOutput, String)>, &'static str> {
+        if !ToolOutput::has_report_capture(value) {
+            return Ok(None);
+        }
+        let mut output = ToolOutput::from_cbor(value)?;
+        if crate::cbor_field(value, "shell_capture").is_some() && output.shell_capture.is_none() {
+            return Err("missing shell capture");
+        }
+        let capture = output
+            .aggregate_body
+            .take()
+            .ok_or("missing tool output aggregate")?;
+        Ok(Some((output, capture)))
+    }
+
     /// Select the successful result or available error details, leaving
     /// cancellation and all harness-owned fields unchanged.
     pub fn select_event(self, event: &mut crate::Event) -> Result<(), &'static str> {
@@ -103,18 +135,10 @@ impl ToolReportView {
     /// This consumes report-only fields before ordinary observation; the
     /// selected payload remains subject to normal validation and rendering.
     pub fn select(self, value: &mut CborValue) -> Result<(), &'static str> {
-        if !ToolOutput::has_report_capture(value) {
+        let Some((mut output, capture)) = Self::decode_capture(value)? else {
             return Ok(());
-        }
-        let mut output = ToolOutput::from_cbor(value)?;
+        };
         let streams = output.shell_capture.take();
-        if crate::cbor_field(value, "shell_capture").is_some() && streams.is_none() {
-            return Err("missing shell capture");
-        }
-        let capture = output
-            .aggregate_body
-            .take()
-            .ok_or("missing tool output aggregate")?;
         if matches!(self, Self::Aggregate) {
             output.data = Some(if output.process.is_some() {
                 let mut fields = vec![("captured_output".into(), capture.into())];

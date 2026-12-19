@@ -511,6 +511,12 @@ pub(crate) struct DeferredPublish {
 
 impl DeferredPublish {
     fn finish_interception(mut self, harness: &mut Harness) {
+        // Only interceptors receive the complete report. Choose the final
+        // call's view before publication, including for queued replacements.
+        if let Err(reason) = harness.select_tool_report(&mut self.event) {
+            tracing::warn!(reason, "invalid terminal report after interception");
+            return;
+        }
         if self.source.peer_context.message_acceptance.is_none()
             && let Some(agent_id) = harness.retired_publication_target(&self.event)
             && (self.event.message_agent_target().is_some()
@@ -4548,7 +4554,9 @@ impl Harness {
                     } else {
                         Some(original_event)
                     }
-                } else if let Err(reason) = self.select_tool_report(&mut new_event) {
+                } else if let Err(reason) =
+                    tau_proto::ToolReportView::validate_report_capture(&new_event)
+                {
                     tracing::warn!(
                         reason,
                         "invalid replacement tool report; retaining original"

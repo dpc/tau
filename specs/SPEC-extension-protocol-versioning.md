@@ -15,6 +15,10 @@ extensions must rebuild together. UI admission stays best-effort; UI blob
 operations require the same major. `BlobOp::Open` takes only `key`. It returns
 `NotFound` only after it confirms the blob is absent.
 
+The harness selects the
+[terminal view](SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views)
+after interception so interceptors can inspect and replace the full report.
+
 Protocol 29.65 adds optional recall intent and a recalled flag on initial
 prompt failures. Older peers may omit or ignore them. The CLI requires 29.65
 before requesting recall so that it can identify its own replies.

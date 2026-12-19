@@ -46,14 +46,16 @@ ends for both streams. `truncated` describes the prefix, `valid_utf8` covers
 both streams in full, and retention facts apply only to the separate ordered
 rendering.
 
-When it admits a report, the harness selects the view for the call mode and
-uses the existing direct or nested payload shape before interception,
-observation, and publication. Only nested calls retain a distinct aggregate
-alongside the tail. Replacements supply the selected payload for their
-destination. Selecting a view grants no authority; the harness still
-validates the report after commit. Report-only fields never enter replay.
-Live observers and interceptors see selected child data, including the
-preview and split capture in `data` when available. The VM receives the
+In protocol 30, each interceptor sees the complete result or error details,
+including any aggregate and split capture. It may pass, drop, or replace the
+whole report. Malformed report-only fields reject the incoming report or
+leave the previous report in place for an invalid replacement.
+
+After interception and before commit, the harness selects the view for the
+final call ID. Ordinary observers see only the selected payload. Direct calls
+keep the tail. If a live `exec` owns the call at selection time, the payload
+also keeps the aggregate, including the preview and split capture in `data`
+when available. Report-only fields never enter replay. The VM receives the
 preview and split capture as `body`, `stdout`, `stderr`, `truncated`, and
 `valid_utf8`. Older captures omit the split fields.
 

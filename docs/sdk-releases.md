@@ -12,6 +12,11 @@ The harness rejects 29.x extensions before Configure. Upgrade both harnesses
 for inter-session messaging. UI attachment remains best-effort across majors;
 upgrade the UI for blob operations.
 
+If you intercept `tool.result_reported` or `tool.error_reported`, expect the
+full report, including any `aggregate_body` and `shell_capture`. Return a
+complete report when replacing it. The harness selects the view for ordinary
+subscribers after interception.
+
 If you send metadata sets with a mutation id, handle
 `HarnessOutputMessage::AgentMetadataSetRejected` in your receive loop. If you
 use the SDK runner, register a handler with `ExtensionBuilder::on_output_message`.

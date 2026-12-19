@@ -801,8 +801,8 @@ tags. Calls without one of these tags conservatively classify as manipulator.
 - **`tool.result_reported`** *(Tool/Core/Provider extension)* — Transient peer
   report of successful completion. The harness selects the call's
   [terminal view](../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views)
-  before interception. The report goes through ordinary interception and
-  commit before the harness validates the captured configured generation,
+  after interceptors pass or replace the full report. The harness commits
+  the selected view before validating the captured configured generation,
   exact routed-call owner, tool-call state, media safety, and foreground or
   background policy. Reports may submit optional typed provider content. Only an
   explicitly image-capable tool on an image-capable selected provider route may
@@ -827,8 +827,9 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   `tool.result_display` instead; the durable transcript authority remains
   `provider.tool_result`.
 - **`tool.error_reported`** *(Tool/Core/Provider extension)* — Transient peer
-  observation of logical failure. It has the same generic commit and downstream
-  route/generation validation boundary as `tool.result_reported`.
+  observation of logical failure. Error details follow the same interception,
+  [view selection](../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views),
+  commit, and route/generation checks as `tool.result_reported`.
 - **`tool.error`** *(harness)* — Protected canonical renderer-facing failure
   with a message and optional structured details. Provider transcript failures
   use `provider.tool_error`. The raw renderer fact remains outside semantic

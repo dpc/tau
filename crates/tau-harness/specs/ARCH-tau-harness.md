@@ -449,7 +449,8 @@ captured live routed-call owner, then publishes protected harness-sourced
 `tool.progress`. Background updates require a structured display; see
 [SPEC-tool-progress-reports-and-canonical-facts](../../../specs/SPEC-tool-progress-reports-and-canonical-facts.md).
 They submit terminal result, error, and cancellation reports through the same
-generic commit boundary. Before interception, the harness uses live `exec`
+generic commit boundary. After full-report interception and before commit,
+the harness uses live `exec`
 ownership to select aggregate captures, including optional split shell
 streams. The post-commit consumer revalidates the captured live
 generation and exact routed-call owner before applying existing terminal

@@ -300,8 +300,7 @@ impl Harness {
                 );
                 return Ok(());
             }
-            let mut event = event;
-            if let Err(reason) = self.select_tool_report(&mut event) {
+            if let Err(reason) = tau_proto::ToolReportView::validate_report_capture(&event) {
                 tracing::warn!(%source_id, reason, "invalid terminal report");
                 return Ok(());
             }
