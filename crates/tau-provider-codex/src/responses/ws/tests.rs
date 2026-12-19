@@ -3991,3 +3991,37 @@ fn forwarded_chatgpt_connection_failure_stays_on_unix() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+/// Admission must charge the first fragment id as well as replacement input,
+/// including when a final snapshot is smaller than the already-admitted draft.
+#[test]
+fn tool_reconciliation_retained_limit_matches_live_slots() {
+    use serde_json::json;
+    for input in ["", "a", "a much longer replacement than the draft"] {
+        let mut measured = StreamState::new();
+        let mut admitted = StreamState::new();
+        for event in [
+            json!({"type":"response.custom_tool_call_input.delta","item_id":"item","delta":"draft"}),
+            json!({"type":"response.output_item.added","item":{"type":"custom_tool_call","name":"run","call_id":"call"}}),
+            json!({"type":"response.output_item.done","item":{"type":"custom_tool_call","id":"item","input":input,"status":"completed","future":42}}),
+        ] {
+            apply_parsed_json_event(&mut measured, &event, None, &mut |_| {})
+                .expect("accept exact projection");
+            let exact = measured.logical_retained_bytes();
+            let before = admitted.logical_retained_bytes();
+            let error =
+                apply_ws_json_event_with_limit(&mut admitted, &event, None, exact - 1, &mut |_| {
+                    panic!("published over limit")
+                })
+                .expect_err("over limit");
+            assert!(
+                matches!(error,LlmError::InvalidResponse(message) if message == RESPONSE_RESOURCE_LIMIT_ERROR)
+            );
+            assert_eq!(admitted.logical_retained_bytes(), before);
+            apply_ws_json_event_with_limit(&mut admitted, &event, None, exact, &mut |_| {})
+                .expect("accept exact projection");
+            assert_eq!(admitted.admitted_retained_state_bytes(), exact);
+            assert_eq!(admitted.logical_retained_bytes(), exact);
+        }
+    }
+}

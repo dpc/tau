@@ -1019,6 +1019,59 @@ fn snippet_result(h: &mut Harness) -> CborValue {
     snippet_result_for(h, "outer")
 }
 
+/// Type checking uses the same exec declaration the model saw, even when
+/// custom text would be repairable under the structured schema.
+#[test]
+fn exec_rejects_mismatched_call_type_before_repair() {
+    use tau_proto::ToolType::{Custom, Function};
+    for (declared, supplied) in [(Custom, Function), (Function, Custom)] {
+        let dir = TempDir::new().expect("test state");
+        let mut h = quiet_provider_harness(dir.path()).expect("harness");
+        enable_worker(&mut h, Codemode::ExecOnly);
+        if declared == Custom {
+            for model in h.provider_runtime.model_info.values_mut() {
+                model.supported_tool_types.push(Custom);
+            }
+        }
+        let prompt = start_exec_prompt(&mut h, true);
+        let spec = prompt
+            .tools
+            .iter()
+            .find(|s| s.name.as_str() == "exec")
+            .expect("exec");
+        assert_eq!(spec.tool_type, declared);
+        let args = serde_json::json!({"code":"42"});
+        let arguments = if supplied == Custom {
+            CborValue::Text(args.to_string())
+        } else {
+            tau_proto::json_to_cbor(&args)
+        };
+        let mut response = provider_tool_response(&prompt, "wrong-type", "exec", arguments);
+        let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
+            unreachable!()
+        };
+        call.tool_type = supplied;
+        h.handle_provider_response_finished(response)
+            .expect("handle");
+        let mut errors = Vec::new();
+        for event in event_log_events(&h) {
+            match event {
+                Event::ToolStarted(start) if start.call_id.as_str() == "wrong-type" => {
+                    panic!("dispatched mismatched exec")
+                }
+                Event::ProviderToolError(error) if error.call_id.as_str() == "wrong-type" => {
+                    errors.push(error)
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].tool_type, supplied);
+        assert!(errors[0].message.contains("wrong call type"));
+        h.shutdown().expect("shutdown");
+    }
+}
+
 fn snippet_result_for(h: &mut Harness, call_id: &str) -> CborValue {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

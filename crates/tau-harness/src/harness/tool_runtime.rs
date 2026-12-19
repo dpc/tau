@@ -2549,6 +2549,23 @@ impl Harness {
         let tool_spec = &tool_spec;
         let internal_tool_name = tool_spec.name.clone();
         let visible_tool_name = self.tool_model_visible_name(tool_spec).clone();
+        // Match the declaration sent to the model, including raw exec
+        // adaptation. Schema repair must never turn a custom input into a
+        // function call.
+        if call.tool_type != tool_spec.tool_type {
+            let message = format!(
+                "wrong call type for tool `{visible_tool_name}`: expected {:?}, got {:?}",
+                tool_spec.tool_type, call.tool_type
+            );
+            self.reject_agent_tool_call_before_dispatch_from(
+                cid,
+                &call,
+                visible_tool_name,
+                (message, None),
+                source,
+            );
+            return Ok(());
+        }
         let provider_media = tool_spec.provider_media();
         let streams_output = self.tool_call_streams_output(cid, &call.id);
         let mut repaired_arguments = None;

@@ -747,6 +747,15 @@ fn append_suffix(previous: &mut String, current: &str) -> Option<String> {
     }
 }
 
+/// Input may be finalized before the provider supplies the tool identity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ToolPhase {
+    #[default]
+    Streaming,
+    InputDone,
+    ItemDone,
+}
+
 /// Accumulates one tool call across streaming chunks.
 #[derive(Clone, Debug)]
 pub struct ToolCallAccumulator {
@@ -755,6 +764,11 @@ pub struct ToolCallAccumulator {
     pub tool_type: tau_proto::ToolType,
     pub arguments_json: String,
     pub responses_envelope: ResponsesToolCallEnvelope,
+    /// Consistency check across fragments; never synthesize replay fields from
+    /// it.
+    pub(crate) stream_item_id: Option<String>,
+    /// Whether input or the whole item has been finalized.
+    pub(crate) phase: ToolPhase,
 }
 
 /// Mutable access to one tool-call slot that reconciles cached stream totals
@@ -860,6 +874,8 @@ impl ToolCallAccumulator {
             tool_type,
             arguments_json: String::new(),
             responses_envelope: ResponsesToolCallEnvelope::default(),
+            stream_item_id: None,
+            phase: ToolPhase::Streaming,
         }
     }
 
@@ -869,8 +885,7 @@ impl ToolCallAccumulator {
         }
         let arguments = match self.tool_type {
             tau_proto::ToolType::Function => {
-                let args: serde_json::Value =
-                    serde_json::from_str(&self.arguments_json).unwrap_or(serde_json::Value::Null);
+                let args: serde_json::Value = serde_json::from_str(&self.arguments_json).ok()?;
                 json_to_cbor(&args)
             }
             tau_proto::ToolType::Custom => CborValue::Text(self.arguments_json.clone()),
@@ -898,11 +913,11 @@ impl ToolCallAccumulator {
             tool_type,
             arguments_json,
             responses_envelope,
+            ..
         } = self;
         let (arguments, raw_arguments_json) = match tool_type {
             tau_proto::ToolType::Function => {
-                let args: serde_json::Value =
-                    serde_json::from_str(&arguments_json).unwrap_or(serde_json::Value::Null);
+                let args: serde_json::Value = serde_json::from_str(&arguments_json).ok()?;
                 (json_to_cbor(&args), Some(arguments_json))
             }
             tau_proto::ToolType::Custom => (CborValue::Text(arguments_json), None),
@@ -961,7 +976,7 @@ impl OutputItemAccumulator {
         }
     }
 
-    fn materializes_context_item(&self) -> bool {
+    pub(crate) fn materializes_context_item(&self) -> bool {
         match self {
             OutputItemAccumulator::Empty | OutputItemAccumulator::Compaction(None) => false,
             OutputItemAccumulator::Message(message) => !message.text.is_empty(),
@@ -1801,6 +1816,7 @@ pub(crate) fn output_item_retained_payload_bytes(item: &OutputItemAccumulator) -
         }
         OutputItemAccumulator::ToolCall(call) => {
             let bytes = add_len(0, call.id.len());
+            let bytes = add_len(bytes, call.stream_item_id.as_ref().map_or(0, String::len));
             let bytes = add_len(bytes, call.name.len());
             let bytes = add_len(bytes, call.arguments_json.len());
             add_serialized(bytes, Some(&call.responses_envelope))

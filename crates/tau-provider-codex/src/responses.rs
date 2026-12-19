@@ -9,6 +9,7 @@ mod compact_failure_capture;
 mod compact_stream;
 mod replay_text;
 mod response_capture;
+mod tool_update;
 mod web_activity;
 
 use std::time::{Duration, Instant, SystemTime};
@@ -31,6 +32,7 @@ use tau_provider::{
 use tokio::{runtime as path_tokio_runtime, sync as path_tokio_sync};
 
 use self::codex_response_wake_generation::CodexResponseWakeGeneration;
+use self::tool_update::ToolUpdate;
 use crate::canonical_identifier::CanonicalIdentifierFamily;
 use crate::common::{
     LlmError, OutputItemAccumulator, PromptPayload, StreamState, cbor_to_json,
@@ -1282,6 +1284,25 @@ pub(super) fn apply_parsed_json_event_observed(
 
     match event_type {
         "response.completed" | "response.done" => {
+            for slot in &state.output_items {
+                if let OutputItemAccumulator::ToolCall(call) = slot
+                    && call.tool_type == tau_proto::ToolType::Function
+                    && slot.materializes_context_item()
+                {
+                    // The provider billed this attempt even though its output
+                    // cannot become a successful response or chain anchor.
+                    serde_json::from_str::<serde_json::Value>(&call.arguments_json).map_err(
+                        |error| {
+                            LlmError::Json(error).observed_response(
+                            path_crate_attempt_failure::AttemptFailureEvidence::provider_with_mode(
+                                event, state.provider_evidence_mode,
+                            ),
+                            Some(response_failure_accounting(event)),
+                        )
+                        },
+                    )?;
+                }
+            }
             apply_terminal_event(state, event);
             Ok(ParsedEventApplication {
                 terminal: true,
@@ -1327,20 +1348,20 @@ pub(super) fn projected_retained_state_bytes(
             .saturating_sub(before)
             .saturating_add(candidate.logical_retained_bytes()));
     }
-    let output_index = IndexedStreamUpdate::from_event_type(event_type)
-        .map(|_| parse_output_index(event))
-        .transpose()?;
-    if let Some(output_index) = output_index {
-        validate_output_growth(state, output_index)?;
-    }
+    let Some(update) = IndexedStreamUpdate::from_event_type(event_type) else {
+        return Ok(state.admitted_retained_state_bytes());
+    };
+    let output_index = parse_output_index(event)?;
+    validate_output_growth(state, output_index)?;
     if event_type == "response.reasoning_summary_text.delta" {
         return Ok(state
             .admitted_retained_state_bytes()
             .saturating_add(event["delta"].as_str().map_or(0, str::len) as u64));
     }
     if event_type == "response.reasoning_summary_part.added" {
-        let added = output_index
-            .and_then(|index| state.reasoning_summaries.get(&index))
+        let added = state
+            .reasoning_summaries
+            .get(&output_index)
             .map_or(0, |thinking| {
                 usize::from(!thinking.is_empty() && !thinking.ends_with("\n\n")) * 2
             });
@@ -1348,9 +1369,6 @@ pub(super) fn projected_retained_state_bytes(
             .admitted_retained_state_bytes()
             .saturating_add(added as u64));
     }
-    let Some(output_index) = output_index else {
-        return Ok(state.admitted_retained_state_bytes());
-    };
     if let Some(item) = event.get("item") {
         validate_completed_opaque_raw_json(
             item,
@@ -1358,100 +1376,62 @@ pub(super) fn projected_retained_state_bytes(
             raw_item_json,
         )?;
     }
-    if let Some(projected) = projected_text_or_tool_bytes(state, event, event_type, output_index) {
-        return Ok(projected);
+    let old_item = state.output_items.get(output_index);
+    if let Some(tool) = ToolUpdate::parse(old_item, event, update)? {
+        return Ok(project_slot_bytes(
+            state,
+            output_index,
+            old_item.map_or(0, output_item_retained_payload_bytes),
+            tool.payload_bytes(old_item),
+            0,
+        ));
+    }
+    if matches!(
+        update,
+        IndexedStreamUpdate::OutputTextDelta | IndexedStreamUpdate::OutputTextDone
+    ) {
+        return Ok(projected_text_bytes(state, event, update, output_index));
     }
     Ok(projected_output_item_bytes(
         state,
         event,
         raw_item_json,
-        event_type == "response.output_item.done",
+        update == IndexedStreamUpdate::OutputItem(OutputItemEventKind::Done),
         output_index,
     ))
 }
 
-fn projected_text_or_tool_bytes(
+fn projected_text_bytes(
     state: &StreamState,
     event: &serde_json::Value,
-    event_type: &str,
+    update: IndexedStreamUpdate,
     output_index: usize,
-) -> Option<u64> {
+) -> u64 {
     let old_item = state.output_items.get(output_index);
     let old_payload = old_item.map_or(0, output_item_retained_payload_bytes);
-    let slot_growth = output_index
-        .saturating_add(1)
-        .saturating_sub(state.output_items.len())
-        .saturating_mul(std::mem::size_of::<OutputItemAccumulator>()) as u64;
-    let old_message_len = match old_item {
-        Some(OutputItemAccumulator::Message(message)) => message.text.len(),
-        _ => 0,
-    };
-    let new_message_len = match event_type {
-        "response.output_text.delta" => {
-            old_message_len.checked_add(event["delta"].as_str()?.len())?
+    let (old_len, other) = match old_item {
+        Some(OutputItemAccumulator::Message(message)) => {
+            let len = message.text.len() as u64;
+            (len, old_payload.saturating_sub(len))
         }
-        "response.output_text.done" => event["text"].as_str()?.len(),
-        _ => 0,
+        _ => (0, 0),
     };
-    if matches!(
-        event_type,
-        "response.output_text.delta" | "response.output_text.done"
-    ) {
-        let retained_non_text_payload = match old_item {
-            Some(OutputItemAccumulator::Message(_)) => {
-                old_payload.saturating_sub(u64::try_from(old_message_len).unwrap_or(u64::MAX))
-            }
-            _ => 0,
-        };
-        let new_payload = retained_non_text_payload
-            .saturating_add(u64::try_from(new_message_len).unwrap_or(u64::MAX));
-        return Some(
-            state
-                .admitted_retained_state_bytes()
-                .saturating_sub(old_payload)
-                .saturating_sub(old_message_len as u64)
-                .saturating_add(new_payload)
-                .saturating_add(new_message_len as u64)
-                .saturating_add(slot_growth),
-        );
-    }
-
-    let input = match event_type {
-        "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
-            event["delta"].as_str()?
-        }
-        "response.function_call_arguments.done" => event["arguments"].as_str()?,
-        "response.custom_tool_call_input.done" => event["input"].as_str()?,
-        _ => return None,
-    };
-    let (old_arguments_len, retained_non_argument_payload) = match old_item {
-        Some(OutputItemAccumulator::ToolCall(call)) => {
-            let old_arguments_len = call.arguments_json.len() as u64;
-            (
-                old_arguments_len,
-                old_payload.saturating_sub(old_arguments_len),
-            )
-        }
-        _ => {
-            let empty_envelope = serde_json::to_vec(&ResponsesToolCallEnvelope::default())
-                .ok()?
-                .len() as u64;
-            (0, empty_envelope)
-        }
-    };
-    let new_arguments_len = if event_type.ends_with(".delta") {
-        old_arguments_len.checked_add(input.len() as u64)?
+    let text = if update == IndexedStreamUpdate::OutputTextDelta {
+        event["delta"]
+            .as_str()
+            .map(|s| old_len.saturating_add(s.len() as u64))
     } else {
-        input.len() as u64
+        event["text"].as_str().map(|s| s.len() as u64)
     };
-    Some(
-        state
-            .admitted_retained_state_bytes()
-            .saturating_sub(old_payload)
-            .saturating_sub(old_message_len as u64)
-            .saturating_add(retained_non_argument_payload)
-            .saturating_add(new_arguments_len)
-            .saturating_add(slot_growth),
+    let Some(len) = text else {
+        return state.admitted_retained_state_bytes();
+    };
+    project_slot_bytes(
+        state,
+        output_index,
+        old_payload,
+        other.saturating_add(len),
+        len,
     )
 }
 
@@ -1473,39 +1453,6 @@ fn projected_output_item_bytes(
     };
     let mut materializes = true;
     let (new_payload, new_message_len) = match item["type"].as_str().unwrap_or("") {
-        "function_call" | "custom_tool_call" => {
-            let old_call = match old_item {
-                Some(OutputItemAccumulator::ToolCall(call)) => Some(call),
-                _ => None,
-            };
-            let id_len = item["call_id"]
-                .as_str()
-                .map_or_else(|| old_call.map_or(0, |call| call.id.len()), str::len);
-            let name_len = item["name"]
-                .as_str()
-                .map_or_else(|| old_call.map_or(0, |call| call.name.len()), str::len);
-            let old_arguments_len = old_call.map_or(0, |call| call.arguments_json.len());
-            let final_input = match item["type"].as_str() {
-                Some("function_call") => item["arguments"].as_str(),
-                _ => item["input"].as_str(),
-            };
-            let arguments_len = if old_arguments_len == 0 {
-                final_input.map_or(0, str::len)
-            } else {
-                old_arguments_len
-            };
-            let envelope_len = serde_json::to_vec(&responses_tool_call_envelope(item))
-                .map_or(u64::MAX, |value| {
-                    u64::try_from(value.len()).unwrap_or(u64::MAX)
-                });
-            (
-                (id_len as u64)
-                    .saturating_add(name_len as u64)
-                    .saturating_add(arguments_len as u64)
-                    .saturating_add(envelope_len),
-                0,
-            )
-        }
         "message" if done && replay_only_message(item, old_item) => {
             (opaque_item_retained_bytes(item, raw_item_json), 0)
         }
@@ -1573,6 +1520,27 @@ fn projected_output_item_bytes(
     if !materializes {
         return state.admitted_retained_state_bytes();
     }
+    project_slot_bytes(
+        state,
+        output_index,
+        old_payload,
+        new_payload,
+        new_message_len,
+    )
+}
+
+fn project_slot_bytes(
+    state: &StreamState,
+    output_index: usize,
+    old_payload: u64,
+    new_payload: u64,
+    new_message_len: u64,
+) -> u64 {
+    let old_item = state.output_items.get(output_index);
+    let old_message_len = match old_item {
+        Some(OutputItemAccumulator::Message(message)) => message.text.len() as u64,
+        _ => 0,
+    };
     let slot_growth = output_index
         .saturating_add(1)
         .saturating_sub(state.output_items.len())
@@ -1631,59 +1599,15 @@ fn apply_stream_update_event(
         IndexedStreamUpdate::ReasoningSummaryPartAdded => {
             apply_reasoning_summary_part_added(state, output_index);
         }
-        IndexedStreamUpdate::FunctionCallArgumentsDelta => {
-            apply_tool_delta_event(
-                state,
-                event,
-                output_index,
-                tau_proto::ToolType::Function,
-                on_update,
-            )?;
+        IndexedStreamUpdate::ToolDelta(_) | IndexedStreamUpdate::ToolDone(_) => {
+            let tool = ToolUpdate::parse(state.output_items.get(output_index), event, update)?
+                .expect("tool fragment");
+            if tool.apply(state, output_index)? {
+                on_update(state);
+            }
         }
-        IndexedStreamUpdate::FunctionCallArgumentsDone => apply_tool_done_event(
-            state,
-            event,
-            output_index,
-            tau_proto::ToolType::Function,
-            ToolInputField::Arguments,
-            on_update,
-        )?,
-        IndexedStreamUpdate::CustomToolCallInputDelta => {
-            apply_tool_delta_event(
-                state,
-                event,
-                output_index,
-                tau_proto::ToolType::Custom,
-                on_update,
-            )?;
-        }
-        IndexedStreamUpdate::CustomToolCallInputDone => apply_tool_done_event(
-            state,
-            event,
-            output_index,
-            tau_proto::ToolType::Custom,
-            ToolInputField::Input,
-            on_update,
-        )?,
-        IndexedStreamUpdate::OutputItemAdded => {
-            apply_output_item_event(
-                state,
-                event,
-                output_index,
-                raw_item_json,
-                OutputItemEventKind::Added,
-                on_update,
-            )?;
-        }
-        IndexedStreamUpdate::OutputItemDone => {
-            apply_output_item_event(
-                state,
-                event,
-                output_index,
-                raw_item_json,
-                OutputItemEventKind::Done,
-                on_update,
-            )?;
+        IndexedStreamUpdate::OutputItem(kind) => {
+            apply_output_item_event(state, event, output_index, raw_item_json, kind, on_update)?;
         }
     }
     Ok(true)
@@ -1695,12 +1619,9 @@ enum IndexedStreamUpdate {
     OutputTextDone,
     ReasoningSummaryTextDelta,
     ReasoningSummaryPartAdded,
-    FunctionCallArgumentsDelta,
-    FunctionCallArgumentsDone,
-    CustomToolCallInputDelta,
-    CustomToolCallInputDone,
-    OutputItemAdded,
-    OutputItemDone,
+    ToolDelta(tau_proto::ToolType),
+    ToolDone(tau_proto::ToolType),
+    OutputItem(OutputItemEventKind),
 }
 
 impl IndexedStreamUpdate {
@@ -1710,12 +1631,20 @@ impl IndexedStreamUpdate {
             "response.output_text.done" => Some(Self::OutputTextDone),
             "response.reasoning_summary_text.delta" => Some(Self::ReasoningSummaryTextDelta),
             "response.reasoning_summary_part.added" => Some(Self::ReasoningSummaryPartAdded),
-            "response.function_call_arguments.delta" => Some(Self::FunctionCallArgumentsDelta),
-            "response.function_call_arguments.done" => Some(Self::FunctionCallArgumentsDone),
-            "response.custom_tool_call_input.delta" => Some(Self::CustomToolCallInputDelta),
-            "response.custom_tool_call_input.done" => Some(Self::CustomToolCallInputDone),
-            "response.output_item.added" => Some(Self::OutputItemAdded),
-            "response.output_item.done" => Some(Self::OutputItemDone),
+            "response.function_call_arguments.delta" => {
+                Some(Self::ToolDelta(tau_proto::ToolType::Function))
+            }
+            "response.function_call_arguments.done" => {
+                Some(Self::ToolDone(tau_proto::ToolType::Function))
+            }
+            "response.custom_tool_call_input.delta" => {
+                Some(Self::ToolDelta(tau_proto::ToolType::Custom))
+            }
+            "response.custom_tool_call_input.done" => {
+                Some(Self::ToolDone(tau_proto::ToolType::Custom))
+            }
+            "response.output_item.added" => Some(Self::OutputItem(OutputItemEventKind::Added)),
+            "response.output_item.done" => Some(Self::OutputItem(OutputItemEventKind::Done)),
             _ => None,
         }
     }
@@ -1745,12 +1674,6 @@ impl OutputItemEventKind {
     fn is_done(self) -> bool {
         matches!(self, Self::Done)
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ToolInputField {
-    Arguments,
-    Input,
 }
 
 fn parse_output_index(event: &serde_json::Value) -> Result<usize, LlmError> {
@@ -1838,51 +1761,6 @@ fn apply_reasoning_summary_part_added(state: &mut StreamState, output_index: usi
     state.start_reasoning_summary_part_at(output_index);
 }
 
-fn apply_tool_delta_event(
-    state: &mut StreamState,
-    event: &serde_json::Value,
-    output_index: usize,
-    tool_type: tau_proto::ToolType,
-    on_update: &mut impl FnMut(&StreamState),
-) -> Result<(), LlmError> {
-    let Some(delta) = event["delta"].as_str() else {
-        return Ok(());
-    };
-    check_tool_delta(state, output_index, tool_type, delta)?;
-    state
-        .tool_call_at_mut(output_index, tool_type)
-        .arguments_json
-        .push_str(delta);
-    on_update(state);
-    Ok(())
-}
-
-fn apply_tool_done_event(
-    state: &mut StreamState,
-    event: &serde_json::Value,
-    output_index: usize,
-    tool_type: tau_proto::ToolType,
-    input_field: ToolInputField,
-    on_update: &mut impl FnMut(&StreamState),
-) -> Result<(), LlmError> {
-    let Some(input) = tool_input_from_event(event, input_field) else {
-        return Ok(());
-    };
-    check_tool_snapshot(state, output_index, tool_type, input)?;
-    state
-        .tool_call_at_mut(output_index, tool_type)
-        .arguments_json = input.to_owned();
-    on_update(state);
-    Ok(())
-}
-
-fn tool_input_from_event(event: &serde_json::Value, input_field: ToolInputField) -> Option<&str> {
-    match input_field {
-        ToolInputField::Arguments => event["arguments"].as_str(),
-        ToolInputField::Input => event["input"].as_str(),
-    }
-}
-
 fn check_tool_delta(
     state: &mut StreamState,
     output_index: usize,
@@ -1952,8 +1830,14 @@ fn apply_output_item_event(
     if kind.is_done() && item["type"].as_str() == Some("web_search_call") {
         state.hosted_action_guard.complete(item)?;
     }
-    let mut changed = apply_output_item_tool(state, item, output_index, kind)?;
-    changed |= apply_output_item_message(state, item, raw_item_json, output_index, kind)?;
+    let update = IndexedStreamUpdate::OutputItem(kind);
+    if let Some(tool) = ToolUpdate::parse(state.output_items.get(output_index), event, update)? {
+        if tool.apply(state, output_index)? {
+            on_update(state);
+        }
+        return Ok(());
+    }
+    let mut changed = apply_output_item_message(state, item, raw_item_json, output_index, kind)?;
     changed |= apply_output_item_reasoning(state, item, raw_item_json, output_index, kind);
     changed |= apply_output_item_compaction(state, item, raw_item_json, output_index, kind);
     changed |= apply_output_item_unknown(state, item, raw_item_json, output_index, kind);
@@ -1980,52 +1864,6 @@ fn validate_completed_opaque_raw_json(
         ));
     }
     Ok(())
-}
-
-fn apply_output_item_tool(
-    state: &mut StreamState,
-    item: &serde_json::Value,
-    output_index: usize,
-    kind: OutputItemEventKind,
-) -> Result<bool, LlmError> {
-    let Some(tool_type) = tool_type_from_output_item(item) else {
-        return Ok(false);
-    };
-    if kind.is_done()
-        && let Some(final_input) = final_tool_input(item, tool_type)
-    {
-        check_tool_snapshot(state, output_index, tool_type, final_input)?;
-    }
-    let mut call = state.tool_call_at_mut(output_index, tool_type);
-    let mut changed = false;
-    if let Some(id) = item["call_id"].as_str() {
-        call.id = id.to_owned();
-        changed = true;
-    }
-    if let Some(name) = item["name"].as_str() {
-        call.name = name.to_owned();
-        changed = true;
-    }
-    if call.arguments_json.is_empty()
-        && let Some(final_input) = final_tool_input(item, tool_type)
-    {
-        call.arguments_json = final_input.to_owned();
-        changed = true;
-    }
-    let responses_envelope = responses_tool_call_envelope(item);
-    if call.responses_envelope != responses_envelope {
-        call.responses_envelope = responses_envelope;
-        changed = true;
-    }
-    drop(call);
-    if kind.is_done()
-        && let Some(OutputItemAccumulator::ToolCall(call)) = state.output_items.get(output_index)
-    {
-        state
-            .hosted_action_guard
-            .complete_local_tool(&call.id, &call.name);
-    }
-    Ok(changed)
 }
 
 fn responses_tool_call_envelope(item: &serde_json::Value) -> ResponsesToolCallEnvelope {
@@ -2056,13 +1894,6 @@ fn tool_type_from_output_item(item: &serde_json::Value) -> Option<tau_proto::Too
         Some("function_call") => Some(tau_proto::ToolType::Function),
         Some("custom_tool_call") => Some(tau_proto::ToolType::Custom),
         _ => None,
-    }
-}
-
-fn final_tool_input(item: &serde_json::Value, tool_type: tau_proto::ToolType) -> Option<&str> {
-    match tool_type {
-        tau_proto::ToolType::Function => item["arguments"].as_str(),
-        tau_proto::ToolType::Custom => item["input"].as_str(),
     }
 }
 
@@ -3920,7 +3751,11 @@ fn responses_tool_call_base(
         if let Some(extra_fields) = &envelope.extra_fields
             && let serde_json::Value::Object(extra) = cbor_to_json(extra_fields)
         {
-            item.extend(extra);
+            item.extend(
+                extra
+                    .into_iter()
+                    .filter(|(key, _)| !is_structured_responses_tool_call_field(key)),
+            );
             project_replay_metadata(&mut item);
         }
         if let Some(status) = &envelope.status {

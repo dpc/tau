@@ -16,6 +16,7 @@ mod context_authority;
 mod failure_accounting;
 mod output_index;
 mod reasoning_summaries;
+mod tool_reconciliation;
 
 use tau_proto::{
     ContentPart, ContextItem, ContextRole, ImageContent, ImageDetail, ImageMediaType, MessageItem,
