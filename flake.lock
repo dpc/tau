@@ -4124,11 +4124,11 @@
         "nixpkgs": "nixpkgs_11"
       },
       "locked": {
-        "lastModified": 1796888473,
-        "narHash": "sha256-uy1HnDL2Zn5TUzpyUQ0jmDJHsMvu+jqM9uzA9UEQ4YQ=",
+        "lastModified": 1797689603,
+        "narHash": "sha256-8gxgo6ZIFSPOeRHXiuXJU6+QYM4994iiIKTX2cQR1II=",
         "ref": "main",
-        "rev": "cada6586cf15a87841ce4d8897a5972c92c68270",
-        "revCount": 85,
+        "rev": "a13bfef3da85c5caea2e249083db983e8b2e363a",
+        "revCount": 87,
         "type": "git",
         "url": "https://radicle.dpc.pw/z4LrrRivcgNjJii5wzbjTvA8ttt6o.git"
       },
