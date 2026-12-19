@@ -155,12 +155,9 @@ fn prompt_created_waits_for_registered_agent_context_provider() {
 
     h.handle_extension_message(
         &crate::test_connection_id(conn_id),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::SESSION_AGENT_LOADED,
-            )],
-        }),
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
     )
     .expect("subscribe");
     h.handle_extension_event(
@@ -781,17 +778,7 @@ fn role_disabled_tool_is_reported_without_dispatch() {
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
         output_length_disposition: tau_proto::OutputLengthDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
         compaction_original_input_tokens: None,
         compaction_output_tokens: None,
@@ -883,17 +870,7 @@ fn unavailable_tool_name_does_not_panic_and_surfaces_error() {
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
         output_length_disposition: tau_proto::OutputLengthDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
 
         compaction_original_input_tokens: None,
@@ -1610,10 +1587,9 @@ fn crashing_supervised_tool_backs_off_six_times_before_disabling() {
     let ui_sink = connect_test_client(&mut h, "late-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "late-ui",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe after exhaustion");
     let notice_message = format!(
@@ -3793,15 +3769,7 @@ fn ready_provider_capture_is_legal_operational_traffic() {
     );
 }
 
-#[test]
-fn configure_includes_extension_state_dir_and_creates_it() {
-    // The configure handshake is the only place an extension learns its
-    // persistent state location. Keep the path stable at state/ext/<name> and
-    // ensure it exists by the time the extension receives it.
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = quiet_provider_harness(&sp).expect("start");
-    let sink = connect_handshaking_tool(&mut h, "std-email");
+fn send_std_email_hello(h: &mut Harness) {
     h.extensions
         .entries
         .get_mut("std-email")
@@ -3821,6 +3789,18 @@ fn configure_includes_extension_state_dir_and_creates_it() {
         })),
     )
     .expect("hello");
+}
+
+#[test]
+fn configure_includes_extension_state_dir_and_creates_it() {
+    // The configure handshake is the only place an extension learns its
+    // persistent state location. Keep the path stable at state/ext/<name> and
+    // ensure it exists by the time the extension receives it.
+    let td = TempDir::new().expect("tempdir");
+    let sp = td.path().join("state");
+    let mut h = quiet_provider_harness(&sp).expect("start");
+    let sink = connect_handshaking_tool(&mut h, "std-email");
+    send_std_email_hello(&mut h);
 
     let frames = sink.lock().expect("sink");
     let configure = frames
@@ -3869,25 +3849,7 @@ fn memory_only_configure_omits_extension_state_dir() {
     )
     .expect("memory-only harness");
     let sink = connect_handshaking_tool(&mut h, "std-email");
-    h.extensions
-        .entries
-        .get_mut("std-email")
-        .expect("extension")
-        .state = ExtensionState::Spawning;
-
-    h.handle_extension_event(
-        "std-email",
-        TestProtocolItem::Message(TestMessage::Hello(tau_proto::Hello {
-            declaration_inspection: false,
-            build_identity: None,
-            protocol_version: tau_proto::PROTOCOL_VERSION,
-            client_name: crate::test_extension_name("tau-ext-pim"),
-            client_kind: tau_proto::ClientKind::Tool,
-            expected_session_id: None,
-            capabilities: Default::default(),
-        })),
-    )
-    .expect("hello");
+    send_std_email_hello(&mut h);
 
     let frames = sink.lock().expect("sink");
     let configure = frames
@@ -3933,25 +3895,7 @@ fn configure_includes_only_resolved_extension_secrets() {
             "mail_password".to_owned(),
             tau_proto::SecretValue::new("secret"),
         );
-    h.extensions
-        .entries
-        .get_mut("std-email")
-        .expect("extension")
-        .state = ExtensionState::Spawning;
-
-    h.handle_extension_event(
-        "std-email",
-        TestProtocolItem::Message(TestMessage::Hello(tau_proto::Hello {
-            declaration_inspection: false,
-            build_identity: None,
-            protocol_version: tau_proto::PROTOCOL_VERSION,
-            client_name: crate::test_extension_name("tau-ext-pim"),
-            client_kind: tau_proto::ClientKind::Tool,
-            expected_session_id: None,
-            capabilities: Default::default(),
-        })),
-    )
-    .expect("hello");
+    send_std_email_hello(&mut h);
 
     let frames = sink.lock().expect("sink");
     let configure = frames
@@ -4058,10 +4002,9 @@ fn extension_config_error_is_mandatory_warning_and_replayed_to_late_ui() {
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
 
@@ -4095,10 +4038,9 @@ fn extension_message_report_produces_stamped_durable_fact() {
     let observer = connect_test_client(&mut h, "observer", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "observer",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("message.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "message.".to_owned(),
+        )])),
     )
     .expect("subscribe");
     let report = tau_proto::MessageDelivered {
@@ -4502,10 +4444,9 @@ fn optional_extension_config_error_is_replayed_and_disables_extension() {
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
 
@@ -4826,10 +4767,9 @@ fn optional_pre_ready_disconnect_is_mandatory_warning_replayed_and_nonfatal() {
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
     let frames = ui_sink.lock().expect("ui sink");
@@ -7267,12 +7207,9 @@ fn context_provider_disconnect_resumes_publish_idle_dispatch() {
     let _healthy_sink = connect_handshaking_tool(&mut h, healthy_id);
     h.handle_extension_message(
         &crate::test_connection_id(conn_id),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::SESSION_AGENT_LOADED,
-            )],
-        }),
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
     )
     .expect("subscribe");
     h.handle_extension_event(
@@ -8281,12 +8218,9 @@ fn optional_activation_staging_enforces_count_and_byte_quotas() {
     count_harness.shutdown().expect("shutdown");
 
     let oversized = || {
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix(
-                "x".repeat(MAX_EXTENSION_ACTIVATION_BYTES + 1),
-            )],
-        })
+        subscribe_history_and_live(vec![EventSelector::Prefix(
+            "x".repeat(MAX_EXTENSION_ACTIVATION_BYTES + 1),
+        )])
     };
     let (_bytes_td, mut bytes_harness) = make_harness("bytes-overflow");
     bytes_harness
@@ -9152,7 +9086,7 @@ fn secret_cas_races_across_harness_processes() -> Result<(), Box<dyn std::error:
     const WORKER: &str = "TAU_TEST_SECRET_CAS_WORKER";
     const STATE: &str = "TAU_TEST_SECRET_CAS_STATE";
     if let Ok(worker) = std::env::var(WORKER) {
-        let state = std::path::PathBuf::from(std::env::var_os(STATE).expect("shared state"));
+        let state = PathBuf::from(std::env::var_os(STATE).expect("shared state"));
         let mut h = quiet_provider_harness_for_with_start_reason_and_storage_mode(
             &worker,
             &state,
@@ -9201,7 +9135,7 @@ fn secret_cas_races_across_harness_processes() -> Result<(), Box<dyn std::error:
         assert_eq!(contents, b"initial");
         fs::write(state.join(format!("ready-{worker}")), [])?;
         let peer = if worker == "one" { "two" } else { "one" };
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while !state.join(format!("ready-{peer}")).exists() {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -9241,7 +9175,7 @@ fn secret_cas_races_across_harness_processes() -> Result<(), Box<dyn std::error:
     fs::create_dir_all(&root)?;
     fs::write(root.join("record"), b"initial")?;
     let spawn = |worker: &str| {
-        std::process::Command::new(std::env::current_exe()?)
+        path_std_process_Command::new(std::env::current_exe()?)
             .arg("secret_cas_races_across_harness_processes")
             .env(WORKER, worker)
             .env(STATE, state)

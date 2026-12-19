@@ -1830,13 +1830,10 @@ fn message_report_preserves_deferred_publish_fifo() {
     let observer = connect_test_client(&mut h, "fifo-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "fifo-ui",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![
-                EventSelector::Exact(tau_proto::EventName::UI_PROMPT_DRAFT),
-                EventSelector::Exact(tau_proto::EventName::MESSAGE_DELIVERED),
-            ],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![
+            EventSelector::Exact(tau_proto::EventName::UI_PROMPT_DRAFT),
+            EventSelector::Exact(tau_proto::EventName::MESSAGE_DELIVERED),
+        ])),
     )
     .expect("subscribe observer");
     h.publish_event(None, draft_event("held"));

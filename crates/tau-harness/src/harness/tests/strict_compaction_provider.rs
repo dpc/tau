@@ -158,13 +158,10 @@ fn write_startup(
             capabilities: Default::default(),
         },
     )))?;
-    writer.write_frame(&TestProtocolItem::Message(TestMessage::Subscribe(
-        Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::AGENT_PROMPT_CREATED,
-            )],
-        },
+    writer.write_frame(&TestProtocolItem::Message(subscribe_history_and_live(
+        vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_PROMPT_CREATED,
+        )],
     )))?;
     writer.write_frame(&TestProtocolItem::Event(Event::ProviderModelsDeclared(
         tau_proto::ProviderModelsDeclared {

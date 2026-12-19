@@ -1201,17 +1201,7 @@ fn response_id_anchors_next_prompt_with_previous_response() {
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
         compaction_original_input_tokens: None,
         compaction_output_tokens: None,
@@ -1286,17 +1276,7 @@ fn system_prompt_drift_invalidates_chain_anchor() {
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
         compaction_original_input_tokens: None,
         compaction_output_tokens: None,
@@ -1401,17 +1381,7 @@ fn queued_prompt_extends_completed_first_prompt() {
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
 
         compaction_original_input_tokens: None,
@@ -1972,21 +1942,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
     let _ = connect_test_tool(&mut h, "conn-delegate");
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
-        ToolSpec {
-            exec_signature: None,
-            cancellable: true,
-            provider_scope: None,
-            name: tau_proto::ToolName::new("agent_start"),
-            model_visible_name: None,
-            description: None,
-            parameters: None,
-            tool_type: tau_proto::ToolType::Function,
-            format: None,
-            tags: Vec::new(),
-            enabled_by_default: true,
-            background_support: None,
-            examples: Vec::new(),
-        },
+        shared_test_tool_spec("agent_start"),
     );
 
     let default_cid = ensure_test_user_agent(&mut h);
@@ -2010,18 +1966,10 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
             ctx_id: None,
         }),
     );
-    h.handle_provider_response_finished(ProviderResponseFinished {
-        dispatch_to_first_semantic_us: None,
-        compaction_input_bytes: None,
-        error_category: None,
-        automatic_compaction_decision: None,
-        output_length_disposition: tau_proto::OutputLengthDisposition::None,
-        estimated_api_cost_rates: None,
-        estimated_api_cost_increment: None,
-
-        agent_prompt_id: main_spid,
-        agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
-        output_items: vec![ContextItem::ToolCall(ToolCallItem {
+    h.handle_provider_response_finished(accepted_user_tool_calls(
+        main_spid,
+        tau_proto::AgentId::parse("main").expect("agent id"),
+        vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "top-call".into(),
             name: ToolName::new("agent_start"),
             tool_type: tau_proto::ToolType::Function,
@@ -2029,36 +1977,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
             raw_arguments_json: None,
             responses_envelope: None,
         })],
-        stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-        error: None,
-        failure_kind: None,
-        context_limit_telemetry: None,
-        interrupted_retry: false,
-        accepted_trailer_text: Vec::new(),
-        full_tool_call_displays: Vec::new(),
-        streamed_tool_items: Vec::new(),
-        final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-        recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
-        originator: tau_proto::PromptOriginator::User,
-
-        compaction_original_input_tokens: None,
-        compaction_output_tokens: None,
-        backend: None,
-        provider_attempt: Default::default(),
-        provider_response_id: None,
-        ws_pool_delta: None,
-    })
+    ))
     .expect("main response");
 
     h.handle_start_agent_request(
@@ -2112,17 +2031,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::Extension {
             name: crate::test_extension_name("core-subagents"),
             query_id: "q-top".to_owned(),
@@ -4386,10 +4295,9 @@ fn queued_first_user_prompt_publishes_replayable_agent_target() {
     admit_test_socket_ui(&mut h, &ui_conn);
     h.handle_client_event(
         ui_conn.as_str(),
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("agent.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "agent.".to_owned(),
+        )])),
     )
     .expect("subscribe");
 
@@ -4568,18 +4476,10 @@ fn old_prompt_missing_provider_wins_over_strict_schema_validation() {
         .registry
         .unregister_connection(&crate::test_connection_id("conn-strict-old-tool"));
 
-    h.handle_provider_response_finished(ProviderResponseFinished {
-        dispatch_to_first_semantic_us: None,
-        compaction_input_bytes: None,
-        error_category: None,
-        automatic_compaction_decision: None,
-        output_length_disposition: tau_proto::OutputLengthDisposition::None,
-        estimated_api_cost_rates: None,
-        estimated_api_cost_increment: None,
-
-        agent_prompt_id: spid,
-        agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
-        output_items: vec![ContextItem::ToolCall(ToolCallItem {
+    h.handle_provider_response_finished(accepted_user_tool_calls(
+        spid,
+        tau_proto::AgentId::parse("main").expect("agent id"),
+        vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "missing-strict".into(),
             name: ToolName::new("strict_old_tool"),
             tool_type: tau_proto::ToolType::Function,
@@ -4590,25 +4490,7 @@ fn old_prompt_missing_provider_wins_over_strict_schema_validation() {
             raw_arguments_json: None,
             responses_envelope: None,
         })],
-        stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-        error: None,
-        failure_kind: None,
-        context_limit_telemetry: None,
-        interrupted_retry: false,
-        accepted_trailer_text: Vec::new(),
-        full_tool_call_displays: Vec::new(),
-        streamed_tool_items: Vec::new(),
-        final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-        recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: None,
-        originator: tau_proto::PromptOriginator::User,
-        compaction_original_input_tokens: None,
-        compaction_output_tokens: None,
-        backend: None,
-        provider_attempt: Default::default(),
-        provider_response_id: None,
-        ws_pool_delta: None,
-    })
+    ))
     .expect("old prompt missing provider handled");
 
     let expected = unavailable_tool_error_message(&ToolName::new("strict_old_tool"));

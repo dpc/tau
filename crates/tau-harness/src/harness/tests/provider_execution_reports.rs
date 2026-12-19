@@ -1347,15 +1347,12 @@ fn response_report_canonical_handoff_moves_large_payload_allocations() {
     harness
         .handle_client_event(
             "observer",
-            TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-                historical_selectors: Vec::new(),
-                live_selectors: vec![
-                    EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_UPDATED_REPORTED),
-                    EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_UPDATED),
-                    EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED_REPORTED),
-                    EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
-                ],
-            })),
+            TestProtocolItem::Message(subscribe_history_and_live(vec![
+                EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_UPDATED_REPORTED),
+                EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_UPDATED),
+                EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED_REPORTED),
+                EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
+            ])),
         )
         .expect("subscribe observer");
     let cid = ensure_test_user_agent(&mut harness);
@@ -1901,12 +1898,9 @@ fn finished_report_keeps_terminal_effects_when_canonical_store_fails() {
     harness
         .handle_client_event(
             "observer",
-            TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-                historical_selectors: Vec::new(),
-                live_selectors: vec![EventSelector::Exact(
-                    tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
-                )],
-            })),
+            TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+            )])),
         )
         .expect("subscribe observer");
     let cid = ensure_test_user_agent(&mut harness);
@@ -2513,12 +2507,9 @@ fn assert_finished_report_live_delivery_clears_image_payload(referenced: bool) {
     harness
         .handle_client_event(
             "observer",
-            TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-                historical_selectors: Vec::new(),
-                live_selectors: vec![EventSelector::Exact(
-                    tau_proto::EventName::PROVIDER_RESPONSE_FINISHED_REPORTED,
-                )],
-            })),
+            TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED_REPORTED,
+            )])),
         )
         .expect("subscribe observer");
     let mut response = tau_proto::ProviderResponseFinished {

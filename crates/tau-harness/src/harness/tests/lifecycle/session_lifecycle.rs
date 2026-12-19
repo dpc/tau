@@ -396,10 +396,9 @@ fn startup_diagnostics_are_mandatory_warning_and_replayed() {
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
     let frames = ui_sink.lock().expect("ui sink");
@@ -452,10 +451,9 @@ fn blob_cleanup_corruption_warning_is_visible_after_startup() {
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
     let frames = ui_sink.lock().expect("ui sink");
@@ -488,12 +486,9 @@ fn session_init_catchup_replays_current_session_dir_to_early_subscribers() {
 
     h.handle_extension_message(
         &crate::test_connection_id("early-session-dir"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![tau_proto::EventSelector::Exact(
-                tau_proto::EventName::HARNESS_SESSION_DIR,
-            )],
-        }),
+        subscribe_history_and_live(vec![tau_proto::EventSelector::Exact(
+            tau_proto::EventName::HARNESS_SESSION_DIR,
+        )]),
     )
     .expect("subscribe during init");
     assert!(
@@ -537,11 +532,7 @@ fn session_init_catchup_does_not_duplicate_ui_startup_status_snapshots() {
 
     h.handle_client_message(
         &crate::test_connection_id("startup-ui"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: selectors.clone(),
-        })
-        .into_input_message(),
+        subscribe_history_and_live(selectors.clone()).into_input_message(),
     )
     .expect("subscribe during init");
     assert!(

@@ -66,10 +66,9 @@ fn optional_startup_timeout_is_mandatory_warning_replayed_and_nonfatal() {
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
     let frames = ui_sink.lock().expect("ui sink");
@@ -288,10 +287,9 @@ fn empty_startup_fifo_preserves_later_required_extension_deadline() {
     ));
     h.handle_client_event(
         &ui_connection,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe timeout observer");
 

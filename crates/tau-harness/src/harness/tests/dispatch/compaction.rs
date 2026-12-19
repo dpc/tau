@@ -723,18 +723,10 @@ fn reactive_context_overflow_after_tool_round_uses_closed_prefix() {
     );
     h.publish_for_agent(
         &cid,
-        Event::ProviderResponseFinished(ProviderResponseFinished {
-            dispatch_to_first_semantic_us: None,
-            compaction_input_bytes: None,
-            error_category: None,
-            automatic_compaction_decision: None,
-            output_length_disposition: tau_proto::OutputLengthDisposition::None,
-            estimated_api_cost_rates: None,
-            estimated_api_cost_increment: None,
-
-            agent_prompt_id: test_agent_prompt_id("ap-reactive-tool"),
-            agent_id: crate::parse_agent_id(&agent_id),
-            output_items: vec![ContextItem::ToolCall(ToolCallItem {
+        Event::ProviderResponseFinished(accepted_user_tool_calls(
+            test_agent_prompt_id("ap-reactive-tool"),
+            crate::parse_agent_id(&agent_id),
+            vec![ContextItem::ToolCall(ToolCallItem {
                 call_id: "call-reactive".into(),
                 name: ToolName::new("reactive_tool"),
                 tool_type: tau_proto::ToolType::Custom,
@@ -742,25 +734,7 @@ fn reactive_context_overflow_after_tool_round_uses_closed_prefix() {
                 raw_arguments_json: None,
                 responses_envelope: None,
             })],
-            stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-            error: None,
-            failure_kind: None,
-            context_limit_telemetry: None,
-            interrupted_retry: false,
-            accepted_trailer_text: Vec::new(),
-            full_tool_call_displays: Vec::new(),
-            streamed_tool_items: Vec::new(),
-            final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-            recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-            usage: None,
-            originator: tau_proto::PromptOriginator::User,
-            compaction_original_input_tokens: None,
-            compaction_output_tokens: None,
-            backend: None,
-            provider_attempt: Default::default(),
-            provider_response_id: None,
-            ws_pool_delta: None,
-        }),
+        )),
     );
     h.publish_for_agent(
         &cid,
@@ -2119,18 +2093,10 @@ fn scheduler_compact_publishes_one_placeholder_and_keeps_publication_live() {
         .agents
         .insert(prompt_id.clone(), cid.clone());
 
-    h.handle_provider_response_finished(ProviderResponseFinished {
-        dispatch_to_first_semantic_us: None,
-        compaction_input_bytes: None,
-        error_category: None,
-        automatic_compaction_decision: None,
-        output_length_disposition: tau_proto::OutputLengthDisposition::None,
-        estimated_api_cost_rates: None,
-        estimated_api_cost_increment: None,
-
-        agent_prompt_id: prompt_id,
-        agent_id: crate::parse_agent_id(&agent_id),
-        output_items: vec![ContextItem::ToolCall(ToolCallItem {
+    h.handle_provider_response_finished(accepted_user_tool_calls(
+        prompt_id,
+        crate::parse_agent_id(&agent_id),
+        vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "scheduler-compact".into(),
             name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -2138,25 +2104,7 @@ fn scheduler_compact_publishes_one_placeholder_and_keeps_publication_live() {
             raw_arguments_json: None,
             responses_envelope: None,
         })],
-        stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-        error: None,
-        failure_kind: None,
-        context_limit_telemetry: None,
-        interrupted_retry: false,
-        accepted_trailer_text: Vec::new(),
-        full_tool_call_displays: Vec::new(),
-        streamed_tool_items: Vec::new(),
-        final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-        recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: None,
-        originator: tau_proto::PromptOriginator::User,
-        compaction_original_input_tokens: None,
-        compaction_output_tokens: None,
-        backend: None,
-        provider_attempt: Default::default(),
-        provider_response_id: None,
-        ws_pool_delta: None,
-    })
+    ))
     .expect("scheduler dispatch");
 
     assert!(matches!(
@@ -2256,18 +2204,10 @@ fn scheduler_agent_compact_publishes_one_placeholder_and_keeps_publication_live(
         .agents
         .insert(prompt_id.clone(), caller_cid.clone());
 
-    h.handle_provider_response_finished(ProviderResponseFinished {
-        dispatch_to_first_semantic_us: None,
-        compaction_input_bytes: None,
-        error_category: None,
-        automatic_compaction_decision: None,
-        output_length_disposition: tau_proto::OutputLengthDisposition::None,
-        estimated_api_cost_rates: None,
-        estimated_api_cost_increment: None,
-
-        agent_prompt_id: prompt_id,
-        agent_id: crate::parse_agent_id(&caller_id),
-        output_items: vec![ContextItem::ToolCall(ToolCallItem {
+    h.handle_provider_response_finished(accepted_user_tool_calls(
+        prompt_id,
+        crate::parse_agent_id(&caller_id),
+        vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "scheduler-agent-compact".into(),
             name: ToolName::new("agent_compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -2278,25 +2218,7 @@ fn scheduler_agent_compact_publishes_one_placeholder_and_keeps_publication_live(
             raw_arguments_json: None,
             responses_envelope: None,
         })],
-        stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-        error: None,
-        failure_kind: None,
-        context_limit_telemetry: None,
-        interrupted_retry: false,
-        accepted_trailer_text: Vec::new(),
-        full_tool_call_displays: Vec::new(),
-        streamed_tool_items: Vec::new(),
-        final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-        recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: None,
-        originator: tau_proto::PromptOriginator::User,
-        compaction_original_input_tokens: None,
-        compaction_output_tokens: None,
-        backend: None,
-        provider_attempt: Default::default(),
-        provider_response_id: None,
-        ws_pool_delta: None,
-    })
+    ))
     .expect("scheduler dispatch");
 
     assert_eq!(
@@ -3508,18 +3430,10 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
             agent_id.as_str(),
             None,
             tau_core::AgentEventParent::InheritHead,
-            Event::ProviderResponseFinished(ProviderResponseFinished {
-                dispatch_to_first_semantic_us: None,
-                compaction_input_bytes: None,
-                error_category: None,
-                automatic_compaction_decision: None,
-                output_length_disposition: tau_proto::OutputLengthDisposition::None,
-                estimated_api_cost_rates: None,
-                estimated_api_cost_increment: None,
-
-                agent_prompt_id: initiating_prompt_id.clone(),
-                agent_id: agent_id.clone(),
-                output_items: vec![ContextItem::ToolCall(ToolCallItem {
+            Event::ProviderResponseFinished(accepted_user_tool_calls(
+                initiating_prompt_id.clone(),
+                agent_id.clone(),
+                vec![ContextItem::ToolCall(ToolCallItem {
                     call_id: call_id.clone(),
                     name: tool_name.clone(),
                     tool_type: tau_proto::ToolType::Function,
@@ -3527,25 +3441,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
                     raw_arguments_json: None,
                     responses_envelope: None,
                 })],
-                stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-                error: None,
-                failure_kind: None,
-                context_limit_telemetry: None,
-                interrupted_retry: false,
-                accepted_trailer_text: Vec::new(),
-                full_tool_call_displays: Vec::new(),
-                streamed_tool_items: Vec::new(),
-                final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-                recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-                usage: None,
-                originator: tau_proto::PromptOriginator::User,
-                compaction_original_input_tokens: None,
-                compaction_output_tokens: None,
-                backend: None,
-                provider_attempt: Default::default(),
-                provider_response_id: None,
-                ws_pool_delta: None,
-            }),
+            )),
             tau_proto::UnixMicros::new(5),
         )
         .expect("append initiating tool call");
@@ -4261,18 +4157,10 @@ fn manual_cross_compaction_started_prefix_is_interrupted_once_without_redispatch
             caller_id.as_str(),
             None,
             tau_core::AgentEventParent::InheritHead,
-            Event::ProviderResponseFinished(ProviderResponseFinished {
-                dispatch_to_first_semantic_us: None,
-                compaction_input_bytes: None,
-                error_category: None,
-                automatic_compaction_decision: None,
-                output_length_disposition: tau_proto::OutputLengthDisposition::None,
-                estimated_api_cost_rates: None,
-                estimated_api_cost_increment: None,
-
-                agent_prompt_id: initiating_prompt_id.clone(),
-                agent_id: caller_id.clone(),
-                output_items: vec![ContextItem::ToolCall(ToolCallItem {
+            Event::ProviderResponseFinished(accepted_user_tool_calls(
+                initiating_prompt_id.clone(),
+                caller_id.clone(),
+                vec![ContextItem::ToolCall(ToolCallItem {
                     call_id: call_id.clone(),
                     name: tool_name.clone(),
                     tool_type: tau_proto::ToolType::Function,
@@ -4280,25 +4168,7 @@ fn manual_cross_compaction_started_prefix_is_interrupted_once_without_redispatch
                     raw_arguments_json: None,
                     responses_envelope: None,
                 })],
-                stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-                error: None,
-                failure_kind: None,
-                context_limit_telemetry: None,
-                interrupted_retry: false,
-                accepted_trailer_text: Vec::new(),
-                full_tool_call_displays: Vec::new(),
-                streamed_tool_items: Vec::new(),
-                final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-                recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-                usage: None,
-                originator: tau_proto::PromptOriginator::User,
-                compaction_original_input_tokens: None,
-                compaction_output_tokens: None,
-                backend: None,
-                provider_attempt: Default::default(),
-                provider_response_id: None,
-                ws_pool_delta: None,
-            }),
+            )),
             tau_proto::UnixMicros::new(2),
         )
         .expect("append initiating tool call");
@@ -8206,18 +8076,10 @@ fn standalone_auto_compaction_includes_complete_mixed_tool_round() {
     ];
     h.publish_for_agent(
         &cid,
-        Event::ProviderResponseFinished(ProviderResponseFinished {
-            dispatch_to_first_semantic_us: None,
-            compaction_input_bytes: None,
-            error_category: None,
-            automatic_compaction_decision: None,
-            output_length_disposition: tau_proto::OutputLengthDisposition::None,
-            estimated_api_cost_rates: None,
-            estimated_api_cost_increment: None,
-
-            agent_prompt_id: test_agent_prompt_id("ap-mixed-round"),
-            agent_id: crate::parse_agent_id(&agent_id),
-            output_items: calls
+        Event::ProviderResponseFinished(accepted_user_tool_calls(
+            test_agent_prompt_id("ap-mixed-round"),
+            crate::parse_agent_id(&agent_id),
+            calls
                 .iter()
                 .map(|(call_id, name, tool_type)| {
                     ContextItem::ToolCall(ToolCallItem {
@@ -8230,25 +8092,7 @@ fn standalone_auto_compaction_includes_complete_mixed_tool_round() {
                     })
                 })
                 .collect(),
-            stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-            error: None,
-            failure_kind: None,
-            context_limit_telemetry: None,
-            interrupted_retry: false,
-            accepted_trailer_text: Vec::new(),
-            full_tool_call_displays: Vec::new(),
-            streamed_tool_items: Vec::new(),
-            final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-            recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-            usage: None,
-            originator: tau_proto::PromptOriginator::User,
-            compaction_original_input_tokens: None,
-            compaction_output_tokens: None,
-            backend: None,
-            provider_attempt: Default::default(),
-            provider_response_id: None,
-            ws_pool_delta: None,
-        }),
+        )),
     );
     let assistant = h.agent_runtime.agent_registry.agents[&cid]
         .identity

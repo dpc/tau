@@ -3164,10 +3164,9 @@ agents:
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe late");
     assert!(
@@ -3478,10 +3477,9 @@ agents:
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe late");
     assert!(

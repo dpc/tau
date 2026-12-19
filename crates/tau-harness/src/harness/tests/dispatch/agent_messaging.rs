@@ -342,17 +342,7 @@ fn linear_agent_prompts_strictly_extend_previous_messages() {
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
 
         compaction_original_input_tokens: None,

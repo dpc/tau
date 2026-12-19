@@ -408,10 +408,9 @@ fn context_frontmatter_diagnostics_are_alerts_only_for_current_snapshots() {
     let sink = connect_test_client(&mut h, "late-frontmatter-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "late-frontmatter-ui",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(tau_proto::EventName::HARNESS_NOTICE)],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::HARNESS_NOTICE,
+        )])),
     )
     .expect("subscribe");
     assert!(sink.lock().expect("sink").iter().any(|frame| matches!(
@@ -1026,19 +1025,14 @@ fn late_ui_gets_one_session_and_one_live_agent_projection_without_raw_declaratio
     let sink = connect_test_client(&mut h, "late-discovery-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "late-discovery-ui",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![
-                EventSelector::Exact(tau_proto::EventName::HARNESS_SESSION_SKILLS_AVAILABLE),
-                EventSelector::Exact(tau_proto::EventName::HARNESS_AGENT_CONTEXT_INITIALIZED),
-                EventSelector::Exact(
-                    tau_proto::EventName::EXTENSION_SESSION_DISCOVERY_SNAPSHOT_DECLARED,
-                ),
-                EventSelector::Exact(
-                    tau_proto::EventName::EXTENSION_AGENT_DISCOVERY_SNAPSHOT_DECLARED,
-                ),
-            ],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![
+            EventSelector::Exact(tau_proto::EventName::HARNESS_SESSION_SKILLS_AVAILABLE),
+            EventSelector::Exact(tau_proto::EventName::HARNESS_AGENT_CONTEXT_INITIALIZED),
+            EventSelector::Exact(
+                tau_proto::EventName::EXTENSION_SESSION_DISCOVERY_SNAPSHOT_DECLARED,
+            ),
+            EventSelector::Exact(tau_proto::EventName::EXTENSION_AGENT_DISCOVERY_SNAPSHOT_DECLARED),
+        ])),
     )
     .expect("subscribe");
 
@@ -1542,12 +1536,9 @@ fn unloaded_agent_cannot_be_recreated_by_parked_snapshot() {
     );
     h.handle_extension_message(
         &crate::test_connection_id("snapshot-owner"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::SESSION_AGENT_LOADED,
-            )],
-        }),
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
     )
     .expect("subscribe to agent loads");
     h.handle_extension_event_inner(
@@ -1710,12 +1701,9 @@ fn concurrent_agents_isolate_duplicate_and_ready_before_snapshot() {
     );
     h.handle_extension_message(
         &crate::test_connection_id("snapshot-owner"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::SESSION_AGENT_LOADED,
-            )],
-        }),
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
     )
     .expect("subscribe to agent loads");
     h.handle_extension_event(

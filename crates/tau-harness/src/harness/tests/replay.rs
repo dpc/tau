@@ -366,12 +366,9 @@ fn fallback_message_fact_live_and_restart_replay_are_exact() {
         let live_sink = connect_test_client(&mut h, "live-ui", tau_proto::ClientKind::Ui);
         h.handle_client_event(
             "live-ui",
-            TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-                historical_selectors: Vec::new(),
-                live_selectors: vec![EventSelector::Exact(
-                    tau_proto::EventName::MESSAGE_DELIVERED,
-                )],
-            })),
+            TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+                tau_proto::EventName::MESSAGE_DELIVERED,
+            )])),
         )
         .expect("subscribe live");
 
@@ -1631,12 +1628,9 @@ fn fallback_message_fact_storage_failure_prevents_delivery() {
     let live_sink = connect_test_client(&mut h, "live-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "live-ui",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::MESSAGE_DELIVERED,
-            )],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::MESSAGE_DELIVERED,
+        )])),
     )
     .expect("subscribe live");
     reject_next_semantic_admission(&h);
@@ -1675,12 +1669,9 @@ fn known_agent_message_fact_storage_failure_prevents_delivery() {
     let live_sink = connect_test_client(&mut h, "live-ui", tau_proto::ClientKind::Ui);
     h.handle_client_event(
         "live-ui",
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::MESSAGE_DELIVERED,
-            )],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::MESSAGE_DELIVERED,
+        )])),
     )
     .expect("subscribe live");
     let fact = Event::MessageDelivered(tau_proto::MessageDelivered::new(
@@ -2705,12 +2696,9 @@ fn late_joining_ui_client_receives_replayed_agent_message_exact_selector() {
 
     h.handle_client_event(
         ui_conn.as_str(),
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::AGENT_MESSAGE_SENT,
-            )],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_MESSAGE_SENT,
+        )])),
     )
     .expect("subscribe");
 
@@ -2783,14 +2771,11 @@ fn late_joining_ui_client_receives_replayed_session_events() {
 
     h.handle_client_event(
         ui_conn.as_str(),
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![
-                EventSelector::Prefix("session.".to_owned()),
-                EventSelector::Prefix("agent.".to_owned()),
-                EventSelector::Prefix("provider.".to_owned()),
-            ],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![
+            EventSelector::Prefix("session.".to_owned()),
+            EventSelector::Prefix("agent.".to_owned()),
+            EventSelector::Prefix("provider.".to_owned()),
+        ])),
     )
     .expect("subscribe");
 
@@ -3421,13 +3406,10 @@ fn extension_subscribe_announces_current_session_snapshot() {
     let extension_events = connect_test_tool(&mut h, "respawned-extension");
     h.handle_extension_message(
         &crate::test_connection_id("respawned-extension"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![
-                EventSelector::Exact(tau_proto::EventName::SESSION_STARTED),
-                EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
-            ],
-        }),
+        subscribe_history_and_live(vec![
+            EventSelector::Exact(tau_proto::EventName::SESSION_STARTED),
+            EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+        ]),
     )
     .expect("extension subscribe");
     drive_harness_until_history_complete(&mut h);
@@ -3477,10 +3459,7 @@ fn live_and_attach_queue_projections_match_the_user_cancel_cut() {
     let live = connect_test_tool(&mut h, "live-queue");
     h.handle_extension_message(
         &crate::test_connection_id("live-queue"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: vec![],
-            live_selectors: vec![selector.clone()],
-        }),
+        subscribe_history_and_live(vec![selector.clone()]),
     )
     .expect("subscribe live");
     drive_harness_until_history_complete(&mut h);
@@ -3796,10 +3775,9 @@ fn late_joining_ui_client_replays_only_current_active_queue() {
 
     h.handle_client_event(
         ui_conn.as_str(),
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("agent.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "agent.".to_owned(),
+        )])),
     )
     .expect("subscribe");
 
@@ -4017,10 +3995,9 @@ fn late_joining_ui_client_replays_terminal_tool_events() {
 
     h.handle_client_event(
         ui_conn.as_str(),
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("tool.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "tool.".to_owned(),
+        )])),
     )
     .expect("subscribe");
 
@@ -4812,14 +4789,11 @@ fn resumed_session_init_catches_up_subscriber_already_bound_to_same_session() {
             let events = connect_test_tool(h, "early-extension");
             h.handle_extension_message(
                 &crate::test_connection_id("early-extension"),
-                TestMessage::Subscribe(Subscribe {
-                    historical_selectors: Vec::new(),
-                    live_selectors: vec![
-                        EventSelector::Exact(tau_proto::EventName::SESSION_STARTED),
-                        EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
-                        EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
-                    ],
-                }),
+                subscribe_history_and_live(vec![
+                    EventSelector::Exact(tau_proto::EventName::SESSION_STARTED),
+                    EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+                    EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
+                ]),
             )
             .expect("extension subscribe");
             events.lock().expect("sink").clear();
@@ -4892,10 +4866,9 @@ fn resumed_session_repair_errors_are_not_duplicated_for_same_session_subscribers
             let events = connect_test_tool(h, "early-extension");
             h.handle_extension_message(
                 &crate::test_connection_id("early-extension"),
-                TestMessage::Subscribe(Subscribe {
-                    historical_selectors: Vec::new(),
-                    live_selectors: vec![EventSelector::Exact(tau_proto::EventName::TOOL_ERROR)],
-                }),
+                subscribe_history_and_live(vec![EventSelector::Exact(
+                    tau_proto::EventName::TOOL_ERROR,
+                )]),
             )
             .expect("extension subscribe");
             events.lock().expect("sink").clear();

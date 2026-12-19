@@ -194,10 +194,9 @@ fn replay_warnings(h: &mut Harness) -> Vec<String> {
     let sink = connect_test_client(h, ui.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui,
-        TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Prefix("harness.".to_owned())],
-        })),
+        TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+            "harness.".to_owned(),
+        )])),
     )
     .expect("subscribe");
     sink.lock()

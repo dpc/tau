@@ -66,7 +66,6 @@ enum TestProtocolItem {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 enum TestMessage {
-    SkillRead(tau_proto::skill_catalog::SkillRead),
     Hello(tau_proto::Hello),
     Subscribe(Subscribe),
     Intercept(Intercept),
@@ -77,28 +76,8 @@ enum TestMessage {
     InterceptReply(InterceptReply),
     GetCurrentSession(tau_proto::GetCurrentSession),
     GetSessionAgentList(tau_proto::GetSessionAgentList),
-    Configure(tau_proto::Configure),
-    SessionAccepted(tau_proto::SessionAccepted),
-    InterceptRequest(tau_proto::InterceptRequest),
-    UiQuitDispositionChanged(tau_proto::UiQuitDispositionChanged),
     LiveDelivery(EventDelivery),
-    AgentPromptCreatedResult(Box<tau_proto::AgentPromptCreatedResult>),
-    RenderedSystemPromptResult(Box<tau_proto::RenderedSystemPromptResult>),
-    RenderedPromptResult(Box<tau_proto::RenderedPromptResult>),
-    RenderedToolDefinitionsResult(Box<tau_proto::RenderedToolDefinitionsResult>),
-    CurrentSessionResult(tau_proto::CurrentSessionResult),
-    SessionAgentListResult(Box<tau_proto::SessionAgentListResult>),
-    LoadSessionAgentResult(tau_proto::LoadSessionAgentResult),
-    UnloadSessionAgentResult(tau_proto::UnloadSessionAgentResult),
-    ExtensionDataResult(Box<tau_proto::ExtensionDataResult>),
-    BridgeReceiverResult(tau_proto::BridgeReceiverResult),
-    BlobResult(Box<tau_proto::BlobResult>),
-    ExternalAgentMessageResult(tau_proto::ExternalAgentMessageResult),
-    ExternalAgentMessageAuthResult(tau_proto::ExternalAgentMessageAuthResult),
-    PeerSessionProbeResult(tau_proto::PeerSessionProbeResult),
-    PeerConsentSnapshot(Box<tau_proto::peer_consent::PeerConsentSnapshot>),
-    PeerRouteResponse(Box<tau_proto::peer_route::PeerRouteResponse>),
-    UiQuitResult(tau_proto::UiQuitResult),
+    Output(HarnessOutputMessage),
 }
 
 /// Read the actual model-facing source context after canonical materialization.
@@ -173,55 +152,10 @@ impl TestProtocolItem {
             HarnessOutputMessage::SkillCatalogAccepted(_) => {
                 panic!("catalog tests inspect directed frames")
             }
-            HarnessOutputMessage::SkillRead(request) => {
-                Self::Message(TestMessage::SkillRead(request))
-            }
-            HarnessOutputMessage::Configure(message) => {
-                Self::Message(TestMessage::Configure(message))
-            }
-            HarnessOutputMessage::SessionAccepted(message) => {
-                Self::Message(TestMessage::SessionAccepted(message))
-            }
             HarnessOutputMessage::Disconnect(message) => {
                 Self::Message(TestMessage::Disconnect(message))
             }
-            HarnessOutputMessage::UiQuitDispositionChanged(message) => {
-                Self::Message(TestMessage::UiQuitDispositionChanged(message))
-            }
             HarnessOutputMessage::Deliver(delivery) => Self::from_delivery(delivery),
-            HarnessOutputMessage::InterceptRequest(message) => {
-                Self::Message(TestMessage::InterceptRequest(message))
-            }
-            HarnessOutputMessage::AgentPromptCreatedResult(message) => {
-                Self::Message(TestMessage::AgentPromptCreatedResult(message))
-            }
-            HarnessOutputMessage::RenderedSystemPromptResult(message) => {
-                Self::Message(TestMessage::RenderedSystemPromptResult(message))
-            }
-            HarnessOutputMessage::RenderedPromptResult(message) => {
-                Self::Message(TestMessage::RenderedPromptResult(message))
-            }
-            HarnessOutputMessage::RenderedToolDefinitionsResult(message) => {
-                Self::Message(TestMessage::RenderedToolDefinitionsResult(message))
-            }
-            HarnessOutputMessage::CurrentSessionResult(message) => {
-                Self::Message(TestMessage::CurrentSessionResult(message))
-            }
-            HarnessOutputMessage::SessionAgentListResult(message) => {
-                Self::Message(TestMessage::SessionAgentListResult(message))
-            }
-            HarnessOutputMessage::LoadSessionAgentResult(message) => {
-                Self::Message(TestMessage::LoadSessionAgentResult(message))
-            }
-            HarnessOutputMessage::UnloadSessionAgentResult(message) => {
-                Self::Message(TestMessage::UnloadSessionAgentResult(message))
-            }
-            HarnessOutputMessage::ExtensionDataResult(message) => {
-                Self::Message(TestMessage::ExtensionDataResult(message))
-            }
-            HarnessOutputMessage::BridgeReceiverResult(message) => {
-                Self::Message(TestMessage::BridgeReceiverResult(message))
-            }
             HarnessOutputMessage::ChannelRouteResult(_)
             | HarnessOutputMessage::OutboundInvoke(_)
             | HarnessOutputMessage::HandoffInvoke(_)
@@ -232,30 +166,31 @@ impl TestProtocolItem {
             HarnessOutputMessage::Socket(_) => {
                 panic!("private socket delivery in generic event fixture")
             }
-            HarnessOutputMessage::BlobResult(message) => {
-                Self::Message(TestMessage::BlobResult(message))
-            }
             HarnessOutputMessage::CliMessageResult(_) => {
                 panic!("CLI messages use their dedicated socket reader in tests")
             }
-            HarnessOutputMessage::ExternalAgentMessageResult(message) => {
-                Self::Message(TestMessage::ExternalAgentMessageResult(message))
-            }
-            HarnessOutputMessage::ExternalAgentMessageAuthResult(message) => {
-                Self::Message(TestMessage::ExternalAgentMessageAuthResult(message))
-            }
-            HarnessOutputMessage::PeerSessionProbeResult(message) => {
-                Self::Message(TestMessage::PeerSessionProbeResult(message))
-            }
-            HarnessOutputMessage::PeerRouteResponse(m) => {
-                Self::Message(TestMessage::PeerRouteResponse(m))
-            }
-            HarnessOutputMessage::PeerConsentSnapshot(message) => {
-                Self::Message(TestMessage::PeerConsentSnapshot(message))
-            }
-            HarnessOutputMessage::UiQuitResult(disposition) => {
-                Self::Message(TestMessage::UiQuitResult(disposition))
-            }
+            HarnessOutputMessage::SkillRead(_)
+            | HarnessOutputMessage::Configure(_)
+            | HarnessOutputMessage::SessionAccepted(_)
+            | HarnessOutputMessage::UiQuitDispositionChanged(_)
+            | HarnessOutputMessage::InterceptRequest(_)
+            | HarnessOutputMessage::AgentPromptCreatedResult(_)
+            | HarnessOutputMessage::RenderedSystemPromptResult(_)
+            | HarnessOutputMessage::RenderedPromptResult(_)
+            | HarnessOutputMessage::RenderedToolDefinitionsResult(_)
+            | HarnessOutputMessage::CurrentSessionResult(_)
+            | HarnessOutputMessage::SessionAgentListResult(_)
+            | HarnessOutputMessage::LoadSessionAgentResult(_)
+            | HarnessOutputMessage::UnloadSessionAgentResult(_)
+            | HarnessOutputMessage::ExtensionDataResult(_)
+            | HarnessOutputMessage::BridgeReceiverResult(_)
+            | HarnessOutputMessage::BlobResult(_)
+            | HarnessOutputMessage::ExternalAgentMessageResult(_)
+            | HarnessOutputMessage::ExternalAgentMessageAuthResult(_)
+            | HarnessOutputMessage::PeerSessionProbeResult(_)
+            | HarnessOutputMessage::PeerRouteResponse(_)
+            | HarnessOutputMessage::PeerConsentSnapshot(_)
+            | HarnessOutputMessage::UiQuitResult(_) => Self::Message(TestMessage::Output(message)),
         }
     }
 
@@ -285,16 +220,18 @@ impl From<TestMessage> for HarnessInputMessage {
     }
 }
 
+fn subscribe_history_and_live(selectors: Vec<EventSelector>) -> TestMessage {
+    TestMessage::Subscribe(Subscribe {
+        historical_selectors: selectors.clone(),
+        live_selectors: selectors,
+    })
+}
+
 impl TestMessage {
     fn into_input_message(self) -> HarnessInputMessage {
         match self {
             Self::Hello(message) => HarnessInputMessage::Hello(message),
-            Self::Subscribe(mut message) => {
-                if message.historical_selectors.is_empty() {
-                    message.historical_selectors = message.live_selectors.clone();
-                }
-                HarnessInputMessage::Subscribe(message)
-            }
+            Self::Subscribe(message) => HarnessInputMessage::Subscribe(message),
             Self::Intercept(message) => HarnessInputMessage::Intercept(message),
             Self::Ready(message) => HarnessInputMessage::Ready(message),
             Self::Disconnect(message) => HarnessInputMessage::Disconnect(message),
@@ -303,29 +240,7 @@ impl TestMessage {
             Self::InterceptReply(message) => HarnessInputMessage::InterceptReply(message),
             Self::GetCurrentSession(message) => HarnessInputMessage::GetCurrentSession(message),
             Self::GetSessionAgentList(message) => HarnessInputMessage::GetSessionAgentList(message),
-            Self::Configure(_)
-            | Self::SkillRead(_)
-            | Self::SessionAccepted(_)
-            | Self::InterceptRequest(_)
-            | Self::UiQuitDispositionChanged(_)
-            | Self::LiveDelivery(_)
-            | Self::AgentPromptCreatedResult(_)
-            | Self::RenderedSystemPromptResult(_)
-            | Self::RenderedPromptResult(_)
-            | Self::RenderedToolDefinitionsResult(_)
-            | Self::CurrentSessionResult(_)
-            | Self::SessionAgentListResult(_)
-            | Self::LoadSessionAgentResult(_)
-            | Self::UnloadSessionAgentResult(_)
-            | Self::ExtensionDataResult(_)
-            | Self::BridgeReceiverResult(_)
-            | Self::BlobResult(_)
-            | Self::ExternalAgentMessageResult(_)
-            | Self::ExternalAgentMessageAuthResult(_)
-            | Self::PeerRouteResponse(_)
-            | Self::PeerConsentSnapshot(_)
-            | Self::UiQuitResult(_)
-            | Self::PeerSessionProbeResult(_) => {
+            Self::LiveDelivery(_) | Self::Output(_) => {
                 panic!("test frame shim cannot send harness-output message as input")
             }
         }

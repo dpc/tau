@@ -136,12 +136,9 @@ fn idle_saved_agent_unload_commits_and_preserves_history() {
     harness
         .handle_extension_event(
             "configured-observer",
-            TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
-                historical_selectors: Vec::new(),
-                live_selectors: vec![EventSelector::Exact(
-                    tau_proto::EventName::SESSION_AGENT_UNLOADED,
-                )],
-            })),
+            TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+                tau_proto::EventName::SESSION_AGENT_UNLOADED,
+            )])),
         )
         .expect("extension subscription");
     drive_harness_until_history_complete(&mut harness);

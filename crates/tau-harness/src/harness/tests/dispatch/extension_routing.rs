@@ -817,17 +817,7 @@ fn agent_prompt_created_uses_refs_for_linear_extension() {
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-        usage: match (None, None, None) {
-            (None, None, None) => None,
-            (input_tokens, cached_tokens, output_tokens) => Some(tau_proto::ProviderTokenUsage {
-                model: None,
-                prompt_sent_tokens: input_tokens.unwrap_or(0),
-                prompt_cached_tokens: cached_tokens.unwrap_or(0),
-                prompt_cache_read_ceiling_tokens: None,
-                cache: None,
-                response_received_tokens: output_tokens.unwrap_or(0),
-            }),
-        },
+        usage: None,
         originator: tau_proto::PromptOriginator::User,
         compaction_original_input_tokens: None,
         compaction_output_tokens: None,
@@ -1299,17 +1289,10 @@ fn exact_text_edit_alias_preserves_canonical_and_extension_lifecycle_names() {
     };
     let dispatch_response =
         |h: &mut Harness, prompt_id: AgentPromptId, call_id: &str, arguments: CborValue| {
-            h.handle_provider_response_finished(ProviderResponseFinished {
-                dispatch_to_first_semantic_us: None,
-                compaction_input_bytes: None,
-                error_category: None,
-                automatic_compaction_decision: None,
-                output_length_disposition: tau_proto::OutputLengthDisposition::None,
-                estimated_api_cost_rates: None,
-                estimated_api_cost_increment: None,
-                agent_prompt_id: prompt_id,
-                agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
-                output_items: vec![ContextItem::ToolCall(ToolCallItem {
+            h.handle_provider_response_finished(accepted_user_tool_calls(
+                prompt_id,
+                tau_proto::AgentId::parse("main").expect("agent id"),
+                vec![ContextItem::ToolCall(ToolCallItem {
                     call_id: call_id.into(),
                     name: ToolName::new("edit"),
                     tool_type: tau_proto::ToolType::Function,
@@ -1317,25 +1300,7 @@ fn exact_text_edit_alias_preserves_canonical_and_extension_lifecycle_names() {
                     raw_arguments_json: None,
                     responses_envelope: None,
                 })],
-                stop_reason: tau_proto::ProviderStopReason::ToolCalls,
-                error: None,
-                failure_kind: None,
-                context_limit_telemetry: None,
-                interrupted_retry: false,
-                accepted_trailer_text: Vec::new(),
-                full_tool_call_displays: Vec::new(),
-                streamed_tool_items: Vec::new(),
-                final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-                recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-                usage: None,
-                originator: tau_proto::PromptOriginator::User,
-                compaction_original_input_tokens: None,
-                compaction_output_tokens: None,
-                backend: None,
-                provider_attempt: Default::default(),
-                provider_response_id: None,
-                ws_pool_delta: None,
-            })
+            ))
             .expect("dispatch visible edit");
         };
 

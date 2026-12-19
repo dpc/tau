@@ -659,12 +659,9 @@ fn interceptor_disconnect_removes_context_before_readiness_dispatch() {
     connect_ready_configured_extension(&mut h, "waiter", "waiter", tau_proto::ClientKind::Tool);
     h.handle_extension_message(
         &crate::test_connection_id("waiter"),
-        TestMessage::Subscribe(Subscribe {
-            historical_selectors: Vec::new(),
-            live_selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::SESSION_AGENT_LOADED,
-            )],
-        }),
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
     )
     .expect("subscribe waiter");
     h.handle_extension_event_inner(
