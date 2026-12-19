@@ -123,9 +123,10 @@ impl Harness {
     }
 
     /// A queued continuation survives rejected admission, but a committed
-    /// checkpoint or standalone start acknowledges covered entries. Only an
-    /// unclaimed explicit response can therefore end its turn here. A closed
-    /// tool round's boundary is a tool aggregate, not a response node.
+    /// checkpoint or standalone start acknowledges covered entries. Finish
+    /// on departure from either an explicit response or its tool aggregate,
+    /// just as when navigation precedes the last result. Reselecting the
+    /// branch must not revive a finished turn.
     pub(super) fn retire_abandoned_response_continuation(&mut self, cid: &AgentId) {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
             return;
@@ -154,8 +155,9 @@ impl Harness {
             };
             &entry.cid == cid
                 && self.owner_node_is_off_branch(cid, |tree| {
-                    (tree.provider_prompt_for_response_node(*node).as_ref() == Some(prompt)
-                        && tree.prompt_started(prompt)?.outer_turn_id.as_ref() == Some(turn))
+                    (tree.prompt_started(prompt)?.outer_turn_id.as_ref() == Some(turn)
+                        && (tree.provider_prompt_for_response_node(*node).as_ref() == Some(prompt)
+                            || tree.owns_unclaimed_tool_round(prompt, *node)))
                     .then_some(*node)
                 })
         }) else {

@@ -36,13 +36,31 @@ impl AgentTree {
     fn pending_tool_round_boundary(
         &self,
     ) -> Option<(&tau_proto::AgentInferenceDispatchStarted, AgentHead)> {
+        let (source, through) = self.unclaimed_tool_round()?;
+        self.is_ancestor_head(through, self.head.map_or(AgentHead::Root, AgentHead::Node))
+            .then_some((&source.checkpoint, through))
+    }
+
+    /// Match a queued continuation to its exact closed aggregate even after
+    /// branch departure. This proves ownership for retirement, not dispatch.
+    #[must_use]
+    pub fn owns_unclaimed_tool_round(
+        &self,
+        prompt: &tau_proto::AgentPromptId,
+        node: NodeId,
+    ) -> bool {
+        self.unclaimed_tool_round()
+            .is_some_and(|(source, through)| {
+                &source.checkpoint.agent_prompt_id == prompt && through == AgentHead::Node(node)
+            })
+    }
+
+    fn unclaimed_tool_round(&self) -> Option<(&InferenceDispatchFold, AgentHead)> {
         if !self.pending_tool_rounds.is_empty() {
             return None;
         }
         let source = self.tool_round_continuation_source()?;
-        let through = self.completed_tool_round_head(source)?;
-        self.is_ancestor_head(through, self.head.map_or(AgentHead::Root, AgentHead::Node))
-            .then_some((&source.checkpoint, through))
+        Some((source, self.completed_tool_round_head(source)?))
     }
 
     /// Restore only the exact open turn of a selected interrupted foreground
@@ -51,6 +69,9 @@ impl AgentTree {
     #[must_use]
     pub fn interrupted_tool_round_outer_turn(&self) -> Option<tau_proto::AgentOuterTurnId> {
         let source = self.tool_round_continuation_source()?;
+        if !self.dispatch_is_on_selected_branch(source) {
+            return None;
+        }
         let round = self.pending_tool_rounds.get(&source.response_node?)?;
         if round
             .terminal_results
@@ -66,13 +87,13 @@ impl AgentTree {
 
     /// Select the canonical source shared by unfinished and completed
     /// tool-round recovery, leaving standalone and output-length ownership
-    /// untouched.
+    /// untouched. Callers check selection before granting execution.
     fn tool_round_continuation_source(&self) -> Option<&InferenceDispatchFold> {
         let source = self
             .inference_dispatches
             .get(self.inference_dispatch_order.last()?)?;
         if !source.finished
-            || !self.response_continuation_dispatch_is_selected(source)
+            || !self.dispatch_belongs_to_open_turn(source)
             || !self.inference_checkpoint_allows_interrupted_retry(&source.checkpoint)
             || source.recovery_disposition != tau_proto::ContextRecoveryDisposition::None
             || source.output_length_disposition != tau_proto::OutputLengthDisposition::None
@@ -269,6 +290,11 @@ impl AgentTree {
         &self,
         dispatch: &InferenceDispatchFold,
     ) -> bool {
+        self.dispatch_belongs_to_open_turn(dispatch)
+            && self.dispatch_is_on_selected_branch(dispatch)
+    }
+
+    fn dispatch_belongs_to_open_turn(&self, dispatch: &InferenceDispatchFold) -> bool {
         self.outer_turns.exec_final_finish_owed.is_none()
             && self.outer_turns.active.is_some()
             && dispatch.checkpoint.operation == tau_proto::PromptOperation::Inference
@@ -276,11 +302,14 @@ impl AgentTree {
                 .prompt_starts
                 .get(&dispatch.checkpoint.agent_prompt_id)
                 .is_some_and(|started| started.outer_turn_id == self.outer_turns.active)
-            && self.is_ancestor_head(
-                dispatch
-                    .response_node
-                    .map_or(dispatch.checkpoint.through, AgentHead::Node),
-                self.head.map_or(AgentHead::Root, AgentHead::Node),
-            )
+    }
+
+    fn dispatch_is_on_selected_branch(&self, dispatch: &InferenceDispatchFold) -> bool {
+        self.is_ancestor_head(
+            dispatch
+                .response_node
+                .map_or(dispatch.checkpoint.through, AgentHead::Node),
+            self.head.map_or(AgentHead::Root, AgentHead::Node),
+        )
     }
 }

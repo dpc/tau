@@ -472,6 +472,38 @@ fn user(h: &mut Harness, agent: &AgentId, text: &str) {
 /// second time.
 #[test]
 fn deferred_continue_navigation_before_checkpoint() {
+    check_before_checkpoint(false);
+}
+
+#[test]
+fn deferred_tool_navigation_before_checkpoint() {
+    check_before_checkpoint(true);
+}
+
+fn deferred_response(first: &AgentPromptCreated, tool: bool) -> ProviderResponseFinished {
+    if tool {
+        dispatch::provider_tool_response(
+            first,
+            "info-call",
+            "self_info",
+            CborValue::Map(Vec::new()),
+        )
+    } else {
+        response_continuation::partial_response(first)
+    }
+}
+
+fn assert_tool_result(h: &Harness) {
+    assert_eq!(
+        dispatch::event_log_count(
+            h,
+            |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "info-call")
+        ),
+        1
+    );
+}
+
+fn check_before_checkpoint(tool: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -502,11 +534,15 @@ fn deferred_continue_navigation_before_checkpoint() {
     hold_events(
         &mut h,
         vec![
-            EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
+            EventSelector::Exact(if tool {
+                tau_proto::EventName::PROVIDER_TOOL_RESULT
+            } else {
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED
+            }),
             EventSelector::Exact(tau_proto::EventName::AGENT_OUTER_TURN_FINISHED),
         ],
     );
-    h.handle_provider_response_finished(response_continuation::partial_response(&first))
+    h.handle_provider_response_finished(deferred_response(&first, tool))
         .expect("partial");
     navigate(&mut h, &agent, UiTreeNavigationTarget::Root);
     pass(&mut h);
@@ -515,22 +551,27 @@ fn deferred_continue_navigation_before_checkpoint() {
         .agent_store
         .snapshot_agent_events_for_test(agent.as_str())
         .expect("events");
-    let response = records
+    if tool {
+        assert_tool_result(&h);
+    }
+    let boundary = records
         .iter()
-        .find(|r| matches!(r.event, Event::ProviderResponseFinished(_)))
-        .expect("response");
+        .position(|r| {
+            if tool {
+                matches!(r.event, Event::ProviderToolResult(_))
+            } else {
+                matches!(r.event, Event::ProviderResponseFinished(_))
+            }
+        })
+        .expect("closing event");
     assert!(
-        records.iter().any(
-            |r| r.seq.get() > response.seq.get() && matches!(r.event, Event::AgentHeadMoved(_))
-        )
+        records[boundary + 1..]
+            .iter()
+            .any(|r| matches!(r.event, Event::AgentHeadMoved(_)))
     );
-    let node = h
-        .session_runtime
-        .agent_store
-        .agent(agent.as_str())
-        .expect("tree")
-        .assistant_response_node_for_durable_event_seq(response.seq)
-        .expect("response node");
+    let node = tau_core::AgentTree::from_events(agent.clone(), &records[..=boundary])
+        .head()
+        .expect("boundary");
     assert!(
         h.runtime_io.publication.pending_intercept.is_some(),
         "old finish"
@@ -551,7 +592,7 @@ fn deferred_continue_navigation_before_checkpoint() {
         ),
         2
     );
-    h.handle_provider_response_finished(response_continuation::partial_response(&first))
+    h.handle_provider_response_finished(deferred_response(&first, tool))
         .expect("late duplicate");
     navigate(&mut h, &agent, UiTreeNavigationTarget::Node(node));
     let records = h
@@ -574,13 +615,22 @@ fn deferred_continue_navigation_before_checkpoint() {
     );
     assert!(!h.has_pending_response_continuation(&cid));
     let cold = tau_core::AgentTree::from_events(agent, &records);
-    assert!(cold.pending_response_continuation().is_none());
+    assert!(cold.pending_inference_continuation().is_none());
 }
 
 /// Navigation after rejected checkpoint admission retires the CLI turn; a
 /// committed successor instead retains ownership until its response.
 #[test]
 fn deferred_continue_navigation_after_checkpoint_attempt() {
+    check_checkpoint_attempt(false);
+}
+
+#[test]
+fn deferred_tool_navigation_after_checkpoint_attempt() {
+    check_checkpoint_attempt(true);
+}
+
+fn check_checkpoint_attempt(tool: bool) {
     for rejected in [false, true] {
         let temp = TempDir::new().expect("temp");
         let mut h = quiet_provider_harness(temp.path()).expect("start");
@@ -596,8 +646,11 @@ fn deferred_continue_navigation_after_checkpoint_attempt() {
                 tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
             )],
         );
-        h.handle_provider_response_finished(response_continuation::partial_response(&first))
+        h.handle_provider_response_finished(deferred_response(&first, tool))
             .expect("partial");
+        if tool {
+            assert_tool_result(&h);
+        }
         if rejected {
             reject_next_semantic_admission(&h);
         }
@@ -612,6 +665,7 @@ fn deferred_continue_navigation_after_checkpoint_attempt() {
             let _successor = read_nth_prompt_created(&h, 1);
             continue;
         }
+        h.drain_capacity_rejected_idle_dispatches(&HashSet::from([cid]));
         user(&mut h, &agent, "independent");
         pass(&mut h);
         let second = read_nth_prompt_created(&h, 1);
@@ -619,7 +673,7 @@ fn deferred_continue_navigation_after_checkpoint_attempt() {
         assert!(!prompt_context_contains(&second, "literal CLI"));
         h.handle_provider_response_finished(dispatch::provider_text_response(
             &second.agent_prompt_id,
-            agent,
+            agent.clone(),
             "done",
         ))
         .expect("final");
@@ -631,6 +685,23 @@ fn deferred_continue_navigation_after_checkpoint_attempt() {
             dispatch::event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
             2
         );
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("events");
+        let turns: Vec<_> = records
+            .iter()
+            .filter_map(|r| match &r.event {
+                Event::AgentPromptStarted(started) => started.outer_turn_id.as_ref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(turns.len(), 2);
+        assert_ne!(turns[0], turns[1]);
+        if tool {
+            assert_tool_result(&h);
+        }
         let address = h
             .peer_messaging
             .cli_replies
@@ -646,6 +717,15 @@ fn deferred_continue_navigation_after_checkpoint_attempt() {
 /// Passive context below the deferred response still belongs to the same turn.
 #[test]
 fn deferred_continue_navigation_to_descendant() {
+    check_descendant(false);
+}
+
+#[test]
+fn deferred_tool_navigation_to_descendant() {
+    check_descendant(true);
+}
+
+fn check_descendant(tool: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -658,7 +738,7 @@ fn deferred_continue_navigation_to_descendant() {
             tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
         )],
     );
-    h.handle_provider_response_finished(response_continuation::partial_response(&first))
+    h.handle_provider_response_finished(deferred_response(&first, tool))
         .expect("partial");
     reject_next_semantic_admission(&h);
     pass(&mut h);
@@ -681,7 +761,11 @@ fn deferred_continue_navigation_to_descendant() {
     h.drain_capacity_rejected_idle_dispatches(&HashSet::from([cid]));
     pass(&mut h);
     let successor = read_nth_prompt_created(&h, 1);
-    assert!(prompt_context_contains(&successor, "Stable partial answer"));
+    if tool {
+        assert_tool_result(&h);
+    } else {
+        assert!(prompt_context_contains(&successor, "Stable partial answer"));
+    }
     assert!(prompt_context_contains(&successor, "passive descendant"));
     assert_eq!(
         dispatch::event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnStarted(_))),
@@ -691,4 +775,62 @@ fn deferred_continue_navigation_to_descendant() {
         dispatch::event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
         0
     );
+}
+
+/// A selected aggregate survives rejected admission, but leaving and returning
+/// before any new checkpoint must not revive abandoned work.
+#[test]
+fn deferred_tool_reselection_before_new_input() {
+    for leave in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        user(&mut h, &agent, "original");
+        let first = read_nth_prompt_created(&h, 0);
+        hold_events(
+            &mut h,
+            vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+            )],
+        );
+        h.handle_provider_response_finished(deferred_response(&first, true))
+            .expect("tool");
+        reject_next_semantic_admission(&h);
+        pass(&mut h);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("events");
+        let cold = tau_core::AgentTree::from_events(agent.clone(), &records);
+        let node = cold.head().expect("aggregate");
+        assert!(cold.pending_tool_round_continuation().is_some());
+        if leave {
+            navigate(&mut h, &agent, UiTreeNavigationTarget::Root);
+            navigate(&mut h, &agent, UiTreeNavigationTarget::Node(node));
+        }
+        h.drain_capacity_rejected_idle_dispatches(&HashSet::from([cid.clone()]));
+        if !leave {
+            pass(&mut h);
+            let _successor = read_nth_prompt_created(&h, 1);
+        }
+        assert!(h.runtime_io.publication.pending_intercept.is_none());
+        assert!(!h.has_pending_response_continuation(&cid));
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("events");
+        assert!(
+            tau_core::AgentTree::from_events(agent, &records)
+                .pending_inference_boundary()
+                .is_none()
+        );
+        assert_eq!(
+            dispatch::event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            usize::from(leave)
+        );
+        assert_tool_result(&h);
+    }
 }
