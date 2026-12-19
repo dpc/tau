@@ -5419,14 +5419,7 @@ impl Harness {
             return;
         };
         if publish_stats {
-            self.agent_runtime.agent_registry.cost_ledger.add_increment(
-                agent_id,
-                increment,
-                &self.agent_runtime.agent_registry.creator_topology,
-            );
-            if let Some(cid) = self.runtime_agent_id_for_target_agent(Some(agent_id.as_str())) {
-                self.emit_agent_stats_updated_from(&cid, source);
-            }
+            self.add_estimated_cost_increment(agent_id, increment, source);
         } else {
             let pending = self
                 .prompt_coordination

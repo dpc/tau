@@ -811,8 +811,12 @@ The harness owns a session-bound `AgentCreatorTopology` and separate
 edge, and retains relationships through individual runtime retirement.
 `parent_agent`, remote provenance, and legacy missing creators contribute no
 edge. Accepted response usage increments self cost and every creator ancestor's
-inclusive subtree cost with saturation; resume re-seeds only loaded creation edges. Complete transient stats snapshots update
-the changed agent and each loaded creator ancestor.
+inclusive subtree cost with saturation. Ordinary response cost estimates reset
+on restart. On Resume and sequence-continuing Initial/New, the harness rebuilds
+costs from authorized, committed standalone accounting facts and authenticated
+creator edges for the same session, including those of unloaded durable
+members. Complete transient stats snapshots update the changed agent and each
+loaded creator ancestor.
 
 ## Agent navigation authority
 

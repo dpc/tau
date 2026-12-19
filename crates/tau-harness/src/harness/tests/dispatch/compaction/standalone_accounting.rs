@@ -1,5 +1,8 @@
 //! Focused durable standalone backend-attempt accounting oracles.
 
+#[path = "standalone_accounting/restore.rs"]
+mod restore;
+
 use std::collections::BTreeSet;
 
 use tau_config::settings::AgentWatchRetryNotificationPolicy;
@@ -3116,7 +3119,7 @@ fn standalone_accounting_restore_is_session_scoped_and_idempotent() {
                 session_id: test_session_id("s1"),
                 agent_id: crate::parse_agent_id("parent"),
             }),
-            parent_agent: None,
+            parent_agent: Some(crate::parse_agent_id("metadata-only")),
             agent_id: crate::parse_agent_id("main"),
             role: "engineer".to_owned(),
             display_name: None,
@@ -3170,6 +3173,22 @@ fn standalone_accounting_restore_is_session_scoped_and_idempotent() {
                 .as_picodollars(),
             expected_cost,
             "{session}"
+        );
+        assert_eq!(
+            h.agent_runtime
+                .agent_registry
+                .cost_ledger
+                .creator_subtree_cost(&crate::parse_agent_id("parent"))
+                .as_picodollars(),
+            if session == "s1" { expected_cost } else { 0 },
+        );
+        assert_eq!(
+            h.agent_runtime
+                .agent_registry
+                .cost_ledger
+                .creator_subtree_cost(&crate::parse_agent_id("metadata-only"))
+                .as_picodollars(),
+            0,
         );
         h.shutdown().expect("shutdown fixed-session incarnation");
         wait_for_session_unlock(&state, session);

@@ -205,10 +205,14 @@ that participated in the session and folds only facts whose required session id
 matches the session being rebuilt; it does not use a session-owned cross-journal
 index. Currently loaded journals use their existing session leases; historical
 unloaded journals use validated read-only snapshots whose locks end with the
-restore scan. Ephemeral membership has no durable journal to scan. Accounting
-restore also runs for sequence-continuing Initial and New bindings of an
-existing session id without recreating the previous runtime branch.
-publication neither authorizes nor
+restore scan. Ephemeral membership has no durable journal to scan. Ordinary
+cost estimates reset on restart. On Resume and sequence-continuing Initial/New,
+the harness restores authorized, committed standalone accounting facts and
+rebuilds authenticated creator edges for the same session, including those of
+unloaded durable members. Sequence-continuing Initial/New does not recreate
+the previous runtime branch.
+
+Accounting publication neither authorizes nor
 blocks compaction outcome, transcript mutation, recovery, or retry; those remain
 owned by their existing canonical facts and transactions. The accounting fact
 does not define aggregate UI, budget, or breaker policy. Core may derive

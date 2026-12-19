@@ -691,7 +691,7 @@ uncached input, `$.50` cached input, and `$30` output per million tokens. This
 fallback intentionally applies to local and free models too.
 
 The harness applies the serving model's prices to each accepted usage record and
-accumulates a runtime-only self estimate per loaded agent and an inclusive
+accumulates a self estimate per agent and an inclusive
 creator-subtree estimate through authenticated same-session
 `AgentStarted.creator` agent edges. Metadata `parent_agent` never creates cost
 membership; completed descendants remain included until final session shutdown. If a
@@ -703,8 +703,11 @@ are present. The status chip renders the independently compact-formatted pair
 `$self/$subtree`; it is an **estimated equivalent API cost**, not a bill. It
 accounts for reported cache writes and token-time storage but still ignores
 long-context and other tiers, batch or service discounts, regional and negotiated
-pricing, subscriptions, and private-route accounting. It resets with the active
-session/runtime and is not reconstructed from durable history.
+pricing, subscriptions, and private-route accounting. Ordinary response cost
+estimates reset on restart. On Resume and sequence-continuing Initial/New, the
+harness rebuilds costs from authorized, committed standalone accounting facts
+and authenticated creator edges for the same session, including those of unloaded
+durable members.
 The display rounds aggressively to fit `$` plus three characters (`$.03`, `$2.1`,
 `$23`, `$12k`).
 

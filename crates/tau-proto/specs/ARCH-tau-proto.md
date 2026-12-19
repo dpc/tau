@@ -732,9 +732,13 @@ live-only response notice. `ui.navigate_tree` remains a distinct state-changing 
 `agent.stats_updated` remains a transient complete runtime snapshot. Its
 `estimated_api_cost` is self-only; its defaulted
 `creator_subtree_estimated_api_cost` is the inclusive current-harness
-authenticated-agent-creator total. Both reset with runtime/session state and
-never become journal facts; new decoders synthesize zero when older payloads
-omit the defaulted subtree field.
+authenticated-agent-creator total. Neither total becomes a journal fact.
+Ordinary estimates reset on restart. On Resume and sequence-continuing
+Initial/New, the harness rebuilds the standalone share from authorized,
+committed accounting facts and authenticated creator edges for the same
+session, including those of unloaded durable members, under
+[SPEC-provider-execution-reports-and-canonical-facts](../../../specs/SPEC-provider-execution-reports-and-canonical-facts.md).
+New decoders synthesize zero when older payloads omit the defaulted subtree field.
 Its optional `inner_turns_total` reports the agent tree's durable count of
 ordinary materialized inference prompts. It omits unavailable skewed-peer
 evidence rather than claiming zero, and excludes standalone compaction and

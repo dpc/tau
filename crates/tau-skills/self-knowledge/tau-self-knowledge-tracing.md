@@ -63,8 +63,11 @@ Historical identities/timestamps do not change when journals move sessions.
   strict TOON.
 - Live UI `$self/$subtree`: approximate equivalent-USD for an agent and its
   authenticated same-session creator descendants, including completed children,
-  not messaged peers. It resets with the active session/runtime and may cover
-  a different window than offline traces.
+  not messaged peers. Ordinary estimates reset on restart. On Resume and
+  sequence-continuing Initial/New, the harness rebuilds costs from authorized,
+  committed standalone accounting facts and authenticated creator edges for the
+  same session, including those of unloaded durable members. Live and offline
+  totals may cover different windows.
 
 None is a provider invoice; coverage and fallback prices limit estimates.
 Keep trace blobs in owner-only files. Content-free metadata is still

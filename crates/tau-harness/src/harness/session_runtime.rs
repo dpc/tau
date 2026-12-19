@@ -3264,7 +3264,7 @@ impl Harness {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     self.fail_standalone_accounting_restore(
-                        inactive.first().expect("non-empty inactive journal set"),
+                        "inactive journal batch",
                         &error.to_string(),
                     );
                     return;
@@ -3317,9 +3317,16 @@ impl Harness {
         }
         let mut facts = Vec::new();
         for (agent_id, events) in journals {
-            let creation = events.first().and_then(|r| {
-                matches!(&r.event, Event::AgentStarted(s) if s.agent_id == agent_id)
-                    .then_some(r.observation_id)
+            let creation = events.first().and_then(|record| {
+                if record.seq.get() == 0
+                    && let Event::AgentStarted(started) = &record.event
+                    && started.agent_id == agent_id
+                {
+                    self.record_agent_creator_topology(started);
+                    Some(record.observation_id)
+                } else {
+                    None
+                }
             });
             for record in &events {
                 self.observe_native_base(
@@ -3329,17 +3336,15 @@ impl Harness {
                     &record.event,
                 );
             }
-            if let Some(Event::AgentStarted(started)) = events.first().map(|entry| &entry.event)
-                && started.agent_id == agent_id
-            {
-                self.record_agent_creator_topology(started);
-            }
             facts.extend(events);
         }
         if native_complete {
             self.finish_native_restore();
         } else {
             self.native_history_incomplete();
+            self.emit_harness_failure(
+                "Some historical records were excluded by project policy; restored accounting and creator attribution may be incomplete.",
+            );
         }
         for record in facts {
             match record.event {
@@ -3390,11 +3395,11 @@ impl Harness {
 
     /// Marks session restore invalid when one durable accounting journal cannot
     /// be read as a complete validated snapshot.
-    fn fail_standalone_accounting_restore(&mut self, agent_id: &AgentId, error: &str) {
+    fn fail_standalone_accounting_restore(&mut self, subject: &str, error: &str) {
         self.native_history_incomplete();
         self.agent_runtime.agent_registry.roster_valid = false;
         self.emit_harness_failure(&format!(
-            "failed to restore standalone accounting for `{agent_id}`: {error}"
+            "failed to restore standalone accounting for `{subject}`: {error}"
         ));
     }
 

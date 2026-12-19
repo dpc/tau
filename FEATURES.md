@@ -41,8 +41,12 @@ without surrounding them with heavy chrome. It includes:
 The bottom status includes each selected agent's compact runtime
 `$self/$subtree` equivalent-USD API-cost estimate. The subtree follows only
 authenticated same-session agent creators, retains completed descendants, and
-resets with the active session/runtime. Tau prices each accepted usage record against
-the model that served it and uses a documented GPT-5.6 fallback for unpriced
+includes unloaded durable members. Ordinary estimates reset on restart. When
+Tau resumes a session or starts a run that continues its event sequence, it
+rebuilds the agent cost tree and restores standalone compaction costs it
+accepted and saved for that session, including costs for agents it hasn't
+loaded. Tau prices each accepted usage record against the model that served it
+and uses a documented GPT-5.6 fallback for unpriced
 models. It is deliberately an eyeballed comparison, not provider billing
 reconciliation.
 

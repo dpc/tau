@@ -3530,11 +3530,12 @@ pub struct AgentStatsUpdated {
     /// compaction operations and transport retries do not advance it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inner_turns_total: Option<u64>,
-    /// Runtime-lifetime estimated equivalent API cost for this agent.
+    /// Estimated equivalent API cost for this agent, including restored
+    /// standalone costs.
     #[serde(default)]
     pub estimated_api_cost: crate::EstimatedApiCost,
-    /// Runtime-lifetime inclusive cost for this agent and authenticated creator
-    /// descendants observed by the current harness.
+    /// Inclusive estimate for this agent and its authenticated same-session
+    /// creator descendants, including restored standalone costs.
     #[serde(default)]
     pub creator_subtree_estimated_api_cost: crate::EstimatedApiCost,
 }

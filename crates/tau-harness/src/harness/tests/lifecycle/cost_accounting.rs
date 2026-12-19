@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Cold restore seeds only loaded durable creation edges, then attaches an
+/// For journals outside the restored session membership, loading attaches an
 /// already-charged pending subtree exactly once when its parent loads later.
 #[test]
 fn sparse_cold_restore_attaches_pending_creator_subtree_once() {

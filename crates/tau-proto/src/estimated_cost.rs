@@ -248,7 +248,7 @@ pub const ESTIMATED_API_COST_FALLBACK: EstimatedApiCostRates = EstimatedApiCostR
     storage_per_million_token_hour: None,
 };
 
-/// Runtime-only estimated equivalent API cost, stored in picodollars.
+/// Estimated equivalent API cost, stored in picodollars.
 ///
 /// At this scale, multiplying a token count by a microdollar-per-million-token
 /// rate produces picodollars directly. Operations saturate rather than

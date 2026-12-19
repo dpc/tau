@@ -67,6 +67,14 @@ pub(in crate::harness) struct SelectionAuthority {
 }
 
 impl Harness {
+    /// Whether native arbitration can rely on a complete restore census.
+    #[cfg(test)]
+    pub(in crate::harness) fn native_history_complete_for_test(&self) -> bool {
+        let routes = &self.extensions.channel_routes;
+        routes.session == Some(self.session_runtime.current_session_generation)
+            && routes.evidence.restored
+    }
+
     pub(in crate::harness) fn native_history_incomplete(&mut self) {
         self.native_evidence().restored = false;
     }

@@ -449,14 +449,17 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
 - **`agent.stats_updated`** — Transient, content-free operational snapshot for
   one loaded agent: binary runtime state, required detailed turn activity,
   current/cumulative tool counters, and latest
-  context usage, plus runtime-only self and inclusive authenticated-creator
+  context usage, plus self and inclusive authenticated-creator
   subtree estimated equivalent API costs and current canonical work-status
   phase/title. When present, `inner_turns_total` is the durable count of
   committed ordinary-inference materializations; standalone compaction and
   transport retries do not contribute. An absent field from a minor-skew peer
   means unavailable evidence, not zero. Creator-subtree membership follows only same-session
   `AgentStarted.creator = AgentCreator::Agent`, never metadata
-  `parent_agent`; both costs reset on session/runtime reset. A descendant
+  `parent_agent`. Ordinary estimates reset on restart. On Resume and
+  sequence-continuing Initial/New, the harness rebuilds costs from authorized,
+  committed standalone accounting facts and authenticated creator edges for the
+  same session, including those of unloaded durable members. A descendant
   increment publishes a complete snapshot for it and each loaded creator
   ancestor. It replaces the old delegation-specific progress stream.
 - **`agent.runtime_indicators_declared`** *(Tool/Core extension)* — A bounded,
