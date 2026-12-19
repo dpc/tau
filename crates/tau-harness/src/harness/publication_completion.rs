@@ -4881,6 +4881,7 @@ impl Harness {
                                 plan,
                                 response,
                                 is_non_tool_ext_query,
+                                committed_user_cancellation: false,
                                 assistant_text: None,
                                 tool_effect: SideConversationToolEffect::ClearPromptSnapshot,
                                 source: None,

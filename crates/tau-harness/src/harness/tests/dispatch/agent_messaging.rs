@@ -5907,6 +5907,7 @@ fn cold_restore_does_not_detach_worker_with_message_continuation() {
         .in_flight_prompt
         .clone()
         .expect("message continuation prompt");
+    create_unrelated_agent(&mut resumed, "during-restored-worker");
     resumed.register_harness_tools();
     let mut reply = provider_text_response(&continued_prompt_id, worker_agent_id.clone(), "");
     reply.stop_reason = tau_proto::ProviderStopReason::ToolCalls;

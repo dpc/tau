@@ -1799,6 +1799,7 @@ fn peer_auto_start_handover_dispatches_tool_without_human_ui_prompt() {
         )),
         "peer handover must not depend on a target-session UI prompt"
     );
+    create_unrelated_agent(&mut h, "during-peer");
     assert!(
         !h.complete_failed_compaction_side_conversation(&cid, None),
         "peer endpoint compaction failure follows ordinary blocked-agent recovery"
@@ -5711,104 +5712,149 @@ fn delegate_start_agent_request_keeps_tool_choice_auto() {
     h.shutdown().expect("shutdown");
 }
 
-/// Regression for the `tau-agent-bsjr7t` stall: an in-flight
-/// non-tool extension side conversation (idle-summary stuck on a
-/// usage-limit retry) must be preempted as soon as the user submits
-/// a fresh prompt. Otherwise the agent's single prompt slot keeps
-/// burning backoff retries on the side conv while the user waits.
+/// The one-shot request keeps its result route and unloads once, even
+/// when another UI agent starts before its provider returns.
 #[test]
-fn user_prompt_preempts_in_flight_non_tool_ext_side_conversation() {
+fn ui_create_preserves_one_shot_until_completion() {
+    check_side_result(false, false, None);
+}
+
+/// Cancellation wins at canonical publication. The requester receives no
+/// parked answer and only parented workers remain addressable on restart.
+#[test]
+fn parked_side_response_reports_user_cancellation() {
+    for parented in [false, true] {
+        check_side_result(parented, true, Some("cancelled"));
+    }
+}
+
+/// A provider error string is not evidence of user cancellation.
+#[test]
+fn side_response_unknown_failure_is_categorical() {
+    check_side_result(false, false, Some("provider failure: unknown"));
+}
+
+fn check_side_result(parented: bool, cancel: bool, expected_error: Option<&str>) {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
     h.config.selected_model = Some("test/model".into());
-    connect_test_tool(&mut h, "conn-notifications");
-
-    // Seed an in-flight idle-summary side conv with a previously
-    // dispatched spid that's notionally still being retried by the
-    // agent.
-    h.handle_start_agent_request(
-        &crate::test_connection_id("conn-notifications"),
-        StartAgentRequest {
-            trusted_internal_spans: Vec::new(),
-            parent_agent: None,
-            query_id: "idle-0".to_owned(),
-            instruction: "Summarize in one sentence.".to_owned(),
-            role: None,
-            input_stats: tau_proto::ToolUseStats::default(),
-            tool_call_id: None,
-            task_name: None,
-        },
-    )
-    .expect("start-agent request");
-
-    let (side_cid, side_spid) = h
-        .prompt_coordination
-        .prompt_runtime
-        .agents
-        .iter()
-        .find(|(_, prompt_cid)| {
-            h.agent_runtime
-                .agent_registry
-                .agents
-                .get(*prompt_cid)
-                .is_some_and(|conv| !conv.identity.originator.is_user())
-        })
-        .map(|(spid, cid)| (cid.clone(), spid.clone()))
-        .expect("side conv must exist");
-    let side_conv = h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get(&side_cid)
-        .expect("side conv present");
+    let frames = connect_test_tool(&mut h, "conn-notifications");
+    let mut query = ext_query("idle-0");
+    if parented {
+        let parent = ensure_test_user_agent(&mut h);
+        query.parent_agent = Some(durable_agent_id_for_conversation(&h, &parent));
+    }
+    h.handle_start_agent_request(&crate::test_connection_id("conn-notifications"), query)
+        .expect("start side query");
+    let cid = ext_query_cid(&h, "idle-0").expect("side agent");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let id = prompt.agent_id;
+    let spid = prompt.agent_prompt_id;
+    create_unrelated_agent(&mut h, "during-query");
     assert_eq!(
-        side_conv.dispatch.in_flight_prompt.as_ref(),
-        Some(&side_spid),
-        "sanity: side conv is mid-flight before user submits",
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .in_flight_prompt
+            .as_ref(),
+        Some(&spid)
     );
-
-    // User submits a real prompt — the harness must preempt the
-    // side conv (cancel it, free the agent slot) before queueing or
-    // dispatching the user's turn.
-    h.submit_user_prompt(test_session_id("s1"), "interrupting prompt".to_owned())
-        .expect("submit user");
-
-    let side_conv = h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get(&side_cid)
-        .expect("side conv still tracked");
-    assert!(
-        side_conv.dispatch.in_flight_prompt.is_none(),
-        "user prompt must clear the side conv's in-flight spid so the agent's \
-         prompt slot is free; still set to {:?}",
-        side_conv.dispatch.in_flight_prompt,
+    let mut response = provider_text_response(&spid, id.clone(), "answer");
+    response.originator = prompt.originator;
+    if cancel {
+        connect_test_tool(&mut h, "side-interceptor");
+        h.handle_extension_event(
+            "side-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept terminal");
+    } else if expected_error.is_some() {
+        response.stop_reason = tau_proto::ProviderStopReason::Error;
+        response.error = Some("cancelled".to_owned());
+        response.output_items.clear();
+    }
+    h.handle_provider_response_finished(response.clone())
+        .expect("finish side work");
+    if cancel {
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        h.handle_cancel_prompt(
+            crate::harness::harness_connection_id(),
+            &tau_proto::UiCancelPrompt {
+                session_id: test_session_id("s1"),
+                target_agent_id: Some(id.clone()),
+                agent_prompt_id: Some(spid.clone()),
+            },
+        );
+        h.handle_extension_event(
+            "side-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release terminal");
+    }
+    h.handle_provider_response_finished(response)
+        .expect("ignore duplicate terminal");
+    let results: Vec<_> = frames
+        .lock()
+        .expect("result frames")
+        .iter()
+        .filter_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::StartAgentResult(result)) if result.query_id == "idle-0" => {
+                Some(result.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].text,
+        if expected_error.is_some() {
+            ""
+        } else {
+            "answer"
+        }
     );
-    assert!(
-        h.prompt_coordination.canceled_prompts.contains(&side_spid),
-        "side conv's spid must be marked canceled so a late response is dropped",
+    assert_eq!(results[0].error.as_deref(), expected_error);
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event,
+        Event::SessionAgentUnloaded(unloaded) if unloaded.agent_id == id)),
+        usize::from(!parented)
     );
-    assert!(
-        !h.prompt_coordination
-            .prompt_runtime
-            .agents
-            .contains_key(&side_spid),
-        "side conv's spid must be unrouted so the agent's eventual abort \
-         doesn't try to publish a finished event into a stale slot",
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents.contains_key(&cid),
+        parented
     );
-    assert!(
-        event_log_contains_any_source(&h, |event| matches!(
-            event,
-            Event::AgentPromptTerminated(terminated)
-                if terminated.agent_prompt_id.as_str() == side_spid.as_str()
-                    && terminated.reason == tau_proto::AgentPromptTerminationReason::Canceled
-        )),
-        "preempted side prompt must publish a terminal lifecycle event",
-    );
-
+    if parented {
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .identity
+                .originator
+                .is_user()
+        );
+    }
     h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(&sp, "s1");
+    let mut resumed =
+        echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let restored = resumed.runtime_agent_id_for_target_agent(Some(id.as_str()));
+    assert_eq!(restored.is_some(), parented);
+    if let Some(cid) = restored {
+        assert!(
+            resumed.agent_runtime.agent_registry.agents[&cid]
+                .identity
+                .originator
+                .is_user()
+        );
+    }
+    resumed.shutdown().expect("shutdown resumed");
 }
 
 /// Regression: a sub-agent's `Shared` tool call must not be gated by the

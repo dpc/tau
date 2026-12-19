@@ -3813,6 +3813,7 @@ impl Harness {
             plan: SideConversationTerminalPlan { name, query_id },
             response,
             is_non_tool_ext_query,
+            committed_user_cancellation,
             assistant_text,
             tool_effect,
             source,
@@ -3848,7 +3849,7 @@ impl Harness {
             response,
             is_non_tool_ext_query,
             requested_tool_calls,
-            assistant_text,
+            committed_user_cancellation,
             tool_call_count,
         );
         let result = tau_proto::StartAgentResult {
@@ -3934,10 +3935,12 @@ impl Harness {
         response: &ProviderResponseFinished,
         is_non_tool_ext_query: bool,
         requested_tool_calls: bool,
-        _assistant_text: Option<&str>,
+        committed_user_cancellation: bool,
         tool_call_count: usize,
     ) -> Option<String> {
-        if is_non_tool_ext_query && requested_tool_calls {
+        if committed_user_cancellation {
+            Some("cancelled".to_owned())
+        } else if is_non_tool_ext_query && requested_tool_calls {
             Some(format!(
                 "non-tool extension query attempted to call {tool_call_count} tool(s); refusing to execute"
             ))
@@ -4904,6 +4907,7 @@ impl Harness {
                             plan,
                             response: &response,
                             is_non_tool_ext_query,
+                            committed_user_cancellation,
                             assistant_text: assistant_text.as_deref(),
                             tool_effect: if requested_tool_calls {
                                 SideConversationToolEffect::Reject(&mut normalized_tool_calls)

@@ -4569,20 +4569,8 @@ pub struct UiCompactRequest {
 
 /// Stop advancing an in-flight prompt at the next harness boundary.
 ///
-/// Originally tied to the user typing `:cancel`, now also published
-/// by the harness itself to preempt non-tool extension side
-/// conversations when a user prompt arrives. The optional
-/// [`Self::agent_prompt_id`] disambiguates the two cases:
-///
-/// - `None` — broadcast cancel for the selected target conversation. The
-///   harness uses the current/default conversation when `target_agent_id` is
-///   absent; the agent aborts whatever prompt it's currently retry-sleeping on.
-/// - `Some(spid)` — targeted cancel. The agent only aborts if the in-flight
-///   prompt's spid matches; otherwise the frame is left in the retry-loop's
-///   deferred buffer so the wrong prompt isn't collateral damage. The agent
-///   serializes prompt processing internally, so a cancel published while the
-///   spid in question is still queued (not yet dequeued from the agent's frame
-///   channel) is harmless — it just falls through with no in-flight match.
+/// The optional prompt id identifies the requested target on input and
+/// the prompt selected by the harness on a routed stop.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UiCancelPrompt {
     /// Session whose active or queued prompt should be cancelled.

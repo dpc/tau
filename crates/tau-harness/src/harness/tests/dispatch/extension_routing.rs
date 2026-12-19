@@ -1030,11 +1030,10 @@ fn extension_internal_content_survives_publication_and_replay() {
     }
 }
 
-/// Ordinary extension-side preemption must clear a configured extension's
-/// queued internal prompt and publish the exact terminal before its targeted
-/// cancellation so renderer reconciliation can distinguish it from user cancel.
+/// An unrelated create must preserve a parented extension worker's active
+/// inference and the internal wake queued behind it.
 #[test]
-fn ordinary_side_preemption_clears_internal_queue_before_targeted_cancel() {
+fn ui_create_preserves_parented_worker_and_queued_internal_prompt() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("harness");
@@ -1045,21 +1044,14 @@ fn ordinary_side_preemption_clears_internal_queue_before_targeted_cancel() {
         tau_proto::ClientKind::Tool,
     );
     h.config.selected_model = Some("test/model".into());
-    let cid = ensure_test_user_agent(&mut h);
+    let parent = ensure_test_user_agent(&mut h);
+    let mut query = ext_query("parented");
+    query.parent_agent = Some(durable_agent_id_for_conversation(&h, &parent));
+    h.handle_start_agent_request(&crate::test_connection_id("utils-ext"), query)
+        .expect("start parented worker");
+    let cid = ext_query_cid(&h, "parented").expect("worker");
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
-    append_user_message_via_event(&mut h, "s1", "side work");
-    let prompt_id = h.send_prompt_to_agent("s1");
-    h.agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("side agent")
-        .identity
-        .originator = tau_proto::PromptOriginator::Extension {
-        name: crate::test_extension_name("side-owner"),
-        query_id: "ordinary-preemption".to_owned(),
-    };
-    let event_offset = event_log_events(&h).len();
+    let prompt = read_nth_prompt_created(&h, 0);
 
     h.handle_extension_event(
         "utils-ext",
@@ -1070,7 +1062,7 @@ fn ordinary_side_preemption_clears_internal_queue_before_targeted_cancel() {
                 content: tau_proto::InternalPromptContent::Notice(
                     tau_proto::ContextNotice::builder("queued internal wake"),
                 ),
-                ctx_id: Some("internal-before-preemption".to_owned()),
+                ctx_id: Some("internal-before-create".to_owned()),
                 activation_kind: None,
             },
         )),
@@ -1084,36 +1076,17 @@ fn ordinary_side_preemption_clears_internal_queue_before_targeted_cancel() {
         1
     );
 
-    h.preempt_blocking_ext_side_agents(&test_session_id("s1"));
-
-    assert!(
-        h.agent_runtime.agent_registry.agents[&cid]
-            .dispatch
-            .pending_prompts
-            .is_empty()
+    create_unrelated_agent(&mut h, "during-parented");
+    let dispatch = &h.agent_runtime.agent_registry.agents[&cid].dispatch;
+    assert_eq!(
+        dispatch.in_flight_prompt.as_ref(),
+        Some(&prompt.agent_prompt_id)
     );
-    let relevant: Vec<_> = event_log_events(&h)[event_offset..]
-        .iter()
-        .filter_map(|event| match event {
-            Event::AgentPromptQueued(queued)
-                if queued.agent_id == agent_id
-                    && queued.message_class == tau_proto::PromptMessageClass::Internal =>
-            {
-                Some("queued")
-            }
-            Event::AgentPromptTerminated(terminated) if terminated.agent_prompt_id == prompt_id => {
-                Some("terminated")
-            }
-            Event::UiCancelPrompt(cancel)
-                if cancel.agent_prompt_id.as_ref() == Some(&prompt_id)
-                    && cancel.target_agent_id.as_ref() == Some(&agent_id) =>
-            {
-                Some("cancel")
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(relevant, ["queued", "terminated", "cancel"]);
+    assert_eq!(dispatch.pending_prompts.len(), 1);
+    assert_eq!(
+        dispatch.pending_prompts[0].ctx_id.as_deref(),
+        Some("internal-before-create")
+    );
 
     h.shutdown().expect("shutdown");
 }

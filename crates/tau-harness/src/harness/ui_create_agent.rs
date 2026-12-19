@@ -453,9 +453,6 @@ impl Harness {
             bootstrap_prompt,
             user_response_baseline,
         } = admission;
-        if !message_class.is_internal() {
-            self.preempt_blocking_ext_side_agents(&session_id);
-        }
         let mut prompt = if message_class.is_internal() {
             PendingPrompt::untrusted_internal(text)
         } else if originator.is_user() {

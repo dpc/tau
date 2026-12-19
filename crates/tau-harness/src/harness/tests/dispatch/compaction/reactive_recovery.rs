@@ -1127,11 +1127,10 @@ fn reactive_compaction_includes_coalesced_agent_message_wakes() {
     );
     h.shutdown().expect("shutdown");
 }
-/// Incoming user work preempts a non-tool extension's reactive compact through
-/// the production preemption path, durably cancels it exactly once, and retires
-/// the recovery snapshot for current and warm late watchers.
+/// Unrelated UI creates preserve both a retained reactive start and its
+/// running compact. Explicit cancellation alone publishes the watch pause.
 #[test]
-fn reactive_context_overflow_extension_preemption_cancels_once() {
+fn ui_create_preserves_reactive_side_work_until_explicit_cancel() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     enable_remote_compaction_for_test_model(&mut h);
@@ -1164,9 +1163,31 @@ fn reactive_context_overflow_extension_preemption_cancels_once() {
         tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
     );
     let inference = read_nth_prompt_created(&h, 0);
+    h.session_runtime
+        .persistence_owner
+        .as_ref()
+        .expect("owner")
+        .reject_admissions_after_for_test(1, 1);
     h.handle_provider_response_finished(context_overflow_response(&inference))
-        .expect("start recovery");
-    let compact = read_nth_prompt_created(&h, 1);
+        .expect("retain recovery start");
+    assert!(matches!(
+        h.agent_runtime.agent_registry.agents[&side_cid]
+            .dispatch
+            .activation_dispatch,
+        ActivationDispatchState::ContextRecoveryClaimPending { .. }
+    ));
+    create_unrelated_agent(&mut h, "during-claim");
+    h.retry_pending_agent_publish_completion(&side_cid);
+    let compact = read_nth_prompt_created(&h, 2);
+    assert_eq!(compact.agent_id, inference.agent_id);
+    create_unrelated_agent(&mut h, "during-compact");
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&side_cid]
+            .dispatch
+            .in_flight_prompt
+            .as_ref(),
+        Some(&compact.agent_prompt_id)
+    );
     assert!(matches!(
         h.agent_runtime.agent_watch.provider_status[&side_id].state,
         tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 1 }
@@ -1181,8 +1202,14 @@ fn reactive_context_overflow_extension_preemption_cancels_once() {
             .count()
     };
     assert_eq!(watcher_provider_status_count(&h), 1);
-    h.submit_user_prompt(test_session_id("s1"), "preempt side work".to_owned())
-        .expect("submit user prompt");
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(compact.agent_id.clone()),
+            agent_prompt_id: Some(compact.agent_prompt_id.clone()),
+        },
+    );
     assert!(
         h.agent_runtime
             .agent_watch

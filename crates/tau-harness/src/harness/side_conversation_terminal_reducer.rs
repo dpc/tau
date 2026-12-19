@@ -9,6 +9,8 @@ pub(crate) struct EagerSideConversationTerminal<'a> {
     pub(super) response: &'a tau_proto::ProviderResponseFinished,
     /// Whether this is an extension query without tool authority.
     pub(super) is_non_tool_ext_query: bool,
+    /// User cancellation won publication arbitration for this exact prompt.
+    pub(super) committed_user_cancellation: bool,
     /// Display-only assistant text returned to the requesting extension.
     pub(super) assistant_text: Option<&'a str>,
     /// Exhaustive prompt-tool effect selected from reconciled call presence.

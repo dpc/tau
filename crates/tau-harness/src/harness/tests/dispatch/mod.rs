@@ -1279,6 +1279,42 @@ fn tool_progress(call_id: &str, tool_name: &str, message: &str) -> tau_proto::To
     }
 }
 
+/// Exercise the actual create-with-input path and require provider dispatch.
+pub(super) fn create_unrelated_agent(h: &mut Harness, request: &str) {
+    let offset = event_log_events(h).len();
+    h.handle_ui_create_agent_from(
+        &crate::test_connection_id("ui-create-test"),
+        tau_proto::UiCreateAgent {
+            response_schema: None,
+            request_id: request.to_owned(),
+            session_id: h.session_runtime.current_session_id.clone(),
+            role: "engineer".to_owned(),
+            model_override: None,
+            effort_override: None,
+            metadata: Vec::new(),
+            initial_prompt: Some("unrelated work".to_owned()),
+            literal: false,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: Some(request.to_owned()),
+            parent_agent: None,
+            ephemeral: false,
+        },
+    )
+    .expect("create with initial prompt");
+    let events = event_log_events(h);
+    let new = &events[offset..];
+    assert!(
+        new.iter()
+            .any(|event| matches!(event, Event::AgentPromptCreated(prompt)
+        if prompt.ctx_id.as_deref() == Some(request)))
+    );
+    assert!(!new.iter().any(|event| matches!(
+        event,
+        Event::UiCancelPrompt(_) | Event::AgentPromptTerminated(_)
+    )));
+}
+
 fn ext_query(query_id: &str) -> StartAgentRequest {
     StartAgentRequest {
         trusted_internal_spans: Vec::new(),

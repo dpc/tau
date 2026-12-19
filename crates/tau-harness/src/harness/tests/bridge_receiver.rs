@@ -561,6 +561,14 @@ fn bridge_receiver_directed_fixture_retains_endpoint_after_response() {
         .in_flight_prompt
         .clone()
         .expect("ordinary inference");
+    super::dispatch::create_unrelated_agent(&mut h, "during-bridge");
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&id]
+            .dispatch
+            .in_flight_prompt
+            .as_ref(),
+        Some(&prompt_id)
+    );
     let mut response = super::dispatch::provider_text_response(&prompt_id, id.clone(), "done");
     response.originator = h.agent_runtime.agent_registry.agents[&id]
         .identity
