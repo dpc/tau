@@ -31,7 +31,7 @@ pub use action_registry::{
 };
 pub use agent_checkpoint::{
     AgentCheckpoint, AgentJournalCheckpoint, AgentListEntry, AgentListIdentity, AgentListStatus,
-    AgentSummary, list_agent_entries,
+    AgentSummary, list_agent_entries, replay_staged_agent,
 };
 pub use agent_retention::latest_agent_record_timestamp;
 pub use agent_store::{
@@ -60,7 +60,7 @@ pub use semantic_persistence::{
     PersistenceFailureKind, PersistenceGeneration, PersistenceLease, PersistenceOperationalStatus,
     PersistenceUsage, PreparedAgentStream, PreparedSessionStreams, ReleasedAgent,
     SemanticPersistenceOwner, SessionPreparationMode, SessionPreparationStatus,
-    SessionStartupAdmission, StreamIdentity,
+    SessionStartupAdmission, StreamIdentity, admit_read_only_journal_directory,
 };
 pub use session::{
     ActiveProviderWindow, AgentEntry, AgentEventParent, AgentEventValidationError,

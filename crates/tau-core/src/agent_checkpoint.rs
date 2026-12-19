@@ -668,17 +668,42 @@ pub(crate) fn rebuild_checkpoint(
     }
     AgentTree::try_from_events(id.clone(), &records)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if !records_begin_with_creation(id, &records) {
+    checkpoint_from_history(id, dir, &mut file, &records)
+}
+
+/// Replay an unpublished offline copy and bind its summary to the copied
+/// journal. The caller must keep the staging root private and quiescent.
+pub fn replay_staged_agent(
+    agents_dir: &Path,
+    id: &AgentId,
+) -> Result<Vec<PersistedAgentEvent>, crate::AgentStoreError> {
+    let records = crate::AgentStore::open_lazy(agents_dir)?.agent_events(id.as_str())?;
+    let dir = agents_dir.join(id.as_str());
+    let path = dir.join("events.cbor");
+    let mut file =
+        File::open(&path).map_err(|source| crate::AgentStoreError::Open { path, source })?;
+    checkpoint_from_history(id, &dir, &mut file, &records)
+        .map_err(|source| crate::AgentStoreError::Write { path: dir, source })?;
+    Ok(records)
+}
+
+fn checkpoint_from_history(
+    id: &AgentId,
+    dir: &Path,
+    file: &mut File,
+    records: &[PersistedAgentEvent],
+) -> io::Result<AgentCheckpoint> {
+    if !records_begin_with_creation(id, records) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "agent journal has no matching creation record",
         ));
     }
     let mut summary = AgentSummary::default();
-    for record in &records {
+    for record in records {
         summary.apply(record);
     }
-    let position = journal_position(&mut file)?;
+    let position = journal_position(file)?;
     let checkpoint = AgentCheckpoint::new(
         id.clone(),
         summary,

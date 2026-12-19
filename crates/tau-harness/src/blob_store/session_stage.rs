@@ -50,7 +50,7 @@ pub fn stage_session(
 ) -> Result<SessionStageReport> {
     let source = source.canonicalize()?;
     let Some(destination) = destination else {
-        return transfer(&source, session, None, extra);
+        return transfer(&source, session, Pass::DryRun, extra);
     };
     let parent = destination.parent().ok_or("expected a new directory")?;
     let parent = if parent.as_os_str().is_empty() {
@@ -66,8 +66,8 @@ pub fn stage_session(
         .prefix(".tau-stage-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
-    let report = transfer(&source, session, Some(staged.path()), extra)?;
-    if transfer(staged.path(), session, None, extra)? != report {
+    let report = transfer(&source, session, Pass::Copy(staged.path()), extra)?;
+    if transfer(staged.path(), session, Pass::Readback, extra)? != report {
         return Err("staged session inventory differs from source".into());
     }
     publish(staged.path(), destination)?;
@@ -99,17 +99,29 @@ struct Reference {
 
 type References = BTreeMap<BlobKey, Reference>;
 
+enum Pass<'a> {
+    DryRun,
+    Copy(&'a Path),
+    /// Only this pass operates on a private copy and may rebuild checkpoints.
+    Readback,
+}
+
 fn transfer(
     source: &Path,
     session: &SessionId,
-    destination: Option<&Path>,
+    pass: Pass<'_>,
     extra: &[BlobKey],
 ) -> Result<SessionStageReport> {
+    let destination = match pass {
+        Pass::Copy(root) => Some(root),
+        Pass::DryRun | Pass::Readback => None,
+    };
     let sessions = source.join("sessions");
     let agents = source.join("agents");
     let directory = sessions.join(session.as_str());
     require_directory(&sessions)?;
     let _lock = check_history(&directory, true)?;
+    tau_core::admit_read_only_journal_directory(&directory)?;
     let mut store = SessionStore::open_lazy(&sessions)?;
     store.session_restore_events(session.as_str())?;
     let membership = store
@@ -129,7 +141,6 @@ fn transfer(
         references.entry(key.clone()).or_default().extra = true;
     }
     let blobs = offline_store(source)?;
-    let histories = AgentStore::open_lazy(&agents)?;
     for id in ids {
         let path = agents.join(id.as_str());
         if !super::transcript_roots::path_present(&path)? && !membership.contains_agent(&id) {
@@ -146,7 +157,13 @@ fn transfer(
         {
             return Err(format!("missing or retired history for {id}").into());
         }
-        for record in histories.agent_events(id.as_str())? {
+        let records = match pass {
+            Pass::Readback => tau_core::replay_staged_agent(&agents, &id)?,
+            Pass::DryRun | Pass::Copy(_) => {
+                AgentStore::open_lazy(&agents)?.agent_events(id.as_str())?
+            }
+        };
+        for record in records {
             match record.trace_origin {
                 None => {
                     report.unattributed_histories.insert(id.clone());

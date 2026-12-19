@@ -35,6 +35,12 @@ pub(crate) fn admit_read_only_agent_journal(path: &Path) -> io::Result<()> {
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("journal has no parent"))?;
+    admit_read_only_journal_directory(directory)
+}
+
+/// Check writer provenance before reading an agent or both session journals
+/// offline.
+pub fn admit_read_only_journal_directory(directory: &Path) -> io::Result<()> {
     JournalProvenance::read(&FilesystemBackend, directory)?.admit_reader()
 }
 

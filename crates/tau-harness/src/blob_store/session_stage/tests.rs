@@ -152,6 +152,117 @@ fn staged_session_replays_unloaded_audio_and_preserves_only_selected_roots() -> 
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn staged_checkpoints_support_live_capture_and_inactive_names_before_repair() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("original");
+    let destination = temp.path().join("copy");
+    let audio = BlobDescriptor::from_bytes(b"audio", tau_proto::BlobIdentity::LegacyPayload)?;
+    let session = fixture(&source, audio)?;
+    let unloaded = AgentId::parse("unloaded")?;
+    {
+        let mut agents = AgentStore::open_fixture(source.join("agents"))?;
+        // Exceed the 64-record listing repair budget.
+        for i in 0..70 {
+            agents.append_agent_event(
+                unloaded.as_str(),
+                None,
+                Event::AgentDisplayNameSet(tau_proto::AgentDisplayNameSet {
+                    agent_id: unloaded.clone(),
+                    display_name: format!("worker {i}"),
+                }),
+            )?;
+        }
+    }
+    let checkpoint = source.join("agents/unloaded/meta.json");
+    fs::write(&checkpoint, b"obsolete")?;
+    let nested = "agents/unloaded/ext/test/meta.json";
+    fs::create_dir_all(source.join("agents/unloaded/ext/test"))?;
+    fs::write(source.join(nested), b"extension")?;
+    stage_session(&source, &session, None, &[])?;
+    stage_session(&source, &session, Some(&destination), &[])?;
+    assert_eq!(fs::read(&checkpoint)?, b"obsolete");
+    assert_eq!(fs::read(destination.join(nested))?, b"extension");
+
+    let agents = destination.join("agents");
+    let owner = std::sync::Arc::new(tau_core::SemanticPersistenceOwner::new(Default::default())?);
+    let mut live = AgentStore::open_managed(&agents, owner)?;
+    live.prepare_existing_agent("loaded")?;
+    tau_core::AgentJournalSnapshot::capture(&agents, [AgentId::parse("loaded")?])?;
+    let facts = AgentStore::open_lazy(&agents)?.agent_creation_facts(
+        &unloaded,
+        tau_core::AgentCreationFactsBudget {
+            max_record_bytes: 8192,
+            remaining_bytes: 16384,
+        },
+    )?;
+    assert!(matches!(facts, tau_core::AgentCreationFacts::Available {
+        display_name: Some(name), ..
+    } if name == "worker 69"));
+    let entries = tau_core::list_agent_entries(&agents)?;
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry.status, tau_core::AgentListStatus::Fresh);
+    }
+
+    // A directory in the checkpoint slot prevents atomic replacement.
+    fs::remove_file(&checkpoint)?;
+    fs::create_dir(&checkpoint)?;
+    let rejected = temp.path().join("rejected");
+    assert!(stage_session(&source, &session, Some(&rejected), &[]).is_err());
+    assert!(!rejected.exists());
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn staging_admits_session_provenance_like_strict_resume() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("original");
+    let audio = BlobDescriptor::from_bytes(b"audio", tau_proto::BlobIdentity::LegacyPayload)?;
+    let session = fixture(&source, audio)?;
+    let marker = "sessions/selected/journal-wire-protocol";
+    let major = tau_proto::PROTOCOL_VERSION.major;
+    let destination = temp.path().join("rejected");
+    for invalid in [
+        "malformed".to_owned(),
+        format!("tau-journal-wire {}.0\n", major + 1),
+    ] {
+        fs::write(source.join(marker), invalid)?;
+        for target in [None, Some(destination.as_path())] {
+            let error = stage_session(&source, &session, target, &[]).expect_err("invalid marker");
+            assert!(error.to_string().contains("journal wire"), "{error}");
+            assert!(!destination.exists());
+        }
+    }
+
+    fs::remove_file(source.join(marker))?;
+    for name in ["legacy", "marked"] {
+        let destination = temp.path().join(name);
+        if name == "marked" {
+            fs::write(
+                source.join(marker),
+                format!("tau-journal-wire {major}.123\n"),
+            )?;
+        }
+        stage_session(&source, &session, None, &[])?;
+        stage_session(&source, &session, Some(&destination), &[])?;
+        let owner =
+            std::sync::Arc::new(tau_core::SemanticPersistenceOwner::new(Default::default())?);
+        let mut store = SessionStore::open_managed(destination.join("sessions"), owner)?;
+        assert_eq!(
+            store.prepare_session(session.as_str(), tau_core::SessionPreparationMode::Resume)?,
+            tau_core::SessionPreparationStatus::Resumed
+        );
+        assert_eq!(
+            fs::read(destination.join(marker)).ok(),
+            fs::read(source.join(marker)).ok()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn missing_ordinary_is_reported_but_required_or_corrupt_state_blocks_publication() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let source = temp.path().join("original");

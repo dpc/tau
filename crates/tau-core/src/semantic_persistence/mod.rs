@@ -29,6 +29,7 @@ pub use agent_history_prefix::AgentHistoryPrefix;
 pub use capacity::PersistenceCapacity;
 pub use identity::{PersistenceGeneration, PersistenceLease, StreamIdentity};
 pub(crate) use journal_provenance::admit_read_only_agent_journal;
+pub use journal_provenance::admit_read_only_journal_directory;
 #[cfg(any(test, feature = "test-persistence"))]
 pub use owner::DurabilityBarrierOutcome;
 pub use owner::{
