@@ -55,8 +55,6 @@ struct CompletionNode {
 /// reused while a plural wait owned the old generation.
 #[derive(Clone, Debug)]
 struct ReleasedCompletion {
-    /// Agent that owned the reservation, even if the display ID changed hands.
-    owner: AgentId,
     /// Display call ID of this retained output.
     call_id: ToolCallId,
     /// Stable declaration occurrence for durable settlement.
@@ -146,8 +144,6 @@ pub(super) struct WaitRequest {
     pub(super) call_id: ToolCallId,
     /// Visible wait tool name.
     pub(super) tool_name: ToolName,
-    /// Runtime agent that owns the wait.
-    pub(super) owner: AgentId,
     /// Empty for exact/bare waits; normalized and bounded `Nm` for input waits.
     pub(super) display_args: String,
     /// Exact declaration of this wait invocation, when provider-declared.
@@ -382,7 +378,8 @@ pub(super) struct CompletionNotice {
     pub(super) source_terminal: tau_proto::ObservationId,
 }
 
-/// Runtime wait state machine and bounded durable-correlation cache.
+/// Single-agent runtime wait state machine and bounded durable-correlation
+/// cache.
 pub(super) struct WaitTracker {
     /// Inclusive effective bounds for activating-input wait durations.
     input_wait_timeout_bounds: WaitTimeoutBounds,
@@ -397,17 +394,16 @@ pub(super) struct WaitTracker {
     /// Completed plural waits awaiting successful canonical wait-terminal
     /// publication.
     pending_exact_all_commits: HashMap<ToolCallId, ExactAllWait>,
-    /// Bare waiters by owning agent.
-    any_waiters: HashMap<AgentId, WaitRequest>,
-    /// Activating-input waiters by owning agent.
-    input_waiters: HashMap<AgentId, InputWaitRequest>,
-    /// Owner-scoped wait registrations claimed by manual compaction.
-    claimed_waits: HashMap<AgentId, ClaimedWait>,
+    /// Installed bare wait.
+    any_waiter: Option<WaitRequest>,
+    /// Installed activating-input wait.
+    input_waiter: Option<InputWaitRequest>,
+    /// Registration claimed by manual compaction.
+    claimed_wait: Option<ClaimedWait>,
     /// Irrevocable claims for every installed wait in a cancelling tool round.
     teardown_claims: HashMap<ToolCallId, ClaimedWait>,
-    /// Runtime call ownership.
-    call_owners: HashMap<ToolCallId, AgentId>,
-    /// Source tool names retained for wait display.
+    /// Source registration and display name. Unlike `calls`, excludes wait
+    /// cancellations and survives repeated exact reads of consumed targets.
     call_tool_names: HashMap<ToolCallId, ToolName>,
     /// Exact provider declaration for each tracked runtime call.
     call_refs: HashMap<ToolCallId, ToolCallRef>,
@@ -418,14 +414,14 @@ pub(super) struct WaitTracker {
     /// `completed_membership` identifies the sole live generation for a call.
     /// Removal leaves older nodes as tombstones; only this owner's front prunes
     /// them, while owner teardown retires the complete owner-local queue.
-    completion_order_by_owner: HashMap<AgentId, VecDeque<CompletionNode>>,
+    completion_order: VecDeque<CompletionNode>,
     /// Exact live completion generation by display call ID.
     completed_membership: HashMap<ToolCallId, CompletionGeneration>,
     /// Old generation completions retained across display-ID reuse rollback.
     released_completions: HashMap<CompletionGeneration, ReleasedCompletion>,
     /// Next generation assigned to a completion queue node.
     next_completion_generation: CompletionGeneration,
-    /// Completion queue nodes retired by lazy pruning or owner teardown in
+    /// Completion queue nodes retired by lazy pruning in
     /// tests.
     #[cfg(test)]
     completion_nodes_retired: usize,
@@ -454,15 +450,14 @@ impl WaitTracker {
             exact_all_waits: HashMap::new(),
             exact_all_reservations: HashMap::new(),
             pending_exact_all_commits: HashMap::new(),
-            any_waiters: HashMap::new(),
-            input_waiters: HashMap::new(),
-            claimed_waits: HashMap::new(),
+            any_waiter: None,
+            input_waiter: None,
+            claimed_wait: None,
             teardown_claims: HashMap::new(),
-            call_owners: HashMap::new(),
             call_tool_names: HashMap::new(),
             call_refs: HashMap::new(),
             terminal_observations: HashMap::new(),
-            completion_order_by_owner: HashMap::new(),
+            completion_order: VecDeque::new(),
             completed_membership: HashMap::new(),
             released_completions: HashMap::new(),
             next_completion_generation: CompletionGeneration(0),
@@ -481,7 +476,7 @@ impl WaitTracker {
 
     /// Whether any installed or settling wait masks this owner's nonterminal
     /// tool-output wakes.
-    pub(super) fn suppresses_tool_updates(&self, owner: &AgentId) -> bool {
+    pub(super) fn suppresses_tool_updates(&self) -> bool {
         self.waiters
             .values()
             .chain(self.exact_all_waits.values().map(|wait| &wait.request))
@@ -490,33 +485,27 @@ impl WaitTracker {
                     .values()
                     .map(|wait| &wait.request),
             )
-            .chain(self.any_waiters.values())
-            .chain(self.input_waiters.values().map(|wait| &wait.request))
-            .chain(self.claimed_waits.values().map(ClaimedWait::request))
+            .chain(self.any_waiter.iter())
+            .chain(self.input_waiter.iter().map(|wait| &wait.request))
+            .chain(self.claimed_wait.iter().map(ClaimedWait::request))
             .chain(self.teardown_claims.values().map(ClaimedWait::request))
-            .any(|wait| &wait.owner == owner && wait.complete_only)
+            .any(|wait| wait.complete_only)
     }
 
     /// Return the highest-precedence installed wait mode for one owner.
-    pub(super) fn installed_wait_kind(&self, owner: &AgentId) -> Option<InstalledWaitKind> {
-        if self.waiters.values().any(|wait| &wait.owner == owner)
-            || self
-                .exact_all_waits
-                .values()
-                .any(|wait| &wait.request.owner == owner && !wait.request.bare)
-            || matches!(
-                self.claimed_waits.get(owner),
-                Some(ClaimedWait::Exact { .. })
-            )
+    pub(super) fn installed_wait_kind(&self) -> Option<InstalledWaitKind> {
+        if !self.waiters.is_empty()
+            || self.exact_all_waits.values().any(|wait| !wait.request.bare)
+            || matches!(self.claimed_wait.as_ref(), Some(ClaimedWait::Exact { .. }))
         {
             return Some(InstalledWaitKind::ExactTool);
         }
-        (self.any_waiters.contains_key(owner)
+        (self.any_waiter.is_some()
             // A compaction claim keeps its plural reservation installed.
-            || self.exact_all_waits.values().any(|wait| &wait.request.owner == owner)
-            || self.input_waiters.contains_key(owner)
+            || !self.exact_all_waits.is_empty()
+            || self.input_waiter.is_some()
             || matches!(
-                self.claimed_waits.get(owner),
+                self.claimed_wait.as_ref(),
                 Some(ClaimedWait::AnyBackground { .. } | ClaimedWait::Input { .. })
             ))
         .then_some(InstalledWaitKind::Any)
@@ -526,16 +515,12 @@ impl WaitTracker {
     ///
     /// The harness caller must separately establish that this call is the sole
     /// remaining foreground call before invoking this registration-only check.
-    pub(super) fn claim_wait_for_manual_compaction(
-        &mut self,
-        owner: &AgentId,
-        call_id: &ToolCallId,
-    ) -> bool {
-        if self.claimed_waits.contains_key(owner) || self.teardown_claims.contains_key(call_id) {
+    pub(super) fn claim_wait_for_manual_compaction(&mut self, call_id: &ToolCallId) -> bool {
+        if self.claimed_wait.is_some() || self.teardown_claims.contains_key(call_id) {
             return false;
         }
-        if let Some(claimed) = self.take_wait_claim(owner, call_id) {
-            self.claimed_waits.insert(owner.clone(), claimed);
+        if let Some(claimed) = self.take_wait_claim(call_id) {
+            self.claimed_wait = Some(claimed);
             true
         } else {
             false
@@ -543,18 +528,19 @@ impl WaitTracker {
     }
 
     /// Freeze this wait before any cancellation can settle its sources inline.
-    pub(super) fn claim_wait_for_teardown(&mut self, owner: &AgentId, call_id: &ToolCallId) {
-        if let Some(claim) = self.take_wait_claim(owner, call_id) {
+    pub(super) fn claim_wait_for_teardown(&mut self, call_id: &ToolCallId) {
+        if let Some(claim) = self.take_wait_claim(call_id) {
             self.teardown_claims.insert(call_id.clone(), claim);
         }
     }
 
     // Singular waits leave the reply-producing maps. Plural waits stay in
     // place to retain member terminals and FIFO reservations until commit.
-    fn take_wait_claim(&mut self, owner: &AgentId, call_id: &ToolCallId) -> Option<ClaimedWait> {
-        let exact_target = self.waiters.iter().find_map(|(target, wait)| {
-            (&wait.owner == owner && &wait.call_id == call_id).then(|| target.clone())
-        });
+    fn take_wait_claim(&mut self, call_id: &ToolCallId) -> Option<ClaimedWait> {
+        let exact_target = self
+            .waiters
+            .iter()
+            .find_map(|(target, wait)| (&wait.call_id == call_id).then(|| target.clone()));
         if let Some(target) = exact_target {
             self.waiters
                 .remove(&target)
@@ -563,31 +549,29 @@ impl WaitTracker {
                     request,
                     wake: None,
                 })
-        } else if let Some(wait) = self.exact_all_waits.get(call_id)
-            && &wait.request.owner == owner
-        {
+        } else if let Some(wait) = self.exact_all_waits.get(call_id) {
             Some(ClaimedWait::ExactAll {
                 request: wait.request.clone(),
                 wake: None,
             })
         } else if self
-            .any_waiters
-            .get(owner)
+            .any_waiter
+            .as_ref()
             .is_some_and(|wait| &wait.call_id == call_id)
         {
-            self.any_waiters
-                .remove(owner)
+            self.any_waiter
+                .take()
                 .map(|request| ClaimedWait::AnyBackground {
                     request,
                     wake: None,
                 })
         } else if self
-            .input_waiters
-            .get(owner)
+            .input_waiter
+            .as_ref()
             .is_some_and(|wait| &wait.request.call_id == call_id)
         {
-            self.input_waiters
-                .remove(owner)
+            self.input_waiter
+                .take()
                 .map(|wait| ClaimedWait::Input { wait, wake: None })
         } else {
             None
@@ -598,14 +582,13 @@ impl WaitTracker {
     /// failed to append.
     pub(super) fn rollback_manual_compaction_claim(
         &mut self,
-        owner: &AgentId,
         call_id: &ToolCallId,
     ) -> Vec<WaitReply> {
-        let Some(claimed) = self.claimed_waits.remove(owner) else {
+        let Some(claimed) = self.claimed_wait.take() else {
             return Vec::new();
         };
         if &claimed.request().call_id != call_id {
-            self.claimed_waits.insert(owner.clone(), claimed);
+            self.claimed_wait = Some(claimed);
             return Vec::new();
         }
         let exact_all = matches!(claimed, ClaimedWait::ExactAll { .. });
@@ -620,39 +603,33 @@ impl WaitTracker {
             }
             ClaimedWait::ExactAll { request: _, wake } => wake,
             ClaimedWait::AnyBackground { request, wake } => {
-                self.any_waiters.insert(owner.clone(), request);
+                self.any_waiter = Some(request);
                 wake
             }
             ClaimedWait::Input { wait, wake } => {
-                self.input_waiters.insert(owner.clone(), wait);
+                self.input_waiter = Some(wait);
                 wake
             }
         };
         match wake {
-            Some(ClaimedWaitWake::Activation(activation)) => {
-                self.activate_waits_for(owner, activation)
-            }
+            Some(ClaimedWaitWake::Activation(activation)) => self.activate_waits(activation),
             Some(ClaimedWaitWake::Completion(target)) => {
                 if exact_all {
                     self.try_settle_exact_all(call_id).into_iter().collect()
                 } else {
-                    self.settle_restored_completion(owner, &target)
+                    self.settle_restored_completion(&target)
                 }
             }
-            Some(ClaimedWaitWake::Timeout) => self.settle_restored_timeout(owner),
+            Some(ClaimedWaitWake::Timeout) => self.settle_input_timeout(),
             None if exact_all => self.try_settle_exact_all(call_id).into_iter().collect(),
             None => self.expire_input_waits(Instant::now()),
         }
     }
 
     /// Report whether this owner already has the named wait claimed.
-    pub(super) fn wait_claimed_for_manual_compaction(
-        &self,
-        owner: &AgentId,
-        call_id: &ToolCallId,
-    ) -> bool {
-        self.claimed_waits
-            .get(owner)
+    pub(super) fn wait_claimed_for_manual_compaction(&self, call_id: &ToolCallId) -> bool {
+        self.claimed_wait
+            .as_ref()
             .is_some_and(|wait| &wait.request().call_id == call_id)
     }
 
@@ -688,24 +665,22 @@ impl WaitTracker {
     }
 
     /// Report whether an agent owns an installed activating-input waiter.
-    pub(super) fn input_wait_pending_for(&self, owner: &AgentId) -> bool {
-        self.input_waiters.contains_key(owner)
+    pub(super) fn input_wait_pending(&self) -> bool {
+        self.input_waiter.is_some()
     }
 
     /// Return an interruptible input waiter, excluding compaction-claimed
     /// waits.
-    pub(super) fn input_wait_call_for(&self, owner: &AgentId) -> Option<&ToolCallId> {
-        self.input_waiters
-            .get(owner)
-            .map(|wait| &wait.request.call_id)
+    pub(super) fn input_wait_call(&self) -> Option<&ToolCallId> {
+        self.input_waiter.as_ref().map(|wait| &wait.request.call_id)
     }
 
     /// Whether this owner still has a non-wait call without a committed
     /// terminal.
-    pub(super) fn has_active_calls_for_owner(&self, owner: &AgentId) -> bool {
+    pub(super) fn has_active_calls(&self) -> bool {
         self.calls.iter().any(|(call_id, state)| {
             matches!(state, WaitCallState::Pending | WaitCallState::Backgrounded)
-                && self.call_owners.get(call_id) == Some(owner)
+                && self.call_tool_names.contains_key(call_id)
         })
     }
 
@@ -750,7 +725,7 @@ impl WaitTracker {
 
     fn try_settle_exact_all(&mut self, wait_call_id: &ToolCallId) -> Option<WaitReply> {
         if self.teardown_claims.contains_key(wait_call_id)
-            || self.claimed_waits.values().any(|claimed| {
+            || self.claimed_wait.iter().any(|claimed| {
                 matches!(
                     claimed,
                     ClaimedWait::ExactAll { request, .. } if &request.call_id == wait_call_id
@@ -821,7 +796,6 @@ impl WaitTracker {
         let Some(wait) = self.pending_exact_all_commits.remove(wait_call_id) else {
             return (Vec::new(), Vec::new());
         };
-        let owner = wait.request.owner.clone();
         let mut consumed = Vec::new();
         for member in &wait.members {
             if self.exact_all_reservations.get(&member.call_ref) == Some(wait_call_id) {
@@ -835,7 +809,7 @@ impl WaitTracker {
                 self.remove_released_completion(generation);
             }
         }
-        let replies = self.finish_any_waiter_if_no_candidates(&owner);
+        let replies = self.finish_any_waiter_if_no_candidates();
         (consumed, replies)
     }
 
@@ -851,19 +825,15 @@ impl WaitTracker {
                         let generation = self.next_completion_generation;
                         self.next_completion_generation =
                             self.next_completion_generation.wrapping_successor();
-                        self.completion_order_by_owner
-                            .entry(wait.request.owner.clone())
-                            .or_default()
-                            .push_back(CompletionNode {
-                                call_id: member.call_id.clone(),
-                                generation,
-                            });
+                        self.completion_order.push_back(CompletionNode {
+                            call_id: member.call_id.clone(),
+                            generation,
+                        });
                         generation
                     });
                     self.released_completions.insert(
                         generation,
                         ReleasedCompletion {
-                            owner: wait.request.owner.clone(),
                             call_id: member.call_id.clone(),
                             call_ref: member.call_ref,
                             tool_name: member.tool_name.clone(),
@@ -932,9 +902,7 @@ impl WaitTracker {
             member.completion = Some(completion);
             member.completion_generation = self.completed_membership.get(call_id).copied();
         }
-        if let Some(ClaimedWait::ExactAll { wake, .. }) =
-            self.claimed_waits.get_mut(&wait.request.owner)
-        {
+        if let Some(ClaimedWait::ExactAll { wake, .. }) = self.claimed_wait.as_mut() {
             if wait
                 .members
                 .iter()
@@ -950,13 +918,8 @@ impl WaitTracker {
 
     /// Start tracking a non-wait call and clear stale state for a reused
     /// display ID.
-    pub(super) fn record_tool_invoke(
-        &mut self,
-        call_id: ToolCallId,
-        tool_name: ToolName,
-        owner: AgentId,
-    ) {
-        self.track_open_call(call_id, tool_name, owner, WaitCallState::Pending);
+    pub(super) fn record_tool_invoke(&mut self, call_id: ToolCallId, tool_name: ToolName) {
+        self.track_open_call(call_id, tool_name, WaitCallState::Pending);
     }
 
     /// Rehydrate the owner's waitable placeholder while its repair is in
@@ -965,21 +928,13 @@ impl WaitTracker {
         &mut self,
         call_id: ToolCallId,
         tool_name: ToolName,
-        owner: AgentId,
     ) {
-        self.track_open_call(call_id, tool_name, owner, WaitCallState::Backgrounded);
+        self.track_open_call(call_id, tool_name, WaitCallState::Backgrounded);
     }
 
-    fn track_open_call(
-        &mut self,
-        call_id: ToolCallId,
-        tool_name: ToolName,
-        owner: AgentId,
-        state: WaitCallState,
-    ) {
+    fn track_open_call(&mut self, call_id: ToolCallId, tool_name: ToolName, state: WaitCallState) {
         if tool_name.as_str() != WAIT_TOOL_NAME {
             self.call_tool_names.insert(call_id.clone(), tool_name);
-            self.call_owners.insert(call_id.clone(), owner);
             self.remove_terminal_observation(&call_id);
             self.remove_completed(&call_id);
             self.terminal_order.retain(|terminal| terminal != &call_id);
@@ -992,14 +947,12 @@ impl WaitTracker {
     #[cfg(test)]
     pub(super) fn handle_wait_invoke(
         &mut self,
-        owner: &AgentId,
         call_id: ToolCallId,
         tool_name: ToolName,
         arguments: &CborValue,
         wait_observation: Option<tau_proto::ObservationId>,
     ) -> WaitStart {
         self.handle_wait_invoke_at(
-            owner,
             call_id,
             tool_name,
             arguments,
@@ -1012,7 +965,6 @@ impl WaitTracker {
     /// queued activation. Wait invocations themselves never enter `calls`.
     pub(super) fn bare_target(
         &self,
-        owner: &AgentId,
         peer_calls: &HashMap<ToolCallId, AgentId>,
     ) -> Result<WaitTarget, String> {
         let mut targets = Vec::new();
@@ -1032,7 +984,7 @@ impl WaitTracker {
                     ..
                 } => self.terminal_observations.contains_key(id),
             };
-            if !current || !self.call_is_owned_by(id, owner) || peer_calls.contains_key(id) {
+            if !current || !self.owns_call(id) || peer_calls.contains_key(id) {
                 continue;
             }
             if targets.len() == tau_proto::MAX_WAIT_ALL_MEMBERS {
@@ -1055,10 +1007,7 @@ impl WaitTracker {
                     phase: ToolSourcePhase::Foreground,
                     ..
                 } => true,
-                WaitCallState::Backgrounded => self
-                    .released_completions
-                    .values()
-                    .any(|old| &old.owner == owner),
+                WaitCallState::Backgrounded => !self.released_completions.is_empty(),
                 _ => false,
             },
             _ => true,
@@ -1075,7 +1024,6 @@ impl WaitTracker {
     #[cfg(test)]
     pub(super) fn handle_wait_invoke_at(
         &mut self,
-        owner: &AgentId,
         call_id: ToolCallId,
         tool_name: ToolName,
         arguments: &CborValue,
@@ -1090,7 +1038,6 @@ impl WaitTracker {
                     && value == &CborValue::Bool(true))),
             call_id: call_id.clone(),
             tool_name: tool_name.clone(),
-            owner: owner.clone(),
             display_args: String::new(),
             call_ref: self.call_refs.get(&call_id).copied(),
             wait_observation,
@@ -1127,7 +1074,7 @@ impl WaitTracker {
         match target {
             WaitTarget::Exact(target) => self.start_exact_wait(target, wait),
             WaitTarget::ExactAll(targets) => self.start_exact_all_wait(targets, wait),
-            WaitTarget::AnyBackground => self.start_any_wait(wait.owner.clone(), wait),
+            WaitTarget::AnyBackground => self.start_any_wait(wait),
             WaitTarget::AnyInput(timeout) => {
                 let Some(deadline) = now.checked_add(timeout) else {
                     let reply = wait_error_reply(
@@ -1144,13 +1091,13 @@ impl WaitTracker {
                     );
                     return WaitStart::reply(reply);
                 };
-                self.start_input_wait(wait.owner.clone(), wait, deadline, timeout)
+                self.start_input_wait(wait, deadline, timeout)
             }
         }
     }
 
     fn start_exact_wait(&mut self, target: ToolCallId, wait: WaitRequest) -> WaitStart {
-        if !self.call_is_owned_by(&target, &wait.owner) {
+        if !self.owns_call(&target) {
             let reply = wait_error_reply(
                 wait.call_id.clone(),
                 wait.tool_name.clone(),
@@ -1289,7 +1236,7 @@ impl WaitTracker {
     ) -> WaitStart {
         let mut members = Vec::with_capacity(targets.len());
         for target in &targets {
-            if !self.call_is_owned_by(target, &wait.owner) {
+            if !self.owns_call(target) {
                 return WaitStart::reply(
                     wait_error_reply(
                         wait.call_id.clone(),
@@ -1457,8 +1404,8 @@ impl WaitTracker {
     }
 
     /// Return whether the runtime call belongs to the given agent.
-    pub(super) fn call_is_owned_by(&self, call_id: &ToolCallId, owner: &AgentId) -> bool {
-        self.call_owners.get(call_id) == Some(owner)
+    pub(super) fn owns_call(&self, call_id: &ToolCallId) -> bool {
+        self.call_tool_names.contains_key(call_id)
     }
 
     /// Return whether one current declaration occurrence is reserved by a
@@ -1484,13 +1431,9 @@ impl WaitTracker {
     /// queued activating input to interrupt a newly declared wait. Invalid,
     /// consumed, foreground, or already-reserved sets must reach the ordinary
     /// wait path and reject atomically instead of being masked by interruption.
-    pub(super) fn exact_all_preflight_succeeds(
-        &self,
-        targets: &[ToolCallId],
-        owner: &AgentId,
-    ) -> bool {
+    pub(super) fn exact_all_preflight_succeeds(&self, targets: &[ToolCallId]) -> bool {
         targets.iter().all(|target| {
-            self.call_is_owned_by(target, owner)
+            self.owns_call(target)
                 && self.call_refs.contains_key(target)
                 && !self.waiters.contains_key(target)
                 && self
@@ -1561,8 +1504,8 @@ impl WaitTracker {
     }
 
     /// Return whether an owned call has one unconsumed completion.
-    pub(super) fn completed_call_is_owned_by(&self, call_id: &ToolCallId, owner: &AgentId) -> bool {
-        self.call_is_owned_by(call_id, owner) && self.is_completed(call_id)
+    pub(super) fn owns_completed_call(&self, call_id: &ToolCallId) -> bool {
+        self.owns_call(call_id) && self.is_completed(call_id)
     }
 
     /// Check consumption of this exact terminal, not another generation sharing
@@ -1575,27 +1518,15 @@ impl WaitTracker {
         self.terminal_observations.get(call_id) == Some(&terminal) && self.is_consumed(call_id)
     }
 
-    /// Collect display IDs with retained output, including older generations
-    /// Enumerate retained completion IDs by owner, independent of notice
-    /// routing.
-    pub(super) fn retained_completion_call_ids_for_owner<'a>(
-        &'a self,
-        owner: &'a AgentId,
-    ) -> impl Iterator<Item = &'a ToolCallId> {
-        self.retained_completions()
-            .filter_map(move |(call_owner, call_id)| (call_owner == owner).then_some(call_id))
-    }
-
-    /// Enumerate all retained generations, including reserved and released
-    /// output.
-    pub(super) fn retained_completions(&self) -> impl Iterator<Item = (&AgentId, &ToolCallId)> {
+    /// Enumerate retained generations, including reserved and released output.
+    pub(super) fn retained_completions(&self) -> impl Iterator<Item = &ToolCallId> {
         self.completed_membership
             .keys()
-            .filter_map(|call_id| self.call_owners.get(call_id).map(|owner| (owner, call_id)))
+            .filter(|id| self.call_tool_names.contains_key(*id))
             .chain(
                 self.released_completions
                     .values()
-                    .map(|released| (&released.owner, &released.call_id)),
+                    .map(|released| &released.call_id),
             )
             .chain(
                 self.exact_all_waits
@@ -1605,20 +1536,15 @@ impl WaitTracker {
                         wait.members
                             .iter()
                             .filter(|member| member.completion.is_some())
-                            .map(|member| (&wait.request.owner, &member.call_id))
+                            .map(|member| &member.call_id)
                     }),
             )
     }
 
     /// Ordinary cold restore reconstructs current canonical background
     /// terminals, not runtime-only reservations or released older generations.
-    pub(super) fn idle_recoverable_background_completion(
-        &self,
-        call_id: &ToolCallId,
-        owner: &AgentId,
-    ) -> bool {
-        self.completed_call_identity_if_owned(call_id, owner)
-            .is_some()
+    pub(super) fn idle_recoverable_background_completion(&self, call_id: &ToolCallId) -> bool {
+        self.completed_call_identity_if_owned(call_id).is_some()
             && matches!(
                 self.calls.get(call_id),
                 Some(WaitCallState::Completed {
@@ -1642,9 +1568,8 @@ impl WaitTracker {
     pub(super) fn completed_call_identity_if_owned(
         &self,
         call_id: &ToolCallId,
-        owner: &AgentId,
     ) -> Option<(ToolCallRef, tau_proto::ObservationId)> {
-        self.completed_call_is_owned_by(call_id, owner)
+        self.owns_completed_call(call_id)
             .then(|| {
                 self.call_refs
                     .get(call_id)
@@ -1655,15 +1580,14 @@ impl WaitTracker {
     }
 
     /// Return the exact oldest FIFO completion identity without consuming it.
-    pub(super) fn oldest_completed_identity_for_owner(
+    pub(super) fn oldest_completed_identity(
         &mut self,
-        owner: &AgentId,
     ) -> Option<(ToolCallRef, tau_proto::ObservationId)> {
-        let selection = self.oldest_completion_for_owner(owner)?;
+        let selection = self.oldest_completion()?;
         if let Some(released) = self.released_completions.get(&selection.generation) {
             return Some((released.call_ref, released.completion.terminal));
         }
-        self.completed_call_identity_if_owned(&selection.call_id, owner)
+        self.completed_call_identity_if_owned(&selection.call_id)
     }
 
     /// Consume one completed call after an owning control flow delivered its
@@ -1675,8 +1599,8 @@ impl WaitTracker {
         }
     }
 
-    fn start_any_wait(&mut self, owner: AgentId, wait: WaitRequest) -> WaitStart {
-        if self.any_waiters.contains_key(&owner) {
+    fn start_any_wait(&mut self, wait: WaitRequest) -> WaitStart {
+        if self.any_waiter.is_some() {
             let reply = wait_error_reply(
                 wait.call_id.clone(),
                 wait.tool_name.clone(),
@@ -1692,13 +1616,13 @@ impl WaitTracker {
             );
             return WaitStart::reply(reply);
         }
-        if let Some(selection) = self.oldest_completion_for_owner(&owner) {
+        if let Some(selection) = self.oldest_completion() {
             return self.consume_completed_for_any(selection, wait);
         }
-        if self.has_running_background_for_owner(&owner) {
+        if self.has_running_background() {
             let mut wait = wait;
             let start = self.registered_start(&mut wait, tau_proto::ToolWaitMode::NextBackground);
-            self.any_waiters.insert(owner, wait);
+            self.any_waiter = Some(wait);
             return start;
         }
         let reply = wait_error_reply(
@@ -1718,12 +1642,11 @@ impl WaitTracker {
 
     fn start_input_wait(
         &mut self,
-        owner: AgentId,
         wait: WaitRequest,
         deadline: Instant,
         timeout: Duration,
     ) -> WaitStart {
-        if self.input_waiters.contains_key(&owner) {
+        if self.input_waiter.is_some() {
             let mut reply = wait_error_reply(
                 wait.call_id.clone(),
                 wait.tool_name.clone(),
@@ -1755,13 +1678,10 @@ impl WaitTracker {
                 effective_timeout_minutes,
             },
         );
-        self.input_waiters.insert(
-            owner,
-            InputWaitRequest {
-                request: wait,
-                deadline,
-            },
-        );
+        self.input_waiter = Some(InputWaitRequest {
+            request: wait,
+            deadline,
+        });
         start
     }
 
@@ -1790,12 +1710,12 @@ impl WaitTracker {
 
     /// Return the earliest installed activating-input deadline.
     pub(super) fn next_input_wait_deadline(&self) -> Option<Instant> {
-        self.input_waiters
-            .values()
+        self.input_waiter
+            .iter()
             .map(|wait| wait.deadline)
             .chain(
-                self.claimed_waits
-                    .values()
+                self.claimed_wait
+                    .iter()
                     .filter_map(|claimed| match claimed {
                         ClaimedWait::Input { wait, wake: None } => Some(wait.deadline),
                         ClaimedWait::Input {
@@ -1822,31 +1742,21 @@ impl WaitTracker {
 
     /// Remove due input waiters and return one timeout reply for each.
     pub(super) fn expire_input_waits(&mut self, now: Instant) -> Vec<WaitReply> {
-        for claimed in self.claimed_waits.values_mut() {
-            if let ClaimedWait::Input { wait, wake } = claimed
-                && wait.deadline <= now
-                && wake.is_none()
-            {
-                *wake = Some(ClaimedWaitWake::Timeout);
-            }
+        if let Some(ClaimedWait::Input { wait, wake }) = &mut self.claimed_wait
+            && wait.deadline <= now
+            && wake.is_none()
+        {
+            *wake = Some(ClaimedWaitWake::Timeout);
         }
-        let due: Vec<AgentId> = self
-            .input_waiters
-            .iter()
-            .filter(|(_, wait)| wait.deadline <= now)
-            .map(|(owner, _)| owner.clone())
-            .collect();
-        due.into_iter()
-            .filter_map(|owner| self.input_waiters.remove(&owner))
-            .map(|wait| {
-                wait_timed_out_reply(
-                    wait.request.call_id.clone(),
-                    wait.request.tool_name.clone(),
-                    wait.request.display_args.clone(),
-                )
-                .with_settlement(&wait.request, tau_proto::ToolWaitOutcome::TimedOut)
-            })
-            .collect()
+        if self
+            .input_waiter
+            .as_ref()
+            .is_some_and(|wait| wait.deadline <= now)
+        {
+            self.settle_input_timeout()
+        } else {
+            Vec::new()
+        }
     }
 
     fn consume_completed_for_any(
@@ -1943,11 +1853,10 @@ impl WaitTracker {
     pub(super) fn record_tool_result(
         &mut self,
         result: &ToolResult,
-        owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> Vec<WaitReply> {
         let id = &result.call_id;
-        if !self.record_source(id, &result.tool_name, owner, terminal) || self.is_backgrounded(id) {
+        if !self.record_source(id, &result.tool_name, terminal) || self.is_backgrounded(id) {
             return Vec::new();
         }
         if result.kind == ToolResultKind::BackgroundPlaceholder {
@@ -1962,10 +1871,9 @@ impl WaitTracker {
     pub(super) fn record_tool_error(
         &mut self,
         error: &ToolError,
-        owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> Vec<WaitReply> {
-        if !self.record_source(&error.call_id, &error.tool_name, owner, terminal) {
+        if !self.record_source(&error.call_id, &error.tool_name, terminal) {
             return Vec::new();
         }
         self.record_foreground_terminal(&error.call_id, terminal, ToolCompletionOutcome::Error)
@@ -1977,7 +1885,6 @@ impl WaitTracker {
         &mut self,
         call_id: &ToolCallId,
         tool_name: &ToolName,
-        owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> bool {
         if tool_name.as_str() == WAIT_TOOL_NAME {
@@ -1988,7 +1895,6 @@ impl WaitTracker {
         }
         self.call_tool_names
             .insert(call_id.clone(), tool_name.clone());
-        self.call_owners.insert(call_id.clone(), owner);
         !self.is_consumed(call_id)
     }
 
@@ -2027,13 +1933,11 @@ impl WaitTracker {
     pub(super) fn record_background_result(
         &mut self,
         result: &ToolBackgroundResult,
-        owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
     ) -> Vec<WaitReply> {
         self.record_background_terminal(
             &result.call_id,
             &result.tool_name,
-            owner,
             terminal,
             ToolCompletionOutcome::Completed,
         )
@@ -2044,28 +1948,20 @@ impl WaitTracker {
     pub(super) fn record_background_error(
         &mut self,
         error: &ToolBackgroundError,
-        owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
         outcome: BackgroundErrorOutcome,
     ) -> Vec<WaitReply> {
-        self.record_background_terminal(
-            &error.call_id,
-            &error.tool_name,
-            owner,
-            terminal,
-            outcome.into(),
-        )
+        self.record_background_terminal(&error.call_id, &error.tool_name, terminal, outcome.into())
     }
 
     fn record_background_terminal(
         &mut self,
         call_id: &ToolCallId,
         tool_name: &ToolName,
-        owner: AgentId,
         terminal: Option<tau_proto::ObservationId>,
         outcome: ToolCompletionOutcome,
     ) -> Vec<WaitReply> {
-        if !self.record_source(call_id, tool_name, owner.clone(), terminal) {
+        if !self.record_source(call_id, tool_name, terminal) {
             return Vec::new();
         }
         let phase = ToolSourcePhase::Background;
@@ -2088,7 +1984,7 @@ impl WaitTracker {
         }
         let exact = self.waiters.remove(call_id);
         let is_exact = exact.is_some();
-        if let Some(wait) = exact.or_else(|| self.any_waiters.remove(&owner)) {
+        if let Some(wait) = exact.or_else(|| self.any_waiter.take()) {
             self.record_terminal_state(call_id.clone(), WaitCallState::Consumed);
             self.remove_completed(call_id);
             let reply = self
@@ -2096,12 +1992,12 @@ impl WaitTracker {
                 .with_suppress(call_id.clone());
             let mut replies = vec![reply];
             if is_exact {
-                replies.extend(self.finish_any_waiter_if_no_candidates(&owner));
+                replies.extend(self.finish_any_waiter_if_no_candidates());
             }
             return replies;
         }
         self.retain_background_completion(call_id, outcome);
-        self.note_claimed_completion(&owner, call_id);
+        self.note_claimed_completion(call_id);
         Vec::new()
     }
 
@@ -2121,8 +2017,8 @@ impl WaitTracker {
     }
 
     /// Retain the first completion that would settle a currently claimed wait.
-    fn note_claimed_completion(&mut self, owner: &AgentId, call_id: &ToolCallId) {
-        let Some(claimed) = self.claimed_waits.get_mut(owner) else {
+    fn note_claimed_completion(&mut self, call_id: &ToolCallId) {
+        let Some(claimed) = self.claimed_wait.as_mut() else {
             return;
         };
         let matches = match claimed {
@@ -2156,11 +2052,7 @@ impl WaitTracker {
     }
 
     /// Settle the completion retained as the first rollback winner.
-    fn settle_restored_completion(
-        &mut self,
-        owner: &AgentId,
-        target: &ToolCallId,
-    ) -> Vec<WaitReply> {
+    fn settle_restored_completion(&mut self, target: &ToolCallId) -> Vec<WaitReply> {
         let Some(WaitCallState::Completed {
             phase: ToolSourcePhase::Background,
             outcome,
@@ -2172,16 +2064,15 @@ impl WaitTracker {
         self.record_background_terminal(
             target,
             &tool_name,
-            owner.clone(),
             self.terminal_observations.get(target).copied(),
             *outcome,
         )
     }
 
-    /// Settle the input timeout retained as the first rollback winner.
-    fn settle_restored_timeout(&mut self, owner: &AgentId) -> Vec<WaitReply> {
-        self.input_waiters
-            .remove(owner)
+    /// Settle a due input timeout, including a retained rollback winner.
+    fn settle_input_timeout(&mut self) -> Vec<WaitReply> {
+        self.input_waiter
+            .take()
             .map(|wait| {
                 wait_timed_out_reply(
                     wait.request.call_id.clone(),
@@ -2208,21 +2099,15 @@ impl WaitTracker {
             self.terminal_observations.insert(call_id.clone(), terminal);
         }
 
-        let cancelled_owners: HashSet<AgentId> = call_ids
+        let cancelled_owned = call_ids
             .iter()
-            .filter_map(|call_id| self.call_owners.get(call_id).cloned())
-            .collect();
+            .any(|id| self.call_tool_names.contains_key(id));
         let mut exact_consumed_cancelled = HashSet::new();
         let mut cancelled = WaitCancel::default();
-        let claimed_owners: Vec<_> = self
-            .claimed_waits
-            .iter()
-            .filter(|(_, wait)| call_ids.contains(&wait.request().call_id))
-            .map(|(owner, _)| owner.clone())
-            .collect();
-        let mut claims: Vec<_> = claimed_owners
+        let mut claims: Vec<_> = self
+            .claimed_wait
+            .take_if(|wait| call_ids.contains(&wait.request().call_id))
             .into_iter()
-            .filter_map(|owner| self.claimed_waits.remove(&owner))
             .collect();
         claims.extend(
             call_ids
@@ -2252,13 +2137,11 @@ impl WaitTracker {
             };
             cancelled.cancelled_waits.push(request);
         }
-        let input_waiters = std::mem::take(&mut self.input_waiters);
-        for (owner, wait) in input_waiters {
-            if call_ids.contains(&wait.request.call_id) {
-                cancelled.cancelled_waits.push(wait.request);
-            } else {
-                self.input_waiters.insert(owner, wait);
-            }
+        if let Some(wait) = self
+            .input_waiter
+            .take_if(|wait| call_ids.contains(&wait.request.call_id))
+        {
+            cancelled.cancelled_waits.push(wait.request);
         }
         let waiters = std::mem::take(&mut self.waiters);
         for (target, wait) in waiters {
@@ -2352,29 +2235,22 @@ impl WaitTracker {
             }
         }
 
-        let any_waiters = std::mem::take(&mut self.any_waiters);
-        for (owner, wait) in any_waiters {
+        if let Some(wait) = self.any_waiter.take() {
             if call_ids.contains(&wait.call_id) {
                 cancelled.cancelled_waits.push(wait);
-                continue;
-            }
-            if let Some(selection) = self.oldest_completion_for_owner(&owner) {
+            } else if let Some(selection) = self.oldest_completion() {
                 let start = self.consume_completed_for_any(selection, wait);
                 if let Some(call_id) = start.suppress_call_id {
                     cancelled.suppress_call_ids.push(call_id);
                 }
                 cancelled.suppress_call_ids.extend(start.suppress_call_ids);
                 cancelled.replies.extend(start.reply);
-            } else if self.has_running_background_for_owner(&owner) {
-                self.any_waiters.insert(owner, wait);
-            } else if cancelled_owners.contains(&owner) {
-                let source_tool_name = call_ids.iter().find_map(|call_id| {
-                    if self.call_owners.get(call_id) == Some(&owner) {
-                        self.call_tool_names.get(call_id).cloned()
-                    } else {
-                        None
-                    }
-                });
+            } else if self.has_running_background() {
+                self.any_waiter = Some(wait);
+            } else if cancelled_owned {
+                let source_tool_name = call_ids
+                    .iter()
+                    .find_map(|id| self.call_tool_names.get(id).cloned());
                 cancelled.replies.push(
                     wait_error_reply(
                         wait.call_id.clone(),
@@ -2391,28 +2267,15 @@ impl WaitTracker {
                     ),
                 );
             } else {
-                self.any_waiters.insert(owner, wait);
+                self.any_waiter = Some(wait);
             }
         }
 
         cancelled
     }
 
-    fn interrupt_active_waits_for(
-        &mut self,
-        owner: &AgentId,
-        activation: &WaitActivation,
-    ) -> Vec<WaitReply> {
-        let targets: Vec<ToolCallId> = self
-            .waiters
-            .keys()
-            .filter(|target| {
-                self.waiters
-                    .get(*target)
-                    .is_some_and(|wait| &wait.owner == owner)
-            })
-            .cloned()
-            .collect();
+    fn interrupt_active_waits(&mut self, activation: &WaitActivation) -> Vec<WaitReply> {
+        let targets: Vec<ToolCallId> = self.waiters.keys().cloned().collect();
         let mut replies: Vec<WaitReply> = targets
             .into_iter()
             .filter_map(|target| {
@@ -2423,11 +2286,9 @@ impl WaitTracker {
             .collect();
         let exact_all_wait_ids: Vec<ToolCallId> = self
             .exact_all_waits
-            .iter()
-            .filter(|(id, wait)| {
-                &wait.request.owner == owner && !self.teardown_claims.contains_key(*id)
-            })
-            .map(|(wait_call_id, _)| wait_call_id.clone())
+            .keys()
+            .filter(|id| !self.teardown_claims.contains_key(*id))
+            .cloned()
             .collect();
         for wait_call_id in exact_all_wait_ids {
             if let Some(wait) = self.release_exact_all_wait(&wait_call_id) {
@@ -2448,7 +2309,7 @@ impl WaitTracker {
                 replies.push(reply);
             }
         }
-        if let Some(wait) = self.any_waiters.remove(owner) {
+        if let Some(wait) = self.any_waiter.take() {
             let reply = wait_interrupted_any_reply(wait.call_id.clone(), wait.tool_name.clone())
                 .with_activation(activation)
                 .with_settlement(
@@ -2463,13 +2324,12 @@ impl WaitTracker {
     }
 
     /// Resolve installed waits preempted or satisfied by one activating input.
-    pub(super) fn activate_waits_for(
+    pub(super) fn activate_waits(
         &mut self,
-        owner: &AgentId,
         activation: impl Into<WaitActivation>,
     ) -> Vec<WaitReply> {
         let activation = activation.into();
-        if let Some(claimed) = self.claimed_waits.get_mut(owner) {
+        if let Some(claimed) = self.claimed_wait.as_mut() {
             match claimed {
                 ClaimedWait::Exact {
                     target: _,
@@ -2486,8 +2346,8 @@ impl WaitTracker {
             }
             return Vec::new();
         }
-        let mut replies = self.interrupt_active_waits_for(owner, &activation);
-        if let Some(wait) = self.input_waiters.remove(owner) {
+        let mut replies = self.interrupt_active_waits(&activation);
+        if let Some(wait) = self.input_waiter.take() {
             let reply = wait_input_available_reply(
                 wait.request.call_id.clone(),
                 wait.request.tool_name.clone(),
@@ -2505,8 +2365,8 @@ impl WaitTracker {
     }
 
     /// Remove an input waiter without publishing a terminal reply.
-    pub(super) fn discard_input_wait_for(&mut self, owner: &AgentId) {
-        self.input_waiters.remove(owner);
+    pub(super) fn discard_input_wait(&mut self) {
+        self.input_waiter = None;
     }
 
     fn interrupted_exact_wait_reply(
@@ -2538,92 +2398,25 @@ impl WaitTracker {
     ///
     /// Returns every retired source or wait call ID so the harness can clear
     /// its corresponding outer tool tracking.
-    pub(super) fn discard_owner(&mut self, owner: &AgentId) -> Vec<ToolCallId> {
-        let mut call_ids: Vec<_> = self
-            .call_owners
-            .iter()
-            .filter_map(|(call_id, call_owner)| (call_owner == owner).then_some(call_id.clone()))
-            .collect();
-        call_ids.extend(
-            self.waiters
-                .values()
-                .filter_map(|wait| (&wait.owner == owner).then_some(wait.call_id.clone())),
-        );
-        let exact_all_wait_ids: Vec<_> = self
-            .exact_all_waits
-            .iter()
-            .filter(|(_, wait)| &wait.request.owner == owner)
-            .map(|(wait_call_id, _)| wait_call_id.clone())
-            .collect();
-        for wait_call_id in exact_all_wait_ids {
-            if let Some(wait) = self.release_exact_all_wait(&wait_call_id) {
-                call_ids.push(wait.request.call_id);
-            }
-        }
-        let pending_exact_all_wait_ids: Vec<_> = self
-            .pending_exact_all_commits
-            .iter()
-            .filter(|(_, wait)| &wait.request.owner == owner)
-            .map(|(wait_call_id, _)| wait_call_id.clone())
-            .collect();
-        for wait_call_id in pending_exact_all_wait_ids {
-            if let Some(wait) = self.pending_exact_all_commits.remove(&wait_call_id) {
-                for member in &wait.members {
-                    if self.exact_all_reservations.get(&member.call_ref) == Some(&wait_call_id) {
-                        self.exact_all_reservations.remove(&member.call_ref);
-                    }
-                }
-                call_ids.push(wait.request.call_id);
-            }
-        }
-        if let Some(wait) = self.any_waiters.remove(owner) {
-            call_ids.push(wait.call_id);
-        }
-        if let Some(wait) = self.input_waiters.remove(owner) {
-            call_ids.push(wait.request.call_id);
-        }
-        if let Some(wait) = self.claimed_waits.remove(owner) {
-            call_ids.push(wait.request().call_id.clone());
-        }
-        self.teardown_claims.retain(|id, claim| {
-            if &claim.request().owner == owner {
-                call_ids.push(id.clone());
-                false
-            } else {
-                true
-            }
-        });
-        self.waiters.retain(|_, wait| &wait.owner != owner);
+    pub(super) fn into_discarded_call_ids(self) -> Vec<ToolCallId> {
+        let mut call_ids: Vec<_> = self.call_tool_names.into_keys().collect();
+        call_ids.extend(self.waiters.into_values().map(|wait| wait.call_id));
+        call_ids.extend(self.exact_all_waits.into_keys());
+        call_ids.extend(self.pending_exact_all_commits.into_keys());
+        call_ids.extend(self.any_waiter.map(|wait| wait.call_id));
+        call_ids.extend(self.input_waiter.map(|wait| wait.request.call_id));
+        call_ids.extend(self.claimed_wait.map(|wait| wait.request().call_id.clone()));
+        call_ids.extend(self.teardown_claims.into_keys());
         call_ids.sort();
         call_ids.dedup();
-        for call_id in &call_ids {
-            self.calls.remove(call_id);
-            self.call_refs.remove(call_id);
-            self.remove_terminal_observation(call_id);
-            self.call_owners.remove(call_id);
-            self.call_tool_names.remove(call_id);
-            self.completed_membership.remove(call_id);
-            self.terminal_order.retain(|terminal| terminal != call_id);
-        }
-        if let Some(_queue) = self.completion_order_by_owner.remove(owner) {
-            for node in &_queue {
-                self.remove_released_completion(node.generation);
-            }
-            #[cfg(test)]
-            {
-                self.completion_nodes_retired += _queue.len();
-            }
-        }
         call_ids
     }
 
-    fn finish_any_waiter_if_no_candidates(&mut self, owner: &AgentId) -> Vec<WaitReply> {
-        if self.oldest_completed_for_owner(owner).is_some()
-            || self.has_running_background_for_owner(owner)
-        {
+    fn finish_any_waiter_if_no_candidates(&mut self) -> Vec<WaitReply> {
+        if self.oldest_completed().is_some() || self.has_running_background() {
             return Vec::new();
         }
-        let Some(wait) = self.any_waiters.remove(owner) else {
+        let Some(wait) = self.any_waiter.take() else {
             return Vec::new();
         };
         let reply = wait_error_reply(
@@ -2643,14 +2436,13 @@ impl WaitTracker {
 
     /// Return the oldest unconsumed background completion owned by an agent,
     /// lazily pruning tombstones only from that owner's FIFO front.
-    pub(super) fn oldest_completed_for_owner(&mut self, owner: &AgentId) -> Option<ToolCallId> {
-        self.oldest_completion_for_owner(owner)
-            .map(|selection| selection.call_id)
+    pub(super) fn oldest_completed(&mut self) -> Option<ToolCallId> {
+        self.oldest_completion().map(|selection| selection.call_id)
     }
 
-    fn oldest_completion_for_owner(&mut self, owner: &AgentId) -> Option<CompletionSelection> {
+    fn oldest_completion(&mut self) -> Option<CompletionSelection> {
         loop {
-            let queue = self.completion_order_by_owner.get(owner)?;
+            let queue = &self.completion_order;
             let mut first_stale = None;
             let mut selected = None;
             #[cfg(test)]
@@ -2662,7 +2454,7 @@ impl WaitTracker {
                 }
                 let live_current = self.completed_membership.get(&node.call_id)
                     == Some(&node.generation)
-                    && self.call_owners.get(&node.call_id) == Some(owner)
+                    && self.call_tool_names.contains_key(&node.call_id)
                     && self.is_completed(&node.call_id);
                 let reserved_generation = self
                     .exact_all_waits
@@ -2702,25 +2494,22 @@ impl WaitTracker {
                 return Some(selected);
             }
             let stale_index = first_stale?;
-            let queue = self
-                .completion_order_by_owner
-                .get_mut(owner)
-                .expect("scanned queue came from this owner");
-            queue.remove(stale_index);
+            self.completion_order.remove(stale_index);
+            if self.completion_order.is_empty() {
+                // Release peak FIFO capacity when the last tombstone retires.
+                self.completion_order = VecDeque::new();
+            }
             #[cfg(test)]
             {
                 self.completion_nodes_retired += 1;
             }
-            if queue.is_empty() {
-                self.completion_order_by_owner.remove(owner);
-            }
         }
     }
 
-    fn has_running_background_for_owner(&self, owner: &AgentId) -> bool {
+    fn has_running_background(&self) -> bool {
         self.calls.iter().any(|(call_id, state)| {
             matches!(state, WaitCallState::Backgrounded)
-                && self.call_owners.get(call_id) == Some(owner)
+                && self.call_tool_names.contains_key(call_id)
         })
     }
 
@@ -2728,20 +2517,17 @@ impl WaitTracker {
         if self.completed_membership.contains_key(&call_id) {
             return;
         }
-        let Some(owner) = self.call_owners.get(&call_id).cloned() else {
+        if !self.call_tool_names.contains_key(&call_id) {
             return;
-        };
+        }
         let generation = self.next_completion_generation;
         self.next_completion_generation = self.next_completion_generation.wrapping_successor();
         self.completed_membership
             .insert(call_id.clone(), generation);
-        self.completion_order_by_owner
-            .entry(owner)
-            .or_default()
-            .push_back(CompletionNode {
-                call_id,
-                generation,
-            });
+        self.completion_order.push_back(CompletionNode {
+            call_id,
+            generation,
+        });
     }
 
     fn remove_completed(&mut self, call_id: &ToolCallId) {
@@ -2783,7 +2569,6 @@ impl WaitTracker {
                 self.calls.remove(&retired);
                 self.call_refs.remove(&retired);
                 self.remove_terminal_observation(&retired);
-                self.call_owners.remove(&retired);
                 self.call_tool_names.remove(&retired);
             }
         }

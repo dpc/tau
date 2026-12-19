@@ -1,5 +1,7 @@
 //! Tests for runtime scheduling behavior.
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::harness::publication_completion::StartPersistenceFailureScope;
 use crate::harness::start_coordinator::{
@@ -4237,4 +4239,153 @@ fn wait_observation_classifies_invalid_and_unresolved_exact_arguments() {
                 ))
         );
     }
+}
+
+#[test]
+fn exact_wait_preemption_distinguishes_cancelled_wait_from_consumed_source() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    h.record_wait_background_result(
+        &cid,
+        &tau_proto::ToolBackgroundResult {
+            provider_content: Vec::new(),
+            captured_output: None,
+            call_id: "source".into(),
+            tool_name: ToolName::new("slow"),
+            tool_type: tau_proto::ToolType::Function,
+            result: CborValue::Text("done".to_owned()),
+            display: None,
+            originator: tau_proto::PromptOriginator::User,
+        },
+        None,
+    );
+    let exact = |id: &str, target: &str| AgentToolCall {
+        arguments: CborValue::Map(vec![(
+            CborValue::Text("tool_call_id".into()),
+            CborValue::Text(target.into()),
+        )]),
+        ..wait_no_args_call(id)
+    };
+    for id in ["consume", "already-consumed"] {
+        h.handle_wait_tool_call(&cid, &exact(id, "source"), ToolName::new("wait"))
+            .expect("wait");
+    }
+    h.record_wait_tool_cancelled(&cid, &HashSet::from(["cancelled-wait".into()]), None);
+    for (id, target) in [("unknown", "cancelled-wait"), ("interrupt", "source")] {
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .dispatch
+            .pending_prompts
+            .push_back(PendingPrompt::user("queued".into()));
+        h.handle_wait_tool_call(&cid, &exact(id, target), ToolName::new("wait"))
+            .expect("preemptible wait");
+    }
+    assert!(event_log_contains_any_source(
+        &h,
+        |event| matches!(event, Event::ToolError(error) if error.call_id.as_str() == "already-consumed" && error.message == "already-consumed")
+    ));
+    assert!(event_log_contains_any_source(
+        &h,
+        |event| matches!(event, Event::ToolError(error)
+        if error.call_id.as_str()=="unknown" && tau_proto::ToolResponse::from_cbor(error.details.as_ref().expect("diagnostic")).body == "unknown tool call: `cancelled-wait`")
+    ));
+    assert!(event_log_contains_any_source(
+        &h,
+        |event| matches!(event, Event::ToolResult(result)
+        if result.call_id.as_str() == "interrupt" && tau_proto::ToolResponse::from_cbor(&result.result).headers.iter().any(|header| header.key == "interrupted"))
+    ));
+}
+
+#[test]
+fn wait_preemption_separates_readiness_from_observed_identity() {
+    use crate::agent::{DeliveryDeadlineKind, PendingMessageWake, PendingMessageWakeSource};
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let check = |h: &Harness, ready, identity| {
+        let kind = DeliveryDeadlineKind::WaitTool;
+        assert_eq!(
+            h.has_pending_wait_preempting_prompt_filtered(&cid, &HashSet::new(), kind, false),
+            ready
+        );
+        assert_eq!(
+            h.pending_wait_preempting_activation_filtered(&cid, &HashSet::new(), kind, false),
+            identity
+        );
+    };
+    let future = || {
+        Some(
+            DeliverySchedule::new(
+                Instant::now() + Duration::from_secs(3600),
+                NotificationDeliveryPolicy::from_millis(0, 10, 10).expect("policy"),
+            )
+            .expect("schedule"),
+        )
+    };
+    let mut prompt = PendingPrompt::internal("later".into());
+    prompt.delivery_schedule = future();
+    prompt.activation_observation = Some(tau_proto::ObservationId::random());
+    let dispatch = &mut h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch;
+    dispatch.pending_prompts.push_back(prompt);
+    let wake = |activation_observation, delivery_schedule| PendingMessageWake {
+        ui_context_item: None,
+        source: PendingMessageWakeSource::MessageFact {
+            durable_event_seq: tau_core::PersistedAgentEventSeq::new(1),
+            identity: None,
+        },
+        node_id: None,
+        activation_observation,
+        source_observation: None,
+        delivery_schedule,
+    };
+    dispatch
+        .pending_message_wakes
+        .push_back(wake(Some(tau_proto::ObservationId::random()), future()));
+    check(&h, false, None);
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch
+        .pending_replay_activation = true;
+    check(&h, true, None);
+    let dispatch = &mut h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch;
+    dispatch.pending_replay_activation = false;
+    dispatch
+        .pending_prompts
+        .push_back(PendingPrompt::user("unobserved".into()));
+    check(&h, true, None);
+    let dispatch = &mut h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch;
+    dispatch.pending_message_wakes.push_back(wake(None, None));
+    dispatch
+        .pending_message_wakes
+        .push_back(wake(Some(tau_proto::ObservationId::random()), None));
+    let mut prompt = PendingPrompt::user("observed".into());
+    let observation = tau_proto::ObservationId::random();
+    prompt.activation_observation = Some(observation);
+    dispatch.pending_prompts.push_back(prompt);
+    check(&h, true, Some(observation));
 }

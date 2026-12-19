@@ -3,6 +3,7 @@ use std::path::Path;
 use tau_config::settings::WaitTimeoutMinutes;
 use tau_proto::ToolType;
 
+use super::super::SubagentToolState;
 use super::super::wait_activation::WaitActivationSource;
 use super::*;
 
@@ -26,7 +27,6 @@ fn invalid_wait_renders_identifier_and_diagnostic_payload() {
     ]);
     let reply = tracker
         .handle_wait_invoke(
-            &conv("owner"),
             "invalid-wait".into(),
             ToolName::new("wait"),
             &arguments,
@@ -186,9 +186,8 @@ fn background_error(
     }
 }
 
-fn start_wait_any(tracker: &mut WaitTracker, owner: &AgentId, call_id: &str) -> WaitStart {
+fn start_wait_any(tracker: &mut WaitTracker, call_id: &str) -> WaitStart {
     tracker.handle_wait_invoke(
-        owner,
         call_id.into(),
         wait_tool_name(),
         &wait_args_empty(),
@@ -198,12 +197,10 @@ fn start_wait_any(tracker: &mut WaitTracker, owner: &AgentId, call_id: &str) -> 
 
 fn start_wait_exact(
     tracker: &mut WaitTracker,
-    owner: &AgentId,
     wait_call_id: &str,
     target_call_id: &str,
 ) -> WaitStart {
     tracker.handle_wait_invoke(
-        owner,
         wait_call_id.into(),
         wait_tool_name(),
         &wait_args_exact(target_call_id),
@@ -213,12 +210,10 @@ fn start_wait_exact(
 
 fn start_wait_all(
     tracker: &mut WaitTracker,
-    owner: &AgentId,
     wait_call_id: &str,
     target_call_ids: &[&str],
 ) -> WaitStart {
     tracker.handle_wait_invoke(
-        owner,
         wait_call_id.into(),
         wait_tool_name(),
         &wait_args_all(target_call_ids),
@@ -226,14 +221,13 @@ fn start_wait_all(
     )
 }
 
-fn track_call(tracker: &mut WaitTracker, owner: &AgentId, call_id: &str, reference: ToolCallRef) {
+fn track_call(tracker: &mut WaitTracker, call_id: &str, reference: ToolCallRef) {
     tracker.reset_call_ref(call_id.into(), reference);
-    tracker.record_tool_invoke(call_id.into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke(call_id.into(), slow_tool_name());
 }
 
-fn start_wait_input(tracker: &mut WaitTracker, owner: &AgentId, call_id: &str) -> WaitStart {
+fn start_wait_input(tracker: &mut WaitTracker, call_id: &str) -> WaitStart {
     tracker.handle_wait_invoke(
-        owner,
         call_id.into(),
         wait_tool_name(),
         &wait_args_input(1),
@@ -252,32 +246,19 @@ fn call_ref(byte: u8, item_index: u32) -> ToolCallRef {
 /// only its small normal-returned tombstone.
 #[test]
 fn unclaimed_foreground_terminals_remain_borrowed_and_normal_returned() {
-    let owner = conv("main");
     let payload = "large terminal payload".repeat(4 * 1024);
     let result = foreground_result("result", &payload);
     let error = foreground_error("error", &payload);
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke(
-        result.call_id.clone(),
-        result.tool_name.clone(),
-        owner.clone(),
-    );
-    tracker.record_tool_invoke(
-        error.call_id.clone(),
-        error.tool_name.clone(),
-        owner.clone(),
-    );
+    tracker.record_tool_invoke(result.call_id.clone(), result.tool_name.clone());
+    tracker.record_tool_invoke(error.call_id.clone(), error.tool_name.clone());
 
     assert!(
         tracker
-            .record_tool_result(&result, owner.clone(), observation())
+            .record_tool_result(&result, observation())
             .is_empty()
     );
-    assert!(
-        tracker
-            .record_tool_error(&error, owner, observation())
-            .is_empty()
-    );
+    assert!(tracker.record_tool_error(&error, observation()).is_empty());
 
     assert_eq!(result.result, CborValue::Text(payload.clone()));
     assert_eq!(result.provider_content.len(), 1);
@@ -296,38 +277,32 @@ fn unclaimed_foreground_terminals_remain_borrowed_and_normal_returned() {
 /// must remain the rollback winner even if activating input arrives afterward.
 #[test]
 fn compaction_claim_rollback_preserves_first_exact_completion_winner() {
-    let owner = conv("main");
     let target: ToolCallId = "claimed-target".into();
     let wait_call: ToolCallId = "claimed-exact-wait".into();
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke(target.clone(), slow_tool_name(), owner.clone());
-    tracker.record_tool_result(
-        &background_placeholder(target.as_str()),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_invoke(target.clone(), slow_tool_name());
+    tracker.record_tool_result(&background_placeholder(target.as_str()), observation());
     assert!(
-        start_wait_exact(&mut tracker, &owner, wait_call.as_str(), target.as_str())
+        start_wait_exact(&mut tracker, wait_call.as_str(), target.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
 
     assert!(
         tracker
             .record_background_result(
                 &background_result(target.as_str(), "completed first"),
-                owner.clone(),
                 observation(),
             )
             .is_empty()
     );
     assert!(
         tracker
-            .activate_waits_for(&owner, tau_proto::ObservationId::random())
+            .activate_waits(tau_proto::ObservationId::random())
             .is_empty()
     );
-    let replies = tracker.rollback_manual_compaction_claim(&owner, &wait_call);
+    let replies = tracker.rollback_manual_compaction_claim(&wait_call);
 
     assert_eq!(replies.len(), 1);
     assert!(matches!(
@@ -343,27 +318,21 @@ fn compaction_claim_rollback_preserves_first_exact_completion_winner() {
 /// that source's passive notification instead of leaving it suppressed.
 #[test]
 fn compaction_claim_cancellation_unsuppresses_completed_exact_source() {
-    let owner = conv("main");
     let target: ToolCallId = "claimed-completed-target".into();
     let wait_call: ToolCallId = "claimed-cancelled-wait".into();
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke(target.clone(), slow_tool_name(), owner.clone());
-    tracker.record_tool_result(
-        &background_placeholder(target.as_str()),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_invoke(target.clone(), slow_tool_name());
+    tracker.record_tool_result(&background_placeholder(target.as_str()), observation());
     assert!(
-        start_wait_exact(&mut tracker, &owner, wait_call.as_str(), target.as_str())
+        start_wait_exact(&mut tracker, wait_call.as_str(), target.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
     assert!(
         tracker
             .record_background_result(
                 &background_result(target.as_str(), "source completed"),
-                owner,
                 observation(),
             )
             .is_empty()
@@ -379,51 +348,41 @@ fn compaction_claim_cancellation_unsuppresses_completed_exact_source() {
 /// call identity for the harness's outer tracking cleanup.
 #[test]
 fn owner_teardown_retires_claimed_wait() {
-    let owner = conv("main");
     let target: ToolCallId = "claimed-teardown-target".into();
     let wait_call: ToolCallId = "claimed-teardown-wait".into();
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke(target.clone(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke(target.clone(), slow_tool_name());
     assert!(
-        start_wait_exact(&mut tracker, &owner, wait_call.as_str(), target.as_str())
+        start_wait_exact(&mut tracker, wait_call.as_str(), target.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
-    assert!(tracker.installed_wait_kind(&owner).is_some());
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
+    assert!(tracker.installed_wait_kind().is_some());
 
-    let retired = tracker.discard_owner(&owner);
-
+    let retired = tracker.into_discarded_call_ids();
     assert!(retired.contains(&wait_call));
-    assert!(tracker.installed_wait_kind(&owner).is_none());
-    assert!(!tracker.wait_claimed_for_manual_compaction(&owner, &wait_call));
 }
 
 /// A background error racing a claimed exact wait has the same notification
 /// restoration contract as a successful source completion.
 #[test]
 fn compaction_claim_cancellation_unsuppresses_errored_exact_source() {
-    let owner = conv("main");
     let target: ToolCallId = "claimed-errored-target".into();
     let wait_call: ToolCallId = "claimed-error-wait".into();
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke(target.clone(), slow_tool_name(), owner.clone());
-    tracker.record_tool_result(
-        &background_placeholder(target.as_str()),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_invoke(target.clone(), slow_tool_name());
+    tracker.record_tool_result(&background_placeholder(target.as_str()), observation());
     assert!(
-        start_wait_exact(&mut tracker, &owner, wait_call.as_str(), target.as_str())
+        start_wait_exact(&mut tracker, wait_call.as_str(), target.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
     assert!(
         tracker
             .record_background_error(
                 &background_error(target.as_str(), "source failed", None),
-                owner,
                 observation(),
                 BackgroundErrorOutcome::Error,
             )
@@ -440,22 +399,17 @@ fn compaction_claim_cancellation_unsuppresses_errored_exact_source() {
 /// without consuming or cancelling their running background source.
 #[test]
 fn compaction_claim_cancels_bare_wait_without_source_consumption() {
-    let owner = conv("main");
     let target: ToolCallId = "claimed-bare-target".into();
     let wait_call: ToolCallId = "claimed-bare-wait".into();
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke(target.clone(), slow_tool_name(), owner.clone());
-    tracker.record_tool_result(
-        &background_placeholder(target.as_str()),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_invoke(target.clone(), slow_tool_name());
+    tracker.record_tool_result(&background_placeholder(target.as_str()), observation());
     assert!(
-        start_wait_any(&mut tracker, &owner, wait_call.as_str())
+        start_wait_any(&mut tracker, wait_call.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
 
     let cancelled = tracker.record_tool_cancelled(&HashSet::from([wait_call.clone()]), None);
 
@@ -468,19 +422,18 @@ fn compaction_claim_cancels_bare_wait_without_source_consumption() {
 /// input waiter exactly once if cancellation append rolls back.
 #[test]
 fn compaction_claim_rollback_replays_activation_winner() {
-    let owner = conv("main");
     let wait_call: ToolCallId = "claimed-input-activation".into();
     let mut tracker = WaitTracker::default();
     assert!(
-        start_wait_input(&mut tracker, &owner, wait_call.as_str())
+        start_wait_input(&mut tracker, wait_call.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
     let activation = tau_proto::ObservationId::random();
-    assert!(tracker.activate_waits_for(&owner, activation).is_empty());
+    assert!(tracker.activate_waits(activation).is_empty());
 
-    let replies = tracker.rollback_manual_compaction_claim(&owner, &wait_call);
+    let replies = tracker.rollback_manual_compaction_claim(&wait_call);
 
     assert_eq!(replies.len(), 1);
     assert!(matches!(
@@ -499,21 +452,20 @@ fn compaction_claim_rollback_replays_activation_winner() {
 /// rollback restores the waiter and its first timeout winner.
 #[test]
 fn compaction_claim_rollback_replays_timeout_winner() {
-    let owner = conv("main");
     let wait_call: ToolCallId = "claimed-input-timeout".into();
     let mut tracker = WaitTracker::default();
     assert!(
-        start_wait_input(&mut tracker, &owner, wait_call.as_str())
+        start_wait_input(&mut tracker, wait_call.as_str())
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
+    assert!(tracker.claim_wait_for_manual_compaction(&wait_call));
     let deadline = tracker
         .next_input_wait_deadline()
         .expect("claimed deadline remains scheduled");
     assert!(tracker.expire_input_waits(deadline).is_empty());
 
-    let replies = tracker.rollback_manual_compaction_claim(&owner, &wait_call);
+    let replies = tracker.rollback_manual_compaction_claim(&wait_call);
 
     assert_eq!(replies.len(), 1);
     assert!(matches!(
@@ -532,10 +484,9 @@ fn compaction_claim_rollback_replays_timeout_winner() {
 /// cannot grow every correlation map without bound.
 #[test]
 fn terminal_wait_correlation_is_bounded() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     let active: ToolCallId = "active".into();
-    tracker.record_tool_invoke(active.clone(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke(active.clone(), slow_tool_name());
 
     for index in 0..(MAX_WAIT_TERMINAL_TOMBSTONES + 17) {
         let call_id: ToolCallId = format!("finished-{index}").into();
@@ -545,7 +496,6 @@ fn terminal_wait_correlation_is_bounded() {
         tracker
             .terminal_observations
             .insert(call_id.clone(), tau_proto::ObservationId::random());
-        tracker.call_owners.insert(call_id.clone(), owner.clone());
         tracker
             .call_tool_names
             .insert(call_id.clone(), slow_tool_name());
@@ -559,7 +509,6 @@ fn terminal_wait_correlation_is_bounded() {
         tracker.terminal_observations.len(),
         MAX_WAIT_TERMINAL_TOMBSTONES
     );
-    assert_eq!(tracker.call_owners.len(), MAX_WAIT_TERMINAL_TOMBSTONES + 1);
     assert_eq!(
         tracker.call_tool_names.len(),
         MAX_WAIT_TERMINAL_TOMBSTONES + 1
@@ -575,10 +524,11 @@ fn terminal_wait_correlation_is_bounded() {
 #[test]
 fn discarded_background_correlation_is_fully_retired() {
     let owner = conv("side");
-    let mut tracker = WaitTracker::default();
+    let mut state = SubagentToolState::default();
     for index in 0..2048 {
+        let tracker = state.tracker_mut(&owner);
         let call_id: ToolCallId = format!("discarded-{index}").into();
-        tracker.record_tool_invoke(call_id.clone(), slow_tool_name(), owner.clone());
+        tracker.record_tool_invoke(call_id.clone(), slow_tool_name());
         tracker
             .call_refs
             .insert(call_id.clone(), call_ref((index % 251) as u8, 0));
@@ -589,17 +539,9 @@ fn discarded_background_correlation_is_fully_retired() {
             .calls
             .insert(call_id.clone(), WaitCallState::Backgrounded);
         tracker.push_completed(call_id.clone());
-        tracker.discard_owner(&owner);
+        assert_eq!(state.discard_owner(&owner), vec![call_id]);
+        assert!(!state.by_owner.contains_key(&owner));
     }
-
-    assert!(tracker.calls.is_empty());
-    assert!(tracker.call_refs.is_empty());
-    assert!(tracker.terminal_observations.is_empty());
-    assert!(tracker.call_owners.is_empty());
-    assert!(tracker.call_tool_names.is_empty());
-    assert!(tracker.completion_order_by_owner.is_empty());
-    assert!(tracker.completed_membership.is_empty());
-    assert!(tracker.terminal_order.is_empty());
 }
 
 /// Unloading one agent retires all of its source calls and every installed wait
@@ -608,81 +550,46 @@ fn discarded_background_correlation_is_fully_retired() {
 fn discarded_owner_retires_source_exact_bare_and_input_wait_state() {
     let owner = conv("side");
     let other = conv("other");
-    let mut tracker = WaitTracker::default();
-    for (call_id, call_owner) in [
-        ("source", owner.clone()),
-        ("wait-exact", owner.clone()),
-        ("wait-bare", owner.clone()),
-        ("wait-input", owner.clone()),
-        ("other-source", other.clone()),
-    ] {
-        tracker.record_tool_invoke(call_id.into(), slow_tool_name(), call_owner);
-    }
-    tracker.calls.insert(
-        "source".into(),
-        WaitCallState::Completed {
-            phase: ToolSourcePhase::Background,
-            outcome: ToolCompletionOutcome::Completed,
-        },
-    );
-    tracker.push_completed("source".into());
-    let wait = |call_id: &str, wait_owner: AgentId| WaitRequest {
+    let mut state = SubagentToolState::default();
+    let tracker = state.tracker_mut(&owner);
+    tracker.record_tool_invoke("source".into(), slow_tool_name());
+    let wait = |call_id: &str| WaitRequest {
         bare: false,
         call_id: call_id.into(),
         tool_name: wait_tool_name(),
-        owner: wait_owner,
         display_args: String::new(),
         call_ref: Some(call_ref(1, 0)),
         wait_observation: observation(),
         registration: observation(),
         complete_only: false,
     };
-    tracker
-        .waiters
-        .insert("source".into(), wait("wait-exact", owner.clone()));
-    tracker
-        .any_waiters
-        .insert(owner.clone(), wait("wait-bare", owner.clone()));
-    tracker.input_waiters.insert(
-        owner.clone(),
-        InputWaitRequest {
-            request: wait("wait-input", owner.clone()),
-            deadline: Instant::now() + Duration::from_secs(60),
-        },
+    tracker.waiters.insert("source".into(), wait("wait-exact"));
+    tracker.any_waiter = Some(wait("wait-bare"));
+    tracker.input_waiter = Some(InputWaitRequest {
+        request: wait("wait-input"),
+        deadline: Instant::now() + Duration::from_secs(60),
+    });
+    let tracker = state.tracker_mut(&other);
+    tracker.record_tool_invoke("other-source".into(), slow_tool_name());
+    tracker.any_waiter = Some(wait("other-wait"));
+    assert_eq!(
+        state.discard_owner(&owner),
+        ["source", "wait-bare", "wait-exact", "wait-input"].map(ToolCallId::from)
     );
-    tracker
-        .any_waiters
-        .insert(other.clone(), wait("other-wait", other.clone()));
-
-    let retired = tracker.discard_owner(&owner);
-
-    for call_id in ["source", "wait-exact", "wait-bare", "wait-input"] {
-        assert!(retired.contains(&ToolCallId::from(call_id)));
-        assert!(!tracker.calls.contains_key(call_id));
-        assert!(!tracker.call_owners.contains_key(call_id));
-        assert!(!tracker.call_refs.contains_key(call_id));
-        assert!(!tracker.terminal_observations.contains_key(call_id));
-    }
-    assert!(tracker.waiters.is_empty());
-    assert!(!tracker.any_waiters.contains_key(&owner));
-    assert!(!tracker.input_waiters.contains_key(&owner));
-    assert!(tracker.calls.contains_key("other-source"));
-    assert!(tracker.any_waiters.contains_key(&other));
+    assert!(state.tracker(&other).owns_call(&"other-source".into()));
+    assert!(state.tracker(&other).any_waiter.is_some());
 }
 
 /// Provider-declared exact, next-background, and activating-input waits retain
 /// exact references and allocate registration identity only when installed.
 #[test]
 fn installed_wait_modes_emit_exact_registration_metadata() {
-    let owner = conv("main");
-
     let mut exact = WaitTracker::default();
-    exact.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    exact.record_tool_invoke("source".into(), slow_tool_name());
     exact.call_refs.insert("source".into(), call_ref(1, 0));
     exact.call_refs.insert("wait-exact".into(), call_ref(2, 1));
     let wait_observation = tau_proto::ObservationId::from_bytes([41; 16]);
     let start = exact.handle_wait_invoke(
-        &owner,
         "wait-exact".into(),
         wait_tool_name(),
         &wait_args_exact("source"),
@@ -700,12 +607,12 @@ fn installed_wait_modes_emit_exact_registration_metadata() {
     assert_eq!(exact.waiters["source"].registration, Some(registration_id));
 
     let mut any = WaitTracker::default();
-    any.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    any.record_tool_invoke("source".into(), slow_tool_name());
     any.call_refs.insert("source".into(), call_ref(3, 0));
     any.calls
         .insert("source".into(), WaitCallState::Backgrounded);
     any.call_refs.insert("wait-any".into(), call_ref(4, 1));
-    let start = start_wait_any(&mut any, &owner, "wait-any");
+    let start = start_wait_any(&mut any, "wait-any");
     assert_eq!(
         start.registration.expect("any registration").1.mode,
         tau_proto::ToolWaitMode::NextBackground
@@ -713,7 +620,7 @@ fn installed_wait_modes_emit_exact_registration_metadata() {
 
     let mut input = WaitTracker::default();
     input.call_refs.insert("wait-input".into(), call_ref(5, 2));
-    let start = start_wait_input(&mut input, &owner, "wait-input");
+    let start = start_wait_input(&mut input, "wait-input");
     assert_eq!(
         start.registration.expect("input registration").1.mode,
         tau_proto::ToolWaitMode::ActivatingInput {
@@ -725,7 +632,7 @@ fn installed_wait_modes_emit_exact_registration_metadata() {
         .call_refs
         .insert("wait-rejected".into(), call_ref(6, 3));
     assert!(
-        start_wait_exact(&mut exact, &owner, "wait-rejected", "missing")
+        start_wait_exact(&mut exact, "wait-rejected", "missing")
             .registration
             .is_none()
     );
@@ -735,22 +642,16 @@ fn installed_wait_modes_emit_exact_registration_metadata() {
 /// declaration and canonical terminal occurrences.
 #[test]
 fn immediate_completion_settlement_keeps_fixed_durable_endpoints() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("source".into(), slow_tool_name());
     tracker.call_refs.insert("source".into(), call_ref(1, 0));
-    tracker.record_tool_result(&background_placeholder("source"), owner.clone(), None);
+    tracker.record_tool_result(&background_placeholder("source"), None);
     let terminal = tau_proto::ObservationId::from_bytes([42; 16]);
-    tracker.record_background_result(
-        &background_result("source", "done"),
-        owner.clone(),
-        Some(terminal),
-    );
+    tracker.record_background_result(&background_result("source", "done"), Some(terminal));
     tracker.call_refs.insert("wait".into(), call_ref(2, 0));
     let wait_observation = tau_proto::ObservationId::from_bytes([43; 16]);
     let reply = tracker
         .handle_wait_invoke(
-            &owner,
             "wait".into(),
             wait_tool_name(),
             &wait_args_exact("source"),
@@ -779,15 +680,13 @@ fn immediate_completion_settlement_keeps_fixed_durable_endpoints() {
 /// completion lacking durable source correlation deliberately emits none.
 #[test]
 fn registered_and_unavailable_completion_settlements_are_explicit() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("source".into(), slow_tool_name());
     tracker.call_refs.insert("source".into(), call_ref(1, 0));
-    tracker.record_tool_result(&background_placeholder("source"), owner.clone(), None);
+    tracker.record_tool_result(&background_placeholder("source"), None);
     tracker.call_refs.insert("wait".into(), call_ref(2, 0));
     let wait_observation = tau_proto::ObservationId::from_bytes([44; 16]);
     let start = tracker.handle_wait_invoke(
-        &owner,
         "wait".into(),
         wait_tool_name(),
         &wait_args_exact("source"),
@@ -796,11 +695,7 @@ fn registered_and_unavailable_completion_settlements_are_explicit() {
     let registration = start.registration.expect("registration").0;
     let terminal = tau_proto::ObservationId::from_bytes([45; 16]);
     let reply = tracker
-        .record_background_result(
-            &background_result("source", "done"),
-            owner.clone(),
-            Some(terminal),
-        )
+        .record_background_result(&background_result("source", "done"), Some(terminal))
         .pop()
         .expect("registered completion");
     assert!(matches!(
@@ -823,18 +718,17 @@ fn registered_and_unavailable_completion_settlements_are_explicit() {
     ));
 
     let mut unavailable = WaitTracker::default();
-    unavailable.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
-    unavailable.record_tool_result(&background_placeholder("source"), owner.clone(), None);
+    unavailable.record_tool_invoke("source".into(), slow_tool_name());
+    unavailable.record_tool_result(&background_placeholder("source"), None);
     unavailable.call_refs.insert("wait".into(), call_ref(3, 0));
     unavailable.handle_wait_invoke(
-        &owner,
         "wait".into(),
         wait_tool_name(),
         &wait_args_exact("source"),
         observation(),
     );
     let reply = unavailable
-        .record_background_result(&background_result("source", "done"), owner, None)
+        .record_background_result(&background_result("source", "done"), None)
         .pop()
         .expect("uncorrelated completion reply");
     assert!(reply.settlement.is_none());
@@ -948,7 +842,6 @@ fn wait_tool_schema_does_not_require_tool_call_id() {
 /// under the `wait` name made the transcript claim e.g. `wait cargo test`.
 #[test]
 fn wait_result_display_uses_wait_descriptor_with_source_tool_name() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     let source_display = ToolUseState {
         args: "cargo test".to_owned(),
@@ -977,17 +870,13 @@ fn wait_result_display_uses_wait_descriptor_with_source_tool_name() {
                     display: Some(source_display),
                     originator: tau_proto::PromptOriginator::User,
                 },
-                owner.clone(),
                 observation()
             )
             .is_empty()
     );
 
-    let (result, display) = reply_result_with_display(start_reply(start_wait_any(
-        &mut tracker,
-        &owner,
-        "wait-shell",
-    )));
+    let (result, display) =
+        reply_result_with_display(start_reply(start_wait_any(&mut tracker, "wait-shell")));
     assert_eq!(
         cbor_map_text(&result, ORIGINAL_TOOL_CALL_ID_HEADER),
         Some("bg-shell")
@@ -1057,7 +946,7 @@ fn wait_args_reject_non_text_property_names() {
 #[test]
 fn no_arg_wait_without_candidates_has_actionable_input_guidance() {
     let mut tracker = WaitTracker::default();
-    let reply = start_reply(start_wait_any(&mut tracker, &conv("main"), "wait-empty"));
+    let reply = start_reply(start_wait_any(&mut tracker, "wait-empty"));
     assert_eq!(reply_error(reply).0, NO_BACKGROUND_WAIT_CANDIDATES);
 }
 
@@ -1097,16 +986,11 @@ fn public_wait_timeout_normalization_rejects_unknown_properties() {
 /// queued completion for a later valid bare wait by the same owner.
 #[test]
 fn invalid_wait_arguments_do_not_consume_queued_completion() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("build".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("build".into(), slow_tool_name());
     assert!(
         tracker
-            .record_background_result(
-                &background_result("build", "done"),
-                owner.clone(),
-                observation()
-            )
+            .record_background_result(&background_result("build", "done"), observation())
             .is_empty()
     );
 
@@ -1115,7 +999,6 @@ fn invalid_wait_arguments_do_not_consume_queued_completion() {
         CborValue::Text("build".to_owned()),
     )]);
     let rejected = tracker.handle_wait_invoke(
-        &owner,
         "invalid-wait".into(),
         wait_tool_name(),
         &invalid_arguments,
@@ -1126,11 +1009,7 @@ fn invalid_wait_arguments_do_not_consume_queued_completion() {
         "unsupported wait argument `tool_cal_id`"
     );
 
-    let result = reply_result(start_reply(start_wait_any(
-        &mut tracker,
-        &owner,
-        "valid-wait",
-    )));
+    let result = reply_result(start_reply(start_wait_any(&mut tracker, "valid-wait")));
     assert_eq!(
         cbor_map_text(&result, ORIGINAL_TOOL_CALL_ID_HEADER),
         Some("build")
@@ -1240,10 +1119,8 @@ fn wait_args_parse_explicit_input_mode_and_reject_ambiguous_forms() {
 #[test]
 fn default_input_wait_floor_preserves_early_activation() {
     let now = Instant::now();
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
     let start = tracker.handle_wait_invoke_at(
-        &owner,
         "wait-floor".into(),
         wait_tool_name(),
         &wait_args_input(1),
@@ -1256,7 +1133,7 @@ fn default_input_wait_floor_preserves_early_activation() {
         tracker.next_input_wait_deadline(),
         Some(now + Duration::from_secs(60))
     );
-    let replies = tracker.activate_waits_for(&owner, tau_proto::ObservationId::random());
+    let replies = tracker.activate_waits(tau_proto::ObservationId::random());
     assert_eq!(replies.len(), 1);
     let (result, display) =
         reply_result_with_display(replies.into_iter().next().expect("activation reply"));
@@ -1276,7 +1153,6 @@ fn default_input_wait_floor_preserves_early_activation() {
 #[test]
 fn configured_input_wait_bounds_clamp_both_ends_without_affecting_background_waits() {
     let now = Instant::now();
-    let owner = conv("owner");
     let mut tracker = WaitTracker::with_input_wait_timeout_bounds(
         WaitTimeoutBounds::new(
             WaitTimeoutMinutes::new(7).expect("positive minimum"),
@@ -1288,7 +1164,6 @@ fn configured_input_wait_bounds_clamp_both_ends_without_affecting_background_wai
     assert!(
         tracker
             .handle_wait_invoke_at(
-                &owner,
                 "wait-low".into(),
                 wait_tool_name(),
                 &wait_args_input(1),
@@ -1304,7 +1179,7 @@ fn configured_input_wait_bounds_clamp_both_ends_without_affecting_background_wai
     );
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, tau_proto::ObservationId::random())
+            .activate_waits(tau_proto::ObservationId::random())
             .len(),
         1
     );
@@ -1312,7 +1187,6 @@ fn configured_input_wait_bounds_clamp_both_ends_without_affecting_background_wai
     assert!(
         tracker
             .handle_wait_invoke_at(
-                &owner,
                 "wait-high".into(),
                 wait_tool_name(),
                 &wait_args_input(10),
@@ -1328,7 +1202,6 @@ fn configured_input_wait_bounds_clamp_both_ends_without_affecting_background_wai
     );
 
     let background = start_reply(tracker.handle_wait_invoke_at(
-        &owner,
         "wait-background".into(),
         wait_tool_name(),
         &wait_args_empty(),
@@ -1347,19 +1220,21 @@ fn configured_input_wait_bounds_clamp_both_ends_without_affecting_background_wai
 fn activating_input_wakes_only_target_owned_waits() {
     let owner = conv("owner");
     let other = conv("other");
-    let mut tracker = WaitTracker::default();
+    let mut state = SubagentToolState::default();
     assert!(
-        start_wait_input(&mut tracker, &owner, "input-owner")
+        start_wait_input(state.tracker_mut(&owner), "input-owner")
             .reply
             .is_none()
     );
     assert!(
-        start_wait_input(&mut tracker, &other, "input-other")
+        start_wait_input(state.tracker_mut(&other), "input-other")
             .reply
             .is_none()
     );
 
-    let replies = tracker.activate_waits_for(&owner, tau_proto::ObservationId::random());
+    let replies = state
+        .tracker_mut(&owner)
+        .activate_waits(tau_proto::ObservationId::random());
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].wait_call_id.as_str(), "input-owner");
     let (result, display) =
@@ -1375,7 +1250,9 @@ fn activating_input_wakes_only_target_owned_waits() {
     assert_eq!(display.args, "1m");
     assert_eq!(display.status, ToolUseStatus::Success);
 
-    let other_replies = tracker.activate_waits_for(&other, tau_proto::ObservationId::random());
+    let other_replies = state
+        .tracker_mut(&other)
+        .activate_waits(tau_proto::ObservationId::random());
     assert_eq!(other_replies.len(), 1);
     assert_eq!(other_replies[0].wait_call_id.as_str(), "input-other");
 }
@@ -1385,13 +1262,12 @@ fn activating_input_wakes_only_target_owned_waits() {
 #[test]
 fn activating_input_interruption_results_use_typed_headers() {
     let activation = tau_proto::ObservationId::from_bytes([42; 16]);
-    let owner = conv("owner");
     let mut exact = WaitTracker::default();
-    exact.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
-    let exact_reply = start_wait_exact(&mut exact, &owner, "wait-exact", "source");
+    exact.record_tool_invoke("source".into(), slow_tool_name());
+    let exact_reply = start_wait_exact(&mut exact, "wait-exact", "source");
     assert!(exact_reply.reply.is_none());
     let exact_reply = exact
-        .activate_waits_for(&owner, activation)
+        .activate_waits(activation)
         .pop()
         .expect("exact wait interruption");
     assert_eq!(
@@ -1400,12 +1276,12 @@ fn activating_input_interruption_results_use_typed_headers() {
     );
 
     let mut any = WaitTracker::default();
-    any.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    any.record_tool_invoke("source".into(), slow_tool_name());
     any.calls
         .insert("source".into(), WaitCallState::Backgrounded);
-    assert!(start_wait_any(&mut any, &owner, "wait-any").reply.is_none());
+    assert!(start_wait_any(&mut any, "wait-any").reply.is_none());
     let any_reply = any
-        .activate_waits_for(&owner, activation)
+        .activate_waits(activation)
         .pop()
         .expect("bare wait interruption");
     assert_eq!(
@@ -1456,27 +1332,26 @@ fn interrupted_wait_ui_distinguishes_all_modes_without_source_payload() {
 /// or including an activating payload.
 #[test]
 fn interrupted_wait_receipt_preserves_actual_cause() {
-    let owner = conv("owner");
     let activation = WaitActivation {
         observation: tau_proto::ObservationId::from_bytes([42; 16]),
         source: WaitActivationSource::PartialToolOutput("unrelated-source".into()),
     };
     for (plural, claimed) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut tracker = WaitTracker::default();
-        track_call(&mut tracker, &owner, "target", call_ref(1, 0));
+        track_call(&mut tracker, "target", call_ref(1, 0));
         let start = if plural {
-            start_wait_all(&mut tracker, &owner, "wait", &["target"])
+            start_wait_all(&mut tracker, "wait", &["target"])
         } else {
-            start_wait_exact(&mut tracker, &owner, "wait", "target")
+            start_wait_exact(&mut tracker, "wait", "target")
         };
         assert!(start.reply.is_none());
         if claimed {
-            assert!(tracker.claim_wait_for_manual_compaction(&owner, &"wait".into()));
+            assert!(tracker.claim_wait_for_manual_compaction(&"wait".into()));
         }
-        let mut replies = tracker.activate_waits_for(&owner, activation.clone());
+        let mut replies = tracker.activate_waits(activation.clone());
         if claimed {
             assert!(replies.is_empty());
-            replies = tracker.rollback_manual_compaction_claim(&owner, &"wait".into());
+            replies = tracker.rollback_manual_compaction_claim(&"wait".into());
         }
         let reply = replies
             .pop()
@@ -1485,7 +1360,7 @@ fn interrupted_wait_receipt_preserves_actual_cause() {
             reply_result(reply),
             CborValue::Text("interrupted: partial_tool_output\ncause: unrelated-source".into())
         );
-        assert!(tracker.call_is_owned_by(&"target".into(), &owner));
+        assert!(tracker.owns_call(&"target".into()));
     }
 }
 
@@ -1493,11 +1368,10 @@ fn interrupted_wait_receipt_preserves_actual_cause() {
 /// internal envelope when an unrelated output event interrupts a wait.
 #[test]
 fn interrupted_wait_cause_is_one_safe_provider_header() {
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "target", call_ref(1, 0));
+    track_call(&mut tracker, "target", call_ref(1, 0));
     assert!(
-        start_wait_exact(&mut tracker, &owner, "wait", "target")
+        start_wait_exact(&mut tracker, "wait", "target")
             .reply
             .is_none()
     );
@@ -1508,7 +1382,7 @@ fn interrupted_wait_cause_is_one_safe_provider_header() {
         ),
     };
     let reply = tracker
-        .activate_waits_for(&owner, activation)
+        .activate_waits(activation)
         .pop()
         .expect("wait activation produces a reply");
     let result = reply_result(reply);
@@ -1532,14 +1406,13 @@ fn interrupted_wait_cause_is_one_safe_provider_header() {
 /// second tool call from replacing or aliasing the first waiter.
 #[test]
 fn duplicate_input_wait_is_rejected_without_replacing_first() {
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
     assert!(
-        start_wait_input(&mut tracker, &owner, "input-first")
+        start_wait_input(&mut tracker, "input-first")
             .reply
             .is_none()
     );
-    let duplicate = start_reply(start_wait_input(&mut tracker, &owner, "input-second"));
+    let duplicate = start_reply(start_wait_input(&mut tracker, "input-second"));
     let (message, _, display) = reply_error_with_display(duplicate);
     assert_eq!(
         message,
@@ -1548,7 +1421,7 @@ fn duplicate_input_wait_is_rejected_without_replacing_first() {
     let display = display.expect("duplicate wait display");
     assert_eq!(display.args, "1m");
     assert_eq!(display.status, ToolUseStatus::Error);
-    let replies = tracker.activate_waits_for(&owner, tau_proto::ObservationId::random());
+    let replies = tracker.activate_waits(tau_proto::ObservationId::random());
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].wait_call_id.as_str(), "input-first");
 }
@@ -1557,10 +1430,9 @@ fn duplicate_input_wait_is_rejected_without_replacing_first() {
 /// produce a second terminal result for the canceled wait call.
 #[test]
 fn cancelled_input_wait_cannot_be_woken_later() {
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
     assert!(
-        start_wait_input(&mut tracker, &owner, "input-cancel")
+        start_wait_input(&mut tracker, "input-cancel")
             .reply
             .is_none()
     );
@@ -1569,7 +1441,7 @@ fn cancelled_input_wait_cannot_be_woken_later() {
     assert!(cancelled.replies.is_empty());
     assert!(
         tracker
-            .activate_waits_for(&owner, tau_proto::ObservationId::random())
+            .activate_waits(tau_proto::ObservationId::random())
             .is_empty()
     );
     assert!(
@@ -1583,17 +1455,12 @@ fn cancelled_input_wait_cannot_be_woken_later() {
 /// reusing the same runtime id cannot inherit or complete stale tool state.
 #[test]
 fn discarded_input_wait_is_not_inherited_by_reused_agent_id() {
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
-    assert!(
-        start_wait_input(&mut tracker, &owner, "input-old")
-            .reply
-            .is_none()
-    );
-    tracker.discard_input_wait_for(&owner);
+    assert!(start_wait_input(&mut tracker, "input-old").reply.is_none());
+    tracker.discard_input_wait();
     assert!(
         tracker
-            .activate_waits_for(&owner, tau_proto::ObservationId::random())
+            .activate_waits(tau_proto::ObservationId::random())
             .is_empty()
     );
     assert!(
@@ -1601,12 +1468,8 @@ fn discarded_input_wait_is_not_inherited_by_reused_agent_id() {
             .expire_input_waits(Instant::now() + Duration::from_secs(120))
             .is_empty()
     );
-    assert!(
-        start_wait_input(&mut tracker, &owner, "input-new")
-            .reply
-            .is_none()
-    );
-    let replies = tracker.activate_waits_for(&owner, tau_proto::ObservationId::random());
+    assert!(start_wait_input(&mut tracker, "input-new").reply.is_none());
+    let replies = tracker.activate_waits(tau_proto::ObservationId::random());
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].wait_call_id.as_str(), "input-new");
 }
@@ -1619,7 +1482,7 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
     let first = conv("first");
     let first_peer = conv("first-peer");
     let second = conv("second");
-    let mut tracker = WaitTracker::with_input_wait_timeout_bounds(
+    let mut state = SubagentToolState::with_input_wait_timeout_bounds(
         WaitTimeoutBounds::new(
             WaitTimeoutMinutes::new(1).expect("positive minimum"),
             WaitTimeoutMinutes::new(1_440).expect("positive maximum"),
@@ -1627,9 +1490,9 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
         .expect("ordered bounds"),
     );
     assert!(
-        tracker
+        state
+            .tracker_mut(&first)
             .handle_wait_invoke_at(
-                &first,
                 "wait-first".into(),
                 wait_tool_name(),
                 &wait_args_input(1),
@@ -1640,9 +1503,9 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
             .is_none()
     );
     assert!(
-        tracker
+        state
+            .tracker_mut(&first_peer)
             .handle_wait_invoke_at(
-                &first_peer,
                 "wait-first-peer".into(),
                 wait_tool_name(),
                 &wait_args_input(1),
@@ -1653,9 +1516,9 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
             .is_none()
     );
     assert!(
-        tracker
+        state
+            .tracker_mut(&second)
             .handle_wait_invoke_at(
-                &second,
                 "wait-second".into(),
                 wait_tool_name(),
                 &wait_args_input(2),
@@ -1666,16 +1529,16 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
             .is_none()
     );
     assert_eq!(
-        tracker.next_input_wait_deadline(),
+        state.next_input_wait_deadline(),
         Some(now + Duration::from_secs(60))
     );
     assert!(
-        tracker
+        state
             .expire_input_waits(now + Duration::from_secs(59))
             .is_empty()
     );
 
-    let replies = tracker.expire_input_waits(now + Duration::from_secs(60));
+    let replies = state.expire_input_waits(now + Duration::from_secs(60));
     assert_eq!(replies.len(), 2);
     let reply = replies
         .into_iter()
@@ -1694,21 +1557,22 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
     assert_eq!(display.status, ToolUseStatus::Warning);
     assert_eq!(display.status_text, "timeout");
     assert!(
-        tracker
+        state
             .expire_input_waits(now + Duration::from_secs(60))
             .is_empty()
     );
     assert_eq!(
-        tracker.next_input_wait_deadline(),
+        state.next_input_wait_deadline(),
         Some(now + Duration::from_secs(120))
     );
     assert_eq!(
-        tracker
-            .activate_waits_for(&second, tau_proto::ObservationId::random())
+        state
+            .tracker_mut(&second)
+            .activate_waits(tau_proto::ObservationId::random())
             .len(),
         1
     );
-    assert_eq!(tracker.next_input_wait_deadline(), None);
+    assert_eq!(state.next_input_wait_deadline(), None);
 }
 
 /// A request above the input-wait ceiling installs a 1,440-minute monotonic
@@ -1717,10 +1581,8 @@ fn input_wait_deadlines_are_ordered_and_expire_exactly_once() {
 #[test]
 fn capped_input_wait_uses_24_hour_deadline_and_wakes_immediately() {
     let now = Instant::now();
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
     let start = tracker.handle_wait_invoke_at(
-        &owner,
         "wait-capped".into(),
         wait_tool_name(),
         &wait_args_input(1_441),
@@ -1729,7 +1591,15 @@ fn capped_input_wait_uses_24_hour_deadline_and_wakes_immediately() {
     );
 
     assert!(start.reply.is_none());
-    assert_eq!(tracker.input_waiters[&owner].request.display_args, "1440m");
+    assert_eq!(
+        tracker
+            .input_waiter
+            .as_ref()
+            .expect("input waiter")
+            .request
+            .display_args,
+        "1440m"
+    );
     let effective_timeout = Duration::from_secs(1_440 * 60);
     assert_eq!(
         tracker.next_input_wait_deadline(),
@@ -1741,7 +1611,7 @@ fn capped_input_wait_uses_24_hour_deadline_and_wakes_immediately() {
             .is_empty()
     );
 
-    let replies = tracker.activate_waits_for(&owner, tau_proto::ObservationId::random());
+    let replies = tracker.activate_waits(tau_proto::ObservationId::random());
     assert_eq!(replies.len(), 1);
     let (result, display) =
         reply_result_with_display(replies.into_iter().next().expect("input reply"));
@@ -1760,12 +1630,10 @@ fn capped_input_wait_uses_24_hour_deadline_and_wakes_immediately() {
 #[test]
 fn expired_input_wait_cannot_be_activated_later() {
     let now = Instant::now();
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
     assert!(
         tracker
             .handle_wait_invoke_at(
-                &owner,
                 "wait".into(),
                 wait_tool_name(),
                 &wait_args_input(1),
@@ -1783,7 +1651,7 @@ fn expired_input_wait_cannot_be_activated_later() {
     );
     assert!(
         tracker
-            .activate_waits_for(&owner, tau_proto::ObservationId::random())
+            .activate_waits(tau_proto::ObservationId::random())
             .is_empty()
     );
 }
@@ -1793,12 +1661,10 @@ fn expired_input_wait_cannot_be_activated_later() {
 #[test]
 fn input_timeout_does_not_consume_later_background_completion() {
     let now = Instant::now();
-    let owner = conv("owner");
     let mut tracker = WaitTracker::default();
     assert!(
         tracker
             .handle_wait_invoke_at(
-                &owner,
                 "input-wait".into(),
                 wait_tool_name(),
                 &wait_args_input(1),
@@ -1816,14 +1682,10 @@ fn input_timeout_does_not_consume_later_background_completion() {
     );
     assert!(
         tracker
-            .record_background_result(
-                &background_result("later-bg", "done"),
-                owner.clone(),
-                observation()
-            )
+            .record_background_result(&background_result("later-bg", "done"), observation())
             .is_empty()
     );
-    let collected = start_wait_any(&mut tracker, &owner, "collect-later");
+    let collected = start_wait_any(&mut tracker, "collect-later");
     assert_eq!(
         cbor_map_text(
             &reply_result(start_reply(collected)),
@@ -1838,28 +1700,19 @@ fn input_timeout_does_not_consume_later_background_completion() {
 /// its id sorts after a later completion.
 #[test]
 fn no_arg_wait_consumes_oldest_completed_background_result_for_owner() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     assert!(
         tracker
-            .record_background_result(
-                &background_result("bg-b", "first finished"),
-                owner.clone(),
-                observation()
-            )
+            .record_background_result(&background_result("bg-b", "first finished"), observation())
             .is_empty()
     );
     assert!(
         tracker
-            .record_background_result(
-                &background_result("bg-a", "second finished"),
-                owner.clone(),
-                observation()
-            )
+            .record_background_result(&background_result("bg-a", "second finished"), observation())
             .is_empty()
     );
 
-    let first = start_wait_any(&mut tracker, &owner, "wait-first");
+    let first = start_wait_any(&mut tracker, "wait-first");
     assert_eq!(
         first.suppress_call_id.as_ref().map(|id| id.as_str()),
         Some("bg-b")
@@ -1871,7 +1724,7 @@ fn no_arg_wait_consumes_oldest_completed_background_result_for_owner() {
     );
     assert_eq!(first_result, expected_receipt("bg-b", "completed"));
 
-    let second = start_wait_any(&mut tracker, &owner, "wait-second");
+    let second = start_wait_any(&mut tracker, "wait-second");
     assert_eq!(
         second.suppress_call_id.as_ref().map(|id| id.as_str()),
         Some("bg-a")
@@ -1895,27 +1748,22 @@ fn large_owner_local_completion_queues_match_reference_with_linear_retirement() 
         .map(|index| conv(&format!("owner-{index}")))
         .collect();
     let mut expected = vec![VecDeque::<ToolCallId>::new(); OWNERS];
-    let mut tracker = WaitTracker::default();
+    let mut state = SubagentToolState::default();
 
     for index in 0..CALLS {
         let owner_index = index % OWNERS;
-        let owner = owners[owner_index].clone();
+        let tracker = state.tracker_mut(&owners[owner_index]);
         let call_id: ToolCallId = format!("queued-{index:04}").into();
-        tracker.record_tool_invoke(call_id.clone(), slow_tool_name(), owner.clone());
+        tracker.record_tool_invoke(call_id.clone(), slow_tool_name());
         assert!(
             tracker
-                .record_tool_result(
-                    &background_placeholder(call_id.as_str()),
-                    owner.clone(),
-                    observation(),
-                )
+                .record_tool_result(&background_placeholder(call_id.as_str()), observation(),)
                 .is_empty()
         );
         assert!(
             tracker
                 .record_background_result(
                     &background_result(call_id.as_str(), call_id.as_str()),
-                    owner,
                     observation(),
                 )
                 .is_empty()
@@ -1925,7 +1773,9 @@ fn large_owner_local_completion_queues_match_reference_with_linear_retirement() 
 
     for index in (0..CALLS).step_by(7) {
         let call_id: ToolCallId = format!("queued-{index:04}").into();
-        tracker.consume_completed_call(&call_id);
+        state
+            .tracker_mut(&owners[index % OWNERS])
+            .consume_completed_call(&call_id);
         expected[index % OWNERS].retain(|candidate| candidate != &call_id);
     }
     for index in (3..CALLS).step_by(11) {
@@ -1935,8 +1785,7 @@ fn large_owner_local_completion_queues_match_reference_with_linear_retirement() 
             .any(|candidate| candidate == &call_id)
         {
             let reply = start_reply(start_wait_exact(
-                &mut tracker,
-                &owners[index % OWNERS],
+                state.tracker_mut(&owners[index % OWNERS]),
                 &format!("exact-{index:04}"),
                 call_id.as_str(),
             ));
@@ -1949,13 +1798,15 @@ fn large_owner_local_completion_queues_match_reference_with_linear_retirement() 
     }
 
     let torn_down = OWNERS - 1;
-    tracker.discard_owner(&owners[torn_down]);
+    let discarded = state
+        .by_owner
+        .remove(&owners[torn_down])
+        .expect("discarded shard");
     expected[torn_down].clear();
     for owner_index in 0..OWNERS {
         while let Some(expected_call_id) = expected[owner_index].pop_front() {
             let reply = start_reply(start_wait_any(
-                &mut tracker,
-                &owners[owner_index],
+                state.tracker_mut(&owners[owner_index]),
                 &format!("bare-{owner_index}-{}", expected_call_id.as_str()),
             ));
             let result = reply_result(reply);
@@ -1964,18 +1815,27 @@ fn large_owner_local_completion_queues_match_reference_with_linear_retirement() 
                 Some(expected_call_id.as_str())
             );
         }
-        assert!(
-            tracker
-                .oldest_completed_for_owner(&owners[owner_index])
-                .is_none()
-        );
+        if owner_index != torn_down {
+            let tracker = state.tracker_mut(&owners[owner_index]);
+            assert!(tracker.oldest_completed().is_none());
+            assert!(tracker.completed_membership.is_empty());
+            assert!(tracker.completion_order.is_empty());
+        }
     }
-
-    assert!(tracker.completed_membership.is_empty());
-    assert!(tracker.completion_order_by_owner.is_empty());
-    assert_eq!(tracker.completion_nodes_retired(), CALLS);
+    let shards = state.by_owner.values().chain([&discarded]);
+    assert_eq!(
+        shards
+            .clone()
+            .map(WaitTracker::completion_nodes_retired)
+            .sum::<usize>()
+            + discarded.completion_order.len(),
+        CALLS
+    );
     assert!(
-        tracker.completion_nodes_visited() <= CALLS * 4,
+        shards
+            .map(WaitTracker::completion_nodes_visited)
+            .sum::<usize>()
+            <= CALLS * 4,
         "ordinary completion draining must not repeatedly scan stale prefixes"
     );
 }
@@ -1986,38 +1846,22 @@ fn large_owner_local_completion_queues_match_reference_with_linear_retirement() 
 #[test]
 fn replenished_completion_queue_prunes_stale_prefixes_during_selection() {
     const CALLS: usize = 1_100;
-    let owner = conv("replenished-owner");
     let mut tracker = WaitTracker::default();
 
     for index in 0..CALLS {
         let call_id = format!("replenished-{index:04}");
-        tracker.record_tool_invoke(call_id.clone().into(), slow_tool_name(), owner.clone());
-        tracker.record_tool_result(
-            &background_placeholder(&call_id),
-            owner.clone(),
-            observation(),
-        );
-        tracker.record_background_result(
-            &background_result(&call_id, &call_id),
-            owner.clone(),
-            observation(),
-        );
+        tracker.record_tool_invoke(call_id.clone().into(), slow_tool_name());
+        tracker.record_tool_result(&background_placeholder(&call_id), observation());
+        tracker.record_background_result(&background_result(&call_id, &call_id), observation());
 
-        let reply = start_reply(start_wait_any(
-            &mut tracker,
-            &owner,
-            &format!("wait-{index:04}"),
-        ));
+        let reply = start_reply(start_wait_any(&mut tracker, &format!("wait-{index:04}")));
         assert_eq!(
             cbor_map_text(&reply_result(reply), ORIGINAL_TOOL_CALL_ID_HEADER),
             Some(call_id.as_str())
         );
         assert_eq!(
-            tracker
-                .completion_order_by_owner
-                .get(&owner)
-                .map(VecDeque::len),
-            Some(1),
+            tracker.completion_order.len(),
+            1,
             "successful selection must not retain an older stale prefix"
         );
     }
@@ -2031,55 +1875,43 @@ fn replenished_completion_queue_prunes_stale_prefixes_during_selection() {
 #[test]
 fn all_stale_completion_queue_is_pruned_with_linear_visits() {
     const CALLS: usize = 128;
-    let owner = conv("all-stale-owner");
     let mut tracker = WaitTracker::default();
 
     for index in 0..CALLS {
         let call_id: ToolCallId = format!("stale-{index:03}").into();
-        tracker.record_tool_invoke(call_id.clone(), slow_tool_name(), owner.clone());
-        tracker.record_tool_result(
-            &background_placeholder(call_id.as_str()),
-            owner.clone(),
-            observation(),
-        );
+        tracker.record_tool_invoke(call_id.clone(), slow_tool_name());
+        tracker.record_tool_result(&background_placeholder(call_id.as_str()), observation());
         tracker.record_background_result(
             &background_result(call_id.as_str(), call_id.as_str()),
-            owner.clone(),
             observation(),
         );
         tracker.consume_completed_call(&call_id);
     }
 
     let visits_before = tracker.completion_nodes_visited();
-    assert!(tracker.oldest_completed_for_owner(&owner).is_none());
+    assert!(tracker.oldest_completed().is_none());
     assert_eq!(tracker.completion_nodes_visited() - visits_before, CALLS);
     assert_eq!(tracker.completion_nodes_retired(), CALLS);
-    assert!(!tracker.completion_order_by_owner.contains_key(&owner));
+    assert!(tracker.completion_order.is_empty());
 }
 
 /// Reusing a completed call ID must not revive its stale FIFO position ahead of
 /// completions that occurred between the old and new generations.
 #[test]
 fn reused_call_id_keeps_new_completion_at_its_new_fifo_position() {
-    let owner = conv("reuse-owner");
     let mut tracker = WaitTracker::default();
 
     for call_id in ["x", "y"] {
-        tracker.record_tool_invoke(call_id.into(), slow_tool_name(), owner.clone());
+        tracker.record_tool_invoke(call_id.into(), slow_tool_name());
         assert!(
             tracker
-                .record_tool_result(
-                    &background_placeholder(call_id),
-                    owner.clone(),
-                    observation()
-                )
+                .record_tool_result(&background_placeholder(call_id), observation())
                 .is_empty()
         );
         assert!(
             tracker
                 .record_background_result(
                     &background_result(call_id, &format!("old-{call_id}")),
-                    owner.clone(),
                     observation(),
                 )
                 .is_empty()
@@ -2089,22 +1921,18 @@ fn reused_call_id_keeps_new_completion_at_its_new_fifo_position() {
         }
     }
 
-    tracker.record_tool_invoke("x".into(), slow_tool_name(), owner.clone());
-    tracker.record_tool_result(&background_placeholder("x"), owner.clone(), observation());
-    tracker.record_background_result(
-        &background_result("x", "new-x"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_invoke("x".into(), slow_tool_name());
+    tracker.record_tool_result(&background_placeholder("x"), observation());
+    tracker.record_background_result(&background_result("x", "new-x"), observation());
 
     for (wait_id, expected) in [("wait-y", "y"), ("wait-x", "x")] {
-        let result = reply_result(start_reply(start_wait_any(&mut tracker, &owner, wait_id)));
+        let result = reply_result(start_reply(start_wait_any(&mut tracker, wait_id)));
         assert_eq!(
             cbor_map_text(&result, ORIGINAL_TOOL_CALL_ID_HEADER),
             Some(expected)
         );
     }
-    assert!(tracker.oldest_completed_for_owner(&owner).is_none());
+    assert!(tracker.oldest_completed().is_none());
     assert_eq!(tracker.completion_nodes_retired(), 3);
 }
 
@@ -2112,28 +1940,20 @@ fn reused_call_id_keeps_new_completion_at_its_new_fifo_position() {
 /// must block and resolve when the first matching completion arrives.
 #[test]
 fn no_arg_wait_blocks_on_running_background_call_and_resolves() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("bg-run".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("bg-run".into(), slow_tool_name());
     assert!(
         tracker
-            .record_tool_result(
-                &background_placeholder("bg-run"),
-                owner.clone(),
-                observation()
-            )
+            .record_tool_result(&background_placeholder("bg-run"), observation())
             .is_empty()
     );
 
-    let start = start_wait_any(&mut tracker, &owner, "wait-any");
+    let start = start_wait_any(&mut tracker, "wait-any");
     assert!(start.reply.is_none());
     assert!(start.suppress_call_id.is_none());
 
-    let replies = tracker.record_background_result(
-        &background_result("bg-run", "done"),
-        owner,
-        observation(),
-    );
+    let replies =
+        tracker.record_background_result(&background_result("bg-run", "done"), observation());
     assert_eq!(replies.len(), 1);
     assert_eq!(
         replies[0].suppress_call_id.as_ref().map(|id| id.as_str()),
@@ -2152,20 +1972,15 @@ fn no_arg_wait_blocks_on_running_background_call_and_resolves() {
 /// instead of parking the waiter behind the newly stored cancellation result.
 #[test]
 fn no_arg_wait_resolves_when_running_background_call_is_cancelled() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("bg-cancel-any".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("bg-cancel-any".into(), slow_tool_name());
     assert!(
         tracker
-            .record_tool_result(
-                &background_placeholder("bg-cancel-any"),
-                owner.clone(),
-                observation()
-            )
+            .record_tool_result(&background_placeholder("bg-cancel-any"), observation())
             .is_empty()
     );
     assert!(
-        start_wait_any(&mut tracker, &owner, "wait-cancel-any")
+        start_wait_any(&mut tracker, "wait-cancel-any")
             .reply
             .is_none()
     );
@@ -2199,7 +2014,6 @@ fn no_arg_wait_resolves_when_running_background_call_is_cancelled() {
 /// diagnostics a second time.
 #[test]
 fn no_arg_wait_returns_background_error_with_original_id_details() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     let details = CborValue::Map(vec![(
         CborValue::Text("hint".to_owned()),
@@ -2209,14 +2023,13 @@ fn no_arg_wait_returns_background_error_with_original_id_details() {
         tracker
             .record_background_error(
                 &background_error("bg-fail", "boom", Some(details)),
-                owner.clone(),
                 observation(),
                 BackgroundErrorOutcome::Error,
             )
             .is_empty()
     );
 
-    let reply = start_reply(start_wait_any(&mut tracker, &owner, "wait-error"));
+    let reply = start_reply(start_wait_any(&mut tracker, "wait-error"));
     assert_eq!(reply_result(reply), expected_receipt("bg-fail", "error"));
 }
 
@@ -2225,34 +2038,22 @@ fn no_arg_wait_returns_background_error_with_original_id_details() {
 /// duplicate copy.
 #[test]
 fn explicit_waiter_wins_over_any_waiter_for_same_completion() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("bg-run".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("bg-run".into(), slow_tool_name());
     assert!(
         tracker
-            .record_tool_result(
-                &background_placeholder("bg-run"),
-                owner.clone(),
-                observation()
-            )
+            .record_tool_result(&background_placeholder("bg-run"), observation())
             .is_empty()
     );
+    assert!(start_wait_any(&mut tracker, "wait-any").reply.is_none());
     assert!(
-        start_wait_any(&mut tracker, &owner, "wait-any")
-            .reply
-            .is_none()
-    );
-    assert!(
-        start_wait_exact(&mut tracker, &owner, "wait-exact", "bg-run")
+        start_wait_exact(&mut tracker, "wait-exact", "bg-run")
             .reply
             .is_none()
     );
 
-    let replies = tracker.record_background_result(
-        &background_result("bg-run", "done"),
-        owner,
-        observation(),
-    );
+    let replies =
+        tracker.record_background_result(&background_result("bg-run", "done"), observation());
     assert!(replies.iter().any(|reply| {
         reply.wait_call_id.as_str() == "wait-exact"
             && matches!(reply.kind, WaitReplyKind::Result { .. })
@@ -2273,9 +2074,8 @@ fn explicit_waiter_wins_over_any_waiter_for_same_completion() {
 /// waiter must not receive a duplicate copy with original-call details.
 #[test]
 fn explicit_waiter_wins_over_any_waiter_for_same_cancelled_completion() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("bg-cancel-race".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("bg-cancel-race".into(), slow_tool_name());
     tracker
         .call_refs
         .insert("bg-cancel-race".into(), call_ref(1, 0));
@@ -2287,20 +2087,16 @@ fn explicit_waiter_wins_over_any_waiter_for_same_cancelled_completion() {
         .insert("wait-exact-cancel".into(), call_ref(3, 0));
     assert!(
         tracker
-            .record_tool_result(
-                &background_placeholder("bg-cancel-race"),
-                owner.clone(),
-                observation()
-            )
+            .record_tool_result(&background_placeholder("bg-cancel-race"), observation())
             .is_empty()
     );
     assert!(
-        start_wait_any(&mut tracker, &owner, "wait-any-cancel")
+        start_wait_any(&mut tracker, "wait-any-cancel")
             .reply
             .is_none()
     );
     assert!(
-        start_wait_exact(&mut tracker, &owner, "wait-exact-cancel", "bg-cancel-race")
+        start_wait_exact(&mut tracker, "wait-exact-cancel", "bg-cancel-race")
             .reply
             .is_none()
     );
@@ -2361,13 +2157,12 @@ fn explicit_waiter_wins_over_any_waiter_for_same_cancelled_completion() {
 /// terminal through the original-call-id envelope.
 #[test]
 fn any_wait_cancellation_settlement_keeps_source_terminal() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("source".into(), slow_tool_name());
     tracker.call_refs.insert("source".into(), call_ref(1, 0));
-    tracker.record_tool_result(&background_placeholder("source"), owner.clone(), None);
+    tracker.record_tool_result(&background_placeholder("source"), None);
     tracker.call_refs.insert("wait".into(), call_ref(2, 0));
-    assert!(start_wait_any(&mut tracker, &owner, "wait").reply.is_none());
+    assert!(start_wait_any(&mut tracker, "wait").reply.is_none());
     let terminal = tau_proto::ObservationId::from_bytes([48; 16]);
     let cancelled = tracker.record_tool_cancelled(
         &HashSet::from([ToolCallId::from("source")]),
@@ -2394,13 +2189,12 @@ fn any_wait_cancellation_settlement_keeps_source_terminal() {
 /// canonical cancellation terminal and foreground phase.
 #[test]
 fn foreground_cancellation_settlement_keeps_source_terminal() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("source".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("source".into(), slow_tool_name());
     tracker.call_refs.insert("source".into(), call_ref(1, 0));
     tracker.call_refs.insert("wait".into(), call_ref(2, 0));
     assert!(
-        start_wait_exact(&mut tracker, &owner, "wait", "source")
+        start_wait_exact(&mut tracker, "wait", "source")
             .reply
             .is_none()
     );
@@ -2430,29 +2224,16 @@ fn foreground_cancellation_settlement_keeps_source_terminal() {
 /// only one waiter may consume the next completion.
 #[test]
 fn duplicate_no_arg_waits_in_same_conversation_error() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("bg-run".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("bg-run".into(), slow_tool_name());
     assert!(
         tracker
-            .record_tool_result(
-                &background_placeholder("bg-run"),
-                owner.clone(),
-                observation()
-            )
+            .record_tool_result(&background_placeholder("bg-run"), observation())
             .is_empty()
     );
-    assert!(
-        start_wait_any(&mut tracker, &owner, "wait-one")
-            .reply
-            .is_none()
-    );
+    assert!(start_wait_any(&mut tracker, "wait-one").reply.is_none());
 
-    let (message, details) = reply_error(start_reply(start_wait_any(
-        &mut tracker,
-        &owner,
-        "wait-two",
-    )));
+    let (message, details) = reply_error(start_reply(start_wait_any(&mut tracker, "wait-two")));
     assert!(message.contains("existing wait for a background tool call"));
     assert_eq!(
         cbor_map_text(&details.expect("diagnostic only"), "body"),
@@ -2466,27 +2247,22 @@ fn duplicate_no_arg_waits_in_same_conversation_error() {
 fn no_arg_wait_ignores_background_completions_from_other_conversations() {
     let main = conv("main");
     let side = conv("side");
-    let mut tracker = WaitTracker::default();
+    let mut state = SubagentToolState::default();
     assert!(
-        tracker
-            .record_background_result(
-                &background_result("side-bg", "side done"),
-                side.clone(),
-                observation()
-            )
+        state
+            .tracker_mut(&side)
+            .record_background_result(&background_result("side-bg", "side done"), observation())
             .is_empty()
     );
 
     let (message, _) = reply_error(start_reply(start_wait_any(
-        &mut tracker,
-        &main,
+        state.tracker_mut(&main),
         "wait-main",
     )));
     assert!(message.contains("no background tool calls"));
 
     let side_result = reply_result(start_reply(start_wait_any(
-        &mut tracker,
-        &side,
+        state.tracker_mut(&side),
         "wait-side",
     )));
     assert_eq!(
@@ -2502,20 +2278,16 @@ fn no_arg_wait_ignores_background_completions_from_other_conversations() {
 fn exact_wait_does_not_consume_completed_background_result_from_other_conversation() {
     let main = conv("main");
     let side = conv("side");
-    let mut tracker = WaitTracker::default();
+    let mut state = SubagentToolState::default();
     assert!(
-        tracker
-            .record_background_result(
-                &background_result("side-bg", "side done"),
-                side.clone(),
-                observation()
-            )
+        state
+            .tracker_mut(&side)
+            .record_background_result(&background_result("side-bg", "side done"), observation())
             .is_empty()
     );
 
     let (message, details) = reply_error(start_reply(start_wait_exact(
-        &mut tracker,
-        &main,
+        state.tracker_mut(&main),
         "wait-main",
         "side-bg",
     )));
@@ -2527,8 +2299,7 @@ fn exact_wait_does_not_consume_completed_background_result_from_other_conversati
 
     assert_eq!(
         reply_result(start_reply(start_wait_exact(
-            &mut tracker,
-            &side,
+            state.tracker_mut(&side),
             "wait-side",
             "side-bg",
         ))),
@@ -2543,21 +2314,19 @@ fn exact_wait_does_not_consume_completed_background_result_from_other_conversati
 fn exact_wait_does_not_attach_to_running_background_call_from_other_conversation() {
     let main = conv("main");
     let side = conv("side");
-    let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("side-bg".into(), slow_tool_name(), side.clone());
+    let mut state = SubagentToolState::default();
+    state
+        .tracker_mut(&side)
+        .record_tool_invoke("side-bg".into(), slow_tool_name());
     assert!(
-        tracker
-            .record_tool_result(
-                &background_placeholder("side-bg"),
-                side.clone(),
-                observation()
-            )
+        state
+            .tracker_mut(&side)
+            .record_tool_result(&background_placeholder("side-bg"), observation())
             .is_empty()
     );
 
     let (message, details) = reply_error(start_reply(start_wait_exact(
-        &mut tracker,
-        &main,
+        state.tracker_mut(&main),
         "wait-main",
         "side-bg",
     )));
@@ -2567,13 +2336,11 @@ fn exact_wait_does_not_attach_to_running_background_call_from_other_conversation
         Some(message.as_str())
     );
 
-    let start = start_wait_exact(&mut tracker, &side, "wait-side", "side-bg");
+    let start = start_wait_exact(state.tracker_mut(&side), "wait-side", "side-bg");
     assert!(start.reply.is_none());
-    let replies = tracker.record_background_result(
-        &background_result("side-bg", "side done"),
-        side,
-        observation(),
-    );
+    let replies = state
+        .tracker_mut(&side)
+        .record_background_result(&background_result("side-bg", "side done"), observation());
     assert_eq!(replies.len(), 1);
     assert_eq!(
         reply_result(replies.into_iter().next().expect("side wait reply")),
@@ -2585,22 +2352,16 @@ fn exact_wait_does_not_attach_to_running_background_call_from_other_conversation
 /// original id must report that the result was already handled.
 #[test]
 fn exact_wait_after_no_arg_consumes_reports_already_consumed() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     assert!(
         tracker
-            .record_background_result(
-                &background_result("bg-once", "done"),
-                owner.clone(),
-                observation()
-            )
+            .record_background_result(&background_result("bg-once", "done"), observation())
             .is_empty()
     );
-    let _ = start_reply(start_wait_any(&mut tracker, &owner, "wait-any"));
+    let _ = start_reply(start_wait_any(&mut tracker, "wait-any"));
 
     let (message, _) = reply_error(start_reply(start_wait_exact(
         &mut tracker,
-        &owner,
         "wait-exact",
         "bg-once",
     )));
@@ -2613,21 +2374,17 @@ fn exact_wait_after_no_arg_consumes_reports_already_consumed() {
 fn retired_background_owner_cannot_be_consumed_by_parent_no_arg_wait() {
     let parent = conv("parent");
     let side = conv("side");
-    let mut tracker = WaitTracker::default();
+    let mut state = SubagentToolState::default();
     assert!(
-        tracker
-            .record_background_result(
-                &background_result("bg-side", "done"),
-                side.clone(),
-                observation()
-            )
+        state
+            .tracker_mut(&side)
+            .record_background_result(&background_result("bg-side", "done"), observation())
             .is_empty()
     );
-    tracker.discard_owner(&side);
+    state.discard_owner(&side);
 
     let (message, _) = reply_error(start_reply(start_wait_any(
-        &mut tracker,
-        &parent,
+        state.tracker_mut(&parent),
         "wait-parent",
     )));
     assert!(message.contains("no background tool calls"));
@@ -2637,16 +2394,11 @@ fn retired_background_owner_cannot_be_consumed_by_parent_no_arg_wait() {
 /// consumed before the caller has a chance to retrieve the cancellation result.
 #[test]
 fn exact_wait_after_background_cancel_returns_cancelled_receipt_once() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    tracker.record_tool_invoke("bg-cancel".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("bg-cancel".into(), slow_tool_name());
     assert!(
         tracker
-            .record_tool_result(
-                &background_placeholder("bg-cancel"),
-                owner.clone(),
-                observation()
-            )
+            .record_tool_result(&background_placeholder("bg-cancel"), observation())
             .is_empty()
     );
 
@@ -2654,12 +2406,7 @@ fn exact_wait_after_background_cancel_returns_cancelled_receipt_once() {
     let wait_cancel = tracker.record_tool_cancelled(&cancelled, None);
     assert!(wait_cancel.replies.is_empty());
 
-    let reply = start_reply(start_wait_exact(
-        &mut tracker,
-        &owner,
-        "wait-cancel",
-        "bg-cancel",
-    ));
+    let reply = start_reply(start_wait_exact(&mut tracker, "wait-cancel", "bg-cancel"));
     let receipt = reply_result(reply);
     assert_eq!(
         cbor_map_text(&receipt, ORIGINAL_TOOL_CALL_ID_HEADER),
@@ -2669,7 +2416,6 @@ fn exact_wait_after_background_cancel_returns_cancelled_receipt_once() {
 
     let reply = start_reply(start_wait_exact(
         &mut tracker,
-        &owner,
         "wait-cancel-again",
         "bg-cancel",
     ));
@@ -2708,29 +2454,20 @@ fn timeout_advice_is_additive_and_model_visible() {
 /// entry. A retry still has to collect it when all other work has returned.
 #[test]
 fn bare_wait_retries_released_foreground_member() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "a", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "b", call_ref(1, 1));
+    track_call(&mut tracker, "a", call_ref(1, 0));
+    track_call(&mut tracker, "b", call_ref(1, 1));
     tracker.retain_call_ref("join".into(), call_ref(1, 2));
     assert!(
-        start_wait_all(&mut tracker, &owner, "join", &["a", "b"])
+        start_wait_all(&mut tracker, "join", &["a", "b"])
             .reply
             .is_none()
     );
-    tracker.record_tool_result(
-        &foreground_result("a", "first"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.activate_waits_for(&owner, observation().expect("activation"));
-    tracker.record_tool_result(
-        &foreground_result("b", "last"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_result(&foreground_result("a", "first"), observation());
+    tracker.activate_waits(observation().expect("activation"));
+    tracker.record_tool_result(&foreground_result("b", "last"), observation());
     assert_eq!(
-        tracker.bare_target(&owner, &HashMap::new()),
+        tracker.bare_target(&HashMap::new()),
         Ok(WaitTarget::ExactAll(vec!["a".into()]))
     );
 }
@@ -2827,10 +2564,9 @@ fn wait_all_parser_enforces_bounds_duplicates_and_mutual_exclusion() {
 /// order and delays every consumption until its wait terminal commits.
 #[test]
 fn wait_all_complete_results_are_ordered_typed_and_commit_atomically() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "a", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
+    track_call(&mut tracker, "a", call_ref(1, 0));
+    track_call(&mut tracker, "b", call_ref(2, 0));
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     let terminal_a = tau_proto::ObservationId::from_bytes([11; 16]);
     let terminal_b = tau_proto::ObservationId::from_bytes([12; 16]);
@@ -2843,7 +2579,6 @@ fn wait_all_complete_results_are_ordered_typed_and_commit_atomically() {
             result: typed_output.clone(),
             ..background_result("a", "unused")
         },
-        owner.clone(),
         Some(terminal_a),
     );
     tracker.record_background_error(
@@ -2852,12 +2587,11 @@ fn wait_all_complete_results_are_ordered_typed_and_commit_atomically() {
             "failed",
             Some(CborValue::Array(vec![CborValue::Text("detail".to_owned())])),
         ),
-        owner.clone(),
         Some(terminal_b),
         BackgroundErrorOutcome::Error,
     );
 
-    let start = start_wait_all(&mut tracker, &owner, "wait-all", &["b", "a"]);
+    let start = start_wait_all(&mut tracker, "wait-all", &["b", "a"]);
     assert!(
         start.registration.is_none(),
         "all-complete waits are immediate"
@@ -2911,34 +2645,20 @@ fn wait_all_complete_results_are_ordered_typed_and_commit_atomically() {
 /// consuming it, registers once, and settles only when the running member ends.
 #[test]
 fn wait_all_mixed_completed_and_running_members_register_once() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "ready", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "running", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("ready"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("running"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_background_result(
-        &background_result("ready", "ready payload"),
-        owner.clone(),
-        observation(),
-    );
+    track_call(&mut tracker, "ready", call_ref(1, 0));
+    track_call(&mut tracker, "running", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("ready"), observation());
+    tracker.record_tool_result(&background_placeholder("running"), observation());
+    tracker.record_background_result(&background_result("ready", "ready payload"), observation());
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
 
-    let start = start_wait_all(&mut tracker, &owner, "wait-all", &["running", "ready"]);
+    let start = start_wait_all(&mut tracker, "wait-all", &["running", "ready"]);
     assert!(start.reply.is_none());
     assert!(start.registration.is_some());
     assert!(tracker.is_completed(&ToolCallId::from("ready")));
     let replies = tracker.record_background_result(
         &background_result("running", "running payload"),
-        owner,
         observation(),
     );
     assert_eq!(replies.len(), 1);
@@ -2962,50 +2682,36 @@ fn wait_all_mixed_completed_and_running_members_register_once() {
 /// completion order, and never lets a bare waiter steal a reserved member.
 #[test]
 fn wait_all_running_members_settle_on_final_completion_and_outrank_bare_wait() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     for (index, call_id) in ["a", "b", "c"].into_iter().enumerate() {
         track_call(
             &mut tracker,
-            &owner,
             call_id,
             call_ref(u8::try_from(index + 1).expect("small index"), 0),
         );
-        tracker.record_tool_result(
-            &background_placeholder(call_id),
-            owner.clone(),
-            observation(),
-        );
+        tracker.record_tool_result(&background_placeholder(call_id), observation());
     }
     tracker.retain_call_ref("wait-all".into(), call_ref(9, 0));
     tracker.retain_call_ref("wait-any".into(), call_ref(10, 0));
-    let start = start_wait_all(&mut tracker, &owner, "wait-all", &["a", "b"]);
+    let start = start_wait_all(&mut tracker, "wait-all", &["a", "b"]);
     assert!(start.reply.is_none());
     assert!(start.registration.is_some());
     assert_eq!(
         start.suppress_call_ids,
         vec![ToolCallId::from("a"), ToolCallId::from("b")]
     );
-    assert!(
-        start_wait_any(&mut tracker, &owner, "wait-any")
-            .reply
-            .is_none()
-    );
+    assert!(start_wait_any(&mut tracker, "wait-any").reply.is_none());
 
     assert!(
         tracker
             .record_background_result(
                 &background_result("b", "second request member first"),
-                owner.clone(),
                 observation(),
             )
             .is_empty()
     );
-    let bare = tracker.record_background_result(
-        &background_result("c", "unreserved"),
-        owner.clone(),
-        observation(),
-    );
+    let bare =
+        tracker.record_background_result(&background_result("c", "unreserved"), observation());
     assert_eq!(bare.len(), 1);
     assert_eq!(
         cbor_map_text(
@@ -3016,7 +2722,6 @@ fn wait_all_running_members_settle_on_final_completion_and_outrank_bare_wait() {
     );
     let replies = tracker.record_background_result(
         &background_result("a", "first request member last"),
-        owner,
         observation(),
     );
     assert_eq!(replies.len(), 1);
@@ -3036,28 +2741,18 @@ fn wait_all_running_members_settle_on_final_completion_and_outrank_bare_wait() {
 /// unsuppressed.
 #[test]
 fn wait_all_interruption_restores_only_undelivered_notices() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     for (index, call_id) in ["a", "b", "c"].into_iter().enumerate() {
         track_call(
             &mut tracker,
-            &owner,
             call_id,
             call_ref(u8::try_from(index + 1).expect("small index"), 0),
         );
-        tracker.record_tool_result(
-            &background_placeholder(call_id),
-            owner.clone(),
-            observation(),
-        );
+        tracker.record_tool_result(&background_placeholder(call_id), observation());
     }
-    tracker.record_background_result(
-        &background_result("a", "already delivered"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_background_result(&background_result("a", "already delivered"), observation());
     tracker.retain_call_ref("wait-all".into(), call_ref(9, 0));
-    let start = start_wait_all(&mut tracker, &owner, "wait-all", &["a", "b", "c"]);
+    let start = start_wait_all(&mut tracker, "wait-all", &["a", "b", "c"]);
     assert!(start.reply.is_none());
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("wait-all"),
@@ -3066,14 +2761,13 @@ fn wait_all_interruption_restores_only_undelivered_notices() {
     );
     tracker.record_background_result(
         &background_result("b", "suppressed while reserved"),
-        owner.clone(),
         observation(),
     );
     tracker
         .record_exact_all_notice_blocked(&ToolCallId::from("b"), CompletionNoticeClass::Activating);
 
     let reply = tracker
-        .activate_waits_for(&owner, observation().expect("observation"))
+        .activate_waits(observation().expect("observation"))
         .pop()
         .expect("plural interruption");
     assert_eq!(
@@ -3094,34 +2788,24 @@ fn wait_all_interruption_restores_only_undelivered_notices() {
 /// synthetic notice-restoration obligation merely because it was reserved.
 #[test]
 fn wait_all_do_not_queue_completion_restores_no_notice() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     for (index, call_id) in ["a", "b"].into_iter().enumerate() {
         track_call(
             &mut tracker,
-            &owner,
             call_id,
             call_ref(u8::try_from(index + 1).expect("small index"), 0),
         );
-        tracker.record_tool_result(
-            &background_placeholder(call_id),
-            owner.clone(),
-            observation(),
-        );
+        tracker.record_tool_result(&background_placeholder(call_id), observation());
     }
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["a", "b"])
+        start_wait_all(&mut tracker, "wait-all", &["a", "b"])
             .reply
             .is_none()
     );
-    tracker.record_background_result(
-        &background_result("a", "do not queue"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_background_result(&background_result("a", "do not queue"), observation());
     let reply = tracker
-        .activate_waits_for(&owner, observation().expect("observation"))
+        .activate_waits(observation().expect("observation"))
         .pop()
         .expect("plural interruption");
     assert!(reply.unsuppress_call_ids.is_empty());
@@ -3136,25 +2820,20 @@ fn wait_all_do_not_queue_completion_restores_no_notice() {
 /// installed forever.
 #[test]
 fn wait_all_commit_finishes_stranded_bare_waiter() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "a", call_ref(1, 0));
-    tracker.record_tool_result(&background_placeholder("a"), owner.clone(), observation());
+    track_call(&mut tracker, "a", call_ref(1, 0));
+    tracker.record_tool_result(&background_placeholder("a"), observation());
     tracker.retain_call_ref("wait-all".into(), call_ref(2, 0));
     tracker.retain_call_ref("wait-any".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["a"])
+        start_wait_all(&mut tracker, "wait-all", &["a"])
             .reply
             .is_none()
     );
-    assert!(
-        start_wait_any(&mut tracker, &owner, "wait-any")
-            .reply
-            .is_none()
-    );
+    assert!(start_wait_any(&mut tracker, "wait-any").reply.is_none());
     assert_eq!(
         tracker
-            .record_background_result(&background_result("a", "plural wins"), owner, observation(),)
+            .record_background_result(&background_result("a", "plural wins"), observation(),)
             .len(),
         1
     );
@@ -3170,25 +2849,19 @@ fn wait_all_commit_finishes_stranded_bare_waiter() {
 /// reservations.
 #[test]
 fn wait_all_preflight_and_interruption_are_atomic() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "a", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
+    track_call(&mut tracker, "a", call_ref(1, 0));
+    track_call(&mut tracker, "b", call_ref(2, 0));
     tracker.retain_call_ref("invalid-wait".into(), call_ref(3, 0));
     tracker.retain_call_ref("active-wait".into(), call_ref(4, 0));
-    tracker.record_background_result(
-        &background_result("a", "ready"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_background_result(&background_result("a", "ready"), observation());
     tracker.record_terminal_state("b".into(), WaitCallState::Consumed);
 
     assert!(
-        !tracker
-            .exact_all_preflight_succeeds(&[ToolCallId::from("a"), ToolCallId::from("b")], &owner,),
+        !tracker.exact_all_preflight_succeeds(&[ToolCallId::from("a"), ToolCallId::from("b")],),
         "queued activating input must not mask an invalid plural preflight",
     );
-    let invalid = start_wait_all(&mut tracker, &owner, "invalid-wait", &["a", "b"]);
+    let invalid = start_wait_all(&mut tracker, "invalid-wait", &["a", "b"]);
     assert!(invalid.registration.is_none());
     assert!(invalid.suppress_call_id.is_none());
     assert!(invalid.suppress_call_ids.is_empty());
@@ -3199,18 +2872,12 @@ fn wait_all_preflight_and_interruption_are_atomic() {
         Some("b")
     );
     assert!(tracker.exact_all_reservations.is_empty());
-    assert_eq!(
-        tracker.oldest_completed_for_owner(&owner),
-        Some(ToolCallId::from("a"))
-    );
+    assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("a")));
 
-    track_call(&mut tracker, &owner, "b", call_ref(5, 0));
-    tracker.record_tool_result(&background_placeholder("b"), owner.clone(), observation());
-    assert!(
-        tracker
-            .exact_all_preflight_succeeds(&[ToolCallId::from("a"), ToolCallId::from("b")], &owner,)
-    );
-    let active = start_wait_all(&mut tracker, &owner, "active-wait", &["a", "b"]);
+    track_call(&mut tracker, "b", call_ref(5, 0));
+    tracker.record_tool_result(&background_placeholder("b"), observation());
+    assert!(tracker.exact_all_preflight_succeeds(&[ToolCallId::from("a"), ToolCallId::from("b")],));
+    let active = start_wait_all(&mut tracker, "active-wait", &["a", "b"]);
     assert!(active.reply.is_none());
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("active-wait"),
@@ -3218,7 +2885,7 @@ fn wait_all_preflight_and_interruption_are_atomic() {
         Some(CompletionNoticeClass::Activating),
     );
     let activation = tau_proto::ObservationId::from_bytes([33; 16]);
-    let replies = tracker.activate_waits_for(&owner, activation);
+    let replies = tracker.activate_waits(activation);
     assert_eq!(replies.len(), 1);
     assert_eq!(
         reply_result(replies[0].clone()),
@@ -3237,32 +2904,24 @@ fn wait_all_preflight_and_interruption_are_atomic() {
         vec![ToolCallId::from("b")]
     );
     assert!(tracker.exact_all_reservations.is_empty());
-    assert_eq!(
-        tracker.oldest_completed_for_owner(&owner),
-        Some(ToolCallId::from("a"))
-    );
+    assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("a")));
 }
 
 /// Every state-level plural preflight rejection leaves a valid completed member
 /// in its original FIFO and installs no partial reservation.
 #[test]
 fn wait_all_preflight_rejects_invalid_state_matrix_without_mutation() {
-    fn base() -> (WaitTracker, AgentId) {
-        let owner = conv("main");
+    fn base() -> WaitTracker {
         let mut tracker = WaitTracker::default();
-        track_call(&mut tracker, &owner, "a", call_ref(1, 0));
-        tracker.record_tool_result(&background_placeholder("a"), owner.clone(), observation());
-        tracker.record_background_result(
-            &background_result("a", "ready"),
-            owner.clone(),
-            observation(),
-        );
+        track_call(&mut tracker, "a", call_ref(1, 0));
+        tracker.record_tool_result(&background_placeholder("a"), observation());
+        tracker.record_background_result(&background_result("a", "ready"), observation());
         tracker.retain_call_ref("wait-all".into(), call_ref(9, 0));
-        (tracker, owner)
+        tracker
     }
 
-    fn assert_atomic_rejection(mut tracker: WaitTracker, owner: &AgentId, target: &str) {
-        let start = start_wait_all(&mut tracker, owner, "wait-all", &["a", target]);
+    fn assert_atomic_rejection(mut tracker: WaitTracker, target: &str) {
+        let start = start_wait_all(&mut tracker, "wait-all", &["a", target]);
         assert!(start.registration.is_none());
         assert!(start.suppress_call_id.is_none());
         assert!(start.suppress_call_ids.is_empty());
@@ -3271,49 +2930,49 @@ fn wait_all_preflight_rejects_invalid_state_matrix_without_mutation() {
             WaitReplyKind::Error { .. }
         ));
         assert!(tracker.exact_all_reservations.is_empty());
-        assert_eq!(
-            tracker.oldest_completed_for_owner(owner),
-            Some(ToolCallId::from("a"))
-        );
+        assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("a")));
     }
 
-    let (tracker, owner) = base();
-    assert_atomic_rejection(tracker, &owner, "unknown");
+    let tracker = base();
+    assert_atomic_rejection(tracker, "unknown");
 
-    let (mut tracker, owner) = base();
-    track_call(&mut tracker, &conv("other"), "b", call_ref(2, 0));
-    assert_atomic_rejection(tracker, &owner, "b");
+    let owner = conv("main");
+    let tracker = base();
+    let mut state = SubagentToolState::default();
+    state.by_owner.insert(owner.clone(), tracker);
+    track_call(state.tracker_mut(&conv("other")), "b", call_ref(2, 0));
+    assert_atomic_rejection(state.by_owner.remove(&owner).expect("main shard"), "b");
 
-    let (mut tracker, owner) = base();
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
+    let mut tracker = base();
+    track_call(&mut tracker, "b", call_ref(2, 0));
     tracker.record_terminal_state("b".into(), WaitCallState::Consumed);
-    assert_atomic_rejection(tracker, &owner, "b");
+    assert_atomic_rejection(tracker, "b");
 
-    let (mut tracker, owner) = base();
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
+    let mut tracker = base();
+    track_call(&mut tracker, "b", call_ref(2, 0));
     tracker.record_terminal_state("b".into(), WaitCallState::NormalReturned);
-    assert_atomic_rejection(tracker, &owner, "b");
+    assert_atomic_rejection(tracker, "b");
 
-    let (mut tracker, owner) = base();
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
+    let mut tracker = base();
+    track_call(&mut tracker, "b", call_ref(2, 0));
     tracker.retain_call_ref("wait-b".into(), call_ref(3, 0));
     assert!(
-        start_wait_exact(&mut tracker, &owner, "wait-b", "b")
+        start_wait_exact(&mut tracker, "wait-b", "b")
             .reply
             .is_none()
     );
-    assert_atomic_rejection(tracker, &owner, "b");
+    assert_atomic_rejection(tracker, "b");
 
-    let (mut tracker, owner) = base();
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
-    track_call(&mut tracker, &owner, "c", call_ref(3, 0));
+    let mut tracker = base();
+    track_call(&mut tracker, "b", call_ref(2, 0));
+    track_call(&mut tracker, "c", call_ref(3, 0));
     tracker.retain_call_ref("first-set".into(), call_ref(4, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "first-set", &["b", "c"])
+        start_wait_all(&mut tracker, "first-set", &["b", "c"])
             .reply
             .is_none()
     );
-    let rejected = start_wait_all(&mut tracker, &owner, "wait-all", &["a", "b"]);
+    let rejected = start_wait_all(&mut tracker, "wait-all", &["a", "b"]);
     assert!(rejected.registration.is_none());
     assert!(rejected.suppress_call_id.is_none());
     assert!(rejected.suppress_call_ids.is_empty());
@@ -3323,33 +2982,21 @@ fn wait_all_preflight_rejects_invalid_state_matrix_without_mutation() {
     ));
     assert_eq!(tracker.exact_all_reservations.len(), 2);
     assert!(!tracker.exact_all_reservations.contains_key(&call_ref(1, 0)));
-    assert_eq!(
-        tracker.oldest_completed_for_owner(&owner),
-        Some(ToolCallId::from("a"))
-    );
+    assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("a")));
 }
 
 /// Reusing a display ID after its reserved generation completes cannot replace
 /// that member's payload or cause plural commit to consume the new generation.
 #[test]
 fn wait_all_binds_members_to_stable_call_generations() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
+    track_call(&mut tracker, "reused", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reused", "other"])
+        start_wait_all(&mut tracker, "wait-all", &["reused", "other"])
             .reply
             .is_none()
     );
@@ -3357,17 +3004,15 @@ fn wait_all_binds_members_to_stable_call_generations() {
         tracker
             .record_background_result(
                 &background_result("reused", "old generation"),
-                owner.clone(),
                 observation(),
             )
             .is_empty()
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("reused".into(), slow_tool_name());
     let replies = tracker.record_background_result(
         &background_result("other", "other generation"),
-        owner,
         observation(),
     );
     let reply = replies.into_iter().next().expect("plural reply");
@@ -3408,35 +3053,25 @@ fn wait_all_binds_members_to_stable_call_generations() {
 /// payload while the new pending declaration remains intact.
 #[test]
 fn wait_all_reuse_then_interruption_restores_old_generation() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    track_call(&mut tracker, "reused", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     let old_terminal = tau_proto::ObservationId::from_bytes([71; 16]);
     tracker.record_background_result(
         &background_result("reused", "old generation"),
-        owner.clone(),
         Some(old_terminal),
     );
-    assert!(tracker.idle_recoverable_background_completion(&"reused".into(), &owner));
+    assert!(tracker.idle_recoverable_background_completion(&"reused".into()));
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     tracker.retain_call_ref("wait-any".into(), call_ref(4, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reused", "other"])
+        start_wait_all(&mut tracker, "wait-all", &["reused", "other"])
             .reply
             .is_none()
     );
-    assert!(!tracker.idle_recoverable_background_completion(&"reused".into(), &owner));
+    assert!(!tracker.idle_recoverable_background_completion(&"reused".into()));
     tracker.record_exact_all_notice_suppressed(
         &ToolCallId::from("wait-all"),
         &ToolCallId::from("reused"),
@@ -3444,23 +3079,20 @@ fn wait_all_reuse_then_interruption_restores_old_generation() {
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("reused".into(), slow_tool_name());
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, observation().expect("observation"))
+            .activate_waits(observation().expect("observation"))
             .len(),
         1
     );
-    assert_eq!(
-        tracker.oldest_completed_for_owner(&owner),
-        Some(ToolCallId::from("reused"))
-    );
+    assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("reused")));
     assert!(
-        !tracker.idle_recoverable_background_completion(&"reused".into(), &owner),
+        !tracker.idle_recoverable_background_completion(&"reused".into()),
         "released older generations cannot be reconstructed by ordinary restore"
     );
 
-    let reply = start_reply(start_wait_any(&mut tracker, &owner, "wait-any"));
+    let reply = start_reply(start_wait_any(&mut tracker, "wait-any"));
     assert!(reply.suppress_call_id.is_none());
     assert!(reply.suppress_call_ids.is_empty());
     assert_eq!(
@@ -3492,7 +3124,6 @@ fn wait_all_reuse_then_interruption_restores_old_generation() {
 /// the original payload.
 #[test]
 fn stale_pruning_preserves_older_plural_reservation_before_later_completion() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     for (call_id, reference) in [
         ("reserved", call_ref(1, 0)),
@@ -3500,38 +3131,25 @@ fn stale_pruning_preserves_older_plural_reservation_before_later_completion() {
         ("stale", call_ref(3, 0)),
         ("later", call_ref(4, 0)),
     ] {
-        track_call(&mut tracker, &owner, call_id, reference);
-        tracker.record_tool_result(
-            &background_placeholder(call_id),
-            owner.clone(),
-            observation(),
-        );
+        track_call(&mut tracker, call_id, reference);
+        tracker.record_tool_result(&background_placeholder(call_id), observation());
     }
     tracker.record_background_result(
         &background_result("reserved", "reserved payload"),
-        owner.clone(),
         observation(),
     );
     tracker.retain_call_ref("wait-all".into(), call_ref(5, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reserved", "other"])
+        start_wait_all(&mut tracker, "wait-all", &["reserved", "other"])
             .reply
             .is_none()
     );
-    tracker.record_background_result(
-        &background_result("stale", "stale payload"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_background_result(&background_result("stale", "stale payload"), observation());
     tracker.consume_completed_call(&ToolCallId::from("stale"));
-    tracker.record_background_result(
-        &background_result("later", "later payload"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_background_result(&background_result("later", "later payload"), observation());
 
     let retired_before = tracker.completion_nodes_retired();
-    let later = start_reply(start_wait_any(&mut tracker, &owner, "wait-later"));
+    let later = start_reply(start_wait_any(&mut tracker, "wait-later"));
     assert_eq!(
         cbor_map_text(&reply_result(later), ORIGINAL_TOOL_CALL_ID_HEADER),
         Some("later")
@@ -3540,11 +3158,11 @@ fn stale_pruning_preserves_older_plural_reservation_before_later_completion() {
 
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, observation().expect("observation"))
+            .activate_waits(observation().expect("observation"))
             .len(),
         1
     );
-    let reserved = start_reply(start_wait_any(&mut tracker, &owner, "wait-reserved"));
+    let reserved = start_reply(start_wait_any(&mut tracker, "wait-reserved"));
     assert_eq!(
         cbor_map_text(&reply_result(reserved), ORIGINAL_TOOL_CALL_ID_HEADER),
         Some("reserved")
@@ -3555,30 +3173,20 @@ fn stale_pruning_preserves_older_plural_reservation_before_later_completion() {
 /// cancellation outcome during plural-wait rollback.
 #[test]
 fn wait_all_reuse_then_interruption_preserves_old_cancellation_receipt() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    track_call(&mut tracker, "reused", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     let old_terminal = tau_proto::ObservationId::from_bytes([72; 16]);
     tracker.record_background_error(
         &background_error("reused", "producer wording is not authority", None),
-        owner.clone(),
         Some(old_terminal),
         BackgroundErrorOutcome::Cancelled,
     );
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reused", "other"])
+        start_wait_all(&mut tracker, "wait-all", &["reused", "other"])
             .reply
             .is_none()
     );
@@ -3589,13 +3197,12 @@ fn wait_all_reuse_then_interruption_preserves_old_cancellation_receipt() {
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), ToolName::new("replacement"), owner.clone());
-    let interruption =
-        tracker.activate_waits_for(&owner, observation().expect("activation observation"));
+    tracker.record_tool_invoke("reused".into(), ToolName::new("replacement"));
+    let interruption = tracker.activate_waits(observation().expect("activation observation"));
     assert_eq!(interruption.len(), 1);
 
     tracker.retain_call_ref("wait-old".into(), call_ref(10, 0));
-    let old = start_reply(start_wait_any(&mut tracker, &owner, "wait-old"));
+    let old = start_reply(start_wait_any(&mut tracker, "wait-old"));
     assert_eq!(
         old.remove_pending_notices,
         vec![CompletionNotice {
@@ -3626,45 +3233,31 @@ fn wait_all_reuse_then_interruption_preserves_old_cancellation_receipt() {
 /// terminal or blocks a new exact waiter for that generation.
 #[test]
 fn wait_all_old_reservation_does_not_capture_reused_foreground_generation() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    track_call(&mut tracker, "reused", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     let old_terminal = observation();
-    tracker.record_background_result(
-        &background_result("reused", "old generation"),
-        owner.clone(),
-        old_terminal,
-    );
+    tracker.record_background_result(&background_result("reused", "old generation"), old_terminal);
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reused", "other"])
+        start_wait_all(&mut tracker, "wait-all", &["reused", "other"])
             .reply
             .is_none()
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("reused".into(), slow_tool_name());
     tracker.retain_call_ref("wait-new".into(), call_ref(10, 0));
     assert!(
-        start_wait_exact(&mut tracker, &owner, "wait-new", "reused")
+        start_wait_exact(&mut tracker, "wait-new", "reused")
             .reply
             .is_none(),
         "old generation reservation must not block a new exact waiter"
     );
     let replies = tracker.record_tool_result(
         &foreground_result("reused", "new foreground"),
-        owner.clone(),
         observation(),
     );
     assert_eq!(replies.len(), 1);
@@ -3691,81 +3284,76 @@ fn wait_all_old_reservation_does_not_capture_reused_foreground_generation() {
 /// then new in their original completion order without moving custody.
 #[test]
 fn wait_all_old_reservation_does_not_capture_reused_background_generation() {
-    for new_owner in [conv("main"), conv("new-owner")] {
-        assert_reused_background_generation_keeps_custody(new_owner);
-    }
+    assert_reused_background_generation_keeps_custody(conv("main"));
+}
+
+#[test]
+fn wait_all_rollback_keeps_same_display_id_independent_across_owners() {
+    assert_reused_background_generation_keeps_custody(conv("new-owner"));
 }
 
 fn assert_reused_background_generation_keeps_custody(new_owner: AgentId) {
     let owner = conv("main");
-    let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    let mut state = SubagentToolState::default();
+    let tracker = state.tracker_mut(&owner);
+    track_call(tracker, "reused", call_ref(1, 0));
+    track_call(tracker, "other", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     tracker.record_background_result(
         &background_result("reused", "old generation"),
-        owner.clone(),
         observation(),
     );
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reused", "other"])
+        start_wait_all(tracker, "wait-all", &["reused", "other"])
             .reply
             .is_none()
     );
 
+    let tracker = state.tracker_mut(&new_owner);
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), new_owner.clone());
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        new_owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_invoke("reused".into(), slow_tool_name());
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
     assert!(
         tracker
             .record_background_result(
                 &background_result("reused", "new generation"),
-                new_owner.clone(),
                 observation(),
             )
             .is_empty()
     );
-    let assert_separate_custody = |tracker: &WaitTracker| {
+    let assert_separate_custody = |state: &SubagentToolState| {
         if owner != new_owner {
             for owner in [&owner, &new_owner] {
                 assert_eq!(
-                    tracker
-                        .retained_completion_call_ids_for_owner(owner)
-                        .collect::<Vec<_>>(),
-                    vec![&ToolCallId::from("reused")]
+                    state
+                        .tracker(owner)
+                        .retained_completions()
+                        .collect::<HashSet<_>>(),
+                    HashSet::from([&ToolCallId::from("reused")])
                 );
             }
         }
     };
-    assert_separate_custody(&tracker);
+    assert_separate_custody(&state);
+    let tracker = state.tracker_mut(&owner);
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, observation().expect("observation"))
+            .activate_waits(observation().expect("observation"))
             .len(),
         1
     );
-    assert_separate_custody(&tracker);
+    assert_separate_custody(&state);
+    let tracker = state.tracker_mut(&owner);
 
     tracker.retain_call_ref("wait-old".into(), call_ref(10, 0));
-    let old = start_reply(start_wait_any(&mut tracker, &owner, "wait-old"));
+    let start = start_wait_any(tracker, "wait-old");
     assert!(
-        old.suppress_call_id.is_none(),
-        "old-generation delivery must not suppress the reused generation's notice"
+        start.suppress_call_id.is_none() == (owner == new_owner),
+        "only same-shard reuse makes the old generation stale"
     );
+    let old = start_reply(start);
     assert_eq!(
         old.remove_pending_notices.len(),
         0,
@@ -3778,8 +3366,9 @@ fn assert_reused_background_generation_keeps_custody(new_owner: AgentId) {
         }) if *source_call == call_ref(1, 0)
     ));
     assert_eq!(reply_result(old), expected_receipt("reused", "completed"));
+    let tracker = state.tracker_mut(&new_owner);
     tracker.retain_call_ref("wait-new".into(), call_ref(11, 0));
-    let new = start_reply(start_wait_any(&mut tracker, &new_owner, "wait-new"));
+    let new = start_reply(start_wait_any(tracker, "wait-new"));
     assert!(matches!(
         &new.settlement,
         Some(PendingWaitSettlement {
@@ -3794,29 +3383,19 @@ fn assert_reused_background_generation_keeps_custody(new_owner: AgentId) {
 /// notice action.
 #[test]
 fn exact_current_generation_restores_released_generation_notice() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    track_call(&mut tracker, "reused", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     let old_terminal = tau_proto::ObservationId::from_bytes([73; 16]);
     tracker.record_background_result(
         &background_result("reused", "old generation"),
-        owner.clone(),
         Some(old_terminal),
     );
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["reused", "other"])
+        start_wait_all(&mut tracker, "wait-all", &["reused", "other"])
             .reply
             .is_none()
     );
@@ -3826,63 +3405,45 @@ fn exact_current_generation_restores_released_generation_notice() {
         Some(CompletionNoticeClass::Activating),
     );
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("reused".into(), slow_tool_name());
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, observation().expect("observation"))
+            .activate_waits(observation().expect("observation"))
             .len(),
         1
     );
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
     tracker.record_background_result(
         &background_result("reused", "current generation"),
-        owner.clone(),
         observation(),
     );
     tracker.retain_call_ref("wait-exact".into(), call_ref(10, 0));
 
-    let start = start_wait_exact(&mut tracker, &owner, "wait-exact", "reused");
+    let start = start_wait_exact(&mut tracker, "wait-exact", "reused");
     assert_eq!(start.suppress_call_id, Some(ToolCallId::from("reused")));
     let reply = start_reply(start);
     assert!(reply.unsuppress_call_id.is_none());
     assert!(reply.unsuppress_notices.is_empty());
-    assert_eq!(
-        tracker.oldest_completed_for_owner(&owner),
-        Some(ToolCallId::from("reused"))
-    );
+    assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("reused")));
 }
 
 /// Plural commit consumes only current generations and leaves an older released
 /// generation independently waitable.
 #[test]
 fn wait_all_current_generation_restores_released_generation_notice() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
-    tracker.record_tool_result(
-        &background_placeholder("other"),
-        owner.clone(),
-        observation(),
-    );
+    track_call(&mut tracker, "reused", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
+    tracker.record_tool_result(&background_placeholder("other"), observation());
     let old_terminal = tau_proto::ObservationId::from_bytes([72; 16]);
     tracker.record_background_result(
         &background_result("reused", "old generation"),
-        owner.clone(),
         Some(old_terminal),
     );
     tracker.retain_call_ref("old-wait".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "old-wait", &["reused", "other"])
+        start_wait_all(&mut tracker, "old-wait", &["reused", "other"])
             .reply
             .is_none()
     );
@@ -3892,32 +3453,22 @@ fn wait_all_current_generation_restores_released_generation_notice() {
         Some(CompletionNoticeClass::Activating),
     );
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("reused".into(), slow_tool_name());
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, observation().expect("observation"))
+            .activate_waits(observation().expect("observation"))
             .len(),
         1
     );
-    tracker.record_tool_result(
-        &background_placeholder("reused"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_tool_result(&background_placeholder("reused"), observation());
     tracker.record_background_result(
         &background_result("reused", "current generation"),
-        owner.clone(),
         observation(),
     );
-    tracker.record_background_result(
-        &background_result("other", "other result"),
-        owner.clone(),
-        observation(),
-    );
+    tracker.record_background_result(&background_result("other", "other result"), observation());
     tracker.retain_call_ref("current-wait".into(), call_ref(10, 0));
     let _reply = start_reply(start_wait_all(
         &mut tracker,
-        &owner,
         "current-wait",
         &["reused", "other"],
     ));
@@ -3928,10 +3479,7 @@ fn wait_all_current_generation_restores_released_generation_notice() {
         vec![ToolCallId::from("reused"), ToolCallId::from("other")]
     );
     assert!(replies.is_empty());
-    assert_eq!(
-        tracker.oldest_completed_for_owner(&owner),
-        Some(ToolCallId::from("reused"))
-    );
+    assert_eq!(tracker.oldest_completed(), Some(ToolCallId::from("reused")));
 }
 
 /// A released generation completed under DoNotQueue policy carries no notice
@@ -3939,60 +3487,43 @@ fn wait_all_current_generation_restores_released_generation_notice() {
 #[test]
 fn current_generation_waits_do_not_restore_notice_for_do_not_queue_release() {
     for plural in [false, true] {
-        let owner = conv("main");
         let mut tracker = WaitTracker::default();
-        track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
-        track_call(&mut tracker, &owner, "other", call_ref(2, 0));
-        tracker.record_tool_result(
-            &background_placeholder("reused"),
-            owner.clone(),
-            observation(),
-        );
-        tracker.record_tool_result(
-            &background_placeholder("other"),
-            owner.clone(),
-            observation(),
-        );
+        track_call(&mut tracker, "reused", call_ref(1, 0));
+        track_call(&mut tracker, "other", call_ref(2, 0));
+        tracker.record_tool_result(&background_placeholder("reused"), observation());
+        tracker.record_tool_result(&background_placeholder("other"), observation());
         tracker.record_background_result(
             &background_result("reused", "old generation"),
-            owner.clone(),
             Some(tau_proto::ObservationId::from_bytes([74; 16])),
         );
         tracker.retain_call_ref("old-wait".into(), call_ref(3, 0));
         assert!(
-            start_wait_all(&mut tracker, &owner, "old-wait", &["reused", "other"])
+            start_wait_all(&mut tracker, "old-wait", &["reused", "other"])
                 .reply
                 .is_none()
         );
         tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-        tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+        tracker.record_tool_invoke("reused".into(), slow_tool_name());
         assert_eq!(
             tracker
-                .activate_waits_for(&owner, observation().expect("observation"))
+                .activate_waits(observation().expect("observation"))
                 .len(),
             1
         );
-        tracker.record_tool_result(
-            &background_placeholder("reused"),
-            owner.clone(),
-            observation(),
-        );
+        tracker.record_tool_result(&background_placeholder("reused"), observation());
         tracker.record_background_result(
             &background_result("reused", "current generation"),
-            owner.clone(),
             observation(),
         );
 
         if plural {
             tracker.record_background_result(
                 &background_result("other", "other result"),
-                owner.clone(),
                 observation(),
             );
             tracker.retain_call_ref("current-wait".into(), call_ref(10, 0));
             let _reply = start_reply(start_wait_all(
                 &mut tracker,
-                &owner,
                 "current-wait",
                 &["reused", "other"],
             ));
@@ -4000,12 +3531,7 @@ fn current_generation_waits_do_not_restore_notice_for_do_not_queue_release() {
                 tracker.commit_exact_all_wait(&ToolCallId::from("current-wait"));
         } else {
             tracker.retain_call_ref("current-wait".into(), call_ref(10, 0));
-            let reply = start_reply(start_wait_exact(
-                &mut tracker,
-                &owner,
-                "current-wait",
-                "reused",
-            ));
+            let reply = start_reply(start_wait_exact(&mut tracker, "current-wait", "reused"));
             assert!(reply.unsuppress_notices.is_empty());
             assert!(reply.unsuppress_call_id.is_none());
         }
@@ -4016,14 +3542,11 @@ fn current_generation_waits_do_not_restore_notice_for_do_not_queue_release() {
 /// each bare delivery removes only its own exact pending notice.
 #[test]
 fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
-    let owner = conv("main");
     let call_id = ToolCallId::from("reused");
     let first_generation = CompletionGeneration(1);
     let second_generation = CompletionGeneration(2);
-    let mut tracker = WaitTracker::default();
-    tracker.completion_order_by_owner.insert(
-        owner.clone(),
-        VecDeque::from([
+    let mut tracker = WaitTracker {
+        completion_order: VecDeque::from([
             CompletionNode {
                 call_id: call_id.clone(),
                 generation: first_generation,
@@ -4033,7 +3556,8 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
                 generation: second_generation,
             },
         ]),
-    );
+        ..WaitTracker::default()
+    };
     for (generation, call_ref, terminal) in [
         (
             first_generation,
@@ -4049,7 +3573,6 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
         tracker.released_completions.insert(
             generation,
             ReleasedCompletion {
-                owner: owner.clone(),
                 call_id: call_id.clone(),
                 call_ref,
                 tool_name: slow_tool_name(),
@@ -4078,7 +3601,7 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
     {
         let wait_id = format!("wait-{index}");
         tracker.retain_call_ref(wait_id.clone().into(), call_ref(10 + index as u8, 0));
-        let reply = start_reply(start_wait_any(&mut tracker, &owner, &wait_id));
+        let reply = start_reply(start_wait_any(&mut tracker, &wait_id));
         assert_eq!(
             reply.remove_pending_notices,
             vec![CompletionNotice {
@@ -4095,19 +3618,17 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
 /// the plural wait itself releases every reservation without consuming sources.
 #[test]
 fn wait_all_cancellation_preserves_member_and_group_atomicity() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     for (index, call_id) in ["a", "b"].into_iter().enumerate() {
         track_call(
             &mut tracker,
-            &owner,
             call_id,
             call_ref(u8::try_from(index + 1).expect("small index"), 0),
         );
     }
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["a", "b"])
+        start_wait_all(&mut tracker, "wait-all", &["a", "b"])
             .reply
             .is_none()
     );
@@ -4121,8 +3642,7 @@ fn wait_all_cancellation_preserves_member_and_group_atomicity() {
         first.replies.is_empty(),
         "member cancellation does not fail fast"
     );
-    let replies =
-        tracker.record_tool_result(&foreground_result("b", "ok"), owner.clone(), observation());
+    let replies = tracker.record_tool_result(&foreground_result("b", "ok"), observation());
     let result = reply_result(replies.into_iter().next().expect("plural reply"));
     let CborValue::Map(root) = result else {
         panic!("plural result must be a map");
@@ -4134,10 +3654,10 @@ fn wait_all_cancellation_preserves_member_and_group_atomicity() {
     assert_eq!(members[1], expected_receipt("b", "completed"));
 
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "source", call_ref(5, 0));
+    track_call(&mut tracker, "source", call_ref(5, 0));
     tracker.retain_call_ref("cancelled-wait".into(), call_ref(6, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "cancelled-wait", &["source"],)
+        start_wait_all(&mut tracker, "cancelled-wait", &["source"],)
             .reply
             .is_none()
     );
@@ -4166,13 +3686,12 @@ fn wait_all_cancellation_preserves_member_and_group_atomicity() {
 /// without suppressing any background notice.
 #[test]
 fn interrupted_join_releases_cancelled_foreground_receipt() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "source", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "other", call_ref(2, 0));
+    track_call(&mut tracker, "source", call_ref(1, 0));
+    track_call(&mut tracker, "other", call_ref(2, 0));
     tracker.retain_call_ref("join".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "join", &["source", "other"])
+        start_wait_all(&mut tracker, "join", &["source", "other"])
             .reply
             .is_none()
     );
@@ -4183,12 +3702,12 @@ fn interrupted_join_releases_cancelled_foreground_receipt() {
     assert!(cancelled.replies.is_empty());
     assert_eq!(
         tracker
-            .activate_waits_for(&owner, tau_proto::ObservationId::random())
+            .activate_waits(tau_proto::ObservationId::random())
             .len(),
         1
     );
     tracker.retain_call_ref("retry".into(), call_ref(4, 0));
-    let start = start_wait_exact(&mut tracker, &owner, "retry", "source");
+    let start = start_wait_exact(&mut tracker, "retry", "source");
     assert!(start.suppress_call_id.is_none());
     let reply = start_reply(start);
     assert!(reply.release_suppression_call_ids.is_empty());
@@ -4212,72 +3731,60 @@ fn interrupted_join_releases_cancelled_foreground_receipt() {
 /// teardown drops both active and terminal-publication-pending reservations.
 #[test]
 fn wait_all_compaction_claim_and_owner_teardown_preserve_runtime_boundaries() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
-    track_call(&mut tracker, &owner, "a", call_ref(1, 0));
-    track_call(&mut tracker, &owner, "b", call_ref(2, 0));
+    track_call(&mut tracker, "a", call_ref(1, 0));
+    track_call(&mut tracker, "b", call_ref(2, 0));
     tracker.retain_call_ref("wait-all".into(), call_ref(3, 0));
     assert!(
-        start_wait_all(&mut tracker, &owner, "wait-all", &["a", "b"])
+        start_wait_all(&mut tracker, "wait-all", &["a", "b"])
             .reply
             .is_none()
     );
-    assert!(tracker.claim_wait_for_manual_compaction(&owner, &ToolCallId::from("wait-all")));
+    assert!(tracker.claim_wait_for_manual_compaction(&ToolCallId::from("wait-all")));
     assert!(
         tracker
-            .record_tool_result(&foreground_result("a", "a"), owner.clone(), observation())
+            .record_tool_result(&foreground_result("a", "a"), observation())
             .is_empty()
     );
     assert!(
         tracker
-            .record_tool_result(&foreground_result("b", "b"), owner.clone(), observation())
+            .record_tool_result(&foreground_result("b", "b"), observation())
             .is_empty()
     );
-    let replies = tracker.rollback_manual_compaction_claim(&owner, &ToolCallId::from("wait-all"));
+    let replies = tracker.rollback_manual_compaction_claim(&ToolCallId::from("wait-all"));
     assert_eq!(replies.len(), 1);
     assert!(tracker.pending_exact_all_commits.contains_key("wait-all"));
 
-    let retired = tracker.discard_owner(&owner);
+    let retired = tracker.into_discarded_call_ids();
     assert!(retired.contains(&ToolCallId::from("wait-all")));
-    assert!(tracker.exact_all_reservations.is_empty());
-    assert!(tracker.pending_exact_all_commits.is_empty());
 }
 
 /// Disjoint waits in a parallel round must each win teardown before either
 /// source finishes, without freezing an unrelated, unclaimed wait.
 #[test]
 fn plural_wait_teardown_claims_are_per_call_and_preserve_fifo() {
-    let owner = conv("main");
     let mut tracker = WaitTracker::default();
     for (i, source, wait) in [(1, "a", "one"), (2, "b", "two"), (3, "c", "three")] {
-        track_call(&mut tracker, &owner, source, call_ref(i, 0));
-        tracker.record_tool_result(
-            &background_placeholder(source),
-            owner.clone(),
-            observation(),
-        );
+        track_call(&mut tracker, source, call_ref(i, 0));
+        tracker.record_tool_result(&background_placeholder(source), observation());
         tracker.retain_call_ref(wait.into(), call_ref(i, 1));
         assert!(
-            start_wait_all(&mut tracker, &owner, wait, &[source])
+            start_wait_all(&mut tracker, wait, &[source])
                 .reply
                 .is_none()
         );
     }
     for wait in ["one", "two"] {
-        tracker.claim_wait_for_teardown(&owner, &wait.into());
+        tracker.claim_wait_for_teardown(&wait.into());
     }
     for source in ["b", "a"] {
         assert!(
             tracker
-                .record_background_result(
-                    &background_result(source, "result"),
-                    owner.clone(),
-                    observation()
-                )
+                .record_background_result(&background_result(source, "result"), observation())
                 .is_empty()
         );
     }
-    let interrupted = tracker.activate_waits_for(&owner, observation().expect("activation"));
+    let interrupted = tracker.activate_waits(observation().expect("activation"));
     assert_eq!(interrupted.len(), 1);
     assert_eq!(interrupted[0].wait_call_id.as_str(), "three");
     for wait in ["one", "two"] {
@@ -4286,10 +3793,59 @@ fn plural_wait_teardown_claims_are_per_call_and_preserve_fifo() {
         assert!(cancelled.replies.is_empty());
     }
     for (wait, expected) in [("first", "b"), ("second", "a")] {
-        let result = reply_result(start_reply(start_wait_any(&mut tracker, &owner, wait)));
+        let result = reply_result(start_reply(start_wait_any(&mut tracker, wait)));
         assert_eq!(
             cbor_map_text(&result, ORIGINAL_TOOL_CALL_ID_HEADER),
             Some(expected)
         );
     }
+}
+
+#[test]
+fn same_wait_id_has_independent_deadlines_claims_and_teardown() {
+    let mut state = SubagentToolState::default();
+    let a = conv("a");
+    let b = conv("b");
+    let now = Instant::now();
+    let id = ToolCallId::from("shared");
+    for (owner, minutes) in [(&a, 1), (&b, 2)] {
+        let tracker = state.tracker_mut(owner);
+        assert!(
+            tracker
+                .handle_wait_invoke_at(
+                    id.clone(),
+                    wait_tool_name(),
+                    &wait_args_input(minutes),
+                    now,
+                    observation()
+                )
+                .reply
+                .is_none()
+        );
+        assert!(tracker.claim_wait_for_manual_compaction(&id));
+    }
+    assert!(
+        state
+            .expire_input_waits(now + Duration::from_secs(60))
+            .is_empty()
+    );
+    assert_eq!(
+        state.next_input_wait_deadline(),
+        Some(now + Duration::from_secs(120))
+    );
+    let cancelled = state
+        .tracker_mut(&a)
+        .record_tool_cancelled(&HashSet::from([id.clone()]), None);
+    assert_eq!(cancelled.cancelled_waits.len(), 1);
+    assert!(state.discard_owner(&a).is_empty());
+    assert!(state.tracker(&b).wait_claimed_for_manual_compaction(&id));
+    assert!(
+        state
+            .tracker_mut(&b)
+            .rollback_manual_compaction_claim(&id)
+            .is_empty()
+    );
+    let replies = state.expire_input_waits(now + Duration::from_secs(120));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].wait_call_id, id);
 }

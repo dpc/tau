@@ -214,6 +214,26 @@ pub(crate) struct SubagentToolState {
 }
 
 impl SubagentToolState {
+    fn next_input_wait_deadline(&self) -> Option<Instant> {
+        self.by_owner
+            .values()
+            .filter_map(WaitTracker::next_input_wait_deadline)
+            .min()
+    }
+
+    fn expire_input_waits(&mut self, now: Instant) -> Vec<WaitReply> {
+        self.by_owner
+            .values_mut()
+            .flat_map(|tracker| tracker.expire_input_waits(now))
+            .collect()
+    }
+
+    fn discard_owner(&mut self, owner: &AgentId) -> Vec<ToolCallId> {
+        self.by_owner
+            .remove(owner)
+            .map_or_else(Vec::new, WaitTracker::into_discarded_call_ids)
+    }
+
     /// Creates state whose activating-input waits use the supplied inclusive
     /// timeout bounds in whole minutes.
     pub(crate) fn with_input_wait_timeout_bounds(
@@ -456,6 +476,28 @@ pub(super) fn next_agent_message_id(sender_id: &AgentId) -> tau_proto::AgentMess
     )
 }
 
+fn is_wait_preempting_prompt(
+    prompt: &crate::agent::PendingPrompt,
+    consumable_completions: &HashSet<(ToolCallRef, tau_proto::ObservationId)>,
+    deadline_kind: crate::agent::DeliveryDeadlineKind,
+) -> bool {
+    prompt.creates_inference_activation()
+        && prompt
+            .delivery_schedule
+            .as_ref()
+            .is_none_or(|schedule| schedule.is_ready_at(deadline_kind, Instant::now()))
+        && (!prompt.is_activating_background_completion()
+            || prompt
+                .background_completion
+                .as_ref()
+                .is_none_or(|correlation| {
+                    correlation
+                        .source_call
+                        .zip(correlation.source_terminal)
+                        .is_none_or(|identity| !consumable_completions.contains(&identity))
+                }))
+}
+
 impl Harness {
     /// Returns the inclusive effective bounds for activating-input `wait`
     /// calls.
@@ -474,7 +516,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .installed_wait_kind(owner)
+            .installed_wait_kind()
     }
 
     /// Normalize an activating-input wait timeout with this harness's validated
@@ -580,7 +622,7 @@ impl Harness {
             self.agent_runtime
                 .subagents
                 .tracker_mut(&owner)
-                .record_tool_invoke(call_id.clone(), tool.name.clone(), owner);
+                .record_tool_invoke(call_id.clone(), tool.name.clone());
         }
     }
 
@@ -593,11 +635,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker_mut(owner)
-            .restore_background_placeholder(
-                call.call_id.clone(),
-                call.tool_name.clone(),
-                owner.clone(),
-            );
+            .restore_background_placeholder(call.call_id.clone(), call.tool_name.clone());
     }
 
     /// Retain the exact provider declaration before runtime dispatch.
@@ -657,11 +695,10 @@ impl Harness {
         owner: &AgentId,
         target: &ToolCallId,
     ) -> Option<ToolName> {
-        let tracker = self.agent_runtime.subagents.tracker(owner);
-        tracker
-            .call_is_owned_by(target, owner)
-            .then(|| tracker.call_tool_name(target))
-            .flatten()
+        self.agent_runtime
+            .subagents
+            .tracker(owner)
+            .call_tool_name(target)
     }
 
     /// Reports whether the wait projection tracks one pending tool call.
@@ -688,7 +725,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(&owner)
-            .record_tool_result(result, owner, terminal);
+            .record_tool_result(result, terminal);
         self.synchronize_work_waits();
         self.publish_wait_replies(replies);
     }
@@ -706,7 +743,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(&owner)
-            .record_tool_error(error, owner, terminal);
+            .record_tool_error(error, terminal);
         self.synchronize_work_waits();
         self.publish_wait_replies(replies);
     }
@@ -722,7 +759,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(owner)
-            .record_background_result(result, owner.clone(), terminal);
+            .record_background_result(result, terminal);
         self.synchronize_work_waits();
         self.publish_wait_replies(replies);
     }
@@ -739,7 +776,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(owner)
-            .record_background_error(error, owner.clone(), terminal, outcome);
+            .record_background_error(error, terminal, outcome);
         self.synchronize_work_waits();
         self.publish_wait_replies(replies);
     }
@@ -753,7 +790,7 @@ impl Harness {
     ) {
         let tracker = self.agent_runtime.subagents.tracker_mut(owner);
         for id in ids {
-            tracker.claim_wait_for_teardown(owner, id);
+            tracker.claim_wait_for_teardown(id);
         }
     }
 
@@ -830,8 +867,8 @@ impl Harness {
             .agent_runtime
             .subagents
             .by_owner
-            .values()
-            .flat_map(WaitTracker::retained_completions)
+            .iter()
+            .flat_map(|(owner, tracker)| tracker.retained_completions().map(move |id| (owner, id)))
             .collect();
         let runtime = &mut self.tool_routing.tool_runtime;
         runtime
@@ -857,7 +894,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .retained_completion_call_ids_for_owner(owner)
+            .retained_completions()
     }
 
     /// Only an unreserved current-generation canonical background terminal can
@@ -869,11 +906,10 @@ impl Harness {
         owner: &AgentId,
     ) -> bool {
         let tracker = self.agent_runtime.subagents.tracker(owner);
-        if !tracker.idle_recoverable_background_completion(call_id, owner) {
+        if !tracker.idle_recoverable_background_completion(call_id) {
             return false;
         }
-        let Some((call_ref, _terminal)) = tracker.completed_call_identity_if_owned(call_id, owner)
-        else {
+        let Some((call_ref, _terminal)) = tracker.completed_call_identity_if_owned(call_id) else {
             return false;
         };
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(owner) else {
@@ -963,7 +999,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .completed_call_is_owned_by(call_id, owner)
+            .owns_completed_call(call_id)
     }
 
     /// Retire every wait-tracker entry owned by an unloading agent.
@@ -982,12 +1018,7 @@ impl Harness {
         owner: &AgentId,
         now: Instant,
     ) -> Vec<ToolCallId> {
-        let discarded = self
-            .agent_runtime
-            .subagents
-            .by_owner
-            .remove(owner)
-            .map_or_else(Vec::new, |mut tracker| tracker.discard_owner(owner));
+        let discarded = self.agent_runtime.subagents.discard_owner(owner);
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(owner) {
             agent.turn.work_status.retire_wait_at(now);
         }
@@ -1068,7 +1099,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(owner)
-            .activate_waits_for(owner, activation);
+            .activate_waits(activation);
         self.synchronize_work_waits();
         self.publish_wait_replies(replies);
     }
@@ -1139,14 +1170,14 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .suppresses_tool_updates(owner)
+            .suppresses_tool_updates()
     }
 
     /// Drop runtime-only input-wait registration when its owning agent endpoint
     /// is unloaded.
     pub(crate) fn discard_input_wait_for(&mut self, owner: &AgentId) {
         if let Some(tracker) = self.agent_runtime.subagents.by_owner.get_mut(owner) {
-            tracker.discard_input_wait_for(owner);
+            tracker.discard_input_wait();
         }
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(owner) {
             agent.turn.work_status.retire_wait_at(Instant::now());
@@ -1155,12 +1186,7 @@ impl Harness {
 
     /// Return the earliest monotonic deadline among registered input waiters.
     pub(crate) fn next_input_wait_deadline(&self) -> Option<Instant> {
-        self.agent_runtime
-            .subagents
-            .by_owner
-            .values()
-            .filter_map(WaitTracker::next_input_wait_deadline)
-            .min()
+        self.agent_runtime.subagents.next_input_wait_deadline()
     }
 
     /// Synchronize semantic wait accounting against current tracker ownership.
@@ -1186,7 +1212,7 @@ impl Harness {
                 self.agent_runtime
                     .subagents
                     .tracker(cid)
-                    .installed_wait_kind(cid)
+                    .installed_wait_kind()
                     .is_some(),
                 now,
             );
@@ -1363,13 +1389,7 @@ impl Harness {
 
     /// Complete every input waiter due at or before `now`.
     pub(crate) fn process_input_wait_deadlines(&mut self, now: Instant) {
-        let replies = self
-            .agent_runtime
-            .subagents
-            .by_owner
-            .values_mut()
-            .flat_map(|tracker| tracker.expire_input_waits(now))
-            .collect();
+        let replies = self.agent_runtime.subagents.expire_input_waits(now);
         self.synchronize_work_waits_at(now);
         self.publish_wait_replies(replies);
     }
@@ -1384,7 +1404,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(owner)
-            .claim_wait_for_manual_compaction(owner, call_id);
+            .claim_wait_for_manual_compaction(call_id);
         self.synchronize_work_waits();
         claimed
     }
@@ -1400,7 +1420,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(owner)
-            .rollback_manual_compaction_claim(owner, call_id);
+            .rollback_manual_compaction_claim(call_id);
         self.synchronize_work_waits();
         self.publish_wait_replies(replies);
     }
@@ -1414,7 +1434,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .wait_claimed_for_manual_compaction(owner, call_id)
+            .wait_claimed_for_manual_compaction(call_id)
     }
 
     /// Reports whether one agent owns an installed input waiter.
@@ -1422,7 +1442,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .input_wait_pending_for(owner)
+            .input_wait_pending()
     }
 
     /// Identify the sole interruptible input waiter for queue-prompt
@@ -1431,7 +1451,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .input_wait_call_for(owner)
+            .input_wait_call()
     }
 
     /// Check existing tool lifecycle ownership rather than maintaining a busy
@@ -1440,7 +1460,7 @@ impl Harness {
         self.agent_runtime
             .subagents
             .tracker(owner)
-            .has_active_calls_for_owner(owner)
+            .has_active_calls()
     }
 
     #[cfg(test)]
@@ -1490,7 +1510,7 @@ impl Harness {
                     (wait.call_ref, wait.wait_observation)
                 {
                     self.append_best_effort_observation(
-                        &wait.owner,
+                        owner,
                         tau_proto::ObservationId::random(),
                         Event::AgentToolWaitSettled(tau_proto::AgentToolWaitSettled {
                             wait_observation,
@@ -3602,7 +3622,7 @@ impl Harness {
             self.agent_runtime
                 .subagents
                 .tracker(agent_id)
-                .bare_target(agent_id, peer_calls)
+                .bare_target(peer_calls)
         } else {
             parsed
         };
@@ -3622,7 +3642,7 @@ impl Harness {
                     self.agent_runtime
                         .subagents
                         .tracker(agent_id)
-                        .call_is_owned_by(target, agent_id)
+                        .owns_call(target)
                         .then(|| {
                             self.agent_runtime
                                 .subagents
@@ -3658,7 +3678,7 @@ impl Harness {
                 .agent_runtime
                 .subagents
                 .tracker(agent_id)
-                .completed_call_identity_if_owned(target, agent_id)
+                .completed_call_identity_if_owned(target)
                 .into_iter()
                 .collect(),
             Ok(WaitTarget::ExactAll(targets)) => targets
@@ -3667,14 +3687,14 @@ impl Harness {
                     self.agent_runtime
                         .subagents
                         .tracker(agent_id)
-                        .completed_call_identity_if_owned(target, agent_id)
+                        .completed_call_identity_if_owned(target)
                 })
                 .collect(),
             Ok(WaitTarget::AnyBackground) => self
                 .agent_runtime
                 .subagents
                 .tracker_mut(agent_id)
-                .oldest_completed_identity_for_owner(agent_id)
+                .oldest_completed_identity()
                 .into_iter()
                 .collect(),
             Ok(WaitTarget::AnyInput(_)) | Err(_) => HashSet::new(),
@@ -3698,7 +3718,7 @@ impl Harness {
                 .agent_runtime
                 .subagents
                 .tracker(agent_id)
-                .exact_all_preflight_succeeds(targets, agent_id),
+                .exact_all_preflight_succeeds(targets),
             _ => true,
         };
         let complete_only = matches!(&call.arguments, CborValue::Map(entries) if entries.iter().any(
@@ -3709,7 +3729,6 @@ impl Harness {
             complete_only,
             call_id: call_id.clone(),
             tool_name: visible_tool_name.clone(),
-            owner: agent_id.clone(),
             display_args: String::new(),
             call_ref: call.call_ref,
             wait_observation,
@@ -3738,7 +3757,7 @@ impl Harness {
                         .agent_runtime
                         .subagents
                         .tracker(agent_id)
-                        .call_is_owned_by(target, agent_id) =>
+                        .owns_call(target) =>
                 {
                     tau_proto::ToolWaitOutcome::Rejected {
                         reason: tau_proto::WaitRejectionReason::UnknownTarget,
@@ -3760,7 +3779,7 @@ impl Harness {
                         .agent_runtime
                         .subagents
                         .tracker(agent_id)
-                        .call_is_owned_by(&target, agent_id)
+                        .owns_call(&target)
                     {
                         wait_error_reply(
                             call_id,
@@ -3785,7 +3804,7 @@ impl Harness {
                         self.agent_runtime
                             .subagents
                             .tracker(agent_id)
-                            .call_is_owned_by(target, agent_id)
+                            .owns_call(target)
                     }) {
                         wait_tracker::wait_interrupted_all_reply(call_id, visible_tool_name)
                     } else {
@@ -3874,21 +3893,7 @@ impl Harness {
                 // hiding activating notices for other completed calls.
                 agent.dispatch.pending_replay_activation
                     || agent.dispatch.pending_prompts.iter().any(|prompt| {
-                        prompt.creates_inference_activation()
-                            && prompt.delivery_schedule.as_ref().is_none_or(|schedule| {
-                                schedule.is_ready_at(deadline_kind, Instant::now())
-                            })
-                            && (!prompt.is_activating_background_completion()
-                                || prompt.background_completion.as_ref().is_none_or(
-                                    |correlation| {
-                                        correlation
-                                            .source_call
-                                            .zip(correlation.source_terminal)
-                                            .is_none_or(|identity| {
-                                                !consumable_completions.contains(&identity)
-                                            })
-                                    },
-                                ))
+                        is_wait_preempting_prompt(prompt, consumable_completions, deadline_kind)
                     })
             })
     }
@@ -3907,24 +3912,9 @@ impl Harness {
             .and_then(|wake| wake.activation_observation)
             .or_else(|| {
                 agent.dispatch.pending_prompts.iter().find_map(|prompt| {
-                    (prompt.creates_inference_activation()
-                        && prompt.delivery_schedule.as_ref().is_none_or(|schedule| {
-                            schedule.is_ready_at(deadline_kind, Instant::now())
-                        })
-                        && (!prompt.is_activating_background_completion()
-                            || prompt
-                                .background_completion
-                                .as_ref()
-                                .is_none_or(|correlation| {
-                                    correlation
-                                        .source_call
-                                        .zip(correlation.source_terminal)
-                                        .is_none_or(|identity| {
-                                            !consumable_completions.contains(&identity)
-                                        })
-                                })))
-                    .then_some(prompt.activation_observation)
-                    .flatten()
+                    is_wait_preempting_prompt(prompt, consumable_completions, deadline_kind)
+                        .then_some(prompt.activation_observation)
+                        .flatten()
                 })
             })
     }
