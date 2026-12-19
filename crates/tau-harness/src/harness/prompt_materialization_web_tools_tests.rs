@@ -175,9 +175,12 @@ fn materialized_hosted_search_survives_cache_refresh() {
         let mut prompt = fixtures::prompt("configured", id);
         prompt.hosted_tools = compiled.hosted_tools.clone();
         scheduler.track_prompt(route.clone(), &prompt, Some(&eligible));
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage));
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage), true);
     }
-    scheduler.open_tool_window();
+    scheduler.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("hosted-read").expect("id"),
+        [tau_proto::ToolCallId::from("hosted-call")],
+    );
     scheduler.force_scheduled_due_for_test();
     let admitted = scheduler.admit().pop().expect("hosted prefix is eligible");
     assert_eq!(admitted.connection_id, route);

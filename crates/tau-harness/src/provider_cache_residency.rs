@@ -1,6 +1,6 @@
 //! Harness-owned, process-only Provider cache residency scheduling.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use tau_proto::{
     AgentId, AgentPromptCreated, AgentPromptId, ModelId, ProviderCacheDataResidencyEffect,
     ProviderCacheOutputFloor, ProviderCacheQuotaCharge, ProviderCacheRenewal,
     ProviderCacheStorageMode, ProviderCacheTtl, ProviderCacheZeroDataRetentionCompatibility,
-    ProviderModelInfo, ProviderName,
+    ProviderModelInfo, ProviderName, ToolCallId,
 };
 
 #[cfg(test)]
@@ -141,6 +141,10 @@ struct Evidence {
 
 /// One observation generation awaiting finite-window admission.
 struct Scheduled {
+    /// Response whose committed tool declarations can authorize admission.
+    source_prompt_id: AgentPromptId,
+    /// Registered foreground calls still waiting for this response.
+    cohort_calls: HashSet<ToolCallId>,
     /// Exact sensitive prefix request retained only in process memory.
     request: tau_proto::AgentPromptPrewarmRequested,
     /// Observation generation that authorized this attempt.
@@ -171,18 +175,14 @@ pub(crate) struct CacheRefreshCancel {
 
 /// Exact active attempt ownership and fail-safe deadline.
 struct ActiveRefresh {
+    /// The same cohort continues to own the wait after admission.
+    cohort_calls: HashSet<ToolCallId>,
     /// Correlation identity accepted from one exact source.
     refresh_id: tau_proto::ProviderCacheRefreshId,
     /// Stop that releases ownership without a terminal.
     stop: Instant,
     /// Cancellation was sent but the slot remains retained.
     cancel_sent: bool,
-}
-
-/// A finite internal opportunity during which refresh work may run.
-struct CacheRefreshWindow {
-    /// Finite admission deadline; closure prevents new attempts.
-    deadline: Instant,
 }
 
 /// Single process owner of all cache scheduling state.
@@ -205,8 +205,9 @@ pub(crate) struct ProviderCacheResidency<C, J> {
     scheduled: BTreeMap<CacheKey, Scheduled>,
     /// Slots retained until terminal, disconnect, stop, or shutdown.
     active: BTreeMap<CacheKey, ActiveRefresh>,
-    /// Current finite admission opportunity; never hides active stops.
-    window: Option<CacheRefreshWindow>,
+    /// Reverse lookup for scheduled calls. Active slots are capped at two
+    /// and checked directly, even when a new read schedules the same key.
+    scheduled_calls: HashMap<ToolCallId, CacheKey>,
 }
 
 impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
@@ -227,7 +228,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
             evidence_order: VecDeque::new(),
             scheduled: BTreeMap::new(),
             active: BTreeMap::new(),
-            window: None,
+            scheduled_calls: HashMap::new(),
         }
     }
 
@@ -307,6 +308,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         prompt_id: &AgentPromptId,
         successful: bool,
         usage: Option<&tau_proto::ProviderTokenUsage>,
+        has_tool_calls: bool,
     ) {
         let Some(tracked) = self.tracked.remove(prompt_id) else {
             return;
@@ -349,7 +351,8 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         if write {
             self.record_evidence_key(tracked.key.clone());
         }
-        if reads_after_write < break_even {
+        self.take_schedule(&tracked.key);
+        if !has_tool_calls || reads_after_write < break_even {
             return;
         }
         let now = self.clock.now();
@@ -374,6 +377,8 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         self.scheduled.insert(
             tracked.key.clone(),
             Scheduled {
+                source_prompt_id: prompt_id.clone(),
+                cohort_calls: HashSet::new(),
                 request: tracked.request,
                 generation,
                 due,
@@ -394,54 +399,89 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         self.tracked.contains_key(prompt_id)
     }
 
+    /// Whether the scheduler retains this prefix awaiting admission.
+    #[cfg(test)]
+    pub(crate) fn has_candidate(&self, prompt_id: &AgentPromptId) -> bool {
+        self.scheduled
+            .values()
+            .any(|entry| &entry.source_prompt_id == prompt_id)
+    }
+
     /// Return the next due or exact stop deadline.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         let mut active_providers = BTreeMap::<&ProviderName, usize>::new();
         for key in self.active.keys() {
             *active_providers.entry(&key.provider).or_default() += 1;
         }
-        let scheduled = self.window.as_ref().into_iter().flat_map(|_| {
-            self.scheduled.iter().flat_map(|(key, entry)| {
-                let due = if self.active.len() < GLOBAL_CONCURRENCY
+        let scheduled = self
+            .scheduled
+            .iter()
+            .filter(|(_, entry)| !entry.cohort_calls.is_empty())
+            .map(|(key, entry)| {
+                if self.active.len() < GLOBAL_CONCURRENCY
                     && active_providers.get(&key.provider).copied().unwrap_or(0)
                         < PROVIDER_CONCURRENCY
                 {
                     entry.due
                 } else {
                     entry.stop
-                };
-                [due, entry.stop]
-            })
-        });
+                }
+            });
         scheduled
             .chain(self.active.values().map(|active| active.stop))
             .min()
     }
 
-    /// Open a finite tool-batch opportunity at the earliest candidate stop.
-    pub(crate) fn open_tool_window(&mut self) {
-        let Some(deadline) = self.scheduled.values().map(|entry| entry.stop).min() else {
+    /// Bind a candidate once, after publication registers its foreground calls.
+    /// Empty cohorts (including rejection or cancellation) drop the prefix.
+    pub(crate) fn attach_tool_window(
+        &mut self,
+        prompt_id: &AgentPromptId,
+        call_ids: impl IntoIterator<Item = ToolCallId>,
+    ) {
+        let Some((key, entry)) = self.scheduled.iter_mut().find(|(_, entry)| {
+            &entry.source_prompt_id == prompt_id && entry.cohort_calls.is_empty()
+        }) else {
             return;
         };
-        self.window = Some(CacheRefreshWindow { deadline });
+        if self.clock.now() < entry.stop {
+            for call in call_ids {
+                self.scheduled_calls.insert(call.clone(), key.clone());
+                entry.cohort_calls.insert(call);
+            }
+        }
+        if entry.cohort_calls.is_empty() {
+            let key = key.clone();
+            self.scheduled.remove(&key);
+        }
     }
 
-    /// Close the current opportunity and cancel every active attempt.
-    pub(crate) fn close_window(&mut self) -> Vec<CacheRefreshCancel> {
-        self.window = None;
-        self.cancel_active(tau_proto::ProviderCacheRefreshCancelReason::WaitEnded)
+    /// Withdraw a response whose tools will never enter the foreground queue.
+    pub(crate) fn discard_unattached_prompt(&mut self, prompt_id: &AgentPromptId) {
+        self.attach_tool_window(prompt_id, []);
     }
 
-    /// Admit due work only during the live finite internal opportunity.
-    pub(crate) fn admit(&mut self) -> Vec<CacheRefresh> {
-        let now = self.clock.now();
-        self.expire(now);
-        let Some(wait_deadline) = self.window.as_ref().map(|window| window.deadline) else {
-            return Vec::new();
-        };
-        if wait_deadline <= now {
+    /// Withdraw one call at cancellation, backgrounding or terminal commit.
+    pub(crate) fn leave_tool_window(&mut self, call_id: &str) -> Vec<CacheRefreshCancel> {
+        if let Some(key) = self.scheduled_calls.remove(call_id) {
+            if let Some(entry) = self.scheduled.get_mut(&key) {
+                entry.cohort_calls.remove(call_id);
+                if entry.cohort_calls.is_empty() {
+                    self.scheduled.remove(&key);
+                }
+            }
             return Vec::new();
         }
+        self.cancel_matching(
+            tau_proto::ProviderCacheRefreshCancelReason::WaitEnded,
+            |_, active| active.cohort_calls.remove(call_id) && active.cohort_calls.is_empty(),
+        )
+    }
+
+    /// Admit due work only while its own cohort still waits.
+    pub(crate) fn admit(&mut self) -> Vec<CacheRefresh> {
+        let now = self.clock.now();
+        self.retain_schedules(|_, entry| now < entry.stop);
         let mut providers = BTreeMap::<ProviderName, usize>::new();
         for key in self.active.keys() {
             *providers.entry(key.provider.clone()).or_default() += 1;
@@ -454,7 +494,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
             }
             if entry.due <= now
                 && now < entry.stop
-                && now < wait_deadline
+                && !entry.cohort_calls.is_empty()
                 && self
                     .evidence
                     .get(key)
@@ -467,7 +507,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         }
         let mut refreshes = Vec::with_capacity(keys.len());
         for key in keys {
-            let Some(entry) = self.scheduled.remove(&key) else {
+            let Some(entry) = self.take_schedule(&key) else {
                 continue;
             };
             let refresh_id = self.random_refresh_id();
@@ -478,6 +518,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
             self.active.insert(
                 key.clone(),
                 ActiveRefresh {
+                    cohort_calls: entry.cohort_calls,
                     refresh_id: refresh_id.clone(),
                     stop: entry.stop,
                     cancel_sent: false,
@@ -502,11 +543,10 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         provider: &ProviderName,
         agent_id: &AgentId,
     ) -> Vec<CacheRefreshCancel> {
-        self.scheduled
-            .retain(|key, _| &key.provider != provider || &key.agent_id != agent_id);
+        self.retain_schedules(|key, _| &key.provider != provider || &key.agent_id != agent_id);
         self.cancel_matching(
             tau_proto::ProviderCacheRefreshCancelReason::RealPrompt,
-            |key| &key.provider == provider && &key.agent_id == agent_id,
+            |key, _| &key.provider == provider && &key.agent_id == agent_id,
         )
     }
 
@@ -520,7 +560,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
     ) -> Vec<CacheRefreshCancel> {
         self.cancel_matching(
             tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged,
-            |key| &key.connection_id == connection_id && &key.provider == provider,
+            |key, _| &key.connection_id == connection_id && &key.provider == provider,
         )
     }
 
@@ -534,7 +574,10 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         self.evidence.clear();
         self.evidence_order.clear();
         self.scheduled.clear();
-        self.window = None;
+        self.scheduled_calls.clear();
+        for active in self.active.values_mut() {
+            active.cohort_calls.clear();
+        }
         self.cancel_active(reason)
     }
 
@@ -584,35 +627,44 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
     fn invalidate_key(&mut self, key: &CacheKey) {
         self.evidence.remove(key);
         self.evidence_order.retain(|candidate| candidate != key);
-        self.scheduled.remove(key);
+        self.take_schedule(key);
     }
 
-    fn expire(&mut self, now: Instant) {
-        self.scheduled.retain(|_, entry| now < entry.stop);
-        if self
-            .window
-            .as_ref()
-            .is_some_and(|window| window.deadline <= now)
-        {
-            self.window = None;
+    fn take_schedule(&mut self, key: &CacheKey) -> Option<Scheduled> {
+        let entry = self.scheduled.remove(key)?;
+        for call in &entry.cohort_calls {
+            self.scheduled_calls.remove(call);
         }
+        Some(entry)
+    }
+
+    fn retain_schedules(&mut self, keep: impl Fn(&CacheKey, &Scheduled) -> bool) {
+        self.scheduled.retain(|key, entry| {
+            if keep(key, entry) {
+                return true;
+            }
+            for call in &entry.cohort_calls {
+                self.scheduled_calls.remove(call);
+            }
+            false
+        });
     }
 
     fn cancel_active(
         &mut self,
         reason: tau_proto::ProviderCacheRefreshCancelReason,
     ) -> Vec<CacheRefreshCancel> {
-        self.cancel_matching(reason, |_| true)
+        self.cancel_matching(reason, |_, _| true)
     }
 
     fn cancel_matching(
         &mut self,
         reason: tau_proto::ProviderCacheRefreshCancelReason,
-        matches: impl Fn(&CacheKey) -> bool,
+        matches: impl Fn(&CacheKey, &mut ActiveRefresh) -> bool,
     ) -> Vec<CacheRefreshCancel> {
         let mut cancellations = Vec::new();
         for (key, active) in &mut self.active {
-            if matches(key) && !active.cancel_sent {
+            if matches(key, active) && !active.cancel_sent {
                 active.cancel_sent = true;
                 cancellations.push(CacheRefreshCancel {
                     connection_id: key.connection_id.clone(),
@@ -688,6 +740,7 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
                 digest: [0; 16],
             },
             ActiveRefresh {
+                cohort_calls: HashSet::new(),
                 refresh_id,
                 stop: self.clock.now() + Duration::from_secs(30),
                 cancel_sent: false,

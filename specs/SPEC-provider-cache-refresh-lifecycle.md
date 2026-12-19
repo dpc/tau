@@ -68,9 +68,14 @@ Providers retain finite deadlines, credential validation and exact-key superviso
 deduplication. They do not own a second cooldown policy or retry scheduler. See
 [SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
 
-Refreshes currently run only while a registered foreground tool cohort remains
-unsettled, with the window deadline equal to the earliest candidate stop.
-Backgrounding, cancellation, settlement, session or agent teardown, route,
-Provider, model, tool, system-prompt, prefix, or policy change closes or
-invalidates applicable work. Approval waits admit nothing until Tau has a typed
-finite-deadline approval operation. No scheduler state is journaled or restored.
+Each response can authorize a refresh only until its own exclusive stop and
+only while at least one of its registered foreground calls is still pending.
+Calls rejected before queueing never open a window. Backgrounding, settlement,
+or cancellation removes a call from the window; cancellation takes effect
+immediately, even if terminal publication is pending. Losing the last call
+suppresses the candidate or requests cancellation of an active refresh.
+
+Session or agent teardown, route, Provider, model, tool, system-prompt, prefix,
+or policy change invalidates applicable work. Approval waits admit nothing
+until Tau has a typed finite-deadline approval operation. No scheduler state is
+journaled or restored.

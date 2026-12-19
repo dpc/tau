@@ -1066,6 +1066,16 @@ impl Harness {
         self.send_cache_refresh_cancellations(cancellations);
     }
 
+    /// End refresh eligibility independently of durable tool terminal
+    /// ownership.
+    pub(super) fn leave_cache_refresh_tool_window(&mut self, call_id: &str) {
+        let cancellations = self
+            .provider_runtime
+            .cache_residency
+            .leave_tool_window(call_id);
+        self.send_cache_refresh_cancellations(cancellations);
+    }
+
     pub(super) fn clear_cache_refreshes(
         &mut self,
         reason: tau_proto::ProviderCacheRefreshCancelReason,
@@ -1074,9 +1084,6 @@ impl Harness {
         {
             self.provider_runtime.cache_refresh_clear_count += 1;
         }
-        self.provider_runtime
-            .cache_refresh_tool_window_calls
-            .clear();
         let cancellations = self.provider_runtime.cache_residency.clear(reason);
         self.send_cache_refresh_cancellations(cancellations);
     }

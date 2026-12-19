@@ -729,40 +729,6 @@ fn cache_refresh_terminal_requires_exact_provider_owner() {
     assert_eq!(canonical, 1, "duplicate terminal remains observation-only");
 }
 
-/// Concurrent foreground cohorts form a union; settling one cohort cannot close
-/// the other cohort's finite opportunity.
-#[test]
-fn cache_refresh_tool_windows_union_concurrent_cohorts() {
-    let temp = TempDir::new().expect("temp dir");
-    let mut harness = quiet_provider_harness(temp.path()).expect("harness");
-    let first = tau_proto::ToolCallId::from("first");
-    let second = tau_proto::ToolCallId::from("second");
-    harness.extend_cache_refresh_tool_window([first.clone()]);
-    harness.extend_cache_refresh_tool_window([second.clone()]);
-    assert_eq!(
-        harness
-            .provider_runtime
-            .cache_refresh_tool_window_calls
-            .len(),
-        2
-    );
-    harness.clear_tool_call_tracking(first.as_str());
-    assert_eq!(
-        harness
-            .provider_runtime
-            .cache_refresh_tool_window_calls
-            .len(),
-        1
-    );
-    harness.clear_tool_call_tracking(second.as_str());
-    assert!(
-        harness
-            .provider_runtime
-            .cache_refresh_tool_window_calls
-            .is_empty()
-    );
-}
-
 /// Rejected role requests neither discard a scheduled refresh nor cancel one
 /// already delivered to its Provider. An accepted edit still invalidates it.
 #[test]
@@ -791,9 +757,12 @@ fn rejected_role_requests_preserve_cache_refresh() {
         let prompt = cache_fixtures::prompt("provider", prompt_id);
         let residency = &mut harness.provider_runtime.cache_residency;
         residency.track_prompt(provider_id.clone(), &prompt, Some(&model));
-        residency.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage));
+        residency.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage), true);
     }
-    harness.extend_cache_refresh_tool_window([tau_proto::ToolCallId::from("role-edit-cohort")]);
+    harness.provider_runtime.cache_residency.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("rejected-role-read").expect("id"),
+        [tau_proto::ToolCallId::from("role-edit-cohort")],
+    );
 
     let disabled_role = "disabled".to_owned();
     harness.config.disabled_role_reasons.insert(
@@ -938,6 +907,7 @@ fn cache_refresh_vertical_dispatch_is_direct_and_terminal_owned() {
         &write.agent_prompt_id,
         true,
         Some(&cache_fixtures::usage(0, 10)),
+        true,
     );
     harness.provider_runtime.cache_residency.track_prompt(
         crate::test_connection_id("provider"),
@@ -948,9 +918,13 @@ fn cache_refresh_vertical_dispatch_is_direct_and_terminal_owned() {
         &read.agent_prompt_id,
         true,
         Some(&cache_fixtures::usage(10, 0)),
+        true,
     );
     let foreground = tau_proto::ToolCallId::from("vertical-foreground");
-    harness.extend_cache_refresh_tool_window([foreground.clone()]);
+    harness.provider_runtime.cache_residency.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("vertical-read").expect("id"),
+        [foreground.clone()],
+    );
     harness
         .provider_runtime
         .cache_residency
@@ -1107,8 +1081,12 @@ fn cache_refresh_vertical_dispatch_is_direct_and_terminal_owned() {
         &deadline_read.agent_prompt_id,
         true,
         Some(&cache_fixtures::usage(10, 0)),
+        true,
     );
-    harness.extend_cache_refresh_tool_window([tau_proto::ToolCallId::from("deadline-cohort")]);
+    harness.provider_runtime.cache_residency.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("vertical-deadline").expect("id"),
+        [tau_proto::ToolCallId::from("deadline-cohort")],
+    );
     harness
         .provider_runtime
         .cache_residency
@@ -1153,9 +1131,13 @@ fn cache_refresh_vertical_dispatch_is_direct_and_terminal_owned() {
             &prompt.agent_prompt_id,
             true,
             Some(&usage),
+            true,
         );
     }
-    harness.extend_cache_refresh_tool_window([tau_proto::ToolCallId::from("missing-cohort")]);
+    harness.provider_runtime.cache_residency.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("vertical-missing-read").expect("id"),
+        [tau_proto::ToolCallId::from("missing-cohort")],
+    );
     harness
         .provider_runtime
         .cache_residency
@@ -1182,8 +1164,12 @@ fn cache_refresh_vertical_dispatch_is_direct_and_terminal_owned() {
         &disconnect_read.agent_prompt_id,
         true,
         Some(&cache_fixtures::usage(10, 0)),
+        true,
     );
-    harness.extend_cache_refresh_tool_window([tau_proto::ToolCallId::from("disconnect-cohort")]);
+    harness.provider_runtime.cache_residency.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("vertical-disconnect").expect("id"),
+        [tau_proto::ToolCallId::from("disconnect-cohort")],
+    );
     harness
         .provider_runtime
         .cache_residency

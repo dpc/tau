@@ -541,9 +541,13 @@ fn oversized_provider_cache_refresh_is_skipped_without_transport_delivery() {
             &prompt.agent_prompt_id,
             true,
             Some(&usage),
+            true,
         );
     }
-    h.extend_cache_refresh_tool_window([ToolCallId::from("size-cohort")]);
+    h.provider_runtime.cache_residency.attach_tool_window(
+        &tau_proto::AgentPromptId::parse("size-read").expect("id"),
+        [ToolCallId::from("size-cohort")],
+    );
     h.provider_runtime
         .cache_residency
         .force_scheduled_due_for_test();

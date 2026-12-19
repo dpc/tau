@@ -101,7 +101,7 @@ impl ScriptedFakeProvider {
             .completions
             .pop_front()
             .expect("fixture supplies a completion for every prompt");
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage));
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage), true);
     }
 }
 
@@ -254,7 +254,7 @@ fn hosted_prefix_identity_evidence_and_refresh_are_exact() {
     write.hosted_tools = hosted_tools();
     scheduler.track_prompt(route.clone(), &write, Some(&model));
     let original_key = scheduler.tracked[&write.agent_prompt_id].key.clone();
-    scheduler.finish_prompt(&write.agent_prompt_id, true, Some(&usage(0, 10)));
+    scheduler.finish_prompt(&write.agent_prompt_id, true, Some(&usage(0, 10)), true);
 
     let variants = [
         Vec::new(),
@@ -279,7 +279,7 @@ fn hosted_prefix_identity_evidence_and_refresh_are_exact() {
         read.hosted_tools = hosted_tools;
         scheduler.track_prompt(route.clone(), &read, Some(&model));
         assert_ne!(scheduler.tracked[&read.agent_prompt_id].key, original_key);
-        scheduler.finish_prompt(&read.agent_prompt_id, true, Some(&usage(10, 0)));
+        scheduler.finish_prompt(&read.agent_prompt_id, true, Some(&usage(10, 0)), true);
         assert!(
             scheduler.scheduled.is_empty(),
             "different prefix has no write"
@@ -288,8 +288,8 @@ fn hosted_prefix_identity_evidence_and_refresh_are_exact() {
     let mut read = prompt("one", "matching-hosted-read");
     read.hosted_tools = write.hosted_tools.clone();
     scheduler.track_prompt(route.clone(), &read, Some(&model));
-    scheduler.finish_prompt(&read.agent_prompt_id, true, Some(&usage(10, 0)));
-    scheduler.open_tool_window();
+    scheduler.finish_prompt(&read.agent_prompt_id, true, Some(&usage(10, 0)), true);
+    attach_test_cohorts(&mut scheduler);
     clock.0.set(clock.0.get() + Duration::from_secs(90));
     let refresh = scheduler
         .admit()
@@ -339,6 +339,17 @@ fn owner_with_idle(
     )
 }
 
+fn attach_test_cohorts<C: CacheClock, J: CacheJitter>(owner: &mut ProviderCacheResidency<C, J>) {
+    let prompts: Vec<_> = owner
+        .scheduled
+        .values()
+        .map(|entry| entry.source_prompt_id.clone())
+        .collect();
+    for id in prompts {
+        owner.attach_tool_window(&id, [ToolCallId::from(id.as_str())]);
+    }
+}
+
 fn observe_write_and_read(
     owner: &mut ProviderCacheResidency<FakeClock, FixedJitter>,
     provider: &str,
@@ -347,10 +358,20 @@ fn observe_write_and_read(
     let model = model(provider);
     let write_prompt = prompt(provider, &format!("ap-{provider}-write"));
     owner.track_prompt(route.clone(), &write_prompt, Some(&model));
-    owner.finish_prompt(&write_prompt.agent_prompt_id, true, Some(&usage(0, 10)));
+    owner.finish_prompt(
+        &write_prompt.agent_prompt_id,
+        true,
+        Some(&usage(0, 10)),
+        true,
+    );
     let read_prompt = prompt(provider, &format!("ap-{provider}-read"));
     owner.track_prompt(route, &read_prompt, Some(&model));
-    owner.finish_prompt(&read_prompt.agent_prompt_id, true, Some(&usage(10, 0)));
+    owner.finish_prompt(
+        &read_prompt.agent_prompt_id,
+        true,
+        Some(&usage(10, 0)),
+        true,
+    );
 }
 
 /// Generic Provider policy scripts use a fake monotonic clock to prove the
@@ -385,7 +406,7 @@ fn cross_backend_policy_script_uses_exact_break_even_and_ttl_margin() {
         "the fixed ten-second jitter dispatches at TTL minus margin"
     );
 
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     clock.0.set(clock.0.get() + Duration::from_secs(90));
     let refresh = scheduler.admit().pop().expect("due refresh");
     assert_eq!(refresh.connection_id, provider.connection_id);
@@ -440,7 +461,7 @@ fn cross_backend_policy_script_fails_closed_for_unsupported_contracts() {
         provider.complete(&mut scheduler, "unsafe-write");
         provider.complete(&mut scheduler, "unsafe-read");
         provider.complete(&mut scheduler, "unsafe-second-read");
-        scheduler.open_tool_window();
+        attach_test_cohorts(&mut scheduler);
         assert!(
             scheduler.admit().is_empty(),
             "{name} must not dispatch an unsupported refresh operation"
@@ -471,7 +492,7 @@ fn scripted_provider_probabilistic_usage_cannot_promote_unknown_ttl() {
     provider.complete(&mut scheduler, "write");
     provider.complete(&mut scheduler, "probabilistic-read");
     provider.complete(&mut scheduler, "second-read");
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     assert!(
         scheduler.evidence.is_empty()
             && scheduler.scheduled.is_empty()
@@ -507,7 +528,7 @@ fn scripted_provider_missing_usage_never_creates_evidence() {
             &prompt,
             Some(&model),
         );
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, usage.as_ref());
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, usage.as_ref(), true);
         assert!(
             scheduler.evidence.is_empty() && scheduler.scheduled.is_empty(),
             "{prompt_id} must not become automatic refresh evidence"
@@ -549,7 +570,7 @@ fn scripted_provider_lifecycle_suppresses_cold_writes_and_retains_shutdown_owner
     provider.complete(&mut scheduler, "third-read");
     assert_eq!(scheduler.scheduled.len(), 1);
 
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     clock.0.set(clock.0.get() + Duration::from_secs(90));
     let refresh = scheduler.admit().pop().expect("fresh generation refresh");
     let cancellations = scheduler.cancel_real(
@@ -581,7 +602,7 @@ fn scripted_provider_lifecycle_suppresses_cold_writes_and_retains_shutdown_owner
 fn deterministic_clock_jitter_and_break_even() {
     let (clock, mut scheduler) = owner();
     observe_write_and_read(&mut scheduler, "one");
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     assert_eq!(
         scheduler.next_deadline(),
         clock.0.get().checked_add(Duration::from_secs(90))
@@ -595,7 +616,7 @@ fn short_idle_horizons_use_fixed_pre_stop_lead() {
     for (horizon, expected_due) in [(1, 0), (9, 8), (10, 9)] {
         let (clock, mut scheduler) = owner_with_idle(horizon);
         observe_write_and_read(&mut scheduler, &format!("idle-{horizon}"));
-        scheduler.open_tool_window();
+        attach_test_cohorts(&mut scheduler);
 
         assert_eq!(
             scheduler.next_deadline(),
@@ -648,7 +669,7 @@ fn stale_observation_authorization_cannot_dispatch() {
     let model = model("one");
     let write = prompt("one", "observation-write");
     scheduler.track_prompt(route.clone(), &write, Some(&model));
-    scheduler.finish_prompt(&write.agent_prompt_id, true, Some(&usage(0, 10)));
+    scheduler.finish_prompt(&write.agent_prompt_id, true, Some(&usage(0, 10)), true);
     let evidence = scheduler
         .evidence
         .values()
@@ -658,7 +679,7 @@ fn stale_observation_authorization_cannot_dispatch() {
 
     let first_read = prompt("one", "observation-first-read");
     scheduler.track_prompt(route.clone(), &first_read, Some(&model));
-    scheduler.finish_prompt(&first_read.agent_prompt_id, true, Some(&usage(10, 0)));
+    scheduler.finish_prompt(&first_read.agent_prompt_id, true, Some(&usage(10, 0)), true);
     let stale_generation = scheduler
         .scheduled
         .values()
@@ -672,7 +693,12 @@ fn stale_observation_authorization_cannot_dispatch() {
 
     let second_read = prompt("one", "observation-second-read");
     scheduler.track_prompt(route, &second_read, Some(&model));
-    scheduler.finish_prompt(&second_read.agent_prompt_id, true, Some(&usage(10, 0)));
+    scheduler.finish_prompt(
+        &second_read.agent_prompt_id,
+        true,
+        Some(&usage(10, 0)),
+        true,
+    );
     assert!(
         scheduler
             .evidence
@@ -690,7 +716,7 @@ fn stale_observation_authorization_cannot_dispatch() {
         .expect("second qualifying read replaces the schedule")
         .generation = stale_generation;
 
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     clock.0.set(clock.0.get() + Duration::from_secs(90));
     assert!(
         scheduler.admit().is_empty(),
@@ -706,7 +732,7 @@ fn dedup_and_concurrency_are_bounded() {
     observe_write_and_read(&mut owner, "two");
     observe_write_and_read(&mut owner, "three");
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    owner.open_tool_window();
+    attach_test_cohorts(&mut owner);
     let admitted = owner.admit();
     assert_eq!(admitted.len(), 2);
     assert!(admitted.iter().all(|refresh| {
@@ -726,7 +752,7 @@ fn real_prompt_supersedes_refresh() {
     let (clock, mut owner) = owner();
     observe_write_and_read(&mut owner, "one");
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    owner.open_tool_window();
+    attach_test_cohorts(&mut owner);
     assert_eq!(owner.admit().len(), 1);
     let cancellations = owner.cancel_real(
         &tau_proto::ProviderName::new("one"),
@@ -756,7 +782,7 @@ fn profile_cooldown_cancels_only_matching_refresh_and_retains_capacity() {
         observe_write_and_read(&mut owner, provider);
     }
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    owner.open_tool_window();
+    attach_test_cohorts(&mut owner);
     let active = owner.admit();
     assert_eq!(active.len(), 2);
     let first = &active[0];
@@ -806,7 +832,7 @@ fn failure_deadline_shutdown_and_restart_are_terminal() {
         &failed,
         Some(&model("one")),
     );
-    scheduler.finish_prompt(&failed.agent_prompt_id, false, Some(&usage(10, 0)));
+    scheduler.finish_prompt(&failed.agent_prompt_id, false, Some(&usage(10, 0)), true);
     assert!(scheduler.scheduled.is_empty());
     observe_write_and_read(&mut scheduler, "one");
     clock.0.set(clock.0.get() + Duration::from_secs(100));
@@ -824,9 +850,9 @@ fn closed_window_keeps_active_deadline_and_disconnect_releases() {
     let (clock, mut scheduler) = owner();
     observe_write_and_read(&mut scheduler, "one");
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     let refresh = scheduler.admit().pop().expect("admitted refresh");
-    let cancellations = scheduler.close_window();
+    let cancellations = scheduler.leave_tool_window("ap-one-read");
     assert_eq!(cancellations.len(), 1);
     assert!(scheduler.next_deadline().is_some());
     scheduler.release_connection(&refresh.connection_id);
@@ -834,9 +860,9 @@ fn closed_window_keeps_active_deadline_and_disconnect_releases() {
 
     observe_write_and_read(&mut scheduler, "one");
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     scheduler.admit();
-    scheduler.close_window();
+    scheduler.leave_tool_window("ap-one-read");
     clock.0.set(clock.0.get() + Duration::from_secs(11));
     let deadline = scheduler.expire_deadlines();
     assert_eq!(deadline.len(), 1);
@@ -853,7 +879,7 @@ fn enqueue_failure_releases_exact_attempt() {
     let (clock, mut scheduler) = owner();
     observe_write_and_read(&mut scheduler, "one");
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     let refresh = scheduler.admit().pop().expect("refresh");
     assert!(scheduler.finish(&refresh.connection_id, &refresh.request.refresh_id));
     assert!(scheduler.active.is_empty());
@@ -871,7 +897,7 @@ fn write_only_evidence_obeys_global_and_provider_bounds() {
             &prompt,
             Some(&model("one")),
         );
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)));
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)), true);
     }
     assert_eq!(scheduler.evidence.len(), 128);
 
@@ -884,7 +910,7 @@ fn write_only_evidence_obeys_global_and_provider_bounds() {
             &prompt,
             Some(&model(&provider)),
         );
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)));
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)), true);
     }
     assert_eq!(scheduler.evidence.len(), 1_024);
 }
@@ -911,7 +937,7 @@ fn unusable_observations_do_not_grow_evidence_or_order() {
                 &prompt,
                 Some(&route_model),
             );
-            scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&observation));
+            scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&observation), true);
         }
     }
     assert!(scheduler.evidence.is_empty());
@@ -925,7 +951,7 @@ fn evidence_eviction_retains_active_attempt() {
     let (clock, mut scheduler) = owner();
     observe_write_and_read(&mut scheduler, "active");
     clock.0.set(clock.0.get() + Duration::from_secs(90));
-    scheduler.open_tool_window();
+    attach_test_cohorts(&mut scheduler);
     scheduler.admit();
     assert_eq!(scheduler.active.len(), 1);
 
@@ -936,7 +962,7 @@ fn evidence_eviction_retains_active_attempt() {
             &prompt,
             Some(&model("active")),
         );
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)));
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)), true);
     }
     assert_eq!(scheduler.active.len(), 1);
 
@@ -949,7 +975,7 @@ fn evidence_eviction_retains_active_attempt() {
             &prompt,
             Some(&model(&provider)),
         );
-        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)));
+        scheduler.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage(0, 10)), true);
     }
     assert_eq!(scheduler.active.len(), 1);
 
@@ -961,7 +987,7 @@ fn evidence_eviction_retains_active_attempt() {
         &ineligible,
         Some(&ineligible_model),
     );
-    scheduler.finish_prompt(&ineligible.agent_prompt_id, true, Some(&usage(0, 10)));
+    scheduler.finish_prompt(&ineligible.agent_prompt_id, true, Some(&usage(0, 10)), true);
     assert_eq!(scheduler.active.len(), 1);
     let refresh_id = scheduler
         .active
@@ -1015,4 +1041,149 @@ fn incomplete_or_unsafe_contracts_fail_closed() {
     let mut value = model("one");
     value.est_cache_write_input_cost_1m_usd = None;
     assert!(eligible(&value).is_none());
+}
+
+/// Feed an identical prefix twice per agent on a shared generic provider.
+fn schedule_agent(
+    owner: &mut ProviderCacheResidency<FakeClock, FixedJitter>,
+    agent: &str,
+    calls: &[&str],
+) {
+    let route = tau_proto::ConnectionId::parse("shared").expect("route");
+    for (suffix, observation) in [("write", usage(0, 10)), ("read", usage(10, 0))] {
+        let mut request = prompt("one", &format!("{agent}-{suffix}"));
+        request.agent_id = AgentId::parse(agent).expect("agent");
+        owner.track_prompt(route.clone(), &request, Some(&model("one")));
+        owner.finish_prompt(
+            &request.agent_prompt_id,
+            true,
+            Some(&observation),
+            !calls.is_empty(),
+        );
+        owner.attach_tool_window(
+            &request.agent_prompt_id,
+            calls.iter().copied().map(ToolCallId::from),
+        );
+    }
+}
+
+#[test]
+fn staggered_tool_windows_keep_independent_stops() {
+    for (early, late) in [("a", "b"), ("b", "a")] {
+        for scenario in ["preempt", "finish", "blocked", "closed"] {
+            let (clock, mut scheduler) = owner();
+            let start = clock.now();
+            let at = |seconds| start + Duration::from_secs(seconds);
+            if scenario == "blocked" {
+                // Hold the shared slot through the early candidate's stop.
+                schedule_agent(&mut scheduler, "blocker", &["block"]);
+                scheduler.force_scheduled_due_for_test();
+                assert_eq!(scheduler.admit().len(), 1);
+            }
+            schedule_agent(&mut scheduler, early, &[early]);
+            let offset = if scenario == "closed" {
+                clock.0.set(at(20));
+                scheduler.leave_tool_window(early);
+                assert_eq!(scheduler.next_deadline(), None);
+                110
+            } else {
+                30
+            };
+            clock.0.set(at(offset));
+            schedule_agent(&mut scheduler, late, &[late]);
+            match scenario {
+                "finish" => {
+                    clock.0.set(at(90));
+                    let refresh = scheduler.admit().pop().expect("early");
+                    assert_eq!(refresh.request.prompt.agent_id.as_str(), early);
+                    assert!(scheduler.finish(&refresh.connection_id, &refresh.request.refresh_id));
+                }
+                "preempt" => {
+                    scheduler.cancel_real(
+                        &ProviderName::new("one"),
+                        &AgentId::parse(early).expect("agent"),
+                    );
+                }
+                "blocked" => {
+                    clock.0.set(at(90));
+                    assert!(scheduler.admit().is_empty());
+                    assert_eq!(scheduler.next_deadline(), Some(at(100)));
+                    clock.0.set(at(100));
+                    assert_eq!(scheduler.expire_deadlines().len(), 1);
+                    assert!(scheduler.admit().is_empty());
+                }
+                "closed" => {}
+                _ => unreachable!(),
+            }
+            assert_eq!(scheduler.next_deadline(), Some(at(offset + 90)));
+            clock.0.set(at(offset + 90));
+            let refresh = scheduler
+                .admit()
+                .pop()
+                .expect("later cohort remains eligible");
+            assert_eq!(refresh.request.prompt.agent_id.as_str(), late);
+            assert_eq!(scheduler.next_deadline(), Some(at(offset + 100)));
+        }
+    }
+}
+
+#[test]
+fn cache_refresh_tool_windows_union_concurrent_cohorts() {
+    for active in [false, true] {
+        let (clock, mut scheduler) = owner();
+        let start = clock.now();
+        schedule_agent(&mut scheduler, "a", &["a1", "a2"]);
+        schedule_agent(&mut scheduler, "b", &["b1"]);
+        assert!(scheduler.leave_tool_window("a1").is_empty());
+        clock.0.set(start + Duration::from_secs(90));
+        if active {
+            let first = scheduler.admit().pop().expect("first cohort");
+            assert_eq!(first.request.prompt.agent_id.as_str(), "a");
+            let cancel = scheduler
+                .leave_tool_window("a2")
+                .pop()
+                .expect("last call left");
+            assert_eq!(cancel.request.refresh_id, first.request.refresh_id);
+            assert_eq!(
+                cancel.request.reason,
+                tau_proto::ProviderCacheRefreshCancelReason::WaitEnded
+            );
+            assert!(scheduler.admit().is_empty());
+            assert_eq!(
+                scheduler.next_deadline(),
+                Some(start + Duration::from_secs(100))
+            );
+            assert!(scheduler.finish(&first.connection_id, &first.request.refresh_id));
+        } else {
+            assert!(scheduler.leave_tool_window("a2").is_empty());
+        }
+        assert!(scheduler.leave_tool_window("a2").is_empty());
+        let next = scheduler.admit().pop().expect("second cohort");
+        assert_eq!(next.request.prompt.agent_id.as_str(), "b");
+        assert_eq!(
+            scheduler.leave_tool_window("b1")[0].request.refresh_id,
+            next.request.refresh_id
+        );
+        assert!(scheduler.admit().is_empty());
+    }
+}
+
+#[test]
+fn tool_free_read_preserves_evidence_without_retaining_a_prefix() {
+    let (clock, mut scheduler) = owner();
+    schedule_agent(&mut scheduler, "a", &[]);
+    assert!(scheduler.scheduled.is_empty());
+    assert_eq!(
+        scheduler
+            .evidence
+            .values()
+            .next()
+            .expect("evidence")
+            .reads_after_write,
+        1
+    );
+    schedule_agent(&mut scheduler, "b", &["b1"]);
+    clock.0.set(clock.now() + Duration::from_secs(90));
+    let next = scheduler.admit().pop().expect("only the waiting agent");
+    assert_eq!(next.request.prompt.agent_id.as_str(), "b");
 }

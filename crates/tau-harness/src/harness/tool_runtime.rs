@@ -400,17 +400,7 @@ impl Harness {
         if let Some(reminder) = self.tool_routing.tool_runtime.reminders.get_mut(call_id) {
             reminder.defer_until_background = false;
         }
-        self.provider_runtime
-            .cache_refresh_tool_window_calls
-            .remove(call_id);
-        if self
-            .provider_runtime
-            .cache_refresh_tool_window_calls
-            .is_empty()
-        {
-            let cancellations = self.provider_runtime.cache_residency.close_window();
-            self.send_cache_refresh_cancellations(cancellations);
-        }
+        self.leave_cache_refresh_tool_window(call_id.as_str());
         let Some(owner) = self
             .tool_routing
             .tool_runtime

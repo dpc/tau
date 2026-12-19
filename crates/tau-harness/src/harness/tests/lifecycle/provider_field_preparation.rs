@@ -693,7 +693,7 @@ fn tool_background_policy_uses_prompt_owned_aliased_snapshot() {
     let cid = h
         .agent_id_for_prompt(&source.agent_prompt_id)
         .expect("prompt owner");
-    h.dispatch_finished_response_tool_calls(&cid, prepared, None)
+    h.dispatch_finished_response_tool_calls(&cid, &source.agent_prompt_id, prepared, None)
         .expect("dispatch aliased call");
     assert!(sink_has_tool_invoke(&tool_sink, "frozen-policy"));
     assert!(event_log_events(&h).iter().any(|event| matches!(
@@ -822,7 +822,7 @@ fn tool_background_policy_preserves_exact_values_and_default() {
     let cid = h
         .agent_id_for_prompt(&source.agent_prompt_id)
         .expect("prompt owner");
-    h.dispatch_finished_response_tool_calls(&cid, prepared, None)
+    h.dispatch_finished_response_tool_calls(&cid, &source.agent_prompt_id, prepared, None)
         .expect("existing unavailable-tool rejection path");
     assert!(h.tool_routing.tool_runtime.tool_turn.is_empty());
     assert!(event_log_events(&h).iter().any(|event| matches!(

@@ -9632,3 +9632,227 @@ fn plural_wait_member_only_cancellation_still_delivers_both_receipts() {
     )));
     check_plural_restoration(h, td.path(), false);
 }
+
+/// Supply the same prefix and an eligible fake policy on the write and read.
+/// The actual response still passes through ordinary publication and dispatch.
+fn cache_tool_response(
+    h: &mut Harness,
+    calls: &[(&str, &str)],
+) -> (AgentId, ProviderResponseFinished) {
+    use tau_config::settings::{ProviderCacheMaxIdle, ProviderCacheRefresh};
+
+    use crate::provider_cache_residency::{ProviderCacheResidency, tests as fixtures};
+    connect_ready_configured_extension(
+        h,
+        "cache-tools",
+        "cache-tools",
+        tau_proto::ClientKind::Tool,
+    );
+    let worker = crate::test_connection_id("cache-tools");
+    h.tool_routing
+        .registry
+        .register(&worker, shared_test_tool_spec("foreground"));
+    h.tool_routing
+        .registry
+        .register(&worker, instant_background_test_tool_spec("background"));
+    let cid = ensure_test_user_agent(h);
+    h.submit_user_prompt(test_session_id("s1"), "tools".to_owned())
+        .expect("prompt");
+    let prompt = read_nth_prompt_created(h, 0);
+    let provider = crate::test_connection_id("cache-provider");
+    let model = fixtures::model("test");
+    let mut residency = ProviderCacheResidency::runtime(ProviderCacheRefresh {
+        enabled: true,
+        max_idle_seconds: ProviderCacheMaxIdle::new(100).expect("idle"),
+    });
+    let mut write = prompt.clone();
+    write.agent_prompt_id = test_agent_prompt_id("initial-write");
+    residency.track_prompt(provider.clone(), &write, Some(&model));
+    residency.finish_prompt(
+        &write.agent_prompt_id,
+        true,
+        Some(&fixtures::usage(0, 10)),
+        false,
+    );
+    residency.track_prompt(provider, &prompt, Some(&model));
+    h.provider_runtime.cache_residency = residency;
+    let call = |(id, name): (&str, &str)| {
+        provider_tool_response(&prompt, id, name, CborValue::Map(vec![]))
+    };
+    let mut response = call(calls[0]);
+    for entry in &calls[1..] {
+        response.output_items.extend(call(*entry).output_items);
+    }
+    response.usage = Some(fixtures::usage(10, 0));
+    (cid, response)
+}
+
+#[test]
+fn cache_refresh_cancel_does_not_wait_for_terminal_commit() {
+    for active in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        let provider = connect_ready_configured_extension(
+            &mut h,
+            "cache-provider",
+            "cache-provider",
+            tau_proto::ClientKind::Provider,
+        );
+        let (cid, response) =
+            cache_tool_response(&mut h, &[("c1", "background"), ("c2", "foreground")]);
+        hold_plural_terminal(&mut h, tau_proto::EventName::TOOL_CANCELLED);
+        h.handle_provider_response_finished(response)
+            .expect("response");
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .tool_turn
+                .is_backgrounded(&"c1".into())
+        );
+        assert!(h.next_cache_refresh_deadline().is_some());
+        h.provider_runtime
+            .cache_residency
+            .force_scheduled_due_for_test();
+        if active {
+            h.process_cache_refresh_deadline();
+        }
+        // A second response on the same provider waits only for capacity.
+        use crate::provider_cache_residency::tests as fixtures;
+        let residency = &mut h.provider_runtime.cache_residency;
+        let connection = crate::test_connection_id("cache-provider");
+        let mut other = fixtures::prompt("test", "other-write");
+        other.agent_id = crate::parse_agent_id("other");
+        for (id, usage) in [
+            ("other-write", fixtures::usage(0, 10)),
+            ("other-read", fixtures::usage(10, 0)),
+        ] {
+            other.agent_prompt_id = test_agent_prompt_id(id);
+            residency.track_prompt(connection.clone(), &other, Some(&fixtures::model("test")));
+            residency.finish_prompt(&other.agent_prompt_id, true, Some(&usage), true);
+        }
+        residency.attach_tool_window(&other.agent_prompt_id, ["other-call".into()]);
+        residency.force_scheduled_due_for_test();
+        cancel_plural_turn(&mut h, &cid);
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        let wait_ended = || {
+            provider
+                .lock()
+                .expect("provider")
+                .iter()
+                .filter_map(|routed| {
+                    let HarnessOutputMessage::Deliver(delivery) = &routed.frame else {
+                        return None;
+                    };
+                    match delivery.event.as_ref() {
+                        Event::AgentCacheRefreshCancelRequested(cancel)
+                            if cancel.reason
+                                == tau_proto::ProviderCacheRefreshCancelReason::WaitEnded =>
+                        {
+                            Some(cancel.refresh_id.clone())
+                        }
+                        _ => None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let cancellations = wait_ended();
+        assert_eq!(cancellations.len(), usize::from(active));
+        let residency = &mut h.provider_runtime.cache_residency;
+        if active {
+            assert!(residency.admit().is_empty(), "cancel retains the slot");
+            assert!(residency.finish(&connection, &cancellations[0]));
+        }
+        let next = residency.admit().pop().expect("shared slot available");
+        assert_eq!(next.request.prompt.agent_id, other.agent_id);
+        assert!(residency.finish(&connection, &next.request.refresh_id));
+        assert!(residency.admit().is_empty());
+        release_plural_terminal(&mut h, false);
+        assert_eq!(wait_ended(), cancellations);
+    }
+}
+
+#[test]
+fn cache_refresh_pending_cancel_during_response_prevents_admission() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let (cid, response) = cache_tool_response(&mut h, &[("c2", "foreground")]);
+    hold_plural_terminal(&mut h, tau_proto::EventName::PROVIDER_RESPONSE_FINISHED);
+    let prompt_id = response.agent_prompt_id.clone();
+    h.handle_provider_response_finished(response)
+        .expect("response");
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    assert!(h.provider_runtime.cache_residency.has_candidate(&prompt_id));
+    cancel_plural_turn(&mut h, &cid);
+    assert!(!h.provider_runtime.cache_residency.has_candidate(&prompt_id));
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_cancel
+            .is_some()
+    );
+    release_plural_terminal(&mut h, false);
+    // Admission rewrites the parked response, erasing its tool effects.
+    assert!(event_log_events(&h).iter().any(|event| matches!(event,
+        Event::ProviderResponseFinished(response) if response.agent_prompt_id == prompt_id
+            && response.error.as_deref() == Some("cancelled")
+    )));
+    h.provider_runtime
+        .cache_residency
+        .force_scheduled_due_for_test();
+    assert_eq!(h.next_cache_refresh_deadline(), None);
+    assert!(h.provider_runtime.cache_residency.admit().is_empty());
+}
+
+#[test]
+fn cache_refresh_pre_rejected_declarations_cannot_hold_a_window() {
+    for mixed in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        let mut calls = vec![("", "foreground")];
+        if mixed {
+            calls.push(("good", "foreground"));
+        }
+        let (_, response) = cache_tool_response(&mut h, &calls);
+        hold_plural_terminal(&mut h, tau_proto::EventName::PROVIDER_TOOL_ERROR);
+        h.handle_provider_response_finished(response)
+            .expect("response");
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        assert_eq!(h.next_cache_refresh_deadline().is_some(), mixed);
+        if mixed {
+            h.observe_tool_backgrounded(&"good".into());
+        }
+        h.provider_runtime
+            .cache_residency
+            .force_scheduled_due_for_test();
+        assert_eq!(h.next_cache_refresh_deadline(), None);
+        assert!(h.provider_runtime.cache_residency.admit().is_empty());
+        release_plural_terminal(&mut h, false);
+    }
+}
+
+#[test]
+fn cache_refresh_cancel_excludes_already_retained_tool_terminal() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let (cid, response) = cache_tool_response(&mut h, &[("held", "foreground")]);
+    hold_plural_terminal(&mut h, tau_proto::EventName::PROVIDER_TOOL_RESULT);
+    h.handle_provider_response_finished(response)
+        .expect("response");
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("cache-tools"),
+        Event::ToolResultReported(final_tool_result("held", "foreground", "done")),
+    )
+    .expect("result");
+    release_plural_terminal(&mut h, true);
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .retained_terminals
+            .contains_key(&ToolCallId::from("held"))
+    );
+    assert!(h.next_cache_refresh_deadline().is_some());
+    cancel_plural_turn(&mut h, &cid);
+    assert_eq!(h.next_cache_refresh_deadline(), None);
+    h.retry_retained_tool_terminals(&cid);
+    assert_eq!(h.next_cache_refresh_deadline(), None);
+}

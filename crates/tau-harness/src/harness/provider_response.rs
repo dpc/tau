@@ -713,6 +713,7 @@ impl Harness {
                     ));
                 }
                 trailer_size_choice = Some(gated_final::DeferredTrailerSizeChoice {
+                    has_tool_calls: ordinary.requested_tool_calls,
                     probe: self.prepare_provider_probe(&cid, &response.agent_prompt_id),
                     reported_usage: prepared_accounting.reported_usage.clone(),
                     vetoed_status_was_available: vetoed.policy.status_was_available,
@@ -735,6 +736,9 @@ impl Harness {
                     .reported_usage
                     .as_ref()
                     .or(response.usage.as_ref()),
+                prepared_ordinary
+                    .as_ref()
+                    .is_some_and(|ordinary| ordinary.requested_tool_calls),
             );
         }
         self.prompt_coordination
@@ -1073,6 +1077,7 @@ impl Harness {
             &response.agent_prompt_id,
             !bounded_failure,
             choice.reported_usage.as_ref().or(response.usage.as_ref()),
+            choice.has_tool_calls,
         );
         self.project_finished_response_provider_status(cid, response);
     }
@@ -3819,6 +3824,9 @@ impl Harness {
             }
             SideConversationToolEffect::Reject(normalized_tool_calls) => {
                 let tool_call_count = normalized_tool_calls.calls.len();
+                self.provider_runtime
+                    .cache_residency
+                    .discard_unattached_prompt(&response.agent_prompt_id);
                 self.reject_finished_side_conversation_tool_calls(
                     cid,
                     normalized_tool_calls,
@@ -4118,6 +4126,7 @@ impl Harness {
     pub(super) fn dispatch_finished_response_tool_calls(
         &mut self,
         cid: &AgentId,
+        prompt_id: &AgentPromptId,
         mut normalized_tool_calls: NormalizedFinishedToolCalls,
         source: Option<&tau_proto::ConnectionId>,
     ) -> Result<(), HarnessError> {
@@ -4152,9 +4161,24 @@ impl Harness {
             .get(cid)
             .is_some_and(|conv| conv.dispatch.pending_cancel.is_some())
         {
+            self.provider_runtime
+                .cache_residency
+                .discard_unattached_prompt(prompt_id);
             self.apply_pending_cancel_for_agent(cid);
             return Ok(());
         }
+        self.provider_runtime.cache_residency.attach_tool_window(
+            prompt_id,
+            normalized_tool_calls
+                .calls
+                .iter()
+                .filter(|entry| {
+                    !normalized_tool_calls
+                        .invalid_errors
+                        .contains_key(&entry.call.id)
+                })
+                .map(|entry| entry.call.id.clone()),
+        );
         // Queue well-formed tool calls and turn malformed calls into
         // model-visible errors. The turn machine preserves provider order
         // for calls that are safe to dispatch.
@@ -4263,25 +4287,6 @@ impl Harness {
                     image_storage: Default::default(),
                 },
             );
-        }
-        self.extend_cache_refresh_tool_window(
-            normalized_calls.iter().map(|entry| entry.call.id.clone()),
-        );
-    }
-
-    pub(super) fn extend_cache_refresh_tool_window(
-        &mut self,
-        call_ids: impl IntoIterator<Item = ToolCallId>,
-    ) {
-        self.provider_runtime
-            .cache_refresh_tool_window_calls
-            .extend(call_ids);
-        if !self
-            .provider_runtime
-            .cache_refresh_tool_window_calls
-            .is_empty()
-        {
-            self.provider_runtime.cache_residency.open_tool_window();
         }
     }
 
@@ -4934,6 +4939,7 @@ impl Harness {
         if requested_tool_calls {
             if let Err(error) = self.dispatch_finished_response_tool_calls(
                 cid,
+                &response.agent_prompt_id,
                 normalized_tool_calls,
                 source.as_ref(),
             ) {

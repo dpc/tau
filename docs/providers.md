@@ -905,11 +905,13 @@ the exact full successful prompt prefix—including prior user/tool context and
 tool schemas—through the existing non-generating prewarm operation. This
 sensitive resend is why opt-in is explicit.
 
-Refreshes currently run only during a finite foreground tool-batch window,
-below real prompts, with two global and one-per-Provider slots. There is no
-deadline-bearing approval operation today, so approval waits do not admit work.
-A real prompt,
-cooldown, exact idle/residency deadline, route or prefix change, shutdown, or
+A refresh can run only before its own deadline and while the harness still
+waits for a foreground tool call from that response. Cancellation ends the
+wait immediately, even before the harness records the terminal event.
+Refreshes yield to real prompts and use at most two slots globally and one
+per Provider. Approval waits do not admit work because they have no typed
+deadline. A real prompt, cooldown, exact idle/residency deadline, route or
+prefix change, shutdown, or
 rotation suppresses or cancels work. The Provider reports a correlated terminal;
 cancel delivery alone does not release scheduler capacity. Each qualifying read
 creates a new observation generation, and each generation authorizes at most one

@@ -45,6 +45,8 @@ pub(super) struct DeferredTrailerEffects {
 /// Provider outcomes dependent on which interpretation fits delivery.
 #[derive(Clone)]
 pub(super) struct DeferredTrailerSizeChoice {
+    /// Whether the successful candidate declared foreground work.
+    pub(super) has_tool_calls: bool,
     /// Generation-qualified probe that only a deliverable success may resolve.
     pub(super) probe: Option<PreparedProviderProbe>,
     /// Original cache counters used to record a successful response.

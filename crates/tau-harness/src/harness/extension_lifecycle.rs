@@ -1357,17 +1357,7 @@ impl Harness {
             .tool_runtime
             .retained_terminals
             .remove(call_id);
-        self.provider_runtime
-            .cache_refresh_tool_window_calls
-            .remove(call_id);
-        if self
-            .provider_runtime
-            .cache_refresh_tool_window_calls
-            .is_empty()
-        {
-            let cancellations = self.provider_runtime.cache_residency.close_window();
-            self.send_cache_refresh_cancellations(cancellations);
-        }
+        self.leave_cache_refresh_tool_window(call_id);
         self.tool_routing
             .tool_runtime
             .pending_tool_providers

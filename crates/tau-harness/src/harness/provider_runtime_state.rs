@@ -20,8 +20,6 @@ pub(crate) struct ProviderRuntimeState {
     pub(super) model_routes: HashMap<ModelId, tau_proto::ConnectionId>,
     /// Single process-only owner of bounded provider cache refresh work.
     pub(super) cache_residency: ProviderCacheResidency<RuntimeCacheClock, RuntimeCacheJitter>,
-    /// Foreground cohort owning the current finite cache-refresh window.
-    pub(super) cache_refresh_tool_window_calls: HashSet<ToolCallId>,
     /// Validated account-quota snapshots keyed by provider namespace.
     pub(super) quota: HashMap<tau_proto::ProviderName, CurrentProviderQuota>,
     /// Empty latest snapshots retaining provider quota capability.
@@ -49,7 +47,6 @@ impl ProviderRuntimeState {
             model_info: HashMap::new(),
             model_routes: HashMap::new(),
             cache_residency: ProviderCacheResidency::runtime(refresh),
-            cache_refresh_tool_window_calls: HashSet::new(),
             quota: HashMap::new(),
             quota_capabilities: HashMap::new(),
             quota_tombstones: HashMap::new(),

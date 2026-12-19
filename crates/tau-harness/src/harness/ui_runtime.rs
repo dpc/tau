@@ -1307,6 +1307,11 @@ impl Harness {
             return;
         }
         if self.provider_terminal_publication_pending(cid, &canceled_prompt_id) {
+            // Admission can replace a parked response with a cancellation
+            // that has no tool effects, bypassing cohort registration.
+            self.provider_runtime
+                .cache_residency
+                .discard_unattached_prompt(&canceled_prompt_id);
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                 agent.dispatch.clear_pending_prompts();
             }
@@ -2565,6 +2570,11 @@ impl Harness {
         remaining_calls: Vec<ToolCallId>,
         background_completion_prompt_mode: BackgroundCompletionPromptMode,
     ) -> bool {
+        // Terminal publication can park or retry. The wait ends at
+        // cancellation.
+        for call_id in &remaining_calls {
+            self.leave_cache_refresh_tool_window(call_id.as_str());
+        }
         let remaining: std::collections::HashSet<ToolCallId> =
             remaining_calls.iter().cloned().collect();
         let mut to_cancel: Vec<CancelTarget> = self
