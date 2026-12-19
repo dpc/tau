@@ -845,6 +845,16 @@ fn dynamic_action_prepare_records_matching_selected_agent_owner() {
         panic!("expected action-invoked renderer command");
     };
     assert_eq!(invocation_id, invoke.invocation_id);
+    let suffix = invocation_id
+        .as_str()
+        .strip_prefix("action-")
+        .expect("action prefix");
+    assert_eq!(suffix.len(), 32);
+    assert!(
+        suffix
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
     assert_eq!(owner_agent_id.as_deref(), Some("agent-a"));
 
     let (_term, handle, vt) = mini_term(80, 24);

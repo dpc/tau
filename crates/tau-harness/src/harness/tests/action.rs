@@ -711,3 +711,214 @@ fn test_action_invocation_id(value: impl AsRef<str>) -> tau_proto::ActionInvocat
     tau_proto::ActionInvocationId::parse(value.as_ref())
         .expect("test identifier must satisfy its grammar")
 }
+
+fn action_error(action_id: &str) -> tau_proto::ActionError {
+    tau_proto::ActionError {
+        invocation_id: test_action_invocation_id("action-1"),
+        action_id: action_id.to_owned(),
+        message: "failed".to_owned(),
+        details: None,
+    }
+}
+
+#[test]
+fn action_events_are_never_semantically_persisted() {
+    use crate::harness::semantic_event_router::should_persist_event;
+
+    let invoke = action_invoke("action-1", "owner");
+    let result = action_result("action-1", "ok");
+    let error = action_error("email.list");
+    for event in [
+        Event::ActionSchemaDeclared(tau_proto::ActionSchemaDeclared {
+            schema: action_schema("email.list"),
+        }),
+        Event::ActionSchemaPublished(tau_proto::ActionSchemaPublished {
+            extension_name: invoke.extension_name.clone(),
+            instance_id: invoke.instance_id,
+            schema: action_schema("email.list"),
+        }),
+        Event::ActionInvoke(invoke),
+        Event::ActionResultReported(result.clone()),
+        Event::ActionResult(result),
+        Event::ActionErrorReported(error.clone()),
+        Event::ActionError(error),
+    ] {
+        assert!(!event.defaults_to_persist(), "{event:?}");
+        assert!(!should_persist_event(&event, false), "{event:?}");
+        assert!(!should_persist_event(&event, true), "{event:?}");
+    }
+}
+
+type ActionSink = Arc<Mutex<Vec<RoutedFrame>>>;
+
+struct ActionClients {
+    /// Configured provider receiving the original invoke.
+    owner: ActionSink,
+    /// UI with exclusive access to canonical outcomes.
+    requester: ActionSink,
+    /// Independent subscriber to all public action events.
+    observer: ActionSink,
+}
+
+fn events(sink: &ActionSink) -> Vec<Event> {
+    sink.lock()
+        .expect("sink")
+        .iter()
+        .filter_map(|frame| peel_inner_event(&frame.frame).cloned())
+        .collect()
+}
+
+fn begin_action(h: &mut Harness) -> ActionClients {
+    let owner = connect_action_provider(h, "owner");
+    let requester = connect_test_client(h, "ui", tau_proto::ClientKind::Ui);
+    let observer = connect_test_client(h, "observer", tau_proto::ClientKind::Ui);
+    subscribe_to_actions(h, "observer");
+    publish_action_schema(h, "owner", "email.list");
+    drain_sink(&observer);
+    drain_sink(&requester);
+    drain_sink(&owner);
+    let invoke = Event::ActionInvoke(action_invoke("action-1", "owner"));
+    h.handle_client_event_inner(&crate::test_connection_id("ui"), invoke.clone())
+        .expect("invoke");
+    assert_eq!(events(&owner), [invoke]);
+    drain_sink(&owner);
+    ActionClients {
+        owner,
+        requester,
+        observer,
+    }
+}
+
+fn park_result(h: &mut Harness, interceptor: &str) -> Event {
+    h.handle_extension_event(
+        interceptor,
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::ACTION_RESULT_REPORTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interceptor");
+    let report = Event::ActionResultReported(action_result("action-1", "public"));
+    h.handle_extension_event("owner", TestProtocolItem::Event(report.clone()))
+        .expect("report");
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    report
+}
+
+fn pass_result(h: &mut Harness) {
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("pass result");
+}
+
+#[test]
+fn matching_private_result_wins_while_public_report_is_parked() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let clients = begin_action(&mut h);
+    let _interceptor = connect_test_client(&mut h, "interceptor", tau_proto::ClientKind::Tool);
+    let report = park_result(&mut h, "interceptor");
+    let owner = crate::test_connection_id("owner");
+    let mut wrong = action_result("action-1", "wrong");
+    wrong.action_id = "email.delete".to_owned();
+    h.handle_extension_message(&owner, HarnessInputMessage::PrivateActionResult(wrong))
+        .expect("wrong action");
+    assert!(events(&clients.requester).is_empty());
+    assert!(
+        h.ui_runtime
+            .pending_action_invocations
+            .contains_key(&test_action_invocation_id("action-1"))
+    );
+
+    let private = action_result("action-1", "secret");
+    h.handle_extension_message(
+        &owner,
+        HarnessInputMessage::PrivateActionResult(private.clone()),
+    )
+    .expect("matching action");
+    let expected = [Event::ActionResult(private)];
+    assert_eq!(events(&clients.requester), expected);
+    assert!(clients.observer.lock().expect("observer").is_empty());
+
+    pass_result(&mut h);
+    assert_eq!(events(&clients.observer), [report]);
+    assert_eq!(events(&clients.requester), expected);
+}
+
+#[test]
+fn disconnecting_self_interceptor_cannot_settle_its_parked_result() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let clients = begin_action(&mut h);
+    let report = park_result(&mut h, "owner");
+    assert!(events(&clients.observer).is_empty());
+    h.handle_disconnect(&crate::test_connection_id("owner"));
+
+    assert_eq!(events(&clients.observer), [report]);
+    assert!(
+        matches!(events(&clients.requester).as_slice(), [Event::ActionError(error)]
+        if error.invocation_id.as_str() == "action-1" && error.message.contains("disconnected"))
+    );
+}
+
+#[test]
+fn requester_disconnect_tombstones_invoke_before_parked_result_commits() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let clients = begin_action(&mut h);
+    let _interceptor = connect_test_client(&mut h, "interceptor", tau_proto::ClientKind::Tool);
+    let report = park_result(&mut h, "interceptor");
+    h.handle_disconnect(&crate::test_connection_id("ui"));
+    let id = test_action_invocation_id("action-1");
+    assert!(!h.ui_runtime.pending_action_invocations.contains_key(&id));
+    assert!(h.ui_runtime.completed_action_invocations.contains(&id));
+
+    let fresh = connect_test_client(&mut h, "fresh", tau_proto::ClientKind::Ui);
+    h.handle_client_event_inner(
+        &crate::test_connection_id("fresh"),
+        Event::ActionInvoke(action_invoke("action-1", "owner")),
+    )
+    .expect("reuse");
+    let rejection = events(&fresh);
+    assert!(matches!(rejection.as_slice(), [Event::ActionError(error)]
+        if error.invocation_id.as_str() == "action-1" && error.message.contains("duplicate")));
+    assert!(events(&clients.owner).is_empty());
+    assert!(events(&clients.observer).is_empty());
+
+    pass_result(&mut h);
+    assert_eq!(events(&clients.observer), [report]);
+    assert!(events(&clients.requester).is_empty());
+    assert_eq!(events(&fresh), rejection);
+}
+
+#[test]
+fn public_error_requires_matching_action_before_consuming_invocation() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let clients = begin_action(&mut h);
+    let id = test_action_invocation_id("action-1");
+    let wrong = Event::ActionErrorReported(action_error("email.delete"));
+    h.handle_extension_event("owner", TestProtocolItem::Event(wrong.clone()))
+        .expect("wrong action");
+    assert_eq!(
+        events(&clients.observer).as_slice(),
+        std::slice::from_ref(&wrong)
+    );
+    assert!(events(&clients.requester).is_empty());
+    assert!(h.ui_runtime.pending_action_invocations.contains_key(&id));
+
+    let error = action_error("email.list");
+    let matching = Event::ActionErrorReported(error.clone());
+    h.handle_extension_event("owner", TestProtocolItem::Event(matching.clone()))
+        .expect("matching action");
+    assert_eq!(events(&clients.observer), [wrong, matching]);
+    assert_eq!(events(&clients.requester), [Event::ActionError(error)]);
+    assert!(!h.ui_runtime.pending_action_invocations.contains_key(&id));
+    assert!(h.ui_runtime.completed_action_invocations.contains(&id));
+}

@@ -5513,8 +5513,11 @@ fn prepare_dynamic_action_invocation(
         )
     })?;
     let parsed = dispatch.parsed;
-    let invocation_id = tau_proto::ActionInvocationId::parse(crate::mint_short_id("action"))
-        .expect("Tau-generated action invocation id must be valid");
+    // The daemon rejects reuse even after completion, across all UI
+    // connections.
+    let invocation_id =
+        tau_proto::ActionInvocationId::parse(format!("action-{:032x}", rand::random::<u128>()))
+            .expect("Tau-generated action invocation id must be valid");
     let owner_agent_id = routing.selected_agent_id();
     let event = Event::ActionInvoke(tau_proto::ActionInvoke {
         invocation_id: invocation_id.clone(),
