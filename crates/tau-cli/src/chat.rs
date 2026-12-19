@@ -1727,20 +1727,9 @@ fn run_chat_session(
         )
     });
     shell_admission.set_paused(true);
-    let mut foreground_restoration_diagnostic = None;
     let (exit, attachment_error) = match input_result {
         Ok(exit) => (exit, None),
-        Err(error) => {
-            let exit = match &error {
-                CliError::ForegroundOwnershipUnconfirmed { diagnostic, .. } => {
-                    foreground_restoration_diagnostic = Some(*diagnostic);
-                    InputLoopExit::ForegroundOwnershipUnconfirmed
-                }
-                CliError::TerminalOutputFailed(_) => InputLoopExit::TerminalOutputFailed,
-                _ => InputLoopExit::Quit,
-            };
-            (exit, Some(error))
-        }
+        Err(error) => (InputLoopExit::from_error(&error), Some(error)),
     };
 
     tool_timer.stop();
@@ -1757,8 +1746,8 @@ fn run_chat_session(
     }
     let _ = debounce_thread.join();
 
-    if let Some(diagnostic) = foreground_restoration_diagnostic {
-        ui_logging.write_foreground_restoration_failure(diagnostic);
+    if let Some(CliError::ForegroundOwnershipUnconfirmed { diagnostic, .. }) = &attachment_error {
+        ui_logging.write_foreground_restoration_failure(*diagnostic);
     }
 
     let disposition = request_ui_exit(
@@ -2570,6 +2559,15 @@ enum InputLoopExit {
 }
 
 impl InputLoopExit {
+    /// Attachment-local failures must preserve the session for reattachment.
+    fn from_error(error: &CliError) -> Self {
+        match error {
+            CliError::ForegroundOwnershipUnconfirmed { .. } => Self::ForegroundOwnershipUnconfirmed,
+            CliError::TerminalOutputFailed(_) => Self::TerminalOutputFailed,
+            _ => Self::Quit,
+        }
+    }
+
     fn reason(self) -> &'static str {
         match self {
             Self::Quit => "quit",

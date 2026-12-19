@@ -102,6 +102,32 @@ fn interactive_detach_unconfirmed_resumes_before_feedback() {
     assert_eq!(&*oracle.steps.borrow(), &["prepare", "detach"]);
 }
 
+/// Losing the terminal after sending detach must preserve explicit detach
+/// on teardown. A failed shutdown write remains a transport error.
+#[test]
+fn interactive_detach_failed_resume_keeps_attachment_local_exit() {
+    let exit = InteractiveExit {
+        prepare: &|| Ok(()),
+        resume: &|| Err(io::Error::other("resume failed")),
+        shutdown: &|| Err(io::Error::other("shutdown failed")),
+        detach: &|| None,
+        disconnected: &|| false,
+        feedback: &|_| panic!("cannot offer a retry without a terminal"),
+        deferred: false,
+    };
+    let Err(error) = exit.execute(":detach") else {
+        panic!("resume must fail");
+    };
+    assert!(
+        matches!(&error, CliError::TerminalOutputFailed(message) if message == "resume failed")
+    );
+    assert!(InputLoopExit::from_error(&error).detaches());
+    assert!(matches!(
+        exit.execute(":quit-session"),
+        Err(CliError::Io(_))
+    ));
+}
+
 /// Explicit force is warned and bypasses only safe preparation; preserved
 /// old input cannot trigger it as a delayed automatic exit.
 #[test]

@@ -7553,6 +7553,55 @@ fn clipboard_handoff_obligation_survives_all_local_resets() {
     assert_eq!(clipboard.mode_report(true, now).output, b"\x1b[?5522h");
 }
 
+/// A consumed helper can still need joining, but the next read after
+/// handoff belongs to a fresh request, even without an intervening idle.
+#[test]
+fn clipboard_handoff_consumed_reader_does_not_defer_fresh_editor_request() {
+    for needs_fence in [false, true] {
+        let (term, handle, _input) =
+            Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
+        if needs_fence {
+            let now = path_std_time::Instant::now();
+            let clipboard = &mut handle.lock().editor.clipboard;
+            clipboard.probe(now);
+            let _ = clipboard.mode_report(true, now);
+        }
+        let ctrl_o = || RawEvent::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        *term.real_reader.borrow_mut() = spawn_real_reader_if_needed(
+            &term.real_read_in_flight,
+            term.handle.input_tx.clone(),
+            move || Ok(Some(ctrl_o())),
+        );
+        assert!(matches!(
+            term.get_next_event().expect("initial editor request"),
+            Event::ExternalEditor
+        ));
+        assert!(term.real_reader.borrow().is_some());
+        let result = term.quiesce_input_with(
+            path_std_time::Instant::now() + Duration::from_secs(1),
+            |_| Err(io::Error::other("fence write failed")),
+        );
+        if needs_fence {
+            assert_eq!(
+                result.expect_err("injected write failure").to_string(),
+                "fence write failed"
+            );
+        } else {
+            result.expect("no fence needed");
+        }
+        term.handle
+            .input_tx
+            .send(InputMessage::RealRaw(ctrl_o()))
+            .expect("fresh key");
+        assert!(matches!(
+            term.get_next_event().expect("fresh editor request"),
+            Event::ExternalEditor
+        ));
+        assert!(!term.handoff_request_is_deferred());
+        term.pause_for_external().expect("allow fresh request");
+    }
+}
+
 /// A stuck helper must outlive the decision without an unbounded join or a
 /// competing reader. Its late foreground request is not an automatic retry.
 #[test]

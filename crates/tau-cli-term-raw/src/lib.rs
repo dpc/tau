@@ -3820,9 +3820,12 @@ impl Term {
         };
         // Do not admit a new helper until the existing one has returned and
         // terminated. A timeout leaves its handle and admission marker intact.
-        if self.real_reader.borrow().is_some() {
-            self.real_reader_handoff.set(true);
-        }
+        // The handle can outlive its consumed result, or be joined while
+        // the result is still queued. Only an outstanding read can be late.
+        self.real_reader_handoff.set(
+            self.real_read_in_flight
+                .load(path_std_sync_atomic::Ordering::Acquire),
+        );
         self.drain_reader_until(deadline, None)?;
         let Some(fence) = fence.as_mut() else {
             return Ok(());

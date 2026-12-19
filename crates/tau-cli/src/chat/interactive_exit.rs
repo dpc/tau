@@ -1,6 +1,6 @@
 //! User-selected exits must prove the terminal boundary before daemon effects.
 
-use super::{CommandOutcome, InputLoopExit, io};
+use super::{CliError, CommandOutcome, InputLoopExit, io};
 
 #[cfg(test)]
 mod tests;
@@ -24,9 +24,9 @@ pub(super) struct InteractiveExit<'a> {
 }
 
 impl InteractiveExit<'_> {
-    /// Dispatches only recognized lifecycle commands; failure never sends a
-    /// lifecycle request or silently turns a repeated quit into force.
-    pub(super) fn execute(&self, text: &str) -> io::Result<CommandOutcome> {
+    /// Dispatches only recognized lifecycle commands; preparation failure never
+    /// sends a lifecycle request or silently turns a repeated quit into force.
+    pub(super) fn execute(&self, text: &str) -> Result<CommandOutcome, CliError> {
         if !matches!(
             text,
             ":quit" | ":q" | ":quit-session" | ":detach" | ":quit-force"
@@ -62,7 +62,8 @@ impl InteractiveExit<'_> {
                 }
                 None if (self.disconnected)() => Ok(CommandOutcome::Exit(InputLoopExit::Quit)),
                 None => {
-                    (self.resume)()?;
+                    (self.resume)()
+                        .map_err(|error| CliError::TerminalOutputFailed(error.to_string()))?;
                     (self.feedback)(
                         "Detach was not confirmed; this UI remains connected. Retry :detach.",
                     );

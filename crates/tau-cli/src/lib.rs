@@ -150,7 +150,8 @@ pub enum CliError {
         /// Bounded private restoration diagnostic written by persistent UIs.
         diagnostic: tau_cli_term::ForegroundRestorationDiagnostic,
     },
-    /// The attachment stopped after its first reported terminal output failure.
+    /// The attachment stopped after its first reported terminal output failure
+    /// or because it could not resume the terminal after unconfirmed detach.
     TerminalOutputFailed(String),
 }
 
