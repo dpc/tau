@@ -679,3 +679,135 @@ fn startup_reset_provenance_publication_preserves_pending_symlink_target() {
         format!("tau-journal-wire {}\n", tau_proto::PROTOCOL_VERSION)
     );
 }
+
+/// A descriptor opened before reset must not authorize replay of the
+/// replacement.
+#[cfg(unix)]
+#[test]
+fn stale_session_lock_after_reset() {
+    check_replacement(SessionPreparationMode::Resume, true);
+}
+
+/// Retention and ordinary creation can replace the directory even without
+/// reset.
+#[cfg(unix)]
+#[test]
+fn stale_session_lock_after_retention_and_create() {
+    check_replacement(SessionPreparationMode::CreateOrResume, false);
+}
+
+#[cfg(unix)]
+fn check_replacement(mode: SessionPreparationMode, reset: bool) {
+    let root = tempfile::tempdir().expect("root");
+    seed(root.path(), false);
+    let sessions = root.path().join("sessions");
+    if reset {
+        marker(
+            &sessions.join(SESSION),
+            tau_proto::PROTOCOL_VERSION.major - 1,
+            0,
+        );
+    }
+    let (tx, rx) = mpsc::channel();
+    let path = root.path().to_owned();
+    let mut stale = before_lock_store(&sessions, move || {
+        let sessions = path.join("sessions");
+        let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("winner"));
+        let mut store = SessionStore::open_managed(&sessions, owner.clone()).expect("sessions");
+        if reset {
+            assert!(matches!(
+                store
+                    .prepare_session_for_startup(
+                        SESSION,
+                        SessionPreparationMode::CreateOrResume,
+                        policy(&path, true)
+                    )
+                    .expect("reset"),
+                SessionPreparationStatus::Reset { .. }
+            ));
+        } else {
+            detach(&sessions);
+            store
+                .prepare_session(SESSION, SessionPreparationMode::Create)
+                .expect("replacement");
+        }
+        tx.send((owner, store)).expect("keep replacement locked");
+    });
+    let result = stale.prepare_session_for_startup(SESSION, mode, policy(root.path(), false));
+    let (owner, mut winner) = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("replacement");
+    assert!(
+        matches!(
+            result,
+            Err(crate::SessionStoreError::Persistence(
+                crate::PersistenceAdmissionError::Lifecycle(ref reason)
+            )) if reason.contains("ownership changed")
+        ),
+        "{result:?}"
+    );
+    assert!(stale.managed_persistence_leases(SESSION).is_empty());
+
+    winner
+        .append_session_event_at(
+            SESSION,
+            None,
+            loaded_event(SESSION),
+            tau_proto::UnixMicros::new(10),
+        )
+        .expect("winner append");
+    owner
+        .release(
+            &winner.managed_persistence_leases(SESSION),
+            Duration::from_secs(2),
+        )
+        .expect("release");
+    let restart = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("restart"));
+    let mut cold = SessionStore::open_managed(&sessions, restart).expect("sessions");
+    cold.prepare_session(SESSION, SessionPreparationMode::Resume)
+        .expect("cold resume");
+    assert_eq!(cold.session_events(SESSION).expect("replay").len(), 1);
+}
+
+/// Absence after detach remains distinct from a competing generation.
+#[cfg(unix)]
+#[test]
+fn stale_session_lock_after_retention_without_replacement() {
+    let root = tempfile::tempdir().expect("root");
+    seed(root.path(), false);
+    let sessions = root.path().join("sessions");
+    let mut stale = before_lock_store(&sessions.clone(), move || detach(&sessions));
+    assert!(matches!(
+        stale.prepare_session(SESSION, SessionPreparationMode::Resume),
+        Err(crate::SessionStoreError::SessionNotFound { .. })
+    ));
+    assert!(stale.managed_persistence_leases(SESSION).is_empty());
+}
+
+#[cfg(unix)]
+fn before_lock_store(sessions: &Path, hook: impl FnOnce() + Send + 'static) -> SessionStore {
+    let backend = Arc::new(WriteFaultBackend::new());
+    *backend.before_lock.lock().expect("hook") = Some(Box::new(hook));
+    let owner =
+        SemanticPersistenceOwner::with_test_backend(Default::default(), backend).expect("owner");
+    SessionStore::open_managed(sessions, Arc::new(owner)).expect("sessions")
+}
+
+#[cfg(unix)]
+fn detach(sessions: &Path) {
+    let directory = sessions.join(SESSION);
+    let lock = File::open(directory.join("lock")).expect("lock");
+    FilesystemBackend
+        .try_lock(&lock)
+        .expect("retention ownership");
+    let (detached, durability) = crate::session_detach::detach_session_dir(
+        sessions,
+        &directory,
+        &tau_proto::SessionId::parse(SESSION).expect("session"),
+        &directory.metadata().expect("identity"),
+        &mut |path| File::open(path)?.sync_all(),
+    )
+    .expect("detach");
+    durability.expect("sync detach");
+    std::fs::remove_dir_all(detached).expect("delete detached session");
+}

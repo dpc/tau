@@ -1164,6 +1164,9 @@ fn prepare_session(
         None => match open_existing_session_artifact(shared, &lock_path, mode) {
             Ok(lock) => {
                 shared.backend.try_lock(&lock)?;
+                // Reset or retention may have detached this generation between
+                // open and lock. Check before resolving any other session path.
+                verify_session_lock(shared, &lock, &lock_path)?;
                 let bytes = if matches!(mode, SessionPreparationMode::CreateOrResume) {
                     let meta_file = shared
                         .backend
@@ -1424,12 +1427,7 @@ fn reset_prepared_session(
         .parent()
         .ok_or_else(|| io::Error::other("session has no root"))?;
     let directory_identity = shared.backend.open_directory(directory)?.metadata()?;
-    let current_lock = shared
-        .backend
-        .open_existing_regular_file_read_no_follow(&directory.join("lock"))?;
-    if !same_file(&lock.metadata()?, &current_lock.metadata()?) {
-        return Err(io::Error::other("session ownership changed before reset"));
-    }
+    verify_session_lock(shared, lock, &directory.join("lock"))?;
     let mut sync = |path: &Path| {
         shared
             .backend
@@ -1461,6 +1459,20 @@ fn reset_prepared_session(
 }
 
 /// Compares the held lock with the canonical name without following symlinks.
+fn verify_session_lock(shared: &Shared, lock: &File, lock_path: &Path) -> io::Result<()> {
+    let current = shared
+        .backend
+        .open_existing_regular_file_read_no_follow(lock_path)?;
+    if !same_file(&lock.metadata()?, &current.metadata()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "session ownership changed",
+        ));
+    }
+    Ok(())
+}
+
+/// Unix file identities stay unique while the original descriptor is open.
 fn same_file(expected: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
     {

@@ -45,6 +45,8 @@ struct WriteFaultBackend {
     fail_next_rename: AtomicBool,
     lock_publication: LockPublicationFaults,
     fail_next_lock: AtomicBool,
+    /// Runs once after opening a lock file but before acquiring it.
+    before_lock: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     journal_writes: Mutex<Vec<String>>,
     renames: Mutex<usize>,
     rename_wake: Condvar,
@@ -127,6 +129,7 @@ impl WriteFaultBackend {
                 pending_lock_create_wake: Condvar::new(),
             },
             fail_next_lock: AtomicBool::new(false),
+            before_lock: Mutex::new(None),
             journal_writes: Mutex::new(Vec::new()),
             renames: Mutex::new(0),
             rename_wake: Condvar::new(),
@@ -304,6 +307,10 @@ impl PersistenceBackend for WriteFaultBackend {
         FilesystemBackend.create_temporary_file(path)
     }
     fn try_lock(&self, file: &File) -> io::Result<()> {
+        let hook = self.before_lock.lock().expect("lock hook").take();
+        if let Some(hook) = hook {
+            hook();
+        }
         if self.fail_next_lock.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected lock failure"));
         }
