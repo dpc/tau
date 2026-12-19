@@ -3659,7 +3659,7 @@ fn watched_agent_count_projects_recursive_activity() {
 }
 /// Renderer-owned auto-selection from the empty screen must retarget any
 /// pending prompt draft, because the input loop is not involved in remote-event
-/// selection changes.
+/// selection changes. Retargeting must not expose a protected draft.
 #[test]
 fn renderer_auto_select_retargets_pending_prompt_draft() {
     let (_term, handle, _input) = Term::new_virtual(
@@ -3669,14 +3669,20 @@ fn renderer_auto_select_retargets_pending_prompt_draft() {
         Box::new(std::io::sink()),
         tau_cli_term::CursorShape::Bar,
     );
-    handle.set_buffer("draft".to_owned(), "draft".len());
+    handle.set_sensitive_prompt_policy(crate::chat::redact_sensitive_draft);
+    handle.set_buffer(":gccp connect PRIVATE_DRAFT".to_owned(), 0);
+    let initial_draft = handle.draft_snapshot();
+    handle.set_buffer("PRIVATE_DRAFT".to_owned(), 0);
     let mut renderer = super::EventRenderer::new(
         handle,
         tau_cli_term::CompletionData::new(),
         crate::tests::cli_test_theme(),
     );
     let draft_handle = path_std_sync::Arc::new((
-        path_std_sync::Mutex::new(DraftSlot::default()),
+        path_std_sync::Mutex::new(DraftSlot {
+            send_content: true,
+            ..Default::default()
+        }),
         path_std_sync::Condvar::new(),
     ));
     let session_id = path_std_sync::Arc::new(path_std_sync::Mutex::new(
@@ -3688,7 +3694,7 @@ fn renderer_auto_select_retargets_pending_prompt_draft() {
         "s1".parse::<tau_proto::SessionId>()
             .expect("known-safe SessionId must be valid"),
         None,
-        "draft".to_owned(),
+        initial_draft,
     );
 
     renderer.handle_recorded_at(

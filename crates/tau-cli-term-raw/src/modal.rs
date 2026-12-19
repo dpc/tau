@@ -149,9 +149,11 @@ impl crate::TermHandle {
         st.editor.observe_register_policy();
     }
 
-    /// Redacts matching drafts in navigation history and protects them from
-    /// modal copying. The callback runs under the editor lock and must be
-    /// pure and nonblocking.
+    /// Redacts matching drafts in navigation history, protects them from modal
+    /// copying, and rejects large pastes that match or form a protected prompt.
+    /// Paste splice checks pass up to five complete leading tokens of up to 64
+    /// UTF-8 bytes each, joined with spaces. The callback runs under the editor
+    /// lock and must be pure and nonblocking.
     pub fn set_sensitive_prompt_policy(&self, redact: fn(&str) -> Option<String>) {
         let mut st = self.lock();
         st.editor.sensitive_prompt_redactor = Some(redact);

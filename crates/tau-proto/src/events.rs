@@ -4118,8 +4118,8 @@ pub enum UiPromptActivationPolicy {
 ///
 /// Content is opt-in for the interactive CLI. Its default events leave
 /// [`UiPromptDraft::text`] absent, so subscribers receive only the typing
-/// observation; enabling `send_prompt_draft_content` in `cli.yaml` sends the
-/// full current prompt buffer.
+/// observation; enabling `send_prompt_draft_content` in `cli.yaml` includes
+/// the current buffer subject to the CLI's sensitive-command policy.
 ///
 /// The target agent scopes the currently viewed transcript at the moment the
 /// snapshot was captured. This keeps future draft restore, autocomplete, or
@@ -4141,8 +4141,8 @@ pub struct UiPromptDraft {
     /// payloads that did not carry target scoping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_agent_id: Option<AgentId>,
-    /// Full current prompt-buffer contents when the producer opted into
-    /// transmitting them.
+    /// Current prompt-buffer contents, possibly redacted, when the producer
+    /// opted into transmitting them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }

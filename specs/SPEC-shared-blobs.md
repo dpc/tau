@@ -129,10 +129,14 @@ remain current for each request. Initial owned stdio and attached socket UIs use
 admission route; unrelated external peers, probes, and in-memory/non-admitted
 clients gain no blob authority. Mutation/deletion authority is not added.
 Large terminal pastes upload normalized editor-equivalent UTF-8 and insert
-the canonical editable blob reference with a per-use media hint. The pending source never enters
-prompt drafts, history, or event presentation. Failure retains it for explicit
-retry/discard without submitting the original text. Cancellation leaves the
-original draft unchanged and may leave a committed shared original.
+the canonical editable blob reference with a per-use media hint. The UI checks the
+normalized paste on its own, the active buffer, and the buffer as it would
+look after insertion. If any matches a sensitive command, the UI rejects the
+paste locally, leaves the draft unchanged, and skips the upload.
+The pending source never enters prompt drafts, history, or event presentation.
+Failure retains it for explicit retry/discard without submitting the original
+text. Cancellation leaves the original draft unchanged and may leave a
+committed shared original.
 
 Validated native clipboard file bundles upload exact original bodies through
 the same UI authority, without granting remote path resolution. Per-use filename

@@ -656,6 +656,41 @@ fn native_text_keeps_legacy_threshold_and_newline_semantics() {
     }
 }
 
+/// The shared gate rejects a sensitive splice even for a completed native read.
+#[test]
+fn native_large_text_rejects_sensitive_splice() {
+    use crate::{CursorShape, Event, RawEvent, Term};
+    let (term, handle, input) =
+        Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    handle.enable_paste_uploads(8);
+    handle.set_sensitive_prompt_policy(|text| {
+        text.starts_with(":sensitive command ").then(String::new)
+    });
+    handle.set_buffer(":sensitive comtail".into(), ":sensitive com".len());
+    let id = begin_read(&term, &handle, &input, "text/plain");
+    for body in [
+        packet("OK", Some(&id), None, b""),
+        packet("DATA", Some(&id), Some("text/plain"), b"mand PRIVATE "),
+        packet("DONE", Some(&id), None, b""),
+    ] {
+        input.send(RawEvent::Osc(body)).expect("inject response");
+    }
+    assert!(matches!(
+        term.get_next_event().expect("paste refusal"),
+        Event::Notice(notice) if !notice.contains("PRIVATE")
+    ));
+    assert_eq!(handle.get_buffer(), ":sensitive comtail");
+    assert_eq!(handle.get_cursor(), ":sensitive com".len());
+    input
+        .send(RawEvent::Paste("ok".into()))
+        .expect("next paste");
+    assert!(matches!(
+        term.get_next_event().expect("inline paste"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), ":sensitive comoktail");
+}
+
 /// Focus loss/gain preserves an authorized partial read; explicit cancellation
 /// still discards partial bytes and ignores late DONE without touching the
 /// draft.

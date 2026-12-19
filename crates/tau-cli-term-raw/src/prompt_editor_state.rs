@@ -80,6 +80,16 @@ pub(super) struct PromptEditorState {
 }
 
 impl PromptEditorState {
+    /// Checks both inputs and the effect of inserting the paste at the cursor.
+    pub(super) fn is_sensitive_paste(&self, text: &str) -> bool {
+        self.sensitive_prompt_redactor.is_some_and(|redact| {
+            let (before, after) = self.buffer.split_at(self.cursor);
+            redact(&self.buffer).is_some()
+                || redact(text).is_some()
+                || redact(&paste_prefix([before, text, after])).is_some()
+        })
+    }
+
     /// A redacted draft drops snapshots; an edited-away prefix must not let
     /// a protected draft or its snapshots into navigation history.
     pub(super) fn history_projection(
@@ -131,4 +141,34 @@ impl PromptEditorState {
             ctrl_c_cancel_armed: false,
         }
     }
+}
+
+/// Collects up to five complete leading tokens, with at most 64 UTF-8 bytes
+/// per token, without allocating the full splice. Whitespace separates tokens
+/// across the whole splice, not at segment boundaries.
+fn paste_prefix(segments: [&str; 3]) -> String {
+    let mut prefix = String::new();
+    let mut tokens = 0;
+    let mut start = 0;
+    for ch in segments.into_iter().flat_map(str::chars) {
+        if ch.is_whitespace() {
+            if prefix.len() == start {
+                continue;
+            }
+            tokens += 1;
+            if tokens == 5 {
+                break;
+            }
+            prefix.push(' ');
+            start = prefix.len();
+        } else if prefix.len() - start + ch.len_utf8() > 64 {
+            // Keep preceding tokens but never pass a truncated token as a
+            // match.
+            prefix.truncate(start);
+            break;
+        } else {
+            prefix.push(ch);
+        }
+    }
+    prefix
 }

@@ -931,13 +931,15 @@ pub(crate) fn queue_prompt_draft_snapshot(
     handle: &(Mutex<DraftSlot>, Condvar),
     session_id: SessionId,
     target_agent_id: Option<tau_proto::AgentId>,
-    text: String,
+    (text, protected): (String, bool),
 ) {
     let (mtx, cv) = handle;
     if let Ok(mut g) = mtx.lock() {
-        let text = g
-            .send_content
-            .then(|| redact_sensitive_draft(&text).unwrap_or(text));
+        let text = if g.send_content {
+            redact_sensitive_draft(&text).or_else(|| (!protected).then_some(text))
+        } else {
+            None
+        };
         g.pending = Some((
             g.epoch,
             UiPromptDraft {
@@ -956,10 +958,10 @@ pub(crate) fn retarget_prompt_draft_snapshot(
     handle: &(Mutex<DraftSlot>, Condvar),
     session_id: SessionId,
     target_agent_id: Option<tau_proto::AgentId>,
-    text: String,
+    draft: (String, bool),
 ) {
     invalidate_pending_draft(handle);
-    queue_prompt_draft_snapshot(handle, session_id, target_agent_id, text);
+    queue_prompt_draft_snapshot(handle, session_id, target_agent_id, draft);
 }
 
 /// Bindings that preserve pending creates and rejected draft recovery.
@@ -4969,14 +4971,14 @@ impl<'a> TerminalInputSession<'a> {
 
     fn retarget_current_draft(&self) {
         let mut intent = locked(&self.ctx.routing.current_agent_state);
-        let text = self.term.handle().get_buffer();
-        intent.record_editable_draft(&text);
+        let draft = self.term.handle().draft_snapshot();
+        intent.record_editable_draft(&draft.0);
         let target_agent_id = intent.selected_agent_id().cloned();
         retarget_prompt_draft_snapshot(
             self.ctx.draft_handle.as_ref(),
             self.session_id.clone(),
             target_agent_id,
-            text,
+            draft,
         );
         tracing::trace!(target: "tau_cli::ui", "prompt draft target changed");
     }
@@ -5173,13 +5175,13 @@ fn handle_prompt_buffer_changed(
     // Serialize capture through enqueue with renderer-side recall. Otherwise
     // a pre-recall BufferChanged could publish stale text in the new epoch.
     let mut intent = locked(&routing.current_agent_state);
-    let text = handle.get_buffer();
-    intent.record_editable_draft(&text);
+    let draft = handle.draft_snapshot();
+    intent.record_editable_draft(&draft.0);
     queue_prompt_draft_snapshot(
         draft_handle,
         session_id,
         intent.selected_agent_id().cloned(),
-        text,
+        draft,
     );
     tracing::trace!(target: "tau_cli::ui", "prompt draft updated");
 }
@@ -6002,8 +6004,14 @@ pub(crate) fn redacted_prompt_history_line<'a>(line: &'a str, text: &str) -> Cow
 
 /// Returns the safe composition form for draft publication and local history.
 pub(crate) fn redact_sensitive_draft(text: &str) -> Option<String> {
-    let canonical = tau_cli_term::canonical_literal_colon_prompt(text.trim());
-    redact_sensitive_action_line(canonical.as_deref().unwrap_or_else(|| text.trim()))
+    let text = text.trim_start();
+    // Like literal-colon submission, ignore exactly one colon from "::".
+    let text = if text.starts_with("::") {
+        &text[1..]
+    } else {
+        text
+    };
+    redact_sensitive_action_line(text)
 }
 
 fn redact_sensitive_action_line(text: &str) -> Option<String> {

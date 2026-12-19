@@ -2366,6 +2366,13 @@ impl TermHandle {
         self.lock().editor.buffer.clone()
     }
 
+    /// Captures the current input and its sticky copy protection under one
+    /// lock.
+    pub fn draft_snapshot(&self) -> (String, bool) {
+        let st = self.lock();
+        (st.editor.buffer.clone(), st.editor.modal.copy_blocked)
+    }
+
     /// Enables large-paste interception for an application that handles
     /// uploads.
     pub fn enable_paste_uploads(&self, threshold: usize) {
@@ -3578,12 +3585,17 @@ impl Term {
                     "Paste busy; wait or press Ctrl-C to discard it before pasting again.".into(),
                 ));
             }
-            st.editor.ctrl_c_cancel_armed = false;
-            if st
+            let upload = st
                 .editor
                 .paste_upload_threshold
-                .is_some_and(|limit| text.len() >= limit)
-            {
+                .is_some_and(|limit| text.len() >= limit);
+            if upload && st.editor.is_sensitive_paste(&text) {
+                return Some(Event::Notice(
+                    "Large paste blocked for a sensitive command; draft unchanged.".into(),
+                ));
+            }
+            st.editor.ctrl_c_cancel_armed = false;
+            if upload {
                 st.editor.next_paste_id += 1;
                 let id = st.editor.next_paste_id;
                 let text: Arc<str> = text.into();

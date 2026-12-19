@@ -620,6 +620,10 @@ This progress notice disappears on success, failure, or cancellation; failures
 still report retry/discard guidance.
 CRLF and bare CR become LF before measuring and uploading; no other trimming
 occurs. Smaller pastes, including pasted file paths, remain ordinary text.
+For large pastes, Tau checks the normalized text on its own, your current
+draft, and what your draft would contain after insertion. If any matches a
+sensitive command such as `:gccp connect`, Tau shows a local notice, leaves
+your draft unchanged, and skips the upload.
 The terminal-paste maximum remains 16 MiB. Tau does not read paths or fetch pasted URLs.
 
 During upload, Tau leaves the draft and cursor in place and pauses editing,

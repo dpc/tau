@@ -96,9 +96,13 @@ harness's transient result to the requester.
 
 The CLI recognizes `:email auth google finish` and `:gccp connect` before
 schema lookup or validation. During composition, it replaces the arguments in
-content-enabled drafts with `<redacted>`. It uses the same redacted form in
-command echo, navigation and search history, persistent history, external editor
-context, and parse diagnostics. Only the active editor, immediate routing stack,
+content-enabled drafts with `<redacted>`. If edits make the command unrecognizable,
+events for that protected draft omit text. For large text pastes, the UI checks
+the normalized text on its own, the active buffer, and the buffer as it would
+look after insertion. If any matches a sensitive command, the UI rejects the
+paste locally, leaves the draft unchanged, and skips the upload. The CLI uses
+the same redacted form in command echo, navigation and search history,
+persistent history, external editor context, and parse diagnostics. Only the active editor, immediate routing stack,
 and selected action owner receive the raw arguments.
 A missing provider or schema, a malformed schema, or a parse failure does not
 bypass redaction or turn either command into a model prompt.

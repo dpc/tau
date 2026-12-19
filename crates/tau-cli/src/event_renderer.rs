@@ -2147,7 +2147,7 @@ impl EventRenderer {
             retargeter.handle.as_ref(),
             session_id,
             target_agent_id,
-            self.resources.handle.get_buffer(),
+            self.resources.handle.draft_snapshot(),
         );
     }
 

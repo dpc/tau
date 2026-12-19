@@ -350,9 +350,9 @@ impl RendererHandle {
         self.terminal.full_render_count()
     }
 
-    /// Returns the visible terminal's current prompt buffer.
-    pub(crate) fn get_buffer(&self) -> String {
-        self.terminal.get_buffer()
+    /// Captures the visible prompt and its sticky copy protection together.
+    pub(crate) fn draft_snapshot(&self) -> (String, bool) {
+        self.terminal.draft_snapshot()
     }
 
     /// Replaces the visible terminal's left prompt.

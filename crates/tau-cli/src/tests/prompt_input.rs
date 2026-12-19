@@ -365,7 +365,7 @@ fn gccp_connect_draft_and_history_do_not_require_a_valid_action() {
     );
     for prefix in [":gccp", "::gccp"] {
         let line = format!("  {prefix}\tconnect  secret-ticket extra ");
-        queue_prompt_draft_snapshot(&handle, test_session_id("s1"), None, line.clone());
+        queue_prompt_draft_snapshot(&handle, test_session_id("s1"), None, (line.clone(), false));
         let guard = super::super::locked(&handle.0);
         let draft = &guard.pending.as_ref().expect("draft").1;
         assert_eq!(draft.text.as_deref(), Some(":gccp connect <redacted>"));
@@ -394,7 +394,7 @@ fn contentful_prompt_drafts_redact_gmail_oauth_finish_buffers() {
     let sensitive =
         format!(":email auth google finish work http://127.0.0.1:54321/?code={CODE}&state={STATE}");
 
-    queue_prompt_draft_snapshot(&handle, test_session_id("s1"), None, sensitive);
+    queue_prompt_draft_snapshot(&handle, test_session_id("s1"), None, (sensitive, false));
     let encoded = {
         let (mtx, _cv) = &handle;
         let slot = super::super::locked(mtx);
@@ -417,8 +417,11 @@ fn contentful_prompt_drafts_redact_gmail_oauth_finish_buffers() {
         &handle,
         test_session_id("s1"),
         None,
-        format!(
-            "::email auth google finish work http://127.0.0.1:54321/?code={CODE}&state={STATE}"
+        (
+            format!(
+                "::email auth google finish work http://127.0.0.1:54321/?code={CODE}&state={STATE}"
+            ),
+            false,
         ),
     );
     let escaped_encoded = {
@@ -447,7 +450,7 @@ fn contentful_prompt_drafts_redact_gmail_oauth_finish_buffers() {
         &handle,
         test_session_id("s1"),
         None,
-        "  ordinary draft  ".to_owned(),
+        ("  ordinary draft  ".to_owned(), false),
     );
     let (mtx, _cv) = &handle;
     let slot = super::super::locked(mtx);
@@ -467,13 +470,162 @@ fn content_free_prompt_drafts_do_not_add_gmail_redaction_text() {
         &handle,
         test_session_id("s1"),
         None,
-        ":email auth google finish account http://localhost/?code=secret".to_owned(),
+        (
+            ":email auth google finish account http://localhost/?code=secret".to_owned(),
+            false,
+        ),
     );
 
     let (mtx, _cv) = &handle;
     let slot = super::super::locked(mtx);
     let (_, draft) = slot.pending.as_ref().expect("pending draft");
     assert_eq!(draft.text, None);
+}
+
+/// Sticky protection follows the active draft through retarget and clear,
+/// then releases content publication when submission starts a new draft.
+#[test]
+fn protected_draft_publication_omits_text_after_prefix_loss() {
+    const SENTINEL: &str = "PRIVATE_DRAFT_SENTINEL";
+    for (command, redacted) in [
+        (":gccp connect", ":gccp connect <redacted>"),
+        (
+            "::email auth google finish",
+            ":email auth google finish <redacted>",
+        ),
+    ] {
+        let (term, editor, key) = sensitive_history_terminal(&[]);
+        let slot = (
+            Mutex::new(DraftSlot {
+                send_content: true,
+                ..Default::default()
+            }),
+            path_std_sync::Condvar::new(),
+        );
+        let session = test_session_id("s1");
+        let other = agent_id("other");
+        let queue = || {
+            queue_prompt_draft_snapshot(&slot, session.clone(), None, editor.draft_snapshot());
+        };
+        let pending = || {
+            super::super::locked(&slot.0)
+                .pending
+                .clone()
+                .expect("draft")
+                .1
+        };
+
+        editor.set_buffer(format!("{command} {SENTINEL}"), 0);
+        queue();
+        assert_eq!(pending().text.as_deref(), Some(redacted));
+        editor.set_buffer(SENTINEL.into(), SENTINEL.len());
+        queue();
+        assert_eq!(pending().text, None);
+        retarget_prompt_draft_snapshot(
+            &slot,
+            session.clone(),
+            Some(other.clone()),
+            editor.draft_snapshot(),
+        );
+        let draft = pending();
+        assert_eq!(draft.target_agent_id, Some(other));
+        assert!(
+            serde_json::to_value(&draft)
+                .expect("wire draft")
+                .get("text")
+                .is_none()
+        );
+        assert_eq!(editor.get_buffer(), SENTINEL);
+
+        assert!(matches!(
+            key(&term, KeyCode::Char('c'), KeyModifiers::CONTROL),
+            InputEvent::BufferChanged
+        ));
+        queue();
+        assert_eq!(pending().text, None);
+        editor.set_buffer("after clear".into(), 0);
+        queue();
+        assert_eq!(pending().text, None);
+        assert!(matches!(
+            key(&term, KeyCode::Enter, KeyModifiers::CONTROL),
+            InputEvent::Line(line, _) if line == "after clear"
+        ));
+        editor.set_buffer("new draft".into(), 0);
+        queue();
+        assert_eq!(pending().text.as_deref(), Some("new draft"));
+    }
+}
+
+/// Reject sensitive large bracketed text before it becomes a pending upload,
+/// including cases where only the completed splice forms the command.
+#[test]
+fn large_sensitive_paste_stays_local() {
+    const LIMIT: usize = 8192;
+    const SENTINEL: &str = "PRIVATE_PASTE_SENTINEL";
+    let (term, editor, tx) = Term::new_virtual_with_options(
+        80,
+        12,
+        "> ",
+        Box::new(std::io::sink()),
+        TerminalOptions::default(),
+    );
+    editor.set_sensitive_prompt_policy(redact_sensitive_draft);
+    editor.enable_paste_uploads(LIMIT);
+    let paste = |text| {
+        tx.send(RawEvent::Paste(text)).expect("send paste");
+        term.get_next_event().expect("paste event")
+    };
+    let large = |prefix: &str| {
+        let text = format!("{prefix}{SENTINEL}");
+        let padding = "x".repeat(LIMIT - text.len());
+        text + &padding
+    };
+    for (before, after, text) in [
+        ("draft ", "suffix", large("  ::gccp\tconnect ")),
+        ("", "", large(":email auth google finish ")),
+        (":gccp connect ", "suffix", large("")),
+        ("::email auth google finish ", "suffix", large("")),
+        (":gccp con", "suffix", large("nect\u{2003}")),
+        (":email auth ", "suffix", large("google finish ")),
+        (
+            "::email auth",
+            "finish PRIVATE",
+            format!(" google{}", " ".repeat(LIMIT)),
+        ),
+        // Raw length is LIMIT + 1, but CRLF normalization makes it LIMIT.
+        ("", "", large(":gccp connect\n").replace('\n', "\r\n")),
+    ] {
+        let original = format!("{before}{after}");
+        editor.set_buffer(original.clone(), before.len());
+        assert!(matches!(
+            paste(text),
+            InputEvent::Notice(notice) if notice == "Large paste blocked for a sensitive command; draft unchanged."
+        ));
+        assert_eq!(editor.get_buffer(), original);
+        assert_eq!(editor.get_cursor(), before.len());
+    }
+
+    // Raw length is LIMIT, but after normalization this is still inline text.
+    editor.set_buffer(String::new(), 0);
+    let short = large(":gccp connect\r\n");
+    assert!(matches!(paste(short), InputEvent::BufferChanged));
+    assert_eq!(editor.get_buffer().len(), LIMIT - 1);
+    tx.send(RawEvent::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )))
+    .expect("clear sensitive draft");
+    assert!(matches!(
+        term.get_next_event().expect("clear"),
+        InputEvent::BufferChanged
+    ));
+    // The draft protection flag alone doesn't stop unrelated uploads; a long
+    // token beginning with "connect" is not the command token "connect".
+    editor.set_buffer(":gccp con".into(), ":gccp con".len());
+    let ordinary = large("nect");
+    assert!(
+        matches!(paste(ordinary.clone()), InputEvent::PasteUpload { text, .. } if *text == ordinary)
+    );
 }
 #[test]
 fn extension_prompt_with_target_does_not_select_from_empty_state() {
@@ -2325,7 +2477,7 @@ fn queued_draft_snapshot_records_selected_agent_target() {
         &handle,
         test_session_id("s1"),
         Some(agent_id.clone()),
-        "draft for agent".to_owned(),
+        ("draft for agent".to_owned(), false),
     );
 
     let (mtx, _cv) = &handle;
@@ -2350,7 +2502,7 @@ fn queued_draft_snapshot_records_no_agent_target() {
         &handle,
         test_session_id("s1"),
         None,
-        "new agent draft".to_owned(),
+        ("new agent draft".to_owned(), false),
     );
 
     let (mtx, _cv) = &handle;
@@ -2379,14 +2531,14 @@ fn retarget_draft_snapshot_replaces_agent_a_with_agent_b() {
         &handle,
         test_session_id("s1"),
         Some(agent_a),
-        "draft".to_owned(),
+        ("draft".to_owned(), false),
     );
 
     retarget_prompt_draft_snapshot(
         &handle,
         test_session_id("s1"),
         Some(agent_b.clone()),
-        "draft".to_owned(),
+        ("draft".to_owned(), false),
     );
 
     let (mtx, _cv) = &handle;
@@ -2413,10 +2565,15 @@ fn retarget_draft_snapshot_replaces_agent_with_no_agent() {
         &handle,
         test_session_id("s1"),
         Some(agent_a),
-        "draft".to_owned(),
+        ("draft".to_owned(), false),
     );
 
-    retarget_prompt_draft_snapshot(&handle, test_session_id("s1"), None, "draft".to_owned());
+    retarget_prompt_draft_snapshot(
+        &handle,
+        test_session_id("s1"),
+        None,
+        ("draft".to_owned(), false),
+    );
 
     let (mtx, _cv) = &handle;
     let slot = super::super::locked(mtx);
@@ -2554,7 +2711,7 @@ fn draft_debounce_sends_immediately_then_coalesces_latest_snapshot() {
         handle.as_ref(),
         test_session_id("s1"),
         None,
-        "first".to_owned(),
+        ("first".to_owned(), false),
     );
     boundary_rx
         .recv_timeout(Duration::from_secs(1))
@@ -2572,13 +2729,13 @@ fn draft_debounce_sends_immediately_then_coalesces_latest_snapshot() {
         handle.as_ref(),
         test_session_id("s1"),
         None,
-        "intermediate".to_owned(),
+        ("intermediate".to_owned(), false),
     );
     queue_prompt_draft_snapshot(
         handle.as_ref(),
         test_session_id("s1"),
         None,
-        "latest".to_owned(),
+        ("latest".to_owned(), false),
     );
     continue_tx.send(()).expect("release coalescing boundary");
     assert!(matches!(
