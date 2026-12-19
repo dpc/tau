@@ -254,6 +254,87 @@ fn resolver_cold_download_and_warm_cache_share_verified_bytes() {
     );
 }
 
+/// Only a standalone image miss replaces the tool output. An exec miss
+/// occupies its original slot so subsequent images keep their ordinals.
+#[test]
+fn missing_image_preserves_exec_text_and_sibling_but_replaces_view_image_output() {
+    let call = |id: &str, name: &str| {
+        ContextItem::ToolCall(tau_proto::ToolCallItem {
+            call_id: id.into(),
+            name: tau_proto::ToolName::new(name),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: CborValue::Map(Vec::new()),
+            raw_arguments_json: None,
+            responses_envelope: None,
+        })
+    };
+    let text = |s: &str| tau_proto::ToolResponse::from_cbor(&CborValue::Text(s.into()));
+    let mut view = result();
+    view.call_id = "c1".into();
+    view.output = text("size: 1x1");
+    let mut exec = result();
+    exec.call_id = "c2".into();
+    exec.output = text("printed before images");
+    let ToolResultContentPart::ImageReference(reference) = &exec.provider_content[0] else {
+        unreachable!()
+    };
+    let missing = reference.metadata_only_image();
+    let mut sibling = missing.clone();
+    sibling.data = png().into();
+    exec.provider_content
+        .push(ToolResultContentPart::Image(sibling));
+
+    let mut prompt = PromptContext {
+        blocks: vec![
+            ContextBlock::AssistantResponse(tau_proto::AssistantResponseBlock {
+                provider_response_id: None,
+                backend: None,
+                output_items: vec![call("c1", "view_image"), call("c2", "exec")],
+                usage: None,
+            }),
+            ContextBlock::ToolResults(tau_proto::ToolResultsBlock {
+                items: vec![view.clone(), exec.clone()],
+            }),
+        ],
+    };
+    with_transport(|handle, waker| {
+        let mut state = State::default();
+        let (tx, rx) = mpsc::channel();
+        let client = state.client(tx, waker);
+        let worker = thread::spawn(move || {
+            client
+                .resolve(
+                    &mut prompt,
+                    &"s1".parse().expect("session"),
+                    &mut Abort::default(),
+                )
+                .expect("resolve");
+            prompt
+        });
+        let mut opens = 0;
+        let resolved = serve(&mut state, &rx, worker, handle, |op| {
+            assert_eq!(
+                op,
+                &BlobOp::Open {
+                    key: descriptor(&png()).key,
+                    report_missing: true
+                }
+            );
+            opens += 1;
+            Err(BlobError::NotFound)
+        });
+        assert_eq!(opens, 2, "a miss must not be cached");
+
+        let ContextBlock::ToolResults(results) = &resolved.blocks[1] else {
+            panic!("expected paired results")
+        };
+        view.output = text("Image unavailable: the prepared blob was not found.");
+        view.provider_content.clear();
+        exec.provider_content[0] = ToolResultContentPart::Image(missing);
+        assert_eq!(results.items, [view, exec]);
+    });
+}
+
 /// Missing/corrupt backing fails only its consuming request; a healthy request
 /// can subsequently use the same resolver and normal correlation loop.
 #[test]
