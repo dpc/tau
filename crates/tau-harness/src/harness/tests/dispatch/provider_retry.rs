@@ -7,6 +7,7 @@ mod branch_navigation;
 mod checkpoint_capacity;
 mod initial_reconciliation;
 mod policy_parity;
+mod targeted;
 
 /// A real cold load restores committed debt, preserves the original model and
 /// episode, and includes input committed during the backoff without replaying
@@ -889,6 +890,16 @@ fn provider_preparation_waits_without_context_and_executes_fresh_selected_head()
         )),
         0
     );
+    targeted_cancel::reject(
+        &mut h,
+        &cid,
+        test_agent_prompt_id("previous"),
+        "no active turn to cancel",
+    );
+    assert!(!frames.lock().expect("frames").iter().any(|frame| matches!(
+        peel_inner_event(&frame.frame),
+        Some(Event::AgentProviderAttemptReleaseRequested(_))
+    )));
     append_user_message_via_event(&mut h, "s1", "arrived during preparation");
     h.handle_extension_event_inner(
         &source,
@@ -1411,6 +1422,7 @@ fn cancellation_settles_working_across_parked_failure() {
     )
     .expect("intercept");
     fail_transport(&mut h, created.agent_id.clone(), &created.agent_prompt_id);
+    targeted_cancel::reject_stale(&mut h, &cid, test_agent_prompt_id("previous"));
     h.handle_cancel_prompt(
         crate::harness::harness_connection_id(),
         &tau_proto::UiCancelPrompt {

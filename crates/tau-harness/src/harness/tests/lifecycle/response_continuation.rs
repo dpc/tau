@@ -5,6 +5,7 @@ use super::super::dispatch::{
     provider_tool_response, standalone_compaction_success_response,
 };
 use super::*;
+use crate::agent::ActivationDispatchState;
 
 /// Construct a paid partial response without inventing input or tool work.
 pub(in crate::harness::tests) fn partial_response(
@@ -398,7 +399,7 @@ fn explicit_response_continuation_restart_claims_once_and_respects_finish() {
 /// that checkpoint is intercepted, without dispatching a new paid response.
 #[test]
 fn explicit_response_continuation_cancel_between_responses() {
-    for parked_checkpoint in [false, true] {
+    for (parked_checkpoint, exact) in [(false, false), (true, false), (true, true)] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         let cid = ensure_test_user_agent(&mut h);
@@ -433,13 +434,27 @@ fn explicit_response_continuation_cancel_between_responses() {
             1
         );
         assert!(h.has_pending_response_continuation(&cid));
+        targeted_cancel::reject_stale(&mut h, &cid, source.agent_prompt_id.clone());
+        let target = if exact {
+            let ActivationDispatchState::AwaitingCheckpoint {
+                agent_prompt_id, ..
+            } = &h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .activation_dispatch
+            else {
+                panic!("expected claimed checkpoint")
+            };
+            Some(agent_prompt_id.clone())
+        } else {
+            None
+        };
         watch_working(&mut h, &cid);
         h.handle_cancel_prompt(
             crate::harness::harness_connection_id(),
             &tau_proto::UiCancelPrompt {
                 session_id: h.session_runtime.current_session_id.clone(),
                 target_agent_id: Some(source.agent_id.clone()),
-                agent_prompt_id: None,
+                agent_prompt_id: target,
             },
         );
         if parked_checkpoint {

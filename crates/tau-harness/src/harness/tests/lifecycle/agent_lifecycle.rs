@@ -148,6 +148,8 @@ fn output_length_steer_append_failure_retains_pending_cancellation() {
             .contains_key(&source.agent_prompt_id)
     );
     h.config.selected_model = Some("changed/model".into());
+    let cid = test_user_agent(&h);
+    targeted_cancel::reject_stale(&mut h, &cid, source.agent_prompt_id.clone());
     let (requesting_ui_id, mut requesting_ui) = connect_socket_ui(&mut h);
     let (_observer_id, mut observer) = connect_socket_ui(&mut h);
     let cancel_baseline = h.runtime_io.event_log.next_seq();

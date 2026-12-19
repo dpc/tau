@@ -3046,6 +3046,7 @@ mod retry;
 mod session_init;
 mod skill_fixture;
 mod strict_compaction_provider;
+mod targeted_cancel;
 
 use strict_compaction_provider::{
     strict_compaction_provider_harness, strict_compaction_provider_harness_with_start_reason,

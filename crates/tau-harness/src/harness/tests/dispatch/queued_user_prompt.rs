@@ -204,6 +204,7 @@ fn queue_prompt_idle_and_inference_continuation() {
     queue(&mut h, &id, "first queued input");
     let first = read_nth_prompt_created(&h, 0);
     queue(&mut h, &id, "queued during inference");
+    targeted_cancel::reject_stale(&mut h, &cid, test_agent_prompt_id("previous"));
     flush(&mut h, &id);
     flush(&mut h, &id);
     assert_eq!(

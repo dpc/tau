@@ -6,6 +6,7 @@
 use super::start_coordinator::StartPhase;
 use super::ui_interaction::UiInteractionAdmission;
 use super::*;
+use crate::agent::OutputLengthContinuationState;
 use crate::debug_log::DebugEventSensitivity;
 
 /// Exact session binding accepted by a local UI connection's Hello handshake.
@@ -107,6 +108,73 @@ pub(super) fn next_provider_retry_token() -> tau_proto::RetryPromptRequestId {
     let value = NEXT.fetch_add(1, path_std_sync_atomic::Ordering::Relaxed);
     tau_proto::RetryPromptRequestId::parse(format!("harness-retry-{value}"))
         .expect("harness retry token is valid")
+}
+
+/// A cancellable turn may have a local target but no provider to stop.
+struct UiPromptCancellation {
+    /// Exact prompt accepted on input, absent for turn-only work such as tools.
+    target: Option<AgentPromptId>,
+    /// Existing prompt to name on the routed stop.
+    routed: Option<AgentPromptId>,
+}
+
+impl UiPromptCancellation {
+    fn select(
+        conv: &Agent,
+        retained_terminal: Option<&AgentPromptId>,
+        response_continuation_pending: bool,
+        parked_recall: Option<&AgentPromptId>,
+    ) -> Option<Self> {
+        // A reserved successor is targetable before it has a provider to stop.
+        // In particular, Active may still describe a failed retry predecessor.
+        let checkpoint = match &conv.dispatch.activation_dispatch {
+            ActivationDispatchState::AwaitingCheckpoint {
+                agent_prompt_id, ..
+            } => Some(agent_prompt_id),
+            _ => None,
+        };
+        let continuation = &conv.turn.output_length_continuation;
+        let output_length = match continuation {
+            OutputLengthContinuationState::Planned(plan) => Some(&plan.agent_prompt_id),
+            OutputLengthContinuationState::OwnerReady(owner)
+            | OutputLengthContinuationState::OwnerPending(owner)
+            | OutputLengthContinuationState::Active(owner) => Some(&owner.plan.agent_prompt_id),
+            _ => None,
+        };
+        if matches!(conv.turn.turn_state, AgentTurnState::Idle)
+            && output_length.is_none()
+            && !response_continuation_pending
+            && parked_recall.is_none()
+        {
+            return None;
+        }
+        let routed = if checkpoint.is_some() {
+            None
+        } else {
+            conv.dispatch
+                .in_flight_prompt
+                .as_ref()
+                .or(output_length
+                    .filter(|_| matches!(continuation, OutputLengthContinuationState::Active(_))))
+                .or(retained_terminal)
+        };
+        let target = checkpoint
+            .or(routed)
+            .or(parked_recall)
+            .or(output_length)
+            // A reactive Start still owns the rejected inference until
+            // commit. Cancel the claim locally, not the finished provider.
+            .or(match &conv.dispatch.activation_dispatch {
+                ActivationDispatchState::ContextRecoveryClaimPending { checkpoint, .. } => {
+                    Some(&checkpoint.agent_prompt_id)
+                }
+                _ => None,
+            });
+        Some(Self {
+            target: target.cloned(),
+            routed: routed.cloned(),
+        })
+    }
 }
 
 pub(super) struct CancelTarget {
@@ -411,11 +479,20 @@ impl Harness {
             self.send_ui_error_response(client_id, "cancel request targets an unknown agent");
             return;
         };
-        let retained_terminal_prompt_id = self.pending_provider_terminal_prompt_id(&cid);
-        if self.cancel_provider_retry(&cid, req.agent_prompt_id.as_ref()) {
-            self.send_ui_response(client_id, "cancelled pending retry");
+        if self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(&cid)
+        {
+            if self.cancel_provider_retry(&cid, req.agent_prompt_id.as_ref()) {
+                self.send_ui_response(client_id, "cancelled pending retry");
+            } else {
+                self.send_ui_error_response(client_id, "cancel request targets a different prompt");
+            }
             return;
         }
+        let retained_terminal_prompt_id = self.pending_provider_terminal_prompt_id(&cid);
         let response_continuation_pending = self.has_pending_response_continuation(&cid);
         let parked_recall = self.parked_recall_prompt_id(&cid).cloned();
         if let (Some(requested), Some(parked)) = (&req.agent_prompt_id, &parked_recall)
@@ -432,6 +509,27 @@ impl Harness {
             self.send_ui_error_response(client_id, "cancellation is already pending");
             return;
         }
+        let select = |agent: &Agent| {
+            UiPromptCancellation::select(
+                agent,
+                retained_terminal_prompt_id.as_ref(),
+                response_continuation_pending,
+                parked_recall.as_ref(),
+            )
+        };
+        let targeted = if let Some(requested) = &req.agent_prompt_id {
+            let Some(selection) = select(conv) else {
+                self.send_ui_error_response(client_id, "no active turn to cancel");
+                return;
+            };
+            if selection.target.as_ref() != Some(requested) {
+                self.send_ui_error_response(client_id, "cancel request targets a different prompt");
+                return;
+            }
+            Some(selection)
+        } else {
+            None
+        };
         conv.dispatch.invalidate_inline_compaction();
         self.cancel_pending_context_claim(&cid);
         self.release_provider_attempt_for_agent(&cid);
@@ -439,24 +537,14 @@ impl Harness {
             self.send_ui_error_response(client_id, "cancel request targets an unloaded agent");
             return;
         };
-        let output_length_pending = matches!(
-            conv.turn.output_length_continuation,
-            path_crate_agent::OutputLengthContinuationState::Planned(_)
-                | path_crate_agent::OutputLengthContinuationState::OwnerReady(_)
-                | path_crate_agent::OutputLengthContinuationState::OwnerPending(_)
-                | path_crate_agent::OutputLengthContinuationState::Active(_)
-        );
-        if matches!(conv.turn.turn_state, AgentTurnState::Idle)
-            && !output_length_pending
-            && !response_continuation_pending
-            && parked_recall.is_none()
-        {
-            if req.agent_prompt_id.is_none()
-                && let Some(index) = conv
-                    .dispatch
-                    .pending_prompts
-                    .iter()
-                    .position(|p| p.skill_read_reservation.is_some())
+        // Esc follows the current turn after any synchronous claim teardown.
+        // A targeted request stays bound to its pre-teardown selection.
+        let Some(selection) = targeted.or_else(|| select(conv)) else {
+            if let Some(index) = conv
+                .dispatch
+                .pending_prompts
+                .iter()
+                .position(|p| p.skill_read_reservation.is_some())
             {
                 let reserved = conv
                     .dispatch
@@ -478,18 +566,8 @@ impl Harness {
             }
             self.send_ui_error_response(client_id, "no active turn to cancel");
             return;
-        }
-        let prompt_id = conv
-            .dispatch
-            .in_flight_prompt
-            .clone()
-            .or_else(|| match &conv.turn.output_length_continuation {
-                path_crate_agent::OutputLengthContinuationState::Active(continuation) => {
-                    Some(continuation.plan.agent_prompt_id.clone())
-                }
-                _ => None,
-            })
-            .or(retained_terminal_prompt_id);
+        };
+        let prompt_id = selection.routed;
         conv.dispatch.pending_cancel = Some(PendingCancel {
             requester_client_id: client_id.clone(),
             agent_prompt_id: prompt_id.clone().or(parked_recall),
@@ -1115,6 +1193,18 @@ impl Harness {
             .agents
             .get(cid)
             .and_then(|conv| {
+                // The checkpoint commit binds the cancellation to the
+                // successor. Never terminalize a failed output-length
+                // predecessor here.
+                if matches!(
+                    conv.dispatch.activation_dispatch,
+                    ActivationDispatchState::AwaitingCheckpoint {
+                        owner: InferenceCheckpointOwner::Inference,
+                        ..
+                    }
+                ) {
+                    return None;
+                }
                 conv.dispatch
                     .in_flight_prompt
                     .clone()

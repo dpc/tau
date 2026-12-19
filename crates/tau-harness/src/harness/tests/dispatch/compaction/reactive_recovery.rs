@@ -1176,6 +1176,7 @@ fn ui_create_preserves_reactive_side_work_until_explicit_cancel() {
             .activation_dispatch,
         ActivationDispatchState::ContextRecoveryClaimPending { .. }
     ));
+    targeted_cancel::reject_stale(&mut h, &side_cid, test_agent_prompt_id("previous"));
     create_unrelated_agent(&mut h, "during-claim");
     h.retry_pending_agent_publish_completion(&side_cid);
     let compact = read_nth_prompt_created(&h, 2);

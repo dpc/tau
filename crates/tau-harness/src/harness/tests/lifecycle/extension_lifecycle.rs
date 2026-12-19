@@ -1435,6 +1435,7 @@ fn cancel_during_tools_terminalizes_inflight_calls() {
     );
     assert_eq!(h.tool_routing.tool_runtime.tool_turn.pending_len(), 0);
 
+    targeted_cancel::reject_stale(&mut h, &cid, test_agent_prompt_id("sp-x"));
     h.handle_client_event(
         "ui",
         TestProtocolItem::Event(Event::UiCancelPrompt(tau_proto::UiCancelPrompt {
