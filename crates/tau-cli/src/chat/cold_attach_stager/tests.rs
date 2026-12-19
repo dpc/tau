@@ -49,6 +49,12 @@ fn render_delivery(
             delivery.recorded_at,
             delivery.delivery_id,
         ),
+        RendererPresentation::OwnerCatchUp => renderer.handle_owner_catch_up_socket_delivery(
+            &delivery.event,
+            delivery.recorded_at,
+            delivery.delivery_id,
+            delivery.replay,
+        ),
         RendererPresentation::ColdAttach => {
             renderer.handle_cold_attach_socket_delivery(
                 &delivery.event,
@@ -298,48 +304,192 @@ fn selects_unique_successful_runtime_agent_at_replay_boundary() {
     ));
 }
 
-/// Canonical main beats worker ambiguity, but missing/unavailable main never
-/// selects an unrelated worker. Both owning and attaching UIs use this rule.
+fn worker_submission() -> Event {
+    Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
+        delayed: false,
+        inference_activation: false,
+        agent_id: "worker".parse().expect("valid id"),
+        text: "worker question".into(),
+        trusted_internal_spans: vec![],
+        message_class: tau_proto::PromptMessageClass::User,
+        internal_kind: None,
+        originator: tau_proto::PromptOriginator::User,
+        submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+        display_name: None,
+        ctx_id: None,
+    })
+}
+
+fn agent_started(id: &str) -> Event {
+    Event::AgentStarted(tau_proto::AgentStarted {
+        creator: Some(Default::default()),
+        agent_id: id.parse().expect("valid id"),
+        parent_agent: None,
+        role: "engineer".into(),
+        display_name: None,
+        metadata: vec![],
+        ephemeral: false,
+    })
+}
+
+fn worker_history() -> Vec<Event> {
+    let worker: tau_proto::AgentId = "worker".parse().expect("valid id");
+    let mut start = crate::tests::agent_prompt_started("ap-worker-1", "session-1");
+    start.agent_id = worker.clone();
+    let mut response = crate::tests::finished_response(
+        "ap-worker-1",
+        vec![crate::tests::assistant_message_item("worker answer")],
+    );
+    response.agent_id = worker;
+    vec![
+        agent_started("worker"),
+        worker_submission(),
+        Event::AgentPromptStarted(start),
+        Event::ProviderResponseFinished(response),
+    ]
+}
+
+/// Worker history must neither capture the next prompt nor leak onto the
+/// selected main or overview, even after early transcript flush.
 #[test]
 fn main_default_selection_requires_its_successful_runtime_join() {
-    for attach in [false, true] {
-        for available in [false, true] {
-            let mut stager = if attach {
-                ColdAttachStager::staging()
-            } else {
-                ColdAttachStager::pass_through()
+    for mode in [ColdAttachStager::staging, ColdAttachStager::pass_through] {
+        for (bound, available) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut stager = mode();
+            let (_term, handle, vt) = crate::tests::setup(100, 24);
+            let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+            let routing = crate::chat::InputRoutingState::new(
+                renderer.current_agent_state(),
+                renderer.known_agents(),
+                renderer.agent_navigation(),
+                renderer.ephemeral_agents(),
+            );
+            let mut feed = |input| {
+                for delivery in stager.admit(input) {
+                    render_delivery(&mut renderer, delivery);
+                }
             };
-            stager.admit(live(agent_replay_complete("worker", None), 1));
-            stager.admit(live(agent_stats("worker"), 2));
-            if available {
-                stager.admit(live(agent_replay_complete("main", None), 3));
-                stager.admit(live(agent_stats("main"), 4));
-            } else {
-                stager.admit(live(agent_replay_complete("main", None), 3));
-                stager.admit(live(agent_stats("main"), 4));
-                stager.admit(live(
-                    Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
-                        session_id: "session-1".parse().expect("session"),
-                        agent_id: "main".parse().expect("agent"),
-                    }),
-                    5,
-                ));
+            feed(replay(historical_tool_error(), 1, 1));
+            for (i, event) in worker_history().into_iter().enumerate() {
+                feed(replay(event, 1, i as u64 + 2));
             }
+            feed(live(agent_replay_complete("worker", None), 6));
+            feed(live(agent_stats("worker"), 7));
+            if bound || available {
+                feed(replay(agent_started("main"), 1, 8));
+                feed(live(agent_replay_complete("main", None), 9));
+                feed(live(agent_stats("main"), 10));
+                if !available {
+                    feed(live(
+                        Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+                            session_id: "session-1".parse().expect("valid id"),
+                            agent_id: "main".parse().expect("valid id"),
+                        }),
+                        11,
+                    ));
+                }
+            }
+            assert_eq!(routing.target(), UiTarget::InitialOverview);
             let Event::SessionReplayComplete(mut boundary) = replay_complete() else {
                 unreachable!()
             };
-            boundary.main_agent_id = Some("main".parse().expect("id"));
-            let ready = stager.admit(live(Event::SessionReplayComplete(boundary), 6));
-            let expected = if available {
-                InitialAttachTarget::Agent(Box::new("main".parse().expect("id")))
-            } else {
-                InitialAttachTarget::Overview
+            boundary.main_agent_id = bound.then(|| "main".parse().expect("valid id"));
+            feed(live(Event::SessionReplayComplete(boundary), 12));
+            let worker = "worker".parse::<tau_proto::AgentId>().expect("valid id");
+            let expected = match (bound, available) {
+                (true, true) => UiTarget::Viewing("main".parse().expect("valid id")),
+                (false, false) => UiTarget::Viewing(worker.clone()),
+                _ => UiTarget::Overview,
             };
-            assert!(
-                matches!(ready.last().map(|delivery| &delivery.presentation),
-                Some(RendererPresentation::FinishAttach {target}) if target == &expected)
+            assert_eq!(routing.target(), expected);
+            let next = crate::chat::route_prompt_submission(
+                &routing,
+                routing.target(),
+                &handle,
+                &"session-1".parse().expect("session"),
+                "next prompt",
+                crate::ui_prompt::PromptCommandHandling::Interpret,
+                tau_cli_term::PromptSubmission::Submit,
+            );
+            if let UiTarget::Viewing(id) = &expected {
+                let sent = next.expect("allowed").expect("existing agent");
+                assert_eq!(&sent.agent_id, id);
+                assert_eq!(sent.text, "next prompt");
+            } else {
+                assert!(next.is_err());
+                assert_eq!(handle.get_buffer(), "next prompt");
+            }
+            if expected != UiTarget::Viewing(worker.clone()) {
+                crate::tests::sync(&handle);
+                assert!(!vt.screen_contains(100, "worker question"));
+                assert!(!vt.screen_contains(100, "worker answer"));
+                renderer.switch_agent(worker);
+            }
+            crate::tests::sync(&handle);
+            let screen = vt.screen_text(100).join("\n");
+            for marker in ["worker question", "worker answer"] {
+                assert_eq!(screen.matches(marker).count(), 1, "{screen}");
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_closed_and_explicit_input_resist_racing_prompts() {
+    for mode in [ColdAttachStager::staging, ColdAttachStager::pass_through] {
+        for explicit in [
+            None,
+            Some(UiTarget::Creating),
+            Some(UiTarget::Viewing("chosen".parse().expect("valid id"))),
+        ] {
+            let mut stager = mode();
+            let (_term, handle, _vt) = crate::tests::setup(100, 24);
+            let mut renderer = crate::tests::marker_test_renderer(handle);
+            let intent = renderer.current_agent_state();
+            if let Some(target) = explicit.clone() {
+                intent.lock().expect("input lock").set_target(target);
+            }
+            for input in [
+                replay(agent_stats("worker"), RENDERER_QUEUE_MAX_BYTES, 1),
+                live(agent_replay_complete("worker", None), 2),
+                live(worker_submission(), 3),
+                live(replay_complete(), 4),
+            ] {
+                for delivery in stager.admit(input) {
+                    render_delivery(&mut renderer, delivery);
+                }
+            }
+            assert_eq!(
+                intent.lock().expect("input lock").target(),
+                &explicit.unwrap_or(UiTarget::Overview)
             );
         }
+    }
+}
+
+/// A lone provider terminal can precede any worker transcript snapshot.
+#[test]
+fn finished_response_cannot_adopt_initial_overview() {
+    for mode in [ColdAttachStager::staging, ColdAttachStager::pass_through] {
+        let (_term, handle, vt) = crate::tests::setup(100, 24);
+        let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+        let mut stager = mode();
+        let response = worker_history().pop().expect("terminal");
+        for input in [
+            replay(agent_started("worker"), 1, 1),
+            replay(response, 1, 2),
+            live(replay_complete(), 3),
+        ] {
+            for delivery in stager.admit(input) {
+                render_delivery(&mut renderer, delivery);
+            }
+        }
+        crate::tests::sync(&handle);
+        assert!(!vt.screen_contains(100, "worker answer"));
+        renderer.switch_agent("worker".parse().expect("id"));
+        crate::tests::sync(&handle);
+        assert!(vt.screen_contains(100, "worker answer"));
     }
 }
 
@@ -863,11 +1013,11 @@ fn pass_through_preserves_protocol_order() {
     );
     assert!(matches!(
         first_ready[0].presentation,
-        RendererPresentation::Ordinary
+        RendererPresentation::OwnerCatchUp
     ));
     assert!(matches!(
         second_ready[0].presentation,
-        RendererPresentation::Ordinary
+        RendererPresentation::OwnerCatchUp
     ));
 }
 
@@ -890,7 +1040,7 @@ fn pass_through_keeps_real_initialization_presentation() {
 
     assert!(matches!(
         ready.as_slice(),
-        [delivery] if matches!(delivery.presentation, RendererPresentation::Replay)
+        [delivery] if matches!(delivery.presentation, RendererPresentation::OwnerCatchUp) && delivery.replay
     ));
 }
 

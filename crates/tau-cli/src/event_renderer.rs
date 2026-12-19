@@ -90,10 +90,21 @@ static LAST_HANDLER_STALL_WARNING: std::sync::OnceLock<Mutex<Option<Instant>>> =
 enum DeliveryPresentation {
     Live,
     Replay,
+    OwnerCatchUp {
+        replay: bool,
+    },
     ColdAttach {
         /// Whether the harness marked the delivery as replay.
         replay: bool,
     },
+}
+
+impl DeliveryPresentation {
+    /// Only the boundary can assign an untouched screen to an agent during
+    /// catch-up.
+    fn awaiting_attach_target(self) -> bool {
+        matches!(self, Self::OwnerCatchUp { .. } | Self::ColdAttach { .. })
+    }
 }
 
 #[cfg(test)]
@@ -4297,6 +4308,25 @@ impl EventRenderer {
         self.replaying_prompt_start = false;
     }
 
+    /// Keep the launching UI's startup notices and redraw behavior during
+    /// catch-up.
+    pub(crate) fn handle_owner_catch_up_socket_delivery(
+        &mut self,
+        event: &Event,
+        recorded_at: UnixMicros,
+        delivery_id: RendererDeliveryId,
+        replay: bool,
+    ) {
+        self.replaying_prompt_start = replay && matches!(event, Event::AgentPromptStarted(_));
+        self.handle_recorded_delivery(
+            event,
+            recorded_at,
+            Some(delivery_id),
+            DeliveryPresentation::OwnerCatchUp { replay },
+        );
+        self.replaying_prompt_start = false;
+    }
+
     /// Handles a reconstructed replay event using cold-attach presentation.
     pub(crate) fn handle_cold_attach_replay_socket_delivery(
         &mut self,
@@ -4637,7 +4667,8 @@ impl EventRenderer {
             let agent_id = &finished.agent_id;
             let selected = self.selection.current_agent_id.is_some()
                 && self.selection.displayed_agent_id.as_ref() == Some(agent_id);
-            let startup_fallback = self.selection.current_agent_id.is_none()
+            let startup_fallback = !presentation.awaiting_attach_target()
+                && self.selection.current_agent_id.is_none()
                 && !self.defers_initial_discovery(agent_id)
                 && self.may_show_on_initial_overview(event, agent_id);
             let staged = (selected || startup_fallback)
@@ -4731,8 +4762,7 @@ impl EventRenderer {
     ) {
         let event = prepared.event();
         let replay_selection_guard = matches!(presentation, DeliveryPresentation::Replay);
-        let suppress_auto_selection =
-            matches!(presentation, DeliveryPresentation::ColdAttach { .. });
+        let suppress_auto_selection = presentation.awaiting_attach_target();
         let event_name = event.name();
         tracing::trace!(
             target: "tau_cli::frontend_progress",
@@ -4747,7 +4777,9 @@ impl EventRenderer {
         };
         let replay = matches!(
             presentation,
-            DeliveryPresentation::Replay | DeliveryPresentation::ColdAttach { replay: true }
+            DeliveryPresentation::Replay
+                | DeliveryPresentation::OwnerCatchUp { replay: true }
+                | DeliveryPresentation::ColdAttach { replay: true }
         );
         self.observe_pane_event(event, replay);
         if self.replaying_prompt_start
@@ -4792,7 +4824,9 @@ impl EventRenderer {
         if let Event::HarnessAgentContextInitialized(initialized) = event {
             self.resources.skill_state.apply_agent_snapshot(initialized);
         }
-        if suppress_auto_selection && self.apply_silent_cold_attach_snapshot(event) {
+        if matches!(presentation, DeliveryPresentation::ColdAttach { .. })
+            && self.apply_silent_cold_attach_snapshot(event)
+        {
             self.update_agent_in_progress();
             return;
         }
@@ -4908,7 +4942,10 @@ impl EventRenderer {
                 self.update_agent_in_progress();
                 return;
             }
-            if !inter_agent_message && self.may_show_on_initial_overview(event, &target_agent_id) {
+            if !suppress_auto_selection
+                && !inter_agent_message
+                && self.may_show_on_initial_overview(event, &target_agent_id)
+            {
                 self.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
                 self.update_agent_in_progress();
                 return;

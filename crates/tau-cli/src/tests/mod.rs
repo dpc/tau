@@ -472,7 +472,7 @@ fn eventually_screen_lacks(vt: &VtWriter, w: u16, needle: &str) -> bool {
     false
 }
 
-fn assistant_message_item(text: impl Into<String>) -> ContextItem {
+pub(crate) fn assistant_message_item(text: impl Into<String>) -> ContextItem {
     ContextItem::Message(MessageItem {
         provider_content: Vec::new(),
         role: ContextRole::Assistant,
@@ -506,7 +506,10 @@ fn agent_prompt_created(agent_prompt_id: &str, session_id: &str) -> AgentPromptC
     }
 }
 
-fn agent_prompt_started(agent_prompt_id: &str, session_id: &str) -> tau_proto::AgentPromptStarted {
+pub(crate) fn agent_prompt_started(
+    agent_prompt_id: &str,
+    session_id: &str,
+) -> tau_proto::AgentPromptStarted {
     tau_proto::AgentPromptStarted {
         compaction_recall_blob: None,
         model_params: Some(tau_proto::ModelParams::default()),
@@ -808,7 +811,7 @@ fn provider_response_delta_update(
     }
 }
 
-fn finished_response(
+pub(crate) fn finished_response(
     agent_prompt_id: &str,
     output_items: Vec<ContextItem>,
 ) -> ProviderResponseFinished {

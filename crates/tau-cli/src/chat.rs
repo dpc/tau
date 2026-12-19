@@ -1947,6 +1947,9 @@ fn spawn_renderer_thread(
                                         delivery_id,
                                     );
                                 }
+                                cold_attach_stager::RendererPresentation::OwnerCatchUp => {
+                                    renderer.handle_owner_catch_up_socket_delivery(&event, recorded_at, delivery_id, replay);
+                                }
                                 cold_attach_stager::RendererPresentation::ColdAttach => {
                                     renderer.handle_cold_attach_socket_delivery(
                                         &event,
@@ -4862,44 +4865,20 @@ impl<'a> TerminalInputSession<'a> {
             return None;
         }
         let target = self.ctx.routing.target();
-        if matches!(target, UiTarget::InitialOverview | UiTarget::Overview) {
-            if text.is_empty() {
-                return None;
-            }
-            self.term.handle().set_buffer(text.to_owned(), text.len());
-            self.output
-                .command_feedback("Select an existing agent or use :agent new.");
-            self.update_draft();
+        if text.is_empty() && matches!(target, UiTarget::InitialOverview | UiTarget::Overview) {
             return None;
         }
-        let event = if let UiTarget::Viewing(target_agent_id) = target {
-            if !locked(&self.ctx.routing.agent_navigation).is_live(&target_agent_id) {
-                self.term.handle().set_buffer(text.to_owned(), text.len());
-                self.output.command_feedback(&format!("Agent {target_agent_id} is unavailable. For a completed delegate, use :agent load {target_agent_id}, then submit again."));
-                self.update_draft();
-                return None;
-            }
-            Event::UiPromptSubmitted(UiPromptSubmitted {
-                response_schema: None,
-                delivery_delay: Some(match submission {
-                    tau_cli_term::PromptSubmission::Queue => tau_proto::UiPromptDelivery::Policy(
-                        tau_proto::UiPromptActivationPolicy::WhenQuiescent,
-                    ),
-                    tau_cli_term::PromptSubmission::Submit => {
-                        tau_proto::UiPromptDelivery::Delay(Duration::ZERO)
-                    }
-                }),
-                literal: matches!(command_handling, PromptCommandHandling::LiteralEscape),
-                session_id: self.session_id.clone(),
-                text: text.to_owned(),
-                agent_id: target_agent_id,
-                message_class: tau_proto::PromptMessageClass::User,
-                originator: tau_proto::PromptOriginator::User,
-                ctx_id: None,
-            })
-        } else {
-            let event = self.stage_first_submission(text, None, command_handling);
-            match event {
+        let event = match route_prompt_submission(
+            &self.ctx.routing,
+            target,
+            self.term.handle(),
+            self.session_id,
+            text,
+            command_handling,
+            submission,
+        ) {
+            Ok(Some(prompt)) => Event::UiPromptSubmitted(prompt),
+            Ok(None) => match self.stage_first_submission(text, None, command_handling) {
                 Ok(Some(request)) => Event::UiCreateAgent(request),
                 Ok(None) => return None,
                 Err(message) => {
@@ -4907,6 +4886,11 @@ impl<'a> TerminalInputSession<'a> {
                     self.update_draft();
                     return None;
                 }
+            },
+            Err(message) => {
+                self.output.command_feedback(&message);
+                self.update_draft();
+                return None;
             }
         };
         self.invalidate_pending_draft();
@@ -5634,6 +5618,51 @@ fn submitted_editor_revision(handle: &tau_cli_term::TermHandle) -> u64 {
     handle
         .last_submitted_buffer_revision()
         .unwrap_or_else(|| handle.get_buffer_revision())
+}
+
+/// Resolve one prompt against the current input target. Only creation mode
+/// delegates to staged creation; overview and stale views retain the draft.
+fn route_prompt_submission(
+    routing: &InputRoutingState,
+    target: UiTarget,
+    handle: &tau_cli_term::TermHandle,
+    session_id: &tau_proto::SessionId,
+    text: &str,
+    command_handling: PromptCommandHandling,
+    submission: tau_cli_term::PromptSubmission,
+) -> Result<Option<UiPromptSubmitted>, String> {
+    let target_agent_id = match target {
+        UiTarget::Creating => return Ok(None),
+        UiTarget::InitialOverview | UiTarget::Overview => {
+            handle.set_buffer(text.to_owned(), text.len());
+            return Err("Select an existing agent or use :agent new.".into());
+        }
+        UiTarget::Viewing(id) => id,
+    };
+    if !locked(&routing.agent_navigation).is_live(&target_agent_id) {
+        handle.set_buffer(text.to_owned(), text.len());
+        return Err(format!(
+            "Agent {target_agent_id} is unavailable. For a completed delegate, use :agent load {target_agent_id}, then submit again."
+        ));
+    }
+    Ok(Some(UiPromptSubmitted {
+        response_schema: None,
+        delivery_delay: Some(match submission {
+            tau_cli_term::PromptSubmission::Queue => tau_proto::UiPromptDelivery::Policy(
+                tau_proto::UiPromptActivationPolicy::WhenQuiescent,
+            ),
+            tau_cli_term::PromptSubmission::Submit => {
+                tau_proto::UiPromptDelivery::Delay(Duration::ZERO)
+            }
+        }),
+        literal: matches!(command_handling, PromptCommandHandling::LiteralEscape),
+        session_id: session_id.clone(),
+        text: text.to_owned(),
+        agent_id: target_agent_id,
+        message_class: tau_proto::PromptMessageClass::User,
+        originator: tau_proto::PromptOriginator::User,
+        ctx_id: None,
+    }))
 }
 
 /// Stages one explicit create submission using the raw terminal's exact

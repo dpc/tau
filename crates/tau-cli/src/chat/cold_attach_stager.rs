@@ -52,6 +52,9 @@ pub(super) enum RendererPresentation {
     Replay,
     /// Process an event during cold attach; the replay boundary owns selection.
     ColdAttach,
+    /// Preserve startup notices but defer automatic selection to replay
+    /// completion.
+    OwnerCatchUp,
     /// Render a historical shell terminal without consuming an active
     /// lifecycle.
     StandaloneShellTerminal,
@@ -297,13 +300,17 @@ impl ColdAttachStager {
     /// Admits one decoded delivery and returns deliveries ready for rendering.
     pub(super) fn admit(&mut self, mut delivery: RendererDelivery) -> Vec<RendererDelivery> {
         self.observe_attach_agent_candidate(delivery.event.as_ref(), delivery.queue_bytes);
-        if self.cold_attach_presentation
+        if !matches!(self.attach_selection, AttachSelection::Disabled)
             && matches!(
                 delivery.presentation,
                 RendererPresentation::Ordinary | RendererPresentation::Replay
             )
         {
-            delivery.presentation = RendererPresentation::ColdAttach;
+            delivery.presentation = if self.cold_attach_presentation {
+                RendererPresentation::ColdAttach
+            } else {
+                RendererPresentation::OwnerCatchUp
+            };
         }
         if delivery.replay
             && let Event::ProviderToolError(error) = delivery.event.as_ref()
