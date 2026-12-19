@@ -7002,7 +7002,7 @@ impl AgentTree {
     /// typed lineage.
     #[must_use]
     pub fn output_length_continuation_recovery(&self) -> Option<OutputLengthContinuationRecovery> {
-        let (source_prompt_id, source) = self.active_output_length_plan()?;
+        let (_, source) = self.active_output_length_plan()?;
         let tau_proto::OutputLengthDisposition::ContinuationPlanned {
             outer_turn_id,
             successor_agent_prompt_id,
@@ -7028,15 +7028,6 @@ impl AgentTree {
             });
         }
         let steer_node = source.output_length_steer_node?;
-        if self.inference_dispatches.values().any(|dispatch| {
-            dispatch
-                .checkpoint
-                .output_length_continuation
-                .as_ref()
-                .is_some_and(|owner| owner.source_agent_prompt_id == *source_prompt_id)
-        }) {
-            return None;
-        }
         if selected != Some(steer_node) {
             return Some(OutputLengthContinuationRecovery::BranchInvalid {
                 source: source.checkpoint.clone(),

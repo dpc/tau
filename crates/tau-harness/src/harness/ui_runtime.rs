@@ -878,7 +878,7 @@ impl Harness {
                         && matches!(&agent.dispatch.activation_dispatch,
                             path_crate_agent::ActivationDispatchState::DispatchUncertain {
                                 agent_prompt_id,
-                                operation: Some(tau_proto::PromptOperation::Inference),
+                                dispatch: crate::agent::InferenceDispatchOwnership { operation: tau_proto::PromptOperation::Inference, .. },
                                 ..
                             } if agent.dispatch.pending_cancel.as_ref()
                                 .and_then(|cancel| cancel.agent_prompt_id.as_ref()) == Some(agent_prompt_id))

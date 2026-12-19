@@ -4701,9 +4701,11 @@ impl Harness {
                             owner,
                             agent_prompt_id: started.agent_prompt_id.clone(),
                             through: started.through,
-                            model: Some(started.model.clone()),
-                            operation: Some(started.operation),
-                            activation_cut: Some(started.activation_cut),
+                            dispatch: crate::agent::InferenceDispatchOwnership {
+                                model: started.model.clone(),
+                                operation: started.operation,
+                                activation_cut: started.activation_cut,
+                            },
                         };
                     let retry_lineage_owner = self
                         .session_runtime

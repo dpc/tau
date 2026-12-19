@@ -3048,9 +3048,11 @@ fn synthetic_dispatch_terminal_emits_one_unknown_without_reminder() {
         owner: path_crate_agent::InferenceCheckpointOwner::Inference,
         agent_prompt_id: test_agent_prompt_id("synthetic-terminal"),
         through: tau_proto::AgentHead::Root,
-        model: Some("test/model".into()),
-        operation: Some(tau_proto::PromptOperation::Inference),
-        activation_cut: None,
+        dispatch: crate::agent::InferenceDispatchOwnership {
+            model: "test/model".into(),
+            operation: tau_proto::PromptOperation::Inference,
+            activation_cut: tau_proto::AgentHead::Root,
+        },
     };
     h.terminalize_owned_dispatch_error(&cid, "route failed".to_owned());
     h.terminalize_owned_dispatch_error(&cid, "duplicate route failure".to_owned());

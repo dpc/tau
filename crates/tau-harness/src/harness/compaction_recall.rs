@@ -77,7 +77,11 @@ impl Harness {
         let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
         let path_crate_agent::ActivationDispatchState::DispatchUncertain {
             agent_prompt_id,
-            operation: Some(tau_proto::PromptOperation::Inference),
+            dispatch:
+                crate::agent::InferenceDispatchOwnership {
+                    operation: tau_proto::PromptOperation::Inference,
+                    ..
+                },
             ..
         } = &agent.dispatch.activation_dispatch
         else {
@@ -233,7 +237,11 @@ impl Harness {
         };
         let path_crate_agent::ActivationDispatchState::DispatchUncertain {
             agent_prompt_id,
-            operation: Some(tau_proto::PromptOperation::Inference),
+            dispatch:
+                crate::agent::InferenceDispatchOwnership {
+                    operation: tau_proto::PromptOperation::Inference,
+                    ..
+                },
             ..
         } = &agent.dispatch.activation_dispatch
         else {

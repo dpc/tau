@@ -287,9 +287,8 @@ impl Harness {
             .get(cid)
             .and_then(|agent| match &agent.dispatch.activation_dispatch {
                 path_crate_agent::ActivationDispatchState::DispatchUncertain {
-                    activation_cut,
-                    ..
-                } => *activation_cut,
+                    dispatch, ..
+                } => Some(dispatch.activation_cut),
                 _ => None,
             });
         self.prepare_attempt_for_agent(cid, model, operation, Some(prompt_id), activation_cut)

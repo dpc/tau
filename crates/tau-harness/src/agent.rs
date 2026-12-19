@@ -95,12 +95,8 @@ pub(crate) enum ActivationDispatchState {
         agent_prompt_id: AgentPromptId,
         /// Immutable inference snapshot sent to the provider.
         through: tau_proto::AgentHead,
-        /// Exact provider-qualified model owned by the durable checkpoint.
-        model: Option<ModelId>,
-        /// Provider operation owned by the durable checkpoint.
-        operation: Option<tau_proto::PromptOperation>,
-        /// Immutable activation cut owned by the durable checkpoint.
-        activation_cut: Option<tau_proto::AgentHead>,
+        /// Exact dispatch ownership captured by the durable checkpoint.
+        dispatch: InferenceDispatchOwnership,
     },
     /// A durable planned context recovery awaits authoritative provider model
     /// discovery before it can be claimed or terminalized.

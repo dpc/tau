@@ -1876,9 +1876,13 @@ fn blocked_deferred_dispatch_does_not_head_of_line_block_other_agent() {
         through: blocked_obligation
             .activation_through()
             .expect("blocked activation watermark"),
-        model: Some("test/model".into()),
-        operation: Some(tau_proto::PromptOperation::Inference),
-        activation_cut: blocked_obligation.activation_cut(),
+        dispatch: crate::agent::InferenceDispatchOwnership {
+            model: "test/model".into(),
+            operation: tau_proto::PromptOperation::Inference,
+            activation_cut: blocked_obligation
+                .activation_cut()
+                .expect("blocked activation cut"),
+        },
     };
 
     h.drain_publish_idle_dispatches();

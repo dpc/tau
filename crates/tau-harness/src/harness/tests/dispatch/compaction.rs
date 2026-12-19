@@ -433,9 +433,11 @@ fn cancel_while_thinking_keeps_standalone_dispatch_ownership() {
             },
             agent_prompt_id: spid.clone(),
             through: tau_proto::AgentHead::Root,
-            model: Some("test/model".into()),
-            operation: Some(tau_proto::PromptOperation::Inference),
-            activation_cut: Some(tau_proto::AgentHead::Root),
+            dispatch: crate::agent::InferenceDispatchOwnership {
+                model: "test/model".into(),
+                operation: tau_proto::PromptOperation::Inference,
+                activation_cut: tau_proto::AgentHead::Root,
+            },
         };
     h.prompt_coordination
         .prompt_runtime
@@ -5590,9 +5592,11 @@ fn manual_cross_compaction_rejects_uncertain_dispatch() {
         owner: path_crate_agent::InferenceCheckpointOwner::Inference,
         agent_prompt_id: test_agent_prompt_id("ap-uncertain"),
         through: tau_proto::AgentHead::Root,
-        model: Some("echo/model".into()),
-        operation: Some(tau_proto::PromptOperation::Inference),
-        activation_cut: Some(tau_proto::AgentHead::Root),
+        dispatch: crate::agent::InferenceDispatchOwnership {
+            model: "echo/model".into(),
+            operation: tau_proto::PromptOperation::Inference,
+            activation_cut: tau_proto::AgentHead::Root,
+        },
     };
     h.request_agent_tool_compaction(
         &caller,

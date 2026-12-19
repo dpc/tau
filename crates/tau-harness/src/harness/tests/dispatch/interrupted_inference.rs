@@ -1294,8 +1294,22 @@ fn assert_interrupted_post_tool_restart(compacted: bool) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let (mut old, _) = interrupted_post_tool_fixture_with_compaction(&state, compacted);
-    for _ in 0..3 {
+    for restart in 0..3 {
         let mut h = resume_with_changed_model(&state);
+        let notice = h
+            .runtime_io
+            .replayable_harness_notices
+            .iter()
+            .find(|notice| {
+                notice
+                    .message
+                    .contains("recovering automatically from committed context")
+            })
+            .expect("interrupted inference recovery notice");
+        assert_eq!(
+            notice.message.starts_with("post-compaction "),
+            compacted && restart == 0
+        );
         let records = h
             .session_runtime
             .agent_store

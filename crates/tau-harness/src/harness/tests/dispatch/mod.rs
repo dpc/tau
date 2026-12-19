@@ -1652,13 +1652,12 @@ fn assert_inference_dispatch_owner(
             owner: crate::agent::InferenceCheckpointOwner::Inference,
             agent_prompt_id,
             through,
-            model: Some(model),
-            operation: Some(tau_proto::PromptOperation::Inference),
-            activation_cut,
+            dispatch,
         } if agent_prompt_id == &checkpoint.agent_prompt_id
             && *through == checkpoint.through
-            && model == &tau_proto::ModelId::from("test/model")
-            && *activation_cut == Some(checkpoint.activation_cut)
+            && dispatch.model == tau_proto::ModelId::from("test/model")
+            && dispatch.operation == tau_proto::PromptOperation::Inference
+            && dispatch.activation_cut == checkpoint.activation_cut
     ));
 }
 

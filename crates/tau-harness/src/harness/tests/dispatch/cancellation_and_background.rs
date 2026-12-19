@@ -2305,9 +2305,11 @@ fn cancel_while_thinking_terminates_prompt_and_drops_late_response() {
         owner: path_crate_agent::InferenceCheckpointOwner::Inference,
         agent_prompt_id: spid.clone(),
         through: tau_proto::AgentHead::Root,
-        model: Some("test/model".into()),
-        operation: Some(tau_proto::PromptOperation::Inference),
-        activation_cut: Some(tau_proto::AgentHead::Root),
+        dispatch: crate::agent::InferenceDispatchOwnership {
+            model: "test/model".into(),
+            operation: tau_proto::PromptOperation::Inference,
+            activation_cut: tau_proto::AgentHead::Root,
+        },
     };
     let target_agent_id = h.agent_runtime.agent_registry.agents[&cid]
         .identity
@@ -6331,9 +6333,11 @@ fn cancel_while_thinking_keeps_mismatched_inference_dispatch_ownership() {
             owner: path_crate_agent::InferenceCheckpointOwner::Inference,
             agent_prompt_id: owned_id.clone(),
             through: tau_proto::AgentHead::Root,
-            model: Some("test/model".into()),
-            operation: Some(tau_proto::PromptOperation::Inference),
-            activation_cut: Some(tau_proto::AgentHead::Root),
+            dispatch: crate::agent::InferenceDispatchOwnership {
+                model: "test/model".into(),
+                operation: tau_proto::PromptOperation::Inference,
+                activation_cut: tau_proto::AgentHead::Root,
+            },
         };
     h.prompt_coordination
         .prompt_runtime

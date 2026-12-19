@@ -1497,14 +1497,13 @@ impl Harness {
                 tau_proto::PromptOperation::Inference,
                 path_crate_agent::ActivationDispatchState::DispatchUncertain {
                     agent_prompt_id,
-                    model,
-                    operation,
+                    dispatch,
                     ..
                 },
             ) => {
                 agent_prompt_id == &continuation.started.agent_prompt_id
-                    && model.as_ref() == Some(&continuation.started.model)
-                    && *operation == Some(continuation.started.operation)
+                    && dispatch.model == continuation.started.model
+                    && dispatch.operation == continuation.started.operation
             }
             (
                 tau_proto::PromptOperation::StandaloneCompaction,

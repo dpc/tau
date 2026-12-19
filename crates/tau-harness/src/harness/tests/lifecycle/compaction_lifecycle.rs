@@ -178,6 +178,20 @@ fn cold_output_length_dispatch_cuts_remain_cancellable() {
                     };
                     assert_eq!(active.plan.owner, owner);
                     assert_eq!(active.plan.agent_prompt_id, successor.agent_prompt_id);
+                    if matches!(path, Path::Direct | Path::Reactive) {
+                        let category = if reactive {
+                            tau_proto::AgentWatchProviderCategory::Compaction
+                        } else {
+                            tau_proto::AgentWatchProviderCategory::Unknown
+                        };
+                        let status = &restored.agent_runtime.agent_watch.provider_status
+                            [source.agent_id.as_str()];
+                        assert_eq!(status.agent_prompt_id, successor.agent_prompt_id);
+                        assert_eq!(
+                            status.state,
+                            tau_proto::AgentWatchProviderState::DispatchUncertain { category }
+                        );
+                    }
                     assert!(matches!(&agent.turn.outer_turn,
                         crate::agent::OuterTurnRuntimeState::Active(id) if *id == owner.outer_turn_id));
                     assert!(

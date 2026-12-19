@@ -706,16 +706,15 @@ impl Harness {
                 through,
                 dispatch,
                 ..
+            }
+            | path_crate_agent::ActivationDispatchState::DispatchUncertain {
+                agent_prompt_id,
+                through,
+                dispatch,
+                ..
             } if dispatch.operation == tau_proto::PromptOperation::Inference => {
                 (*through, dispatch.activation_cut, agent_prompt_id.clone())
             }
-            path_crate_agent::ActivationDispatchState::DispatchUncertain {
-                agent_prompt_id,
-                through,
-                operation: Some(tau_proto::PromptOperation::Inference),
-                activation_cut: Some(cut),
-                ..
-            } => (*through, *cut, agent_prompt_id.clone()),
             _ => return None,
         };
         let tree = self
@@ -796,18 +795,17 @@ impl Harness {
                         ..
                     } => (
                         compact_prompt_id.clone(),
-                        Some(model.clone()),
+                        model.clone(),
                         tau_proto::PromptOperation::StandaloneCompaction,
                     ),
                     path_crate_agent::ActivationDispatchState::DispatchUncertain {
                         agent_prompt_id,
-                        model,
-                        operation,
+                        dispatch,
                         ..
                     } => (
                         agent_prompt_id.clone(),
-                        model.clone(),
-                        operation.as_ref().copied()?,
+                        dispatch.model.clone(),
+                        dispatch.operation,
                     ),
                     _ => return None,
                 };
@@ -822,7 +820,7 @@ impl Harness {
             })?;
         if owned_operation == tau_proto::PromptOperation::Inference
             && self
-                .inference_compaction_failure(cid, owned_model.as_ref())
+                .inference_compaction_failure(cid, Some(&owned_model))
                 .is_some()
         {
             return None;
@@ -856,13 +854,18 @@ impl Harness {
                 });
             return None;
         }
-        let owned_model = match owned_model {
-            Some(model) if self.provider_runtime.model_routes.contains_key(&model) => model,
-            model => {
-                self.terminalize_unroutable_owned_dispatch(cid, model.as_ref());
-                return None;
-            }
-        };
+        if !self
+            .provider_runtime
+            .model_routes
+            .contains_key(&owned_model)
+        {
+            self.terminalize_undelivered_owned_dispatch(
+                cid,
+                format!("checkpointed model `{owned_model}` is unavailable"),
+                None,
+            );
+            return None;
+        }
         if !self.prepare_checkpointed_attempt(cid, &owned_model, &owned_prompt_id, owned_operation)
         {
             return None;
@@ -1128,21 +1131,6 @@ impl Harness {
         true
     }
 
-    /// Durably fails start- or checkpoint-owned work when its exact
-    /// provider-qualified model no longer has a route, before any provider
-    /// receives the request.
-    pub(super) fn terminalize_unroutable_owned_dispatch(
-        &mut self,
-        cid: &AgentId,
-        model: Option<&ModelId>,
-    ) {
-        let message = model.map_or_else(
-            || "checkpoint has no provider-qualified model".to_owned(),
-            |model| format!("checkpointed model `{model}` is unavailable"),
-        );
-        self.terminalize_undelivered_owned_dispatch(cid, message, None);
-    }
-
     /// Terminalizes an owned request that never reached a provider, preserving
     /// the existing local route-failure accounting and continuation semantics.
     pub(super) fn terminalize_undelivered_owned_dispatch(
@@ -1390,14 +1378,9 @@ impl Harness {
                 Some(model.clone()),
                 tau_proto::PromptOperation::StandaloneCompaction,
             ),
-            path_crate_agent::ActivationDispatchState::DispatchUncertain {
-                model,
-                operation,
-                ..
-            } => (
-                model.clone(),
-                operation.unwrap_or(tau_proto::PromptOperation::Inference),
-            ),
+            path_crate_agent::ActivationDispatchState::DispatchUncertain { dispatch, .. } => {
+                (Some(dispatch.model.clone()), dispatch.operation)
+            }
             _ => (
                 self.model_for_agent_role(conv),
                 tau_proto::PromptOperation::Inference,
@@ -1480,14 +1463,13 @@ impl Harness {
                 owner,
                 agent_prompt_id,
                 through,
-                activation_cut,
-                ..
+                dispatch,
             } => {
                 tracing::trace!(
                     target: "tau_harness",
                     transaction_id = ?owner.transaction_id(),
                     agent_prompt_id = %agent_prompt_id,
-                    activation_cut = ?activation_cut,
+                    activation_cut = ?Some(dispatch.activation_cut),
                     "materializing checkpointed inference"
                 );
                 Some((agent_prompt_id.clone(), *through))

@@ -169,7 +169,95 @@ pub(super) fn agent_initialization_id(
     .expect("Tau-generated agent initialization id must be valid")
 }
 
+/// Recovery source, distinct from whether the checkpoint owns a transaction.
+enum UncertainRestore {
+    Ordinary,
+    Standalone,
+}
+
 impl Harness {
+    /// Restore a committed checkpoint without repeating its provider request.
+    fn restore_uncertain_dispatch(
+        &mut self,
+        cid: &AgentId,
+        checkpoint: tau_proto::AgentInferenceDispatchStarted,
+        source: UncertainRestore,
+    ) {
+        let retry_interrupted = self.stage_interrupted_inference(cid, &checkpoint);
+        let prompt_id = checkpoint.agent_prompt_id.clone();
+        let (category, prefix) = match source {
+            UncertainRestore::Standalone => {
+                let runtime = &mut self.prompt_coordination.prompt_runtime;
+                runtime.agents.insert(prompt_id.clone(), cid.clone());
+                runtime
+                    .models
+                    .insert(prompt_id.clone(), checkpoint.model.clone());
+                runtime
+                    .operations
+                    .insert(prompt_id.clone(), (checkpoint.operation, true));
+                (
+                    tau_proto::AgentWatchProviderCategory::Compaction,
+                    "post-compaction ",
+                )
+            }
+            UncertainRestore::Ordinary => (tau_proto::AgentWatchProviderCategory::Unknown, ""),
+        };
+        let lineage = self
+            .session_runtime
+            .agent_store
+            .agent(cid.as_str())
+            .and_then(|tree| tree.output_length_lineage_owner_for_prompt(&prompt_id));
+        let output_length_uncertain = lineage.is_some();
+        if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            if let Some(owner) = lineage {
+                conv.turn
+                    .activate_output_length_checkpoint(&checkpoint, owner);
+            }
+            let owner = match source {
+                UncertainRestore::Standalone => {
+                    path_crate_agent::InferenceCheckpointOwner::Standalone {
+                        id: checkpoint
+                            .transaction_id
+                            .expect("standalone checkpoint has transaction"),
+                    }
+                }
+                UncertainRestore::Ordinary => checkpoint.transaction_id.map_or(
+                    path_crate_agent::InferenceCheckpointOwner::Inference,
+                    |id| path_crate_agent::InferenceCheckpointOwner::Standalone { id },
+                ),
+            };
+            conv.dispatch.activation_dispatch =
+                path_crate_agent::ActivationDispatchState::DispatchUncertain {
+                    owner,
+                    agent_prompt_id: checkpoint.agent_prompt_id,
+                    through: checkpoint.through,
+                    dispatch: crate::agent::InferenceDispatchOwnership {
+                        model: checkpoint.model,
+                        operation: checkpoint.operation,
+                        activation_cut: checkpoint.activation_cut,
+                    },
+                };
+        }
+        self.project_agent_watch_provider_state(
+            cid,
+            prompt_id,
+            tau_proto::AgentWatchProviderState::DispatchUncertain { category },
+        );
+        if retry_interrupted {
+            self.emit_info_important(&format!(
+                "{prefix}inference for restored agent `{cid}` was interrupted; recovering automatically from committed context"
+            ));
+        } else if output_length_uncertain {
+            self.emit_info_important(&format!(
+                "output-length inference for restored agent `{cid}` is uncertain and will not be replayed; select this agent and use :cancel to cancel the current turn, then submit a new prompt"
+            ));
+        } else {
+            self.emit_info_important(&format!(
+                "inference dispatch for restored agent `{cid}` is uncertain; retry explicitly"
+            ));
+        }
+    }
+
     /// Queues the durable activation owed by a committed restart failure.
     /// A later checkpoint consumes it; recreating this obligation after another
     /// crash never recreates the old provider request or its tool effects.
@@ -2822,67 +2910,7 @@ impl Harness {
                     }
                 }
                 Some(tau_core::StandaloneCompactionRecovery::DispatchUncertain(checkpoint)) => {
-                    let retry_interrupted = self.stage_interrupted_inference(&cid, &checkpoint);
-                    let status_prompt_id = checkpoint.agent_prompt_id.clone();
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .agents
-                        .insert(status_prompt_id.clone(), cid.clone());
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .models
-                        .insert(status_prompt_id.clone(), checkpoint.model.clone());
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .operations
-                        .insert(status_prompt_id.clone(), (checkpoint.operation, true));
-                    let restored_lineage_owner = self
-                        .session_runtime
-                        .agent_store
-                        .agent(agent_id.as_str())
-                        .and_then(|tree| {
-                            tree.output_length_lineage_owner_for_prompt(&checkpoint.agent_prompt_id)
-                        });
-                    let output_length_uncertain = restored_lineage_owner.is_some();
-                    if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
-                        if let Some(owner) = restored_lineage_owner {
-                            conv.turn
-                                .activate_output_length_checkpoint(&checkpoint, owner);
-                        }
-                        conv.dispatch.activation_dispatch =
-                            path_crate_agent::ActivationDispatchState::DispatchUncertain {
-                                owner: path_crate_agent::InferenceCheckpointOwner::Standalone {
-                                    id: checkpoint
-                                        .transaction_id
-                                        .expect("standalone checkpoint has transaction"),
-                                },
-                                agent_prompt_id: checkpoint.agent_prompt_id,
-                                through: checkpoint.through,
-                                model: Some(checkpoint.model),
-                                operation: Some(checkpoint.operation),
-                                activation_cut: Some(checkpoint.activation_cut),
-                            };
-                    }
-                    self.project_agent_watch_provider_state(
-                        &cid,
-                        status_prompt_id,
-                        tau_proto::AgentWatchProviderState::DispatchUncertain {
-                            category: tau_proto::AgentWatchProviderCategory::Compaction,
-                        },
-                    );
-                    if retry_interrupted {
-                        self.emit_info_important(&format!(
-                            "post-compaction inference for restored agent `{cid}` was interrupted; recovering automatically from committed context"
-                        ));
-                    } else if output_length_uncertain {
-                        self.emit_info_important(&format!(
-                            "output-length inference for restored agent `{cid}` is uncertain and will not be replayed; select this agent and use :cancel to cancel the current turn, then submit a new prompt"
-                        ));
-                    } else {
-                        self.emit_info_important(&format!(
-                            "inference dispatch for restored agent `{cid}` is uncertain; retry explicitly"
-                        ));
-                    }
+                    self.restore_uncertain_dispatch(&cid, checkpoint, UncertainRestore::Standalone);
                 }
                 Some(tau_core::StandaloneCompactionRecovery::Interrupted(_)) | None => {}
                 Some(tau_core::StandaloneCompactionRecovery::AwaitingCheckpoint { .. }) => {}
@@ -2920,56 +2948,7 @@ impl Harness {
                 && let Some(tau_core::InferenceDispatchRecovery::DispatchUncertain(checkpoint)) =
                     restored_inference.clone()
             {
-                let retry_interrupted = self.stage_interrupted_inference(&cid, &checkpoint);
-                let status_prompt_id = checkpoint.agent_prompt_id.clone();
-                let restored_lineage_owner = self
-                    .session_runtime
-                    .agent_store
-                    .agent(agent_id.as_str())
-                    .and_then(|tree| {
-                        tree.output_length_lineage_owner_for_prompt(&checkpoint.agent_prompt_id)
-                    });
-                let output_length_uncertain = restored_lineage_owner.is_some();
-                if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
-                    if let Some(owner) = restored_lineage_owner {
-                        conv.turn
-                            .activate_output_length_checkpoint(&checkpoint, owner);
-                    }
-                    conv.dispatch.activation_dispatch =
-                        path_crate_agent::ActivationDispatchState::DispatchUncertain {
-                            owner: match checkpoint.transaction_id {
-                                Some(id) => {
-                                    path_crate_agent::InferenceCheckpointOwner::Standalone { id }
-                                }
-                                None => path_crate_agent::InferenceCheckpointOwner::Inference,
-                            },
-                            agent_prompt_id: checkpoint.agent_prompt_id,
-                            through: checkpoint.through,
-                            model: Some(checkpoint.model),
-                            operation: Some(checkpoint.operation),
-                            activation_cut: Some(checkpoint.activation_cut),
-                        };
-                }
-                self.project_agent_watch_provider_state(
-                    &cid,
-                    status_prompt_id,
-                    tau_proto::AgentWatchProviderState::DispatchUncertain {
-                        category: tau_proto::AgentWatchProviderCategory::Unknown,
-                    },
-                );
-                if retry_interrupted {
-                    self.emit_info_important(&format!(
-                        "inference for restored agent `{cid}` was interrupted; recovering automatically from committed context"
-                    ));
-                } else if output_length_uncertain {
-                    self.emit_info_important(&format!(
-                        "output-length inference for restored agent `{cid}` is uncertain and will not be replayed; select this agent and use :cancel to cancel the current turn, then submit a new prompt"
-                    ));
-                } else {
-                    self.emit_info_important(&format!(
-                        "inference dispatch for restored agent `{cid}` is uncertain; retry explicitly"
-                    ));
-                }
+                self.restore_uncertain_dispatch(&cid, checkpoint, UncertainRestore::Ordinary);
             }
             let derive_activations = !matches!(
                 restored_compaction,
