@@ -539,45 +539,43 @@ fn agent_effort_support_requires_advertised_protocol_7_2() {
     );
 }
 
-/// Both history-aware editor commands must remain discoverable and keep
-/// malformed argument variants inside local command handling.
+/// Keep local commands discoverable and route even malformed arguments
+/// locally, without reserving retired spellings or lookalikes.
 #[test]
-fn history_editor_commands_are_static_and_descriptive() {
-    for (name, description_fragment) in [
-        (
-            ":prompt import template",
-            "configured custom prompt template",
-        ),
-        (":prompt respond", "response_rel_idx"),
-        (":prompt respond-history", "complete durable Markdown"),
-        (
-            ":prompt export clipboard",
-            "Copy the response editor's text",
-        ),
+fn static_commands_are_discoverable_and_recognized() {
+    for name in [
+        ":prompt import template",
+        ":prompt respond",
+        ":prompt respond-history",
+        ":prompt export clipboard",
+        ":blob export clipboard",
+        ":blob edit",
+        ":session-stats",
     ] {
-        assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
-            *candidate == name && description.contains(description_fragment)
-        }));
-        assert!(is_known_static_command(name));
-        assert!(is_known_static_command(&format!("{name} unexpected")));
-    }
-}
-
-/// Blob operations remain discoverable local commands under their new
-/// names, without silently retaining the replaced clipboard command.
-#[test]
-fn blob_commands_are_static_and_descriptive() {
-    for (name, description_fragment) in [
-        (":blob export clipboard", "Copy a blob"),
-        (":blob edit", "new blob only when changed"),
-    ] {
-        assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
-            *candidate == name && description.contains(description_fragment)
-        }));
-        assert!(is_known_static_command(name));
-        assert!(is_known_static_command(&format!("{name} unexpected")));
+        assert!(
+            BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
+                *candidate == name && !description.trim().is_empty()
+            }),
+            "{name}"
+        );
+        assert!(is_known_static_command(name), "{name}");
+        assert!(
+            is_known_static_command(&format!("{name} unexpected")),
+            "{name}"
+        );
     }
     for command in [
+        " \t:blob\t export   clipboard key",
+        ":ephemeral",
+        ":ephemeral on",
+        ":effort 0.8",
+        ":effort reset",
+    ] {
+        assert!(is_known_static_command(command), "{command}");
+    }
+    for command in [
+        "/ephemeralx",
+        "/effort",
         ":export-to-clipboard",
         ":blob-to-clipboard",
         ":blob-edit",
@@ -592,7 +590,6 @@ fn blob_commands_are_static_and_descriptive() {
     ] {
         assert!(!is_known_static_command(command), "{command}");
     }
-    assert!(is_known_static_command(" \t:blob\t export   clipboard key"));
 }
 
 /// UI-only quit and global session quit must both be discoverable with help
@@ -650,17 +647,6 @@ fn quit_completion_help_follows_harness_disposition() {
             );
         }
     }
-}
-
-/// Session token totals are a local command, so completion and command-mode
-/// routing must reserve both its exact spelling and malformed argument forms.
-#[test]
-fn session_stats_is_static_with_user_facing_help() {
-    assert!(BUILTIN_COMMANDS.iter().any(|(name, description)| {
-        *name == ":session-stats" && description.contains("flat token totals")
-    }));
-    assert!(is_known_static_command(":session-stats"));
-    assert!(is_known_static_command(":session-stats unexpected"));
 }
 
 /// Provider usage is discoverable under its command family and handled locally.
@@ -1503,15 +1489,6 @@ fn name_alias_without_selected_agent_reports_fallbacks() {
     );
 }
 
-/// `:ephemeral` is a local staging command for the next new agent, so the
-/// generic command fallback must not submit it to the harness as prompt text.
-#[test]
-fn ephemeral_command_is_local() {
-    assert!(is_known_static_command(":ephemeral"));
-    assert!(is_known_static_command(":ephemeral on"));
-    assert!(!is_known_static_command("/ephemeralx"));
-}
-
 /// Exercises the recorded-line command path for `:new` + `:ephemeral on`: the
 /// local staging command is consumed, and the next prompt carries a one-shot
 /// memory-only create-agent request.
@@ -1637,14 +1614,6 @@ fn pending_new_agent_model_clear_discards_staged_override() {
     pending.clear();
 
     assert_eq!(pending.take_model(), None);
-}
-
-/// `:effort` is a local one-shot creation command rather than prompt text.
-#[test]
-fn effort_command_is_local() {
-    assert!(is_known_static_command(":effort 0.8"));
-    assert!(is_known_static_command(":effort reset"));
-    assert!(!is_known_static_command("/effort"));
 }
 
 /// A valid effort is carried by exactly the next create request and does not

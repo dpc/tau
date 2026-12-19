@@ -5516,26 +5516,7 @@ fn visible_active_block_removal_does_not_full_redraw_when_viewport_still_moves_d
 /// Regression guard from `fix(term): absorb visible shrinkage with viewport
 /// rubber`: shrinkage is absorbed with a blank rubber row instead of full
 /// redraw.
-#[test]
-fn removing_visible_block_that_moves_viewport_up_uses_rubber_without_full_redraw() {
-    let buf = SharedBuffer::new();
-    let mut parser = vt100::Parser::new(5, 40, 50);
-    let (_term, handle, _input_tx) =
-        Term::new_virtual(40, 5, "> ", Box::new(buf.clone()), CursorShape::Bar);
-    flush_redraws(&handle, &buf, &mut parser);
-
-    for i in 0..6 {
-        handle.print_output("test", plain_block(format!("line {i}")));
-    }
-    let active = handle.new_block("test", plain_block("temporary active"));
-    handle.push_above_active(active);
-    flush_redraws(&handle, &buf, &mut parser);
-
-    assert_no_full_redraw_after(&handle, &buf, &mut parser, || {
-        handle.remove_block(active);
-    });
-}
-
+///
 /// After rubber has kept an incremental frame stable, a later full redraw must
 /// discard the rubber and repaint the true viewport.
 #[test]

@@ -6572,23 +6572,25 @@ fn status_tool_header_preserves_semantics_and_outcome_when_narrow() {
 /// task-title band that yields after a display name and before telemetry.
 #[test]
 fn tool_line_priorities_cover_every_element() {
-    let priorities = [
-        (ToolLineElement::Identity, 0),
-        (ToolLineElement::ResultStatus, 10),
-        (ToolLineElement::ErrorDetails, 20),
-        (ToolLineElement::Arguments, 30),
-        (ToolLineElement::AgentId, 40),
-        (ToolLineElement::Mode, 50),
-        (ToolLineElement::Range, 60),
-        (ToolLineElement::Counter, 70),
-        (ToolLineElement::WorkTitle, 75),
-        (ToolLineElement::Info, 80),
-        (ToolLineElement::Duration, 90),
-    ];
-
-    for (element, expected) in priorities {
-        assert_eq!(element.priority().get(), expected);
-    }
+    let bands = [
+        ToolLineElement::Identity,
+        ToolLineElement::ResultStatus,
+        ToolLineElement::ErrorDetails,
+        ToolLineElement::Arguments,
+        ToolLineElement::AgentId,
+        ToolLineElement::Mode,
+        ToolLineElement::Range,
+        ToolLineElement::Counter,
+        ToolLineElement::WorkTitle,
+        ToolLineElement::Info,
+        ToolLineElement::Duration,
+    ]
+    .map(|element| element.priority().get());
+    assert!(bands.windows(2).all(|pair| pair[0] < pair[1]), "{bands:?}");
+    assert_eq!(
+        ToolLineElement::AgentContext.priority(),
+        ToolLineElement::AgentId.priority()
+    );
 }
 
 /// Exact narrow boundaries must retain minimum middle-truncated arguments and

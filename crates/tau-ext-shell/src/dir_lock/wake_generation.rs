@@ -18,11 +18,4 @@ impl DirLockWakeGeneration {
     pub(super) const fn saturating_next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
-
-    /// Construct a wake generation for a test-owned directory-lock fixture.
-    #[cfg(test)]
-    #[must_use]
-    pub(super) const fn new(value: u64) -> Self {
-        Self(value)
-    }
 }

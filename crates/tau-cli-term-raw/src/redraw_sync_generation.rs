@@ -12,13 +12,6 @@ pub(super) struct RedrawSyncGeneration(
 );
 
 impl RedrawSyncGeneration {
-    /// Creates a redraw synchronization authority from the owning terminal
-    /// state's raw value.
-    #[cfg(test)]
-    pub(super) const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
     /// Advances redraw synchronization authority with the existing ordinary-add
     /// overflow policy.
     pub(super) fn advance(&mut self) {

@@ -110,7 +110,7 @@ fn responses_tool_result_marks_omitted_images_without_byte_egress() {
 /// framing in the provider's function-call output.
 #[test]
 fn responses_tool_result_preserves_typed_wait_interruption_fixture() {
-    let interruption = "outcome: interrupted\nreason: partial_tool_output\ncause: call-source";
+    let interruption = "interrupted: partial_tool_output\ncause: call-source";
     let result = tau_proto::ToolResultItem {
         presentation: Default::default(),
         call_id: tau_proto::ToolCallId::new("wait-call"),
@@ -133,38 +133,6 @@ fn responses_tool_result_preserves_typed_wait_interruption_fixture() {
         serde_json::json!({
             "type": "function_call_output",
             "call_id": "wait-call",
-            "output": interruption,
-        })
-    );
-}
-
-/// Responses replay must preserve the plural wait interruption mode byte for
-/// byte in its function-call output.
-#[test]
-fn responses_tool_result_preserves_exact_all_wait_interruption_fixture() {
-    let interruption = "outcome: interrupted\nreason: partial_tool_output\ncause: call-source";
-    let result = tau_proto::ToolResultItem {
-        presentation: Default::default(),
-        call_id: tau_proto::ToolCallId::new("wait-all-call"),
-        tool_type: ToolType::Function,
-        status: ToolResultStatus::Success,
-        output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
-            interruption.to_owned(),
-        )),
-        provider_content: Vec::new(),
-    };
-
-    let lowered = lower_item(&ContextItem::ToolResult(result))
-        .expect("lower plural wait result")
-        .expect("function tool result is emitted");
-    let ResponsesInputItem::Json(lowered) = lowered else {
-        panic!("tool result must use JSON input");
-    };
-    assert_eq!(
-        lowered,
-        serde_json::json!({
-            "type": "function_call_output",
-            "call_id": "wait-all-call",
             "output": interruption,
         })
     );

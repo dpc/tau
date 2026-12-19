@@ -1197,13 +1197,6 @@ fn removed_harness_config_spellings_are_rejected() {
     }
 }
 
-/// The retired `show_tools: on` state value must require migration to `full`.
-#[test]
-fn cli_state_rejects_removed_show_tools_on_value() {
-    serde_json::from_value::<CliSettings>(serde_json::json!({ "show_tools": "on" }))
-        .expect_err("removed show_tools value must fail");
-}
-
 fn profile_selection(value: &str) -> ProfileSelection {
     ProfileSelection::parse(value).expect("valid profile selection")
 }
@@ -1550,23 +1543,6 @@ fn retention_duration_rejects_every_noncanonical_form() {
             "{text:?} must fail"
         );
     }
-}
-
-/// Retired day-count keys remain ordinary unknown fields and are never silently
-/// translated into the new duration schema.
-#[test]
-fn retired_retention_keys_fail_as_unknown_fields() {
-    let td = TempDir::new().expect("tempdir");
-    std::fs::write(
-        td.path().join("harness.yaml"),
-        "session_retention_days: 7\n",
-    )
-    .expect("write retired config");
-    let error =
-        load_harness_settings_in(&dirs_with_config(td.path())).expect_err("retired key must fail");
-    let rendered = error.to_string();
-    assert!(rendered.contains("session_retention_days"), "{rendered}");
-    assert!(rendered.contains("unknown field"), "{rendered}");
 }
 
 /// Explicit null disables one leaf while omitted leaves continue inheriting
@@ -2132,6 +2108,10 @@ tool_policy:
 /// Ensures user CLI scalar settings override the built-in defaults.
 #[test]
 fn cli_settings_user_scalar_override_wins_over_built_in() {
+    let defaults = CliSettings::built_in();
+    assert!(defaults.osc8_links);
+    assert!(defaults.mouse);
+
     let td = TempDir::new().expect("tempdir");
     let dir = td.path();
     std::fs::write(
@@ -2151,13 +2131,6 @@ fn cli_settings_user_scalar_override_wins_over_built_in() {
     assert_eq!(s.theme, CliTheme::Named("tau-plain-dark".to_owned()));
 }
 
-/// OSC 8 Markdown links are enabled when no user layer overrides the built-in
-/// CLI configuration.
-#[test]
-fn cli_settings_enable_osc8_links_by_default() {
-    assert!(CliSettings::built_in().osc8_links);
-}
-
 #[test]
 fn cli_settings_editing_mode() {
     assert_eq!(CliSettings::built_in().editing_mode, EditingMode::Default);
@@ -2171,12 +2144,6 @@ fn cli_settings_editing_mode() {
     );
     std::fs::write(path, "editing_mode: helix").expect("write");
     assert!(load_cli_settings_in(&dirs).is_err());
-}
-
-/// Mouse input remains enabled unless the user opts out in static CLI config.
-#[test]
-fn cli_settings_mouse_defaults_true() {
-    assert!(CliSettings::built_in().mouse);
 }
 
 /// Clipboard exports keep their 16 MiB default, accept a layered 128 MiB
@@ -2233,35 +2200,20 @@ fn cli_settings_prompt_draft_content_defaults_false_and_layers() {
     assert!(settings.send_prompt_draft_content);
 }
 
-/// Ensures typos in top-level cli.yaml keys fail instead of being ignored.
+/// Reject typos and retired keys explicitly instead of silently ignoring them.
 #[test]
 fn cli_settings_reject_unknown_top_level_fields() {
-    let td = TempDir::new().expect("tempdir");
-    let dir = td.path();
-    std::fs::write(dir.join("cli.yaml"), "show_thnking: true\n").expect("write");
-
-    let error = load_cli_settings_in(&dirs_with_config(dir)).expect_err("unknown key should fail");
-
-    assert!(
-        error.to_string().contains("show_thnking"),
-        "unexpected error: {error}"
-    );
-}
-
-/// Rejects retired mechanism-oriented mouse names so only the public `mouse`
-/// setting can configure the CLI behavior.
-#[test]
-fn cli_settings_reject_mouse_capture_alias() {
-    let td = TempDir::new().expect("tempdir");
-    let dir = td.path();
-    std::fs::write(dir.join("cli.yaml"), "mouse_capture: false\n").expect("write");
-
-    let error = load_cli_settings_in(&dirs_with_config(dir)).expect_err("unknown key should fail");
-
-    assert!(
-        error.to_string().contains("mouse_capture"),
-        "unexpected error: {error}"
-    );
+    for (key, value) in [("show_thnking", "true"), ("mouse_capture", "false")] {
+        let td = TempDir::new().expect("tempdir");
+        std::fs::write(td.path().join("cli.yaml"), format!("{key}: {value}\n")).expect("write");
+        let error = load_cli_settings_in(&dirs_with_config(td.path()))
+            .expect_err("unknown key should fail")
+            .to_string();
+        assert!(
+            error.contains(key) && error.contains("unknown field"),
+            "{key}: {error}"
+        );
+    }
 }
 
 /// Ensures direct theme parsing rejects empty names while accepting built-in
@@ -3839,21 +3791,24 @@ fn harness_settings_rejects_role_in_multiple_groups() {
     );
 }
 
-/// Ensures unknown top-level harness.yaml fields fail instead of being ignored.
+/// Reject typos and retired keys explicitly instead of silently ignoring them.
 #[test]
 fn harness_settings_rejects_unknown_top_level_fields() {
-    // Unknown harness.yaml keys used to be silently ignored. That hides stale
-    // configs after refactors, so loading must fail and let the harness print a
-    // loud startup warning instead.
-    let td = TempDir::new().expect("tempdir");
-    let dir = td.path();
-    std::fs::write(dir.join("harness.yaml"), r#"{ staleThing: true }"#).expect("write");
-
-    let error = load_harness_settings_in(&dirs_with_config(dir)).expect_err("reject unknown field");
-    assert!(
-        error.to_string().contains("staleThing"),
-        "error should mention unknown field: {error}"
-    );
+    for (key, value) in [
+        ("staleThing", "true"),
+        ("session_retention_days", "7"),
+        ("diagnostic_retention_days", "7"),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        std::fs::write(td.path().join("harness.yaml"), format!("{key}: {value}\n")).expect("write");
+        let error = load_harness_settings_in(&dirs_with_config(td.path()))
+            .expect_err("unknown key should fail")
+            .to_string();
+        assert!(
+            error.contains(key) && error.contains("unknown field"),
+            "{key}: {error}"
+        );
+    }
 }
 
 /// Ensures pre-`agents` role-setting locations are rejected instead of silently

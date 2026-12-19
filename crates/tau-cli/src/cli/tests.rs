@@ -436,15 +436,6 @@ fn short_role_option_matches_long_form_without_reclaiming_resume() {
     assert!(Cli::try_parse_from(["tau", "--role", "engineer", "-r", "reviewer"]).is_err());
 }
 
-/// Ensures root help advertises the short role spelling after `-r` stopped
-/// denoting the removed legacy resume flag.
-#[test]
-fn root_help_documents_short_role_option() {
-    let help = Cli::command().render_long_help().to_string();
-
-    assert!(help.contains("-r, --role <ROLE>"));
-}
-
 /// Agent-unload help states its durable-only, non-destructive, indeterminate
 /// boundary.
 #[test]

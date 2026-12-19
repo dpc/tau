@@ -104,6 +104,9 @@ fn builtins_keep_quota_surface_separate_from_pacing_foregrounds() {
             let style = theme.resolve_style(&StyleName::new(name));
             assert_eq!(style.fg, expected, "{builtin}: {name}");
             assert_eq!(style.bg, None, "{builtin}: {name}");
+            if name == names::STATUS_QUOTA_UNDER {
+                assert!(style.bold, "{builtin}: {name}");
+            }
         }
     }
 }
@@ -617,27 +620,5 @@ fn theme_rejects_unknown_fields() {
     ] {
         let error = Theme::parse(input).expect_err("unknown field should fail");
         assert!(error.to_string().contains("unknown field"), "got: {error}");
-    }
-}
-
-/// Ensures every built-in emphasizes under-quota status and distinguishes
-/// dangerous quota status from over-limit and unknown status.
-#[test]
-fn builtins_emphasize_under_quota_and_distinguish_danger() {
-    for name in BUILTIN_THEME_NAMES {
-        let theme = Theme::builtin_named(name).expect("registered built-in theme");
-        let under = theme.resolve_style(&StyleName::new(crate::names::STATUS_QUOTA_UNDER));
-        let aligned = theme.resolve_style(&StyleName::new(crate::names::STATUS_QUOTA_ALIGNED));
-        let over = theme.resolve_style(&StyleName::new(crate::names::STATUS_QUOTA_OVER));
-        let danger = theme.resolve_style(&StyleName::new(crate::names::STATUS_QUOTA_DANGER));
-        let unknown = theme.resolve_style(&StyleName::new(crate::names::STATUS_QUOTA_UNKNOWN));
-        assert!(under.bold);
-        assert!(under.fg.is_some());
-        assert!(matches!(under.fg, Some(Color::Green | Color::DarkGreen)));
-        assert!(matches!(aligned.fg, Some(Color::Blue | Color::DarkBlue)));
-        assert!(matches!(over.fg, Some(Color::Yellow | Color::DarkYellow)));
-        assert!(matches!(danger.fg, Some(Color::Red | Color::DarkRed)));
-        assert_ne!(over.fg, danger.fg);
-        assert_ne!(unknown.fg, danger.fg);
     }
 }

@@ -347,11 +347,17 @@ fn compact_fallback_is_one_attempt_only_for_definitive_native_absence() {
         ));
     }
 }
-/// Pins the production prompt-worker default so ordinary provider instances
-/// admit sixteen prompt jobs without an environment override.
+/// Only positive limits override the documented sixteen-worker default.
 #[test]
-fn provider_prompt_concurrency_defaults_to_sixteen() {
-    assert_eq!(DEFAULT_PROMPT_CONCURRENCY, 16);
+fn prompt_concurrency_accepts_positive_overrides_only() {
+    for (raw, expected) in [
+        (None, 16),
+        (Some("0"), 16),
+        (Some("invalid"), 16),
+        (Some("4"), 4),
+    ] {
+        assert_eq!(parse_prompt_concurrency(raw), expected, "{raw:?}");
+    }
 }
 
 /// Proves conflicting add source flags fail before any interactive or

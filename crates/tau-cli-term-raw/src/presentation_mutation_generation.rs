@@ -13,13 +13,6 @@ pub(super) struct PresentationMutationGeneration(
 );
 
 impl PresentationMutationGeneration {
-    /// Creates a presentation authority from the owning observation state's raw
-    /// value.
-    #[cfg(test)]
-    pub(super) const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
     /// Advances presentation authority with the existing wrapping overflow
     /// policy.
     pub(super) fn advance(&mut self) {

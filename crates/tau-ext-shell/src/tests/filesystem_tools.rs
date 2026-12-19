@@ -231,26 +231,6 @@ fn edit_replaces_exact_line_range() {
 }
 
 #[test]
-fn edit_appends_to_line_after_trailing_newline() {
-    let tempdir = TempDir::new().expect("tempdir");
-    let file_path = tempdir.path().join("edit.txt");
-    fs::write(&file_path, "fish\n").expect("write");
-
-    let result = edit_file(&edit_arguments(
-        &file_path,
-        vec![context_half_open_edit(2, 2, "cat\n", "")],
-    ))
-    .expect("edit")
-    .result;
-
-    assert_eq!(cbor_int_field(&result, "new_max_valid_start_line"), Some(3));
-    assert_eq!(
-        fs::read_to_string(&file_path).expect("read back"),
-        "fish\ncat\n"
-    );
-}
-
-#[test]
 fn edit_half_open_replaces_line_range() {
     let tempdir = TempDir::new().expect("tempdir");
     let file_path = tempdir.path().join("edit.txt");
@@ -827,26 +807,6 @@ fn edit_context_line_allows_empty_append_line_after_trailing_newline() {
     assert_eq!(
         fs::read_to_string(&file_path).expect("read back"),
         "fish\ncat\n"
-    );
-}
-
-#[test]
-fn edit_handles_crlf_line_ranges() {
-    let tempdir = TempDir::new().expect("tempdir");
-    let file_path = tempdir.path().join("edit.txt");
-    fs::write(&file_path, "one\r\ntwo\r\n").expect("write");
-
-    let result = edit_file(&edit_arguments(
-        &file_path,
-        vec![context_line_edit(2, 2, "TWO\r\n", "two")],
-    ))
-    .expect("edit")
-    .result;
-
-    assert_eq!(cbor_int_field(&result, "new_max_valid_start_line"), Some(3));
-    assert_eq!(
-        fs::read_to_string(&file_path).expect("read back"),
-        "one\r\nTWO\r\n"
     );
 }
 

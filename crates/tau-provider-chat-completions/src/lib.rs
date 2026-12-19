@@ -29,8 +29,6 @@ pub use retry_detail::RetryDetail;
 pub use route_images::ImageLimits;
 use route_images::RouteImages;
 use serde::Serialize;
-#[cfg(test)]
-use tau_proto::ToolResultStatus;
 use tau_proto::{
     ContentPart, ContextItem, ContextRole, ModelName, OpaqueProviderItem, ProviderStopReason,
     ProviderTokenUsage, ReasoningTextItem, ReasoningTextKind, ToolCallItem, ToolChoice,
@@ -3198,19 +3196,6 @@ fn image_part(image: &tau_proto::ImageContent) -> serde_json::Value {
 
 fn image_url_part(url: String) -> serde_json::Value {
     serde_json::json!({"type":"image_url","image_url":{"url":url,"detail":"high"}})
-}
-
-#[cfg(test)]
-fn tool_result_text(status: ToolResultStatus, output: &tau_proto::ToolResponse) -> String {
-    tau_proto::ToolResultItem {
-        call_id: String::new().into(),
-        tool_type: ToolType::Function,
-        status,
-        output: output.clone(),
-        presentation: Default::default(),
-        provider_content: Vec::new(),
-    }
-    .render_provider_text()
 }
 
 fn function_call_arguments_json(call: &ToolCallItem) -> String {

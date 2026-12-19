@@ -12,12 +12,6 @@ pub(super) struct TerminalHistoryGeneration(
 );
 
 impl TerminalHistoryGeneration {
-    /// Creates a history authority from the owning layout state's raw value.
-    #[cfg(test)]
-    pub(super) const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
     /// Advances history authority with the existing wrapping overflow policy.
     pub(super) fn advance(&mut self) {
         self.0 = self.0.wrapping_add(1);

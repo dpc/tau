@@ -12,6 +12,7 @@ mod scripted_tcp_server;
 mod stream_terminal;
 
 use scripted_tcp_server::ScriptedTcpServer;
+use tau_proto::ToolResultStatus;
 use tau_provider::debug_capture_writer::ProviderDebugCaptureClass;
 
 use super::*;
@@ -390,22 +391,85 @@ fn deepseek_cache_usage_normalizes_contradictory_counters() {
     assert_eq!(cache.hit_ratio_millionths(), Some(900_000));
 }
 
-/// Ensures historical wrapped and current canonical web results remain
-/// byte-for-byte intact on the Chat Completions native tool-result path.
+/// Replay linked results through native tool messages, preserving web content
+/// and wait headers while applying error and cancellation framing.
 #[test]
-fn web_content_is_preserved_in_chat_tool_result() {
-    for envelope in [
-        "<tau_web_content adapter=\"exa\" operation=\"search\" content_trust=\"external\">Title: &lt;claim&gt;</tau_web_content>",
-        "<tau_web_content adapter=\"exa\" operation=\"search\" content_trust=\"external\">Title: <claim> & &lt;/tau_web_content&gt;</tau_web_content>",
-        "adapter: exa\noperation: search\ncontent_trust: external\n\nTitle: <claim> & </tau_web_content>\nURL: https://example.com\n\\u{000A}",
-    ] {
-        let output =
-            tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(envelope.to_owned()));
-        assert_eq!(
-            tool_result_text(tau_proto::ToolResultStatus::Success, &output),
-            envelope
-        );
+fn native_tool_messages_preserve_result_text_and_status() {
+    let success = |text| (ToolResultStatus::Success, text, text);
+    let cases = [
+        success(
+            "<tau_web_content adapter=\"exa\" operation=\"search\" content_trust=\"external\">Title: &lt;claim&gt;</tau_web_content>",
+        ),
+        success(
+            "<tau_web_content adapter=\"exa\" operation=\"search\" content_trust=\"external\">Title: <claim> & &lt;/tau_web_content&gt;</tau_web_content>",
+        ),
+        success(
+            "adapter: exa\noperation: search\ncontent_trust: external\n\nTitle: <claim> & </tau_web_content>\nURL: https://example.com\n\\u{000A}",
+        ),
+        success("interrupted: partial_tool_output\ncause: call-source"),
+        (
+            ToolResultStatus::Error {
+                message: "failed".to_owned(),
+            },
+            "body",
+            "error: failed\n\nbody",
+        ),
+        (
+            ToolResultStatus::Cancelled {
+                reason: "stopped".to_owned(),
+            },
+            "body",
+            "canceled: stopped",
+        ),
+    ];
+
+    let mut calls = Vec::new();
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (index, (status, body, content)) in cases.into_iter().enumerate() {
+        let id = format!("call-{index}");
+        expected.push(serde_json::json!({"role": "tool", "tool_call_id": id, "content": content}));
+        let call_id = tau_proto::ToolCallId::new(id);
+        calls.push(ContextItem::ToolCall(ToolCallItem {
+            call_id: call_id.clone(),
+            name: tau_proto::ToolName::new("exec"),
+            tool_type: ToolType::Function,
+            arguments: tau_proto::json_to_cbor(&serde_json::json!({})),
+            raw_arguments_json: None,
+            responses_envelope: None,
+        }));
+        results.push(tau_proto::ToolResultItem {
+            call_id,
+            tool_type: ToolType::Function,
+            status,
+            output: tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
+                body.to_owned(),
+            )),
+            presentation: Default::default(),
+            provider_content: Vec::new(),
+        });
     }
+    let mut replay = prompt();
+    replay.context.blocks.extend([
+        tau_proto::ContextBlock::AssistantResponse(tau_proto::AssistantResponseBlock {
+            provider_response_id: None,
+            backend: None,
+            output_items: calls,
+            usage: None,
+        }),
+        tau_proto::ContextBlock::ToolResults(tau_proto::ToolResultsBlock { items: results }),
+    ]);
+
+    let provider = provider();
+    let request = try_build_request(&resolved_provider(&provider), &provider.models[0], &replay)
+        .expect("build replay request");
+    let wire = serde_json::to_value(request).expect("request JSON");
+    let messages = wire["messages"].as_array().expect("messages");
+    let tools: Vec<_> = messages
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect();
+    assert_eq!(tools, expected.iter().collect::<Vec<_>>());
 }
 
 /// Ensures shared outbound categories retain their intended scheduler cadence
@@ -4021,14 +4085,14 @@ fn local_summary_residual_limits_apply_before_dispatch_and_on_first_delta() {
             steer: tau_proto::local_summary_continuation_steer(),
         }];
         config.local_summary_compaction =
-            LocalSummaryCompactionConfig::with_overrides(8192, None, std::num::NonZeroU64::new(3))
+            LocalSummaryCompactionConfig::with_overrides(8192, None, NonZeroU64::new(3))
                 .expect("config");
         assert!(matches!(
             try_build_request(&config, &provider().models[0], &created),
             Err(LlmError::InvalidCompaction(_))
         ));
         config.local_summary_compaction =
-            LocalSummaryCompactionConfig::with_overrides(8192, None, std::num::NonZeroU64::new(4))
+            LocalSummaryCompactionConfig::with_overrides(8192, None, NonZeroU64::new(4))
                 .expect("config");
         let request =
             try_build_request(&config, &provider().models[0], &created).expect("exact cap");
@@ -4235,61 +4299,6 @@ fn omitted_tool_choice_preserves_auto_and_enforces_none() {
     assert_eq!(disabled.tool_choice, None);
     assert_eq!(disabled.parallel_tool_calls, None);
 }
-#[test]
-fn tool_result_text_uses_structured_status_headers() {
-    // Chat Completions and Responses API providers should expose identical
-    // provider-facing text for non-success tool results, so model behavior
-    // does not depend on the selected OpenAI-compatible API surface.
-    let output = tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text("body".into()));
-
-    assert_eq!(
-        tool_result_text(
-            ToolResultStatus::Error {
-                message: "failed".to_owned(),
-            },
-            &output,
-        ),
-        "error: failed\n\nbody",
-    );
-    assert_eq!(
-        tool_result_text(
-            ToolResultStatus::Cancelled {
-                reason: "stopped".to_owned(),
-            },
-            &output,
-        ),
-        "canceled: stopped",
-    );
-}
-
-/// Chat Completions replay must preserve the exact machine-readable wait
-/// interruption framing in the provider's tool message.
-#[test]
-fn tool_result_text_preserves_typed_wait_interruption_fixture() {
-    let interruption = "outcome: interrupted\nreason: partial_tool_output\ncause: call-source";
-    let output =
-        tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(interruption.to_owned()));
-
-    assert_eq!(
-        tool_result_text(ToolResultStatus::Success, &output),
-        interruption
-    );
-}
-
-/// Chat Completions replay must preserve the plural wait interruption mode
-/// without parsing or rewriting the trusted control headers.
-#[test]
-fn tool_result_text_preserves_exact_all_wait_interruption_fixture() {
-    let interruption = "outcome: interrupted\nreason: partial_tool_output\ncause: call-source";
-    let output =
-        tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(interruption.to_owned()));
-
-    assert_eq!(
-        tool_result_text(ToolResultStatus::Success, &output),
-        interruption
-    );
-}
-
 #[test]
 fn reasoning_content_is_persisted_and_replayed_with_tool_call() {
     // Local reasoning Chat Completions servers may require the assistant's

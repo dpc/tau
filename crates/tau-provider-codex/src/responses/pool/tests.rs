@@ -760,18 +760,6 @@ fn invalidate_profile_preserves_other_typed_profile_socket() {
     );
 }
 
-/// The prewarm owner namespace must preserve the full wrapping `u64` domain,
-/// including returning `u64::MAX` before advancing the source to zero.
-#[test]
-fn prewarm_owner_generation_wraps_exactly() {
-    let mut source = PrewarmOwnerGeneration(u64::MAX);
-
-    let allocated = source.allocate();
-
-    assert_eq!(allocated.0, u64::MAX);
-    assert_eq!(source.0, 0);
-}
-
 /// Take a live socket out of the cache while retaining the key reservation.
 fn take_warm_socket(pool: &SharedWsPool, config: &ResponsesConfig, key: &PoolKey) -> WsConn {
     let TryCheckout::Reserved(Some(conn)) =

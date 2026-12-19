@@ -36,8 +36,6 @@ mod presentation_observation_state;
 mod prompt_editor_state;
 mod redraw_sync_generation;
 mod renderer_delivery_id;
-#[cfg(test)]
-mod terminal_generation_tests;
 mod terminal_history_generation;
 mod terminal_runtime_state;
 

@@ -6184,9 +6184,11 @@ impl Drop for CancellationAbortWaker {
 impl TurnAbortWaker for CancellationAbortWaker {}
 
 fn prompt_concurrency_limit() -> usize {
-    std::env::var(PROMPT_CONCURRENCY_ENV)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
+    parse_prompt_concurrency(std::env::var(PROMPT_CONCURRENCY_ENV).ok().as_deref())
+}
+
+fn parse_prompt_concurrency(raw: Option<&str>) -> usize {
+    raw.and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| 0 < value)
         .unwrap_or(DEFAULT_PROMPT_CONCURRENCY)
 }

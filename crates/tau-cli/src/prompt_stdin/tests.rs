@@ -107,12 +107,6 @@ fn prompt_stdin_waits_for_successful_subscription_before_sending_work() {
     }
 }
 
-#[test]
-fn prompt_stdin_role_uses_startup_role_or_default() {
-    assert_eq!(prompt_stdin_role(Some("specialist")), "specialist");
-    assert_eq!(prompt_stdin_role(None), DEFAULT_AGENT_ROLE);
-}
-
 /// `--prompt-stdin` must mark every initial prompt literal so colon-prefixed
 /// input reaches the created agent instead of entering command dispatch.
 #[test]
@@ -1362,6 +1356,13 @@ fn hostile_prompt_stdin_errors() -> [CliError; 3] {
 /// Unicode while removing the full hostile control-sequence matrix on a TTY.
 #[test]
 fn prompt_stdin_role_uses_stderr_destination_policy() {
+    let mut stderr = Vec::new();
+    print_prompt_stdin_headers(&mut stderr, "session-1", None, OutputPolicy::Terminal);
+    assert_eq!(
+        stderr,
+        format!("session_id: session-1\nrole: {DEFAULT_AGENT_ROLE}\n").as_bytes()
+    );
+
     let plain = "réviewer\nsecond line";
     assert_eq!(
         OutputPolicy::Terminal.dynamic_text(plain),

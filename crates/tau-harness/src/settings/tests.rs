@@ -842,62 +842,50 @@ fn rhai_external_route_preserves_opt_in_configuration() {
     assert_eq!(rhai.config, script_config);
 }
 
-/// Ensures the disabled standard Zulip instance launches the separately
-/// installed executable without retaining the removed Tau component suffix.
+/// External bridges ship disabled and launch standalone executables.
 #[test]
-fn std_zulip_uses_external_executable_without_component_suffix() {
+fn external_bridges_have_disabled_standalone_defaults() {
     let builtins = builtin_extensions();
-    let zulip = builtins
-        .iter()
-        .find(|extension| extension.name == "std-zulip")
-        .expect("configured Zulip extension");
-
-    assert_eq!(zulip.command, ["tau-ext-zulip"]);
-    assert!(zulip.suffix.is_empty());
-    assert!(!zulip.enable);
-    assert_eq!(zulip.role.as_deref(), Some("tool"));
-    assert_eq!(zulip.config, serde_json::json!({}));
-}
-
-/// Ensures the disabled standard Slack instance launches the separately
-/// installed executable without retaining the removed Tau component suffix.
-#[test]
-fn std_slack_uses_external_executable_without_component_suffix() {
-    let builtins = builtin_extensions();
-    let slack = builtins
-        .iter()
-        .find(|extension| extension.name == "std-slack")
-        .expect("configured Slack extension");
-
-    assert_eq!(slack.command, ["tau-ext-slack"]);
-    assert!(slack.suffix.is_empty());
-    assert!(!slack.enable);
-    assert_eq!(slack.role.as_deref(), Some("tool"));
-    assert_eq!(slack.config, serde_json::json!({}));
-}
-
-/// Ensures the disabled standard Telegram instance launches the separately
-/// installed executable without retaining the removed Tau component suffix.
-#[test]
-fn std_telegram_uses_external_executable_without_component_suffix() {
-    let builtins = builtin_extensions();
-    let telegram = builtins
-        .iter()
-        .find(|extension| extension.name == "std-telegram")
-        .expect("configured Telegram extension");
-
-    assert_eq!(telegram.command, ["tau-ext-telegram"]);
-    assert!(telegram.prefix.is_empty());
-    assert!(telegram.suffix.is_empty());
-    assert!(!telegram.enable);
-    assert!(telegram.require);
-    assert_eq!(
-        telegram.startup_timeout,
-        Duration::from_secs(DEFAULT_EXTENSION_STARTUP_TIMEOUT_SECONDS)
+    assert!(
+        builtins
+            .iter()
+            .all(|extension| extension.name != "std-email")
     );
-    assert_eq!(telegram.role.as_deref(), Some("tool"));
-    assert_eq!(telegram.config, serde_json::json!({}));
-    assert!(telegram.secrets.is_empty());
+    for bridge in ["zulip", "slack", "telegram", "swarm", "pim", "xmpp"] {
+        let name = format!("std-{bridge}");
+        let extension = builtins
+            .iter()
+            .find(|extension| extension.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(extension.command, [format!("tau-ext-{bridge}")], "{name}");
+        assert!(extension.suffix.is_empty(), "{name}");
+        assert!(!extension.enable, "{name}");
+        if bridge == "swarm" {
+            assert!(!extension.require, "{name}");
+        } else {
+            assert_eq!(extension.role.as_deref(), Some("tool"), "{name}");
+        }
+        if matches!(bridge, "zulip" | "slack" | "telegram") {
+            assert_eq!(extension.config, serde_json::json!({}), "{name}");
+        } else {
+            assert!(
+                built_in_extension_defs()
+                    .iter()
+                    .any(|def| def.name == name && def.suffix.is_none()),
+                "{name}"
+            );
+        }
+        if bridge == "telegram" {
+            assert!(extension.prefix.is_empty(), "{name}");
+            assert!(extension.require, "{name}");
+            assert_eq!(
+                extension.startup_timeout,
+                Duration::from_secs(DEFAULT_EXTENSION_STARTUP_TIMEOUT_SECONDS),
+                "{name}"
+            );
+            assert!(extension.secrets.is_empty(), "{name}");
+        }
+    }
 }
 
 /// Ensures invalid per-extension readiness deadlines fail resolution rather
@@ -1521,75 +1509,6 @@ fn built_in_extensions_json5_contains_std_notifications_idle_all_config() {
             "agent_idle_all": [],
         })
     );
-}
-
-/// Ensures the real embedded Slack config keeps agent-id prefixes disabled
-/// rather than relying only on the extension's deserialization default.
-#[test]
-fn built_in_extensions_json5_disables_slack_agent_id_prefix() {
-    let defs = built_in_extension_defs();
-    let extension = defs
-        .iter()
-        .find(|def| def.name == "std-slack")
-        .expect("std-slack built-in extension");
-
-    assert_eq!(extension.config, serde_json::json!({}));
-}
-
-/// Ensures the external Swarm bridge remains inert and optional until an
-/// operator provides its executable, pinned endpoint, and Configure secret.
-#[test]
-fn built_in_extensions_json5_contains_disabled_optional_std_swarm() {
-    let swarm = built_in_extension_defs()
-        .iter()
-        .find(|def| def.name == "std-swarm")
-        .expect("std-swarm built-in extension");
-    assert!(!swarm.enable);
-    assert!(!swarm.require);
-    assert_eq!(
-        swarm.command.as_deref(),
-        Some(["tau-ext-swarm".to_owned()].as_slice())
-    );
-    assert!(swarm.suffix.is_none());
-}
-
-/// Ensures the standard PIM instance launches the external executable without
-/// retaining a removed Tau component suffix.
-#[test]
-fn built_in_extensions_json5_contains_disabled_external_std_pim() {
-    // Guard the real embedded JSON5, not the local test fixture, so the
-    // disabled-by-default PIM extension keeps the documented external command
-    // and tool role when future built-ins are edited.
-    let defs = built_in_extension_defs();
-    let extension = defs
-        .iter()
-        .find(|def| def.name == "std-pim")
-        .expect("built-in extension");
-    assert!(!extension.enable);
-    assert_eq!(
-        extension.command.as_deref(),
-        Some(["tau-ext-pim".to_owned()].as_slice())
-    );
-    assert!(extension.suffix.is_none());
-    assert_eq!(extension.role.as_deref(), Some("tool"));
-    assert!(defs.iter().all(|def| def.name != "std-email"));
-}
-
-/// Ensures the standard XMPP bridge launches its separately installed
-/// executable without retaining the removed Tau component suffix.
-#[test]
-fn built_in_extensions_json5_contains_disabled_external_std_xmpp() {
-    let extension = built_in_extension_defs()
-        .iter()
-        .find(|def| def.name == "std-xmpp")
-        .expect("std-xmpp built-in extension");
-    assert!(!extension.enable);
-    assert_eq!(
-        extension.command.as_deref(),
-        Some(["tau-ext-xmpp".to_owned()].as_slice())
-    );
-    assert!(extension.suffix.is_none());
-    assert_eq!(extension.role.as_deref(), Some("tool"));
 }
 
 #[test]
