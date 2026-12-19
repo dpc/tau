@@ -12,6 +12,11 @@ use super::*;
 fn install_private_aliases(h: &mut Harness) -> (ModelId, ModelId) {
     let original: ModelId = "test/model".into();
     let connection = h.provider_runtime.model_routes[&original].clone();
+    install_aliases_on(h, connection)
+}
+
+fn install_aliases_on(h: &mut Harness, connection: tau_proto::ConnectionId) -> (ModelId, ModelId) {
+    let original: ModelId = "test/model".into();
     let source: ModelId = "test/gpt-5.6-luna".into();
     let destination: ModelId = "foreign/gpt-5.6-luna".into();
     let mut info = h.provider_runtime.model_info[&original].clone();
@@ -550,6 +555,273 @@ Example model context.
             "continued",
         ))
         .expect("finish");
+    }
+    h.shutdown().expect("shutdown");
+}
+
+fn park_switch(h: &mut Harness, names: &[tau_proto::EventName]) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let interceptor = connect_test_tool(h, "switch-owner");
+    h.handle_extension_event(
+        "switch-owner",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: names.iter().cloned().map(EventSelector::Exact).collect(),
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register");
+    interceptor
+}
+
+fn pass_switch(h: &mut Harness, frames: &Mutex<Vec<RoutedFrame>>) {
+    frames.lock().expect("interceptor").clear();
+    h.handle_extension_event(
+        "switch-owner",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("pass");
+}
+
+fn reasoning(label: &str) -> ContextItem {
+    ContextItem::Reasoning(
+        tau_proto::OpaqueProviderItem::from_raw_json(format!(
+            r#"{{"type":"reasoning","encrypted_content":"{label}"}}"#
+        ))
+        .expect("reasoning"),
+    )
+}
+
+#[test]
+fn provider_switch_alias_removed_during_dispatch() {
+    for private in [false, true] {
+        check_alias_removed(private);
+    }
+}
+
+fn check_alias_removed(private: bool) {
+    use tau_proto::EventName;
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let frames = connect_ready_configured_extension(
+        &mut h,
+        "accounts",
+        "accounts",
+        tau_proto::ClientKind::Provider,
+    );
+    let owner = crate::test_connection_id("accounts");
+    let (a, b) = install_aliases_on(&mut h, owner.clone());
+    let cid = ensure_test_user_agent(&mut h);
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .identity
+        .model_override = Some(a.clone());
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("first".into()))
+        .expect("dispatch");
+    let first = read_nth_prompt_created(&h, 0);
+    let mut response = provider_text_response(&first.agent_prompt_id, first.agent_id, "portable");
+    if private {
+        response.output_items.insert(0, reasoning("a"));
+    }
+    h.handle_provider_response_finished(response)
+        .expect("finish");
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .identity
+        .model_override = Some(b.clone());
+    h.extensions
+        .entries
+        .get_mut(&owner)
+        .expect("provider")
+        .peer_capabilities
+        .insert(tau_proto::PeerCapability::ProviderAttemptAdmission);
+    // Queue the declaration behind the checkpoint. A nested outer-turn
+    // intercept then queues prompt-start behind that declaration, so the
+    // alias is valid during projection but missing at prompt-start commit.
+    let gate = park_switch(
+        &mut h,
+        &[
+            EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+            EventName::AGENT_OUTER_TURN_STARTED,
+            EventName::AGENT_PROMPT_STARTED,
+        ],
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next".into()))
+        .expect("dispatch");
+    let preparation = frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .find_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::AgentProviderAttemptPrepareRequested(request)) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("preparation");
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
+            provider: b.provider.clone(),
+            profile_epoch: 1,
+        }),
+    )
+    .expect("profile");
+    for stage in [
+        tau_proto::ProviderAttemptAdmissionStage::Prepared,
+        tau_proto::ProviderAttemptAdmissionStage::Ready,
+    ] {
+        super::provider_retry::report_admission(&mut h, &owner, &preparation, 1, stage);
+    }
+    assert!(matches!(
+        intercepted_payload(&gate).0,
+        Event::AgentInferenceDispatchStarted(_)
+    ));
+    h.handle_extension_event(
+        &owner,
+        TestProtocolItem::Event(Event::ProviderModelsDeclared(
+            tau_proto::ProviderModelsDeclared {
+                models: vec![h.provider_runtime.model_info[&b].clone()],
+            },
+        )),
+    )
+    .expect("declaration");
+    pass_switch(&mut h, &gate);
+    assert!(matches!(
+        intercepted_payload(&gate).0,
+        Event::AgentOuterTurnStarted(_)
+    ));
+    assert!(h.compatible_provider_replay_sources(&b).contains(&a));
+    pass_switch(&mut h, &gate);
+    assert!(matches!(
+        intercepted_payload(&gate).0,
+        Event::AgentPromptStarted(_)
+    ));
+    assert!(!h.provider_runtime.model_routes.contains_key(&a));
+    assert_eq!(h.provider_runtime.model_routes[&b], owner);
+    pass_switch(&mut h, &gate);
+    let id = &preparation.agent_prompt_id;
+    let mut executions = 0;
+    let mut releases = 0;
+    for frame in frames.lock().expect("frames").iter() {
+        match peel_inner_event(&frame.frame) {
+            Some(Event::AgentProviderAttemptExecuteRequested(execute)) => {
+                assert_eq!(execute.admission_id, preparation.admission_id);
+                assert_eq!(context_text_count(&execute.prompt, "portable"), 1);
+                executions += 1;
+            }
+            Some(Event::AgentProviderAttemptReleaseRequested(release))
+                if release.admission_id == preparation.admission_id =>
+            {
+                releases += 1
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(executions, usize::from(!private));
+    assert_eq!(releases, usize::from(private));
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptStarted(start) if start.agent_prompt_id == *id)
+        ),
+        usize::from(!private)
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ProviderResponseFinished(r) if r.agent_prompt_id == *id && r.stop_reason == tau_proto::ProviderStopReason::Error)
+        ),
+        usize::from(private)
+    );
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let tree = h.session_runtime.agent_store.agent(&agent).expect("tree");
+    assert_eq!(
+        crate::prompt::assemble_prompt_context_from(tree, tree.head())
+            .context
+            .flatten()
+            .contains(&reasoning("a")),
+        private
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Failed deliveries neither consume the first omission warning nor reset
+/// suppression for the last destination that actually accepted a request.
+#[test]
+fn provider_switch_warnings_follow_delivered_requests() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    select_foreign_provider(&mut h, &cid);
+    let gate = park_switch(&mut h, &[tau_proto::EventName::AGENT_PROMPT_CREATED]);
+    let a: ModelId = "test/model".into();
+    let b: ModelId = "foreign/model".into();
+    for (model, deliver, warnings) in [
+        (&a, true, 0),
+        (&b, false, 0),
+        (&b, true, 1),
+        (&a, true, 2),
+        (&b, false, 2),
+        (&a, true, 2),
+    ] {
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .identity
+            .model_override = Some(model.clone());
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("continue".into()))
+            .expect("dispatch");
+        let Event::AgentPromptCreated(prompt) = intercepted_payload(&gate).0 else {
+            panic!("expected prompt")
+        };
+        assert_eq!(&prompt.model, model);
+        let id = &prompt.agent_prompt_id;
+        assert!(!h.provider_runtime.pending_prompts.contains_key(id));
+        if deliver {
+            pass_switch(&mut h, &gate);
+            assert!(h.provider_runtime.pending_prompts.contains_key(id));
+            if model == &a && warnings > 0 {
+                let items = prompt.context.flatten();
+                assert!(items.contains(&reasoning("a")));
+                assert!(!items.contains(&reasoning("b")));
+            }
+            let mut response = provider_text_response(id, prompt.agent_id, "answer");
+            response
+                .output_items
+                .insert(0, reasoning(if model == &a { "a" } else { "b" }));
+            h.handle_provider_response_finished(response)
+                .expect("finish");
+        } else {
+            let route = h
+                .provider_runtime
+                .model_routes
+                .remove(model)
+                .expect("route");
+            pass_switch(&mut h, &gate);
+            assert!(!h.provider_runtime.pending_prompts.contains_key(id));
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |e| matches!(e, Event::ProviderResponseFinished(r) if r.agent_prompt_id == *id && r.stop_reason == tau_proto::ProviderStopReason::Error)
+                ),
+                1
+            );
+            h.provider_runtime.model_routes.insert(model.clone(), route);
+        }
+        assert_eq!(
+            event_log_count(
+                &h,
+                |e| matches!(e, Event::HarnessNotice(n) if n.message.contains("continuation is best effort"))
+            ),
+            warnings
+        );
     }
     h.shutdown().expect("shutdown");
 }

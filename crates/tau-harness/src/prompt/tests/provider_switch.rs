@@ -102,7 +102,7 @@ fn opaque(kind: &str, marker: &str) -> ContextItem {
 }
 
 fn project(tree: &tau_core::AgentTree, provider: &str) -> (tau_proto::PromptContext, bool) {
-    let (assembled, omitted) = assemble_prompt_context_for_provider(
+    let (assembled, replay) = assemble_prompt_context_for_provider(
         tree,
         tree.head(),
         None,
@@ -110,7 +110,7 @@ fn project(tree: &tau_core::AgentTree, provider: &str) -> (tau_proto::PromptCont
         &Default::default(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    (assembled.context, omitted)
+    (assembled.context, replay.omitted)
 }
 
 /// A→B→A preserves portable history and each provider's exact raw reasoning,
@@ -325,7 +325,7 @@ fn provider_switch_account_alias_preserves_live_and_cold_opaque_window() {
     let compatible = path_std_collections::HashSet::from([source.clone()]);
     for tree in [&history.tree, &history.cold()] {
         let original = assemble_prompt_context_from(tree, tree.head()).context;
-        let (aliased, omitted) = assemble_prompt_context_for_provider(
+        let (aliased, replay) = assemble_prompt_context_for_provider(
             tree,
             tree.head(),
             None,
@@ -333,7 +333,8 @@ fn provider_switch_account_alias_preserves_live_and_cold_opaque_window() {
             &compatible,
         )
         .expect("approved alias");
-        assert!(!omitted);
+        assert!(!replay.omitted);
+        assert_eq!(replay.used_compatible_sources, compatible);
         assert_eq!(aliased.context, original);
         let ContextItem::Compaction(item) = &aliased.context.flatten()[0] else {
             panic!("retained replacement");

@@ -1556,6 +1556,13 @@ impl Harness {
         {
             return false;
         }
+        let sources = &continuation.replay.used_compatible_sources;
+        if !sources.is_empty()
+            && !sources
+                .is_subset(&self.compatible_provider_replay_sources(&continuation.started.model))
+        {
+            return false;
+        }
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(&sync.cid) else {
             return false;
         };
@@ -1700,6 +1707,32 @@ impl Harness {
             &provider_connection_id,
             reason,
         );
+    }
+
+    /// Only a successful directed send advances the warning tenure.
+    fn observe_provider_switch(&mut self, sync: &ConversationHeadSync) {
+        let continuation = sync.prompt_dispatch().expect("authorized prompt delivery");
+        let cid = &sync.cid;
+        let model = &continuation.started.model;
+        let warn = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(cid)
+            .is_some_and(|agent| {
+                agent
+                    .dispatch
+                    .provider_switch_warning
+                    .observe(&model.provider, continuation.replay.omitted)
+            });
+        if warn {
+            self.emit_notice(
+                tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
+                tau_proto::NoticeLevel::Warning,
+                tau_proto::NoticePurpose::Diagnostic,
+                &format!("Agent {cid}: incompatible or unknown-origin provider-specific context was omitted for provider {}; continuation is best effort.", model.provider),
+            );
+        }
     }
 
     /// Persist one stamped message fact before exposing it to any consumer.
@@ -3446,6 +3479,9 @@ impl Harness {
                         &event,
                         provider_connection_id,
                         dispatched_at,
+                    );
+                    self.observe_provider_switch(
+                        sync_head_for.as_ref().expect("authorized prompt delivery"),
                     );
                 }
                 Ok(report) => {

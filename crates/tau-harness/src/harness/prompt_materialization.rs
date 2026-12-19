@@ -899,7 +899,7 @@ impl Harness {
         if !self.prepare_compaction_recall(cid, timing.clone()) {
             return None;
         }
-        let (prompt, discovery_render) =
+        let (prompt, discovery_render, replay) =
             self.prepare_agent_prompt_for_dispatch_timed(cid, timing.as_ref())?;
         self.ensure_outer_turn_started(cid);
         if prompt.operation == tau_proto::PromptOperation::Inference
@@ -963,6 +963,7 @@ impl Harness {
                 continuation: Some(PostCommitContinuation::PromptMaterialization(
                     PromptDispatchContinuation {
                         authority: interception::PromptDispatchAuthority {
+                            replay,
                             discovery_render,
                             started,
                             provider_connection_id,
@@ -1367,7 +1368,7 @@ impl Harness {
         cid: &AgentId,
     ) -> Option<AgentPromptCreated> {
         self.prepare_agent_prompt_for_dispatch_timed(cid, None)
-            .map(|(prompt, _)| prompt)
+            .map(|(prompt, ..)| prompt)
     }
 
     /// Builds a provider prompt while optionally recording content-free local
@@ -1379,6 +1380,7 @@ impl Harness {
     ) -> Option<(
         AgentPromptCreated,
         super::prompt_discovery_render::PromptDiscoveryRender,
+        crate::prompt::ProviderReplay,
     )> {
         let _ = self.ensure_agent_id_for_agent(cid);
         let conv = self
@@ -1527,7 +1529,7 @@ impl Harness {
             return None;
         }
         let stage_started = stage_start(timing);
-        let (prompt_context, omitted_provider_context) = match tree {
+        let (prompt_context, replay) = match tree {
             Some(tree) => {
                 let (head, cut) = standalone_window.map_or((head, None), |(through, cut)| {
                     (through.as_option(), Some(cut))
@@ -1552,7 +1554,7 @@ impl Harness {
                     context: tau_proto::PromptContext::default(),
                     contains_payload_envelope_provenance_projection: false,
                 },
-                false,
+                Default::default(),
             ),
         };
         let recall_notice = self.compaction_recall_notice(
@@ -1602,25 +1604,6 @@ impl Harness {
                     items: vec![ContextItem::CompactionTrigger],
                 },
             ));
-        }
-        let warn = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get_mut(cid)
-            .is_some_and(|agent| {
-                agent
-                    .dispatch
-                    .provider_switch_warning
-                    .observe(&model.provider, omitted_provider_context)
-            });
-        if warn {
-            self.emit_notice(
-                tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
-                tau_proto::NoticeLevel::Warning,
-                tau_proto::NoticePurpose::Diagnostic,
-                &format!("Agent {cid}: incompatible or unknown-origin provider-specific context was omitted for provider {}; continuation is best effort.", model.provider),
-            );
         }
         if let Some(timing) = timing {
             timing.record(
@@ -1997,6 +1980,7 @@ impl Harness {
                 operation,
             },
             discovery_render,
+            replay,
         ))
     }
 

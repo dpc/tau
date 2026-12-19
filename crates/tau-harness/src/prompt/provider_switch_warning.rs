@@ -3,7 +3,7 @@
 /// Warns once on actual omission during each destination-provider tenure.
 #[derive(Debug, Default)]
 pub(crate) struct ProviderSwitchWarning {
-    /// Destination of the latest materialized request.
+    /// Destination of the latest request accepted for directed delivery.
     destination: Option<tau_proto::ProviderName>,
     /// Whether this destination tenure already reported an omission.
     warned: bool,

@@ -56,6 +56,8 @@ pub(crate) struct PromptDispatchContinuation {
 /// Prompt identity and route authority shared by both one-shot dispatch phases.
 #[derive(Clone)]
 pub(crate) struct PromptDispatchAuthority {
+    /// Frozen replay choices to validate and report on delivery.
+    pub(crate) replay: crate::prompt::ProviderReplay,
     /// Content-only rebuild inputs owned until this exact request is delivered.
     pub(crate) discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
     /// Exact compact fact that owns this continuation.

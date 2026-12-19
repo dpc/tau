@@ -168,6 +168,7 @@ fn unique_prompt_handoff_moves_constituent_allocations() {
 
     let continuation = super::PromptDispatchContinuation {
         authority: super::PromptDispatchAuthority {
+            replay: Default::default(),
             discovery_render: PromptDiscoveryRender {
                 revision: 0,
                 role: "test".to_owned(),

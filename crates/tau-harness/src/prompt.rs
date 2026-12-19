@@ -15,6 +15,7 @@ use tau_proto::{ContextItem, ModelId, ModelTag, PromptFragment, PromptSection, T
 
 mod incoming_notices;
 mod provider_context_projection;
+pub(crate) use provider_context_projection::ProviderReplay;
 pub(crate) mod provider_switch_warning;
 
 #[cfg(test)]
@@ -1582,7 +1583,7 @@ pub(crate) fn assemble_prompt_context_for_provider(
     prefix_through: Option<tau_proto::AgentHead>,
     destination: &tau_proto::ProviderName,
     additional_compatible_sources: &path_std_collections::HashSet<tau_proto::ModelId>,
-) -> Result<(AssembledPromptContext, bool), &'static str> {
+) -> Result<(AssembledPromptContext, ProviderReplay), &'static str> {
     if prefix_through.is_some_and(|cut| !prompt_context_cut_exists(tree, head, cut)) {
         return Err(
             "Cannot materialize provider context: compaction cut is outside the retained window.",
@@ -1591,7 +1592,7 @@ pub(crate) fn assemble_prompt_context_for_provider(
     let mut projection = provider_context_projection::ProviderContextProjection {
         destination,
         additional_compatible_sources,
-        omitted: false,
+        replay: Default::default(),
         incompatible_compaction: false,
     };
     let context = assemble_prompt_context_window(tree, head, prefix_through, Some(&mut projection));
@@ -1600,7 +1601,7 @@ pub(crate) fn assemble_prompt_context_for_provider(
             "Cannot switch provider: retained opaque compaction belongs to an incompatible or unknown provider. Continue with its original provider or start a new conversation with an explicit handoff.",
         );
     }
-    Ok((context, projection.omitted))
+    Ok((context, projection.replay))
 }
 
 /// Returns whether one durable agent-message entry contributes model-visible
