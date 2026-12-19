@@ -64,10 +64,8 @@ fn blob_rpc_reads_historical_metadata_and_publishes_streamed_identity() {
     let (downloaded, bytes) = download(&mut h, &sink, &new_key).expect("verify current blob");
     assert_eq!(downloaded, published);
     assert_eq!(bytes, PAYLOAD);
-    assert_eq!(
-        std::fs::read(old.join("meta.json")).expect("historical metadata still on disk"),
-        V1_METADATA
-    );
+    assert!(old.join("meta.cbor").is_file());
+    assert!(!old.join("meta.json").exists());
 
     // Keep the same length so only digest verification can reject either
     // payload.

@@ -35,6 +35,14 @@ fn historical_full_digest_objects_and_new_objects_survive_restart() {
     assert_eq!(entries[0].descriptor, descriptor);
     assert_eq!(entries[1].descriptor.key, short);
     assert_eq!(entries[0].last_put_at, 3);
+    assert!(!object.join("meta.cbor").exists());
+    assert!(object.join("meta.json").exists());
+    restarted
+        .cleanup(None, 100)
+        .expect("convert during cleanup");
+    assert!(object.join("meta.cbor").exists());
+    assert!(!object.join("meta.json").exists());
+    assert_eq!(restarted.metadata(&short).expect("age").last_put_at, 1);
     for prefix in ["b", "0", "f"] {
         let BlobValue::Listed { entries } =
             restarted.list(prefix, 10, || true).expect("hex prefix")
@@ -132,12 +140,9 @@ fn short_identity_collision_never_selects_or_overwrites_an_object() {
     }
     assert!(upload.descriptor().is_none());
     assert_eq!(
-        read_json::<Metadata>(
-            &store
-                .root
-                .join("blake3")
-                .join(full.as_str())
-                .join("meta.json")
+        Metadata::read(
+            &store.root.join("blake3").join(full.as_str()),
+            Access::ReadOnly
         )
         .expect("unchanged age")
         .last_put_at,
@@ -152,4 +157,38 @@ fn short_identity_collision_never_selects_or_overwrites_an_object() {
             .expect("original intact"),
         bytes
     );
+}
+
+/// Failed conversion cannot lose the only record or renew a put's age.
+#[test]
+fn interrupted_conversion_preserves_age_until_a_successful_retry() -> Result<(), BlobError> {
+    let root = tempfile::tempdir().expect("root");
+    let mut store = BlobStore::new(root.path());
+    let (_, descriptor) = tests::put(&mut store, "owner", "connection", b"retry", 3);
+    let object = store.object_directory(&store.storage_digest(&descriptor.key)?)?;
+    let legacy = object.join("meta.json");
+    let current = object.join("meta.cbor");
+    let obstacle = object.join(".metadata-next");
+    fs::remove_file(&current).expect("old layout");
+    let mut metadata = serde_json::json!({
+        "version": 2, "size": 5, "last_put_at": 3, "identity": descriptor.identity,
+    });
+    write_json(&legacy, &metadata)?;
+    assert_eq!(store.cleanup(None, 100), Err(BlobError::Integrity));
+    assert!(!current.exists());
+    metadata["version"] = 3.into();
+    let original = serde_json::to_vec(&metadata).expect("valid metadata");
+    fs::write(&legacy, &original).expect("old layout");
+    fs::create_dir(&obstacle).expect("block publication");
+    assert_eq!(store.cleanup(None, 100), Err(BlobError::Io));
+    assert_eq!(fs::read(&legacy).expect("unchanged"), original);
+    assert!(!current.exists());
+    assert_eq!(store.metadata(&descriptor.key)?.last_put_at, 3);
+    fs::remove_dir(&obstacle).expect("allow retry");
+    let (_, renewed) = tests::put(&mut store, "owner", "connection", b"retry", 7);
+    assert_eq!(renewed, descriptor);
+    assert_eq!(store.metadata(&descriptor.key)?.last_put_at, 7);
+    assert!(!legacy.exists());
+    assert!(current.is_file());
+    Ok(())
 }

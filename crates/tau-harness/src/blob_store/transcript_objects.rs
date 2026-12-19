@@ -11,23 +11,6 @@ use super::*;
 mod tests;
 
 impl BlobStore {
-    /// Validate any protected alias under the publication lock before a put
-    /// can change ordinary discovery or retention.
-    pub(super) fn preflight_transcript_object(
-        directory: &Path,
-        descriptor: &BlobDescriptor,
-    ) -> Result<Option<Metadata>, BlobError> {
-        if !path_present(directory)? {
-            return Ok(None);
-        }
-        require_directory(directory)?;
-        let metadata: Metadata = read_json(&directory.join("meta.json"))?;
-        if metadata.descriptor(descriptor.key.clone())? != *descriptor {
-            return Err(BlobError::Integrity);
-        }
-        Ok(Some(metadata))
-    }
-
     /// Selects the ordinary object first, using its protected alias only if
     /// absent.
     ///
@@ -107,19 +90,15 @@ impl BlobStore {
         private_dir(&objects)?;
         require_directory(&objects)?;
         let protected = objects.join(digest.as_hex());
-        if path_present(&protected)? {
-            require_directory(&protected)?;
-            let metadata: Metadata = read_json(&protected.join("meta.json"))?;
-            if metadata.descriptor(descriptor.key.clone())? != *descriptor {
-                return Err(BlobError::Integrity);
-            }
+        let ordinary = self.root.join("blake3").join(digest.as_hex());
+        let metadata = Metadata::preflight(&ordinary, descriptor)?;
+        if Metadata::preflight(&protected, descriptor)?.is_some() {
             verify(
                 descriptor,
                 &read_regular(&protected.join("data"), descriptor.size.get())?,
             )?;
         } else {
-            let ordinary = self.root.join("blake3").join(digest.as_hex());
-            require_directory(&ordinary)?;
+            let metadata = metadata.ok_or(BlobError::Unavailable)?;
             verify(
                 descriptor,
                 &read_regular(&ordinary.join("data"), descriptor.size.get())?,
@@ -136,11 +115,7 @@ impl BlobStore {
             File::open(staging.path().join("data"))
                 .and_then(|file| file.sync_all())
                 .map_err(io_error)?;
-            write_json(
-                &staging.path().join("meta.json"),
-                &self.metadata(&descriptor.key)?,
-            )?;
-            sync_dir(staging.path())?;
+            metadata.publish(staging.path())?;
             fs::rename(staging.path(), &protected).map_err(io_error)?;
         }
         // Retried publication repairs any earlier parent-sync failure.

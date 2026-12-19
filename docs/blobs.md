@@ -539,7 +539,13 @@ does not authenticate a producer or make content safe to execute.
   finalization records past their stored expiry. It processes at most 1,024 entries
   per domain per pass; this is a maintenance bound, not a disk quota.
 
-The harness owns `<state>/blobs/blake3/<hex>/{data,meta.json}` and private
+**Before upgrading, stop all older harnesses sharing the state directory.**
+Tau now stores blob metadata and transcript retention manifests in CBOR. It
+converts existing JSON records on demand under the store's exclusive lock.
+Conversion is one-way: older harnesses can write updates to JSON records that
+newer harnesses ignore. Use only one version per store.
+
+The harness owns `<state>/blobs/blake3/<hex>/{data,meta.cbor}` and private
 detach staging in `.cleanup`. Older stores may also contain an `operations`
 directory that the harness uses only for cleanup.
 Extensions never receive these raw paths and must not inspect them directly.

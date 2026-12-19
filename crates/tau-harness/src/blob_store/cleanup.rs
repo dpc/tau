@@ -188,7 +188,8 @@ impl BlobStore {
             if retained.contains(&key) {
                 continue;
             }
-            let metadata = match self.metadata_at_digest(&digest) {
+            let metadata = match Metadata::read(&self.object_directory(&digest)?, Access::Exclusive)
+            {
                 Ok(metadata) => metadata,
                 Err(BlobError::Integrity) => {
                     report.objects += 1;

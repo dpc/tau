@@ -73,6 +73,16 @@ fn rooted_fixture_with_identity(
     (temp, store, descriptor)
 }
 
+/// Recreate the JSON layout that a pre-upgrade cleaner encountered.
+fn restore_legacy_metadata(store: &BlobStore, descriptor: &BlobDescriptor) {
+    let digest = store.storage_digest(&descriptor.key).expect("digest");
+    let directory = store.root.join("blake3").join(digest.as_hex());
+    let mut metadata = store.metadata(&descriptor.key).expect("metadata");
+    metadata.version = 1;
+    write_json(&directory.join("meta.json"), &metadata).expect("legacy record");
+    fs::remove_file(directory.join("meta.cbor")).expect("remove current record");
+}
+
 /// Canonical unlink by an old cleaner preserves the inode and exact-key reads.
 #[test]
 fn legacy_cleanup_preserves_hardlink_and_private_read_fallback() {
@@ -91,6 +101,7 @@ fn legacy_cleanup_preserves_hardlink_and_private_read_fallback() {
         fs::metadata(&canonical).expect("ordinary").ino(),
         fs::metadata(&protected).expect("protected").ino()
     );
+    restore_legacy_metadata(&store, &descriptor);
     legacy_cleanup(&store, 100);
     assert!(!canonical.exists());
     assert!(protected.exists());
@@ -145,7 +156,7 @@ fn duplicate_puts_never_mutate_protected_backing() {
         store.execute("tool", "connection", BlobOp::Finalize { upload }, 90),
         Err(BlobError::Unavailable)
     );
-    let metadata: Metadata = read_json(&protected.join("meta.json")).expect("metadata");
+    let metadata: Metadata = Metadata::read(&protected, Access::ReadOnly).expect("metadata");
     assert_eq!(metadata.last_put_at, 20);
     assert_eq!(
         fs::metadata(protected.join("data")).expect("data").ino(),
@@ -182,17 +193,30 @@ fn reject_mismatched_alias(store: &mut BlobStore, digest: &StorageDigest) {
         .root
         .join("transcript-objects")
         .join(digest.as_hex())
-        .join("meta.json");
-    let mut metadata: Metadata = read_json(&path).expect("protected metadata");
+        .join("meta.cbor");
+    let mut metadata: Metadata =
+        Metadata::read(path.parent().expect("directory"), Access::ReadOnly)
+            .expect("protected metadata");
     metadata.size = 1;
-    replace_json(&path, &metadata).expect("damage protected size");
-    let before = fs::read(&path).expect("damaged metadata");
-    let upload = stage_upload(store, "tool", "connection", b"prepared pixels", 20);
-    assert_eq!(
-        store.execute("tool", "connection", BlobOp::Finalize { upload }, 20),
-        Err(BlobError::Integrity)
-    );
-    assert_eq!(fs::read(&path).expect("protected metadata"), before);
+    metadata
+        .publish(path.parent().expect("directory"))
+        .expect("damage protected size");
+    let legacy = path.with_extension("json");
+    metadata.version = 3;
+    write_json(&legacy, &metadata).expect("legacy mismatched size");
+    for record in [&path, &legacy] {
+        let before = fs::read(record).expect("damaged metadata");
+        let upload = stage_upload(store, "tool", "connection", b"prepared pixels", 20);
+        assert_eq!(
+            store.execute("tool", "connection", BlobOp::Finalize { upload }, 20),
+            Err(BlobError::Integrity)
+        );
+        assert_eq!(fs::read(record).expect("protected metadata"), before);
+        if record == &path {
+            fs::remove_file(&path).expect("simulate legacy-only record");
+        }
+    }
+    assert!(!path.exists());
 }
 
 #[test]
@@ -225,8 +249,9 @@ fn mismatched_alias_prevents_ordinary_age_renewal() {
         .root
         .join("blake3")
         .join(digest.as_hex())
-        .join("meta.json");
-    let metadata: Metadata = read_json(&path).expect("ordinary metadata");
+        .join("meta.cbor");
+    let metadata: Metadata = Metadata::read(path.parent().expect("directory"), Access::ReadOnly)
+        .expect("ordinary metadata");
     assert_eq!(metadata.last_put_at, 1);
 }
 
@@ -251,7 +276,8 @@ fn legacy_reupload_and_metadata_renewal_preserve_protected_bytes() {
             &read_bounded(&canonical.join("data")).expect("bytes"),
         )
         .expect("old duplicate verifies");
-        replace_json(
+        fs::remove_file(canonical.join("meta.cbor")).expect("restore old layout");
+        write_json(
             &canonical.join("meta.json"),
             &Metadata {
                 identity: tau_proto::BlobIdentity::LegacyPayload,
@@ -377,15 +403,13 @@ fn backing_rejects_symlink_and_wrong_size_metadata() {
         &data,
     )
     .expect("restore link");
-    replace_json(
-        &protected.join("meta.json"),
-        &Metadata {
-            identity: tau_proto::BlobIdentity::LegacyPayload,
-            version: 1,
-            size: 1,
-            last_put_at: 1,
-        },
-    )
+    Metadata {
+        identity: tau_proto::BlobIdentity::LegacyPayload,
+        version: 0,
+        size: 1,
+        last_put_at: 1,
+    }
+    .publish(&protected)
     .expect("wrong metadata size");
     assert_eq!(
         store.protect_transcript_object(&descriptor),

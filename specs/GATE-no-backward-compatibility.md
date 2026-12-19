@@ -4,8 +4,14 @@
 
 Tau must not add backward-compatibility support or migrations for persisted
 structured data, whose numeric physical-format version fields must remain `0`.
-The shared harness-peer wire and extension-visible event boundary is the sole
-exception: it uses an explicit independent `X.Y` protocol revision and rejects
+
+The only permitted migration is lazy, one-way JSON to CBOR conversion of
+blob metadata, blob retention records and stored provider credentials. New
+writes of these records use CBOR exclusively. Convert existing JSON safely
+when encountered under the appropriate write lock.
+
+The shared harness-peer wire and extension-visible event boundary uses
+an explicit independent `X.Y` protocol revision and rejects
 an incompatible major revision without a legacy decoder or migration path.
 
 ## Justification

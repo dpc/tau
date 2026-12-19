@@ -136,7 +136,7 @@ impl Fixture {
             .state_dir
             .join("blobs/transcript-roots")
             .join(self.response.agent_id.as_str())
-            .join("roots.json")
+            .join("roots.cbor")
     }
 }
 

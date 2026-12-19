@@ -8,7 +8,7 @@ use tau_proto::{
 
 use super::*;
 #[cfg(target_os = "linux")]
-use crate::blob_store::put_fixture;
+use crate::blob_store::{put_fixture, write_json};
 
 fn fixture(source: &Path, audio: BlobDescriptor) -> Result<SessionId> {
     let session = SessionId::parse("selected")?;
@@ -106,6 +106,24 @@ fn staged_session_replays_unloaded_audio_and_preserves_only_selected_roots() -> 
     blobs.retain_transcript_blob(&AgentId::parse("unrelated")?, &unrelated)?;
     let digest = blobs.storage_digest(&legacy.key)?;
     fs::remove_dir_all(blobs.object_directory(&digest)?)?;
+    // Offline sources can predate the CBOR store. Neither dry-run nor copy
+    // may convert a protected-only source or its ownership manifest.
+    let protected = blobs.object_directory(&digest)?;
+    let owner = blobs.transcript_owner_dir(&agent);
+    fs::remove_file(protected.join("meta.cbor"))?;
+    fs::remove_file(owner.join("roots.cbor"))?;
+    write_json(
+        &protected.join("meta.json"),
+        &serde_json::json!({
+            "version": 1, "size": legacy.size, "last_put_at": 1,
+        }),
+    )?;
+    write_json(
+        &owner.join("roots.json"),
+        &serde_json::json!({
+            "version": 1, "agent_id": agent, "artifacts": {(legacy.key.as_str()): legacy.size},
+        }),
+    )?;
     fs::remove_file(blobs.root.join(".lock"))?;
     let keys = &[extra.key];
     let report = stage_session(&source, &session, None, keys)?;
@@ -118,6 +136,10 @@ fn staged_session_replays_unloaded_audio_and_preserves_only_selected_roots() -> 
     );
     assert!(stage_session(&source, &session, Some(&destination), keys).is_err());
     assert!(!blobs.root.join(".lock").exists());
+    assert!(protected.join("meta.json").exists());
+    assert!(owner.join("roots.json").exists());
+    assert!(!protected.join("meta.cbor").exists());
+    assert!(!owner.join("roots.cbor").exists());
     assert_eq!(fs::read(destination.join(clock))?, 42u64.to_le_bytes());
     fs::remove_dir_all(blobs.object_directory(&digest)?)?;
     assert!(stage_session(&source, &session, None, keys).is_err());

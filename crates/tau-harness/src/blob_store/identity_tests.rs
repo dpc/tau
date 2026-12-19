@@ -97,12 +97,16 @@ fn immutable_metadata_roundtrip_restart_and_protected_reads() {
         .root
         .join("transcript-objects")
         .join(digest.as_hex())
-        .join("meta.json");
-    let mut metadata: Metadata = read_json(&path).expect("read retained blob metadata");
+        .join("meta.cbor");
+    let mut metadata: Metadata =
+        Metadata::read(path.parent().expect("directory"), Access::ReadOnly)
+            .expect("read retained blob metadata");
     metadata.identity =
         tau_proto::BlobIdentity::metadata(Some("tampered".into()), Some("text/plain".into()))
             .expect("valid tampered metadata identity");
-    replace_json(&path, &metadata).expect("write tampered metadata fixture");
+    metadata
+        .publish(path.parent().expect("directory"))
+        .expect("write tampered metadata fixture");
     assert_eq!(
         store.protect_transcript_object(&first),
         Err(BlobError::Integrity)

@@ -284,7 +284,7 @@ fn discovery_cancellation_and_metadata_only_listing_are_bounded() {
                     .expect("storage digest")
                     .as_hex(),
             )
-            .join("meta.json"),
+            .join("meta.cbor"),
         b"bad metadata",
     )
     .expect("corrupt metadata fixture");
@@ -618,7 +618,7 @@ fn cleanup_preserves_future_and_corrupt_metadata() {
             .expect("storage digest")
             .as_hex(),
     );
-    fs::write(object.join("meta.json"), b"{broken").expect("corrupt metadata");
+    fs::write(object.join("meta.cbor"), b"{broken").expect("corrupt metadata");
     assert_eq!(
         store.cleanup(Some(Duration::from_secs(1)), 1000),
         Err(BlobError::Integrity)
@@ -698,7 +698,7 @@ fn corrupt_original_continues_to_later_expired_sibling() {
         .root
         .join("blake3")
         .join(corrupt_name)
-        .join("meta.json");
+        .join("meta.cbor");
     fs::write(&metadata_path, b"{broken").expect("corrupt metadata");
     let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 10);
     assert_eq!(report.result(), Err(BlobError::Integrity));
@@ -1003,7 +1003,7 @@ fn published_storage_is_private() {
         0o600
     );
     assert_eq!(
-        fs::metadata(object.join("meta.json"))
+        fs::metadata(object.join("meta.cbor"))
             .expect("metadata permissions")
             .permissions()
             .mode()
@@ -1135,7 +1135,7 @@ fn sharing_rejects_invalid_or_cancelled_copy() {
         fs::read_dir(store.root.join("blake3"))
             .expect("catalog")
             .flatten()
-            .any(|entry| entry.path().join("meta.json").exists())
+            .any(|entry| entry.path().join("meta.cbor").exists())
     };
     assert_eq!(
         store.ingest(&descriptor, b"abc", || !staging()),

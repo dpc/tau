@@ -45,6 +45,7 @@ pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), BlobError> {
     file.sync_all().map_err(io_error)
 }
 
+#[cfg(test)]
 pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), BlobError> {
     write_synced(
         path,
@@ -52,7 +53,90 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Blob
     )
 }
 
-pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> Result<(), BlobError> {
+/// Only the exclusive store lock allows lazy conversion.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Access {
+    ReadOnly,
+    Exclusive,
+}
+
+/// Read exactly one bounded record. Only genuine absence permits JSON.
+pub(super) fn read_record<T: serde::de::DeserializeOwned + Serialize>(
+    path: &Path,
+    limit: u64,
+    access: Access,
+    decode_legacy: impl FnOnce(&[u8]) -> Result<T, BlobError>,
+    valid: impl FnOnce(&T) -> bool,
+) -> Result<T, BlobError> {
+    use super::transcript_roots::{path_present, read_regular};
+    let legacy = path.with_extension("json");
+    let old = if path_present(path)? {
+        None
+    } else {
+        match read_regular(&legacy, limit) {
+            Ok(bytes) => Some(decode_legacy(&bytes)?),
+            // Unlocked listing can race conversion between the CBOR
+            // presence check and JSON open. Retry CBOR exactly once.
+            Err(BlobError::Unavailable) if access == Access::ReadOnly => None,
+            Err(error) => return Err(error),
+        }
+    };
+    let current = old.is_none();
+    let value = if let Some(value) = old {
+        value
+    } else {
+        let bytes = read_regular(path, limit)?;
+        let mut input = bytes.as_slice();
+        if !matches!(input.first(), Some(0xa0..=0xbf)) {
+            return Err(BlobError::Integrity);
+        }
+        let value = ciborium::from_reader(&mut input).map_err(|_| BlobError::Integrity)?;
+        if !input.is_empty() {
+            return Err(BlobError::Integrity);
+        }
+        value
+    };
+    if !valid(&value) {
+        return Err(BlobError::Integrity);
+    }
+    if access == Access::Exclusive && (!current || path_present(&legacy)?) {
+        // Publish the unchanged record before retiring JSON. On a retry
+        // with both names visible, repair any interrupted directory sync.
+        let parent = path.parent().ok_or(BlobError::Io)?;
+        if current {
+            sync_dir(parent)?;
+        } else {
+            replace_record(path, &value, limit)?;
+        }
+        fs::remove_file(legacy).map_err(io_error)?;
+        sync_dir(parent)?;
+    }
+    Ok(value)
+}
+
+/// Encode before publication so the reader's byte limit also bounds new
+/// records.
+pub(super) fn encode_record(value: &impl Serialize, limit: u64) -> Result<Vec<u8>, BlobError> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(value, &mut bytes).map_err(|_| BlobError::Integrity)?;
+    if bytes.len() as u64 > limit {
+        return Err(BlobError::Invalid);
+    }
+    Ok(bytes)
+}
+
+/// Atomically replace one private record under the exclusive store lock.
+pub(super) fn replace_record(
+    path: &Path,
+    value: &impl Serialize,
+    limit: u64,
+) -> Result<(), BlobError> {
+    let bytes = encode_record(value, limit)?;
+    replace_synced(path, &bytes)
+}
+
+/// Durably publish pre-encoded bytes.
+pub(super) fn replace_synced(path: &Path, bytes: &[u8]) -> Result<(), BlobError> {
     let parent = path.parent().ok_or(BlobError::Io)?;
     // One fixed temporary per record directory bounds interrupted replacements.
     // The stable store lock serializes writers and cleanup across processes.
@@ -61,10 +145,11 @@ pub(super) fn replace_json(path: &Path, value: &impl Serialize) -> Result<(), Bl
         .write(true)
         .create(true)
         .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600)
         .open(&next)
         .map_err(io_error)?;
-    serde_json::to_writer(&mut file, value).map_err(|_| BlobError::Io)?;
+    file.write_all(bytes).map_err(io_error)?;
     file.sync_all().map_err(io_error)?;
     fs::rename(next, path).map_err(io_error)?;
     sync_dir(parent)

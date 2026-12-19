@@ -1,3 +1,5 @@
+use std::io::Write as _;
+use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use super::*;
@@ -24,7 +26,7 @@ fn manifest(store: &BlobStore, id: &AgentId) -> PathBuf {
         .root
         .join("transcript-roots")
         .join(id.as_str())
-        .join("roots.json")
+        .join("roots.cbor")
 }
 
 /// Legacy and new roots survive restart, preserve all historical additions,
@@ -37,12 +39,35 @@ fn roots_are_a_durable_union_without_age_renewal() {
     let (_, first) = put(&mut store, "tool", "connection", b"old branch", 1);
     let (_, second) = put(&mut store, "tool", "connection", b"replacement window", 2);
     let (_, textual) = put(&mut store, "tool", "connection", b"textual link", 3);
-    for descriptor in [&first, &second, &first] {
-        store
-            .retain_transcript_blob(&id, descriptor)
-            .expect("durable protection");
-    }
-    let roots = read_roots(manifest(&store, &id).parent().expect("owner"), &id).expect("roots");
+    store
+        .retain_transcript_blob(&id, &first)
+        .expect("initial root");
+    let path = manifest(&store, &id);
+    let json = path.with_extension("json");
+    fs::remove_file(&path).expect("pre-upgrade layout");
+    write_json(
+        &json,
+        &serde_json::json!({
+            "version": 1, "agent_id": id, "artifacts": {(first.key.as_str()): first.size},
+        }),
+    )
+    .expect("old root");
+    store
+        .retain_transcript_blob(&id, &second)
+        .expect("convert and extend");
+    assert!(!json.exists());
+    // A retry after publication but before JSON retirement must use CBOR.
+    fs::write(&json, b"stale").expect("leftover JSON");
+    store
+        .retain_transcript_blob(&id, &first)
+        .expect("durable protection");
+    assert!(!json.exists());
+    let roots = read_roots(
+        manifest(&store, &id).parent().expect("owner"),
+        &id,
+        Access::ReadOnly,
+    )
+    .expect("roots");
     assert_eq!(roots.blobs.len(), 2);
     assert_eq!(store.metadata(&first.key).expect("metadata").last_put_at, 1);
     drop(store);
@@ -74,8 +99,9 @@ fn moved_v1_store_preserves_originals_and_retention_roots() {
     // Literal pre-rename schema; a round trip through current serde would not
     // catch drift.
     let path = manifest(&old, &id);
+    fs::remove_file(&path).expect("pre-upgrade layout");
     fs::write(
-        &path,
+        path.with_extension("json"),
         format!(
             r#"{{"version":1,"agent_id":"history","artifacts":{{"{}":{}}}}}"#,
             descriptor.key,
@@ -94,6 +120,8 @@ fn moved_v1_store_preserves_originals_and_retention_roots() {
     store
         .cleanup(Some(Duration::from_secs(1)), 100)
         .expect("retention pass");
+    assert!(manifest(&store, &id).exists());
+    assert!(!manifest(&store, &id).with_extension("json").exists());
     assert_eq!(store.descriptor(&unrooted.key), Err(BlobError::Unavailable));
     assert_eq!(
         store
@@ -201,7 +229,9 @@ fn missing_corrupt_and_wrong_size_objects_cannot_acquire_roots() {
 fn malformed_missing_and_duplicate_root_metadata_fail_closed() {
     for damage in [
         "missing",
-        "json",
+        "corrupt",
+        "trailing",
+        "symlink",
         "version",
         "owner",
         "duplicate",
@@ -217,31 +247,59 @@ fn malformed_missing_and_duplicate_root_metadata_fail_closed() {
         let path = manifest(&store, &id);
         match damage {
             "missing" => fs::remove_file(&path).expect("remove"),
-            "json" => fs::write(&path, b"broken").expect("corrupt"),
+            "trailing" => OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("manifest")
+                .write_all(&[0])
+                .expect("extra item"),
+            "symlink" => {
+                fs::remove_file(&path).expect("remove");
+                symlink("absent", &path).expect("dangling");
+            }
+            "corrupt" => fs::write(&path, b"broken").expect("corrupt"),
             "oversized" => File::options()
                 .write(true)
                 .open(&path)
                 .expect("manifest")
                 .set_len(MANIFEST_MAX_BYTES + 1)
                 .expect("oversize"),
-            "duplicate" => fs::write(
-                &path,
-                format!(
-                    r#"{{"version":1,"agent_id":"protected","artifacts":{{"{}":8,"{}":8}}}}"#,
-                    descriptor.key, descriptor.key
-                ),
-            )
-            .expect("duplicate keys"),
-            field => {
-                let mut json: serde_json::Value =
-                    serde_json::from_slice(&fs::read(&path).expect("manifest")).expect("json");
-                if field == "version" {
-                    json["version"] = 2.into();
-                } else {
-                    json["agent_id"] = "different".into();
-                }
-                fs::write(&path, serde_json::to_vec(&json).expect("encode")).expect("replace");
+            "duplicate" => {
+                let mut value = ciborium::Value::serialized(
+                    &read_roots(path.parent().expect("owner"), &id, Access::ReadOnly)
+                        .expect("roots"),
+                )
+                .expect("value");
+                let fields = value.as_map_mut().expect("fields");
+                let blobs = fields
+                    .iter_mut()
+                    .find(|(key, _)| key.as_text() == Some("artifacts"))
+                    .expect("artifacts")
+                    .1
+                    .as_map_mut()
+                    .expect("keys");
+                blobs.push(blobs[0].clone());
+                replace_record(&path, &value, MANIFEST_MAX_BYTES).expect("duplicate keys");
             }
+            field => {
+                let mut roots = read_roots(path.parent().expect("owner"), &id, Access::ReadOnly)
+                    .expect("roots");
+                if field == "version" {
+                    roots.version = 1;
+                } else {
+                    roots.agent_id = AgentId::parse("different").expect("owner");
+                }
+                replace_record(&path, &roots, MANIFEST_MAX_BYTES).expect("replace");
+            }
+        }
+        if damage != "missing" {
+            write_json(
+                &path.with_extension("json"),
+                &serde_json::json!({
+                    "version": 1, "agent_id": id, "artifacts": {},
+                }),
+            )
+            .expect("stale JSON must never authorize deletion");
         }
         // Earlier receipt skips must not mask the later fail-closed root error.
         let operation = store.root.join("operations").join(new_id());
@@ -323,11 +381,19 @@ fn manifest_bound_rejects_without_mutating_union() {
     store
         .retain_transcript_blob(&id, &descriptor)
         .expect("root");
-    let roots = read_roots(manifest(&store, &id).parent().expect("owner"), &id).expect("roots");
-    let encoded = serde_json::to_vec(&roots).expect("encode");
-    assert_eq!(check_manifest_size(&roots, encoded.len() as u64), Ok(()));
+    let roots = read_roots(
+        manifest(&store, &id).parent().expect("owner"),
+        &id,
+        Access::ReadOnly,
+    )
+    .expect("roots");
+    let encoded = encode_record(&roots, MANIFEST_MAX_BYTES).expect("encode");
     assert_eq!(
-        check_manifest_size(&roots, encoded.len() as u64 - 1),
+        encode_record(&roots, encoded.len() as u64),
+        Ok(encoded.clone())
+    );
+    assert_eq!(
+        encode_record(&roots, encoded.len() as u64 - 1),
         Err(BlobError::Invalid)
     );
     assert_eq!(roots.blobs.len(), 1);

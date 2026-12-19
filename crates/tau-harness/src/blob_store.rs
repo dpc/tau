@@ -337,28 +337,16 @@ impl BlobStore {
         now: u64,
         alive: impl Fn() -> bool,
     ) -> Result<(), BlobError> {
-        let key = &descriptor.key;
         let objects = self.root.join("blake3");
         let object = objects.join(digest.as_hex());
         let protected = self.root.join("transcript-objects").join(digest.as_hex());
-        let protected_metadata = Self::preflight_transcript_object(&protected, descriptor)?;
-        if object.exists() {
-            let old = self.metadata_at_digest(digest)?;
-            if old.descriptor(key.clone())? != *descriptor {
-                return Err(BlobError::Integrity);
-            }
+        let protected_metadata = Metadata::preflight(&protected, descriptor)?;
+        if let Some(mut old) = Metadata::preflight(&object, descriptor)? {
             if read_bounded(&object.join("data"))? != data {
                 return Err(BlobError::Integrity);
             }
-            replace_json(
-                &object.join("meta.json"),
-                &Metadata {
-                    version: Metadata::version(&descriptor.identity),
-                    identity: descriptor.identity.clone(),
-                    size: descriptor.size.get(),
-                    last_put_at: old.last_put_at.max(now),
-                },
-            )?;
+            old.last_put_at = old.last_put_at.max(now);
+            old.publish(&object)?;
         } else {
             let staging = tempfile::Builder::new()
                 .prefix(".staging-")
@@ -378,16 +366,13 @@ impl BlobStore {
                 write_synced(&staging.path().join("data"), data)?;
                 now
             };
-            write_json(
-                &staging.path().join("meta.json"),
-                &Metadata {
-                    version: Metadata::version(&descriptor.identity),
-                    identity: descriptor.identity.clone(),
-                    size: descriptor.size.get(),
-                    last_put_at,
-                },
-            )?;
-            sync_dir(staging.path())?;
+            Metadata {
+                version: 0,
+                identity: descriptor.identity.clone(),
+                size: descriptor.size.get(),
+                last_put_at,
+            }
+            .publish(staging.path())?;
             // Staging can outlive a remote reader. Recheck immediately
             // before the irreversible rename; explicit uploads always commit.
             if !alive() {
@@ -398,7 +383,7 @@ impl BlobStore {
         }
         if let Some(mut metadata) = protected_metadata {
             metadata.last_put_at = metadata.last_put_at.max(now);
-            replace_json(&protected.join("meta.json"), &metadata)?;
+            metadata.publish(&protected)?;
         }
         // Also repairs an earlier object rename whose parent sync failed before
         // this fresh put took the existing-object branch.
@@ -413,11 +398,7 @@ impl BlobStore {
     /// Reads metadata at a validated physical digest without scanning catalogs;
     /// public identities must resolve through `storage_digest` first.
     fn metadata_at_digest(&self, digest: &StorageDigest) -> Result<Metadata, BlobError> {
-        let metadata: Metadata = read_json(&self.object_directory(digest)?.join("meta.json"))?;
-        if !metadata.valid() {
-            return Err(BlobError::Integrity);
-        }
-        Ok(metadata)
+        Metadata::read(&self.object_directory(digest)?, Access::ReadOnly)
     }
 
     fn descriptor(&self, key: &BlobKey) -> Result<BlobDescriptor, BlobError> {

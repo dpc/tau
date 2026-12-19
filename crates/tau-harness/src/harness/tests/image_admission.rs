@@ -245,7 +245,7 @@ impl ImageFixture {
             .state_dir
             .join("blobs/transcript-roots")
             .join(id.as_str())
-            .join("roots.json")
+            .join("roots.cbor")
     }
 }
 
@@ -493,7 +493,7 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
         .state_dir
         .join("blobs/blake3")
         .join(digest)
-        .join("meta.json");
+        .join("meta.cbor");
     std::fs::write(&path, b"corrupt metadata").expect("corrupt");
     let store = BlobStore::new(&fixture.h.session_runtime.state_dir);
     let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 100);

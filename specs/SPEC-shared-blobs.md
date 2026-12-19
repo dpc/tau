@@ -260,6 +260,15 @@ is absent from both local catalogs and, if sharing is enabled, the peer lookup
 confirms absence too. A damaged object or failed lookup does not establish
 absence.
 
+Ordinary and protected object metadata (`meta.cbor`) and per-agent manifests
+(`roots.cbor`) use version 0. Tau falls back to the corresponding JSON record
+only if the CBOR record is absent. Read-only operations leave the JSON record
+untouched. Before changing age or adding roots, Tau holds the exclusive store
+lock, publishes and syncs the validated record in CBOR without changing its
+contents, and durably retires the JSON record. Stop all older writers before
+upgrading: mixed-version access can lose renewals or roots.
+See [GATE-no-backward-compatibility](GATE-no-backward-compatibility.md).
+
 Existing transcript roots from older harnesses protect their bytes until
 whole-history deletion. New image results neither create roots nor migrate
 existing ones.
@@ -270,7 +279,7 @@ operations, and cleanup staging; their canonical detach/unlink cannot remove
 the protected inode. Published data is immutable: writers must never truncate or
 mutate it in place. Older duplicate uploads replace only ordinary age metadata;
 an older upload after ordinary deletion may create another inode for the same
-digest. No object-format promotion breaks existing old readers.
+digest.
 
 Known-key reads can fall back to a protected alias when the ordinary object is
 absent. Corrupt ordinary metadata does not authorize silent repair or replacement.

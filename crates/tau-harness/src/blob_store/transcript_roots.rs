@@ -69,9 +69,9 @@ impl BlobStore {
         let registry = self.prepare_transcript_registry()?;
         let directory = registry.join(agent_id.as_str());
         let mut roots = match fs::symlink_metadata(&directory) {
-            Ok(_) => read_roots(&directory, agent_id)?,
+            Ok(_) => read_roots(&directory, agent_id, Access::Exclusive)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => TranscriptRoots {
-                version: 1,
+                version: 0,
                 agent_id: agent_id.clone(),
                 blobs: BTreeMap::new(),
             },
@@ -84,11 +84,11 @@ impl BlobStore {
         {
             return Err(BlobError::Integrity);
         }
-        check_manifest_size(&roots, MANIFEST_MAX_BYTES)?;
+        let encoded = encode_record(&roots, MANIFEST_MAX_BYTES)?;
         private_dir(&directory)?;
         // Even a duplicate retries all syncs: a previous rename may have
         // succeeded before its directory sync failed.
-        replace_json(&directory.join("roots.json"), &roots)?;
+        replace_synced(&directory.join("roots.cbor"), &encoded)?;
         sync_registry(&registry)?;
         sync_dir(&self.root)?;
         Ok(bytes)
@@ -116,7 +116,7 @@ impl BlobStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_error(error)),
         }
-        read_roots(&directory, agent_id)?;
+        read_roots(&directory, agent_id, Access::ReadOnly)?;
         self.detach(&directory)
     }
 
@@ -151,7 +151,7 @@ impl BlobStore {
             let entry = entry.map_err(io_error)?;
             let roots = AgentId::parse(entry.file_name().to_string_lossy())
                 .map_err(|_| BlobError::Integrity)
-                .and_then(|owner| read_roots(&entry.path(), &owner))?;
+                .and_then(|owner| read_roots(&entry.path(), &owner, Access::Exclusive))?;
             // Public identities protect their full private storage locators.
             retained.extend(
                 candidates
@@ -180,7 +180,7 @@ impl BlobStore {
         if self.transcript_registry()?.is_none() || !path_present(&directory)? {
             return Ok(BTreeMap::new());
         }
-        Ok(read_roots(&directory, agent)?.blobs)
+        Ok(read_roots(&directory, agent, Access::ReadOnly)?.blobs)
     }
 
     /// Opens an existing registry without healing missing retention authority.
@@ -212,15 +212,6 @@ impl BlobStore {
     }
 }
 
-/// Rejects an oversized union without evicting an older retained key.
-fn check_manifest_size(roots: &TranscriptRoots, maximum: u64) -> Result<(), BlobError> {
-    let encoded = serde_json::to_vec(roots).map_err(|_| BlobError::Integrity)?;
-    if encoded.len() as u64 > maximum {
-        return Err(BlobError::Invalid);
-    }
-    Ok(())
-}
-
 /// Refuses malformed directory metadata instead of treating it as no roots.
 pub(super) fn require_directory(path: &Path) -> Result<(), BlobError> {
     let metadata = fs::symlink_metadata(path).map_err(io_error)?;
@@ -231,15 +222,27 @@ pub(super) fn require_directory(path: &Path) -> Result<(), BlobError> {
 }
 
 /// Reads one bounded complete manifest; a missing file is never an empty set.
-fn read_roots(directory: &Path, agent_id: &AgentId) -> Result<TranscriptRoots, BlobError> {
+fn read_roots(
+    directory: &Path,
+    agent_id: &AgentId,
+    access: Access,
+) -> Result<TranscriptRoots, BlobError> {
     require_directory(directory)?;
-    let bytes = read_regular(&directory.join("roots.json"), MANIFEST_MAX_BYTES)?;
-    let roots: TranscriptRoots =
-        serde_json::from_slice(&bytes).map_err(|_| BlobError::Integrity)?;
-    if roots.version != 1 || roots.agent_id != *agent_id {
-        return Err(BlobError::Integrity);
-    }
-    Ok(roots)
+    read_record(
+        &directory.join("roots.cbor"),
+        MANIFEST_MAX_BYTES,
+        access,
+        |bytes| {
+            let mut roots: TranscriptRoots =
+                serde_json::from_slice(bytes).map_err(|_| BlobError::Integrity)?;
+            if roots.version != 1 {
+                return Err(BlobError::Integrity);
+            }
+            roots.version = 0;
+            Ok(roots)
+        },
+        |roots| roots.version == 0 && roots.agent_id == *agent_id,
+    )
 }
 
 /// Missing entries are distinct from malformed entries, including dangling
@@ -273,7 +276,7 @@ pub(super) fn read_regular(path: &Path, maximum: u64) -> Result<Vec<u8>, BlobErr
     Ok(bytes)
 }
 
-/// Duplicate JSON keys are corrupt authority, not a last-writer-wins root set.
+/// Duplicate keys are corrupt authority, not a last-writer-wins root set.
 fn unique_blobs<'de, D>(deserializer: D) -> Result<BTreeMap<BlobKey, BlobSize>, D::Error>
 where
     D: serde::Deserializer<'de>,

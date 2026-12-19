@@ -135,6 +135,8 @@ delivery, when changing durable facts.
 
 The atomically replaced `sessions/<id>/meta.json` manifest is canonical for a
 durable session's existence and creation time, including an empty session.
+Tau keeps this small commit marker in JSON so you can inspect it with tools
+like `jq`. The marker changes infrequently.
 `last_touched` is a derived ordering and retention hint. Cold resume acquires the
 selected session's existing lock without creating a directory or lock file, then
 revalidates this manifest while the lock remains held. A missing or malformed
