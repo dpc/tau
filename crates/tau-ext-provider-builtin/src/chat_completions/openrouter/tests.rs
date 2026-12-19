@@ -133,7 +133,7 @@ fn network() -> tau_provider::OutboundNetworkPolicy {
 fn authenticated_discovery_normalizes_models_and_refreshes_cache() {
     let server = ScriptedHttpServer::spawn(200, MODELS);
     let directory = tempfile::tempdir().expect("cache directory");
-    let cache = directory.path().join("models.json");
+    let cache = directory.path().join("models.cbor");
     let models = fetch_openrouter_models_from(
         "openrouter-key-canary",
         &network(),
@@ -154,7 +154,8 @@ fn authenticated_discovery_normalizes_models_and_refreshes_cache() {
     assert!(request.starts_with("GET /models HTTP/1.1\r\n"));
     assert!(request.contains("authorization: Bearer openrouter-key-canary\r\n"));
     let cached: CachedOpenRouterModels =
-        serde_json::from_reader(fs::File::open(cache).expect("cache file")).expect("cache JSON");
+        tau_proto::decode_message_from_slice(&fs::read(cache).expect("cache file"))
+            .expect("cache CBOR");
     assert_eq!(cached.version, OPENROUTER_MODELS_CACHE_VERSION);
     assert_eq!(cached.models.len(), 1);
 }
@@ -261,7 +262,7 @@ fn openrouter_conversion_strips_upstream_cache_contract() {
 #[test]
 fn cache_fallback_is_limited_to_transport_or_status_failure() {
     let directory = tempfile::tempdir().expect("cache directory");
-    let cache = directory.path().join("models.json");
+    let cache = directory.path().join("models.cbor");
     let seed = ScriptedHttpServer::spawn(200, MODELS);
     fetch_openrouter_models_from("", &network(), &seed.url(), Some(&cache)).expect("seed cache");
     seed.finish();
@@ -298,7 +299,7 @@ fn transport_failure_without_cache_is_redacted_and_offline() {
         "transport-key-canary",
         &network(),
         &server.url(),
-        Some(&directory.path().join("missing.json")),
+        Some(&directory.path().join("missing.cbor")),
     )
     .expect_err("transport failure");
     server.finish();
@@ -313,7 +314,7 @@ fn transport_failure_without_cache_is_redacted_and_offline() {
 #[test]
 fn cache_policy_preserves_last_good_data_across_failure_classes() {
     let directory = tempfile::tempdir().expect("cache directory");
-    let cache = directory.path().join("models.json");
+    let cache = directory.path().join("models.cbor");
     let seed = ScriptedHttpServer::spawn(200, MODELS);
     fetch_openrouter_models_from("", &network(), &seed.url(), Some(&cache)).expect("seed cache");
     seed.finish();
@@ -380,8 +381,15 @@ fn cache_policy_preserves_last_good_data_across_failure_classes() {
 #[test]
 fn unversioned_cache_is_ineligible_for_offline_fallback() {
     let directory = tempfile::tempdir().expect("cache directory");
-    let cache = directory.path().join("models.json");
-    fs::write(&cache, r#"[{"id":"vendor/legacy","context_window":1234}]"#).expect("legacy cache");
+    let cache = directory.path().join("models.cbor");
+    fs::write(
+        &cache,
+        tau_proto::encode_message_to_vec(
+            &serde_json::json!([{"id":"vendor/legacy","context_window":1234}]),
+        )
+        .expect("encode legacy cache"),
+    )
+    .expect("legacy cache");
     let status = ScriptedHttpServer::spawn(503, "{}");
 
     fetch_openrouter_models_from("", &network(), &status.url(), Some(&cache))
@@ -395,10 +403,10 @@ fn unversioned_cache_is_ineligible_for_offline_fallback() {
 #[test]
 fn native_effort_cache_version_is_ineligible_for_offline_fallback() {
     let directory = tempfile::tempdir().expect("cache directory");
-    let cache = directory.path().join("models.json");
+    let cache = directory.path().join("models.cbor");
     fs::write(
         &cache,
-        r#"{"version":1,"models":[{"id":"vendor/legacy","context_window":1234}]}"#,
+        tau_proto::encode_message_to_vec(&serde_json::json!({"version":1,"models":[{"id":"vendor/legacy","context_window":1234}]})).expect("encode legacy cache"),
     )
     .expect("version 1 cache");
     let status = ScriptedHttpServer::spawn(503, "{}");
@@ -426,14 +434,14 @@ fn versioned_cache_rejects_incoherent_tool_capabilities() {
         }),
     ] {
         let directory = tempfile::tempdir().expect("cache directory");
-        let cache = directory.path().join("models.json");
+        let cache = directory.path().join("models.cbor");
         fs::write(
             &cache,
-            serde_json::to_vec(&serde_json::json!({
+            tau_proto::encode_message_to_vec(&serde_json::json!({
                 "version": OPENROUTER_MODELS_CACHE_VERSION,
                 "models": [model]
             }))
-            .expect("cache JSON"),
+            .expect("cache CBOR"),
         )
         .expect("cache");
         let status = ScriptedHttpServer::spawn(503, "{}");

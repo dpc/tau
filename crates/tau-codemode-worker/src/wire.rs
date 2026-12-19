@@ -2,9 +2,9 @@
 //! feed clock.
 use std::io::{self, Read, Write};
 
-use serde::{Deserialize, Serialize};
+use ciborium_ll::{Decoder, Header};
+use serde::Serialize;
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use crate::watchdog::FeedBudget;
 use crate::write_frame;
@@ -12,14 +12,52 @@ use crate::write_frame;
 const MAX_REQUEST: usize = 200 * 1024;
 const MAX_CONTROL_REPLY: usize = 200 * 1024;
 const MAX_EVENT_REPLY: usize = 6656 * 1024;
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Reply<'a> {
-    // Borrow until the event's expanded size or control frame size is checked.
-    #[serde(borrow)]
-    Ok(&'a RawValue),
-    Error(&'a RawValue),
-    Interrupt(bool),
+fn pull(bytes: &mut &[u8]) -> io::Result<Header> {
+    Decoder::from(bytes)
+        .pull()
+        .map_err(|_| io::Error::other("invalid host CBOR header"))
+}
+
+/// Parse the single-entry envelope without materializing its value.
+fn envelope<'a>(bytes: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    if pull(bytes)? != Header::Map(Some(1)) {
+        return Err(io::Error::other("invalid host envelope"));
+    }
+    let Header::Text(Some(len)) = pull(bytes)? else {
+        return Err(io::Error::other("invalid host reply tag"));
+    };
+    bytes
+        .split_off(..len)
+        .ok_or_else(|| io::Error::other("short host reply tag"))
+}
+
+/// Host replies are definite-length CBOR maps emitted from JSON-shaped
+/// values. Inspect headers in place; even a tiny array can expand to tens
+/// of thousands of arena nodes. Skip text without copying it.
+fn slots(bytes: &mut &[u8], depth: usize) -> io::Result<usize> {
+    let header = pull(bytes)?;
+    let count = match header {
+        Header::Text(Some(len)) => {
+            *bytes = bytes
+                .get(len..)
+                .ok_or_else(|| io::Error::other("short reply string"))?;
+            return Ok(2);
+        }
+        Header::Array(Some(len)) => len,
+        Header::Map(Some(len)) => len.saturating_mul(2),
+        Header::Positive(_) | Header::Negative(_) | Header::Float(_) | Header::Simple(_) => {
+            return Ok(1);
+        }
+        _ => return Err(io::Error::other("unexpected host CBOR item")),
+    };
+    if 127 <= depth || bytes.len() < count {
+        return Err(io::Error::other("invalid host container"));
+    }
+    let mut total = 1;
+    for _ in 0..count {
+        total += slots(bytes, depth + 1)?;
+    }
+    Ok(total)
 }
 
 /// Budgets decoded values while the interpreter is suspended, including the
@@ -43,34 +81,25 @@ impl ReplyBudget {
         size <= self.remaining.min(crate::remaining_memory()) / 4
     }
 
-    /// Conservatively charge strings, containers and their entries before
-    /// decoding. A small JSON frame can expand into thousands of arena nodes.
-    pub(crate) fn charge(&mut self, wire: &[u8]) -> bool {
-        let mut quoted = false;
-        let mut escaped = false;
-        let mut slots = 1;
-        for &byte in wire {
-            if quoted {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    quoted = false;
-                }
-            } else {
-                quoted = byte == b'"';
-                slots += usize::from(matches!(byte, b'"' | b'{' | b'[' | b':' | b','));
-            }
+    /// Charge the entire successful event before materializing it. Control
+    /// errors and interrupts take precedence even with no budget left.
+    fn charge(&mut self, wire: &[u8]) -> io::Result<bool> {
+        if wire == [0xf6] {
+            return Ok(true);
+        } // Null: drained selection.
+        let mut rest = wire;
+        let slots = slots(&mut rest, 1)?;
+        if !rest.is_empty() {
+            return Err(io::Error::other("trailing host payload"));
         }
-        // Allow for simultaneous JSON, value arena and interpreter storage,
+        // Allow for simultaneous CBOR, value arena and interpreter storage,
         // geometric container growth, and the envelope/class nodes.
         let cost = 4096 + slots * 512 + wire.len() * 4;
         let Some(remaining) = self.remaining.checked_sub(cost) else {
-            return false;
+            return Ok(false);
         };
         self.remaining = remaining;
-        true
+        Ok(true)
     }
 }
 
@@ -83,7 +112,7 @@ pub(crate) enum Failure {
 
 pub(crate) fn encode(request: &impl Serialize) -> Result<Vec<u8>, String> {
     let mut bytes = FrameBuffer(Vec::new());
-    serde_json::to_writer(&mut bytes, request).map_err(|error| error.to_string())?;
+    ciborium::into_writer(request, &mut bytes).map_err(|error| error.to_string())?;
     Ok(bytes.0)
 }
 
@@ -111,24 +140,28 @@ pub(crate) fn receive(
     let Some(reply) = reply else {
         return Ok(Err(Failure::Memory));
     };
-    let result = match serde_json::from_slice(&reply)? {
-        Reply::Error(message) => {
-            if reply.len() > MAX_CONTROL_REPLY {
-                return Err(io::Error::other("oversized host error"));
-            }
-            Err(Failure::Host(serde_json::from_str(message.get())?))
-        }
-        Reply::Interrupt(true) => Err(Failure::Interrupt),
-        Reply::Interrupt(false) => return Err(io::Error::other("invalid host interrupt reply")),
-        Reply::Ok(value) => {
-            let json = value.get();
-            // A drained selection returns null without consuming an event.
-            if json != "null" && replies.is_some_and(|budget| !budget.charge(json.as_bytes())) {
+    let mut bytes = reply.as_slice();
+    let result = match envelope(&mut bytes)? {
+        b"error" if reply.len() <= MAX_CONTROL_REPLY => Err(Failure::Host(
+            ciborium::from_reader(&mut bytes).map_err(io::Error::other)?,
+        )),
+        b"interrupt" if bytes == [0xf5] => return Ok(Err(Failure::Interrupt)),
+        b"ok" => {
+            if let Some(budget) = replies
+                && !budget.charge(bytes)?
+            {
                 return Ok(Err(Failure::Memory));
             }
-            Ok(serde_json::from_str(json)?)
+            Ok(
+                ciborium::de::from_reader_with_recursion_limit(&mut bytes, 127)
+                    .map_err(io::Error::other)?,
+            )
         }
+        _ => return Err(io::Error::other("invalid host reply")),
     };
+    if !bytes.is_empty() {
+        return Err(io::Error::other("trailing host reply"));
+    }
     Ok(result)
 }
 
@@ -162,7 +195,7 @@ fn read_reply(input: &mut impl Read, replies: Option<&ReplyBudget>) -> io::Resul
     Ok(Some(body))
 }
 
-/// A writer that enforces the frame bound before buffering the JSON.
+/// A writer that enforces the frame bound before buffering the CBOR.
 struct FrameBuffer(Vec<u8>);
 
 impl Write for FrameBuffer {

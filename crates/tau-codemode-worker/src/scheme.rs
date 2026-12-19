@@ -74,13 +74,18 @@ fn main() -> io::Result<()> {
             Delivery::Conversation(text) if result.is_ok() => (None, Some(text)),
             _ => (None, None),
         };
-        let frame = serde_json::to_vec(&Outcome {
-            implicit_wait: host.implicit_wait,
-            printed,
-            result,
-            finish,
-            print_user,
-        })?;
+        let mut frame = Vec::new();
+        ciborium::into_writer(
+            &Outcome {
+                implicit_wait: host.implicit_wait,
+                printed,
+                result,
+                finish,
+                print_user,
+            },
+            &mut frame,
+        )
+        .map_err(io::Error::other)?;
         budget.pause()?;
         write_frame(&mut output, &frame)?;
     }

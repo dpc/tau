@@ -1709,7 +1709,7 @@ fn v2_no_context_lane_binding_requires_the_unique_retained_child() {
     assert_eq!(state.lane_cursors, [0, 0, 0]);
 
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let checkpoint = tempdir.path().join("cursor.json");
+    let checkpoint = tempdir.path().join("cursor.cbor");
     let mut sole = FakeState::default();
     sole.scenario = Some(ScenarioConfig::V2(v2_action(ScenarioActionV2::Text {
         user_text: "next".to_owned(),
@@ -1782,7 +1782,7 @@ fn v2_agent_start_runtime_mismatches_leave_state_unconsumed() {
     let call = scenario.lanes[0].actions[0].clone();
     let result = scenario.lanes[0].actions[1].clone();
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let checkpoint = tempdir.path().join("cursor.json");
+    let checkpoint = tempdir.path().join("cursor.cbor");
     let mut call_state = FakeState::default();
     call_state.scenario = Some(ScenarioConfig::V2(scenario.clone()));
     call_state.lane_cursors = vec![0];
@@ -1863,7 +1863,7 @@ fn v2_dummy_mismatch_leaves_cursor_and_binding_unconsumed() {
     state.scenario = Some(ScenarioConfig::V2(scenario));
     state.lane_cursors = vec![0];
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let checkpoint = tempdir.path().join("cursor.json");
+    let checkpoint = tempdir.path().join("cursor.cbor");
     state.checkpoint = Some(checkpoint.clone());
     let mut prompt = tau_proto::AgentPromptCreated {
         response_schema: None,
@@ -1931,7 +1931,8 @@ fn v2_dummy_mismatch_leaves_cursor_and_binding_unconsumed() {
     assert_eq!(state.lane_cursors, [1]);
     assert_eq!(state.agent_lanes.get(&prompt.agent_id), Some(&0));
     let bytes = std::fs::read(&checkpoint).expect("checkpoint committed");
-    let saved: CursorCheckpoint = serde_json::from_slice(&bytes).expect("checkpoint decodes");
+    let saved: CursorCheckpoint =
+        tau_proto::decode_message_from_slice(&bytes).expect("checkpoint decodes");
     assert_eq!(saved.cursors, [1]);
     assert_eq!(saved.agent_lanes.len(), 1);
 }
@@ -2313,7 +2314,7 @@ fn optional_barrier_consumes_exact_late_and_coalesced_spans() {
         tempdir: &tempfile::TempDir,
         suffix: &str,
     ) -> (FakeState, std::path::PathBuf, std::path::PathBuf) {
-        let checkpoint = tempdir.path().join(format!("{suffix}-cursor.json"));
+        let checkpoint = tempdir.path().join(format!("{suffix}-cursor.cbor"));
         let trace_path = tempdir.path().join(format!("{suffix}-trace"));
         let mut state = FakeState::default();
         state.scenario = Some(ScenarioConfig::V2(scenario()));
@@ -2327,7 +2328,7 @@ fn optional_barrier_consumes_exact_late_and_coalesced_spans() {
 
     fn checkpoint_cursor(path: &std::path::Path) -> usize {
         let checkpoint: CursorCheckpoint =
-            serde_json::from_slice(&std::fs::read(path).expect("read checkpoint"))
+            tau_proto::decode_message_from_slice(&std::fs::read(path).expect("read checkpoint"))
                 .expect("decode checkpoint");
         checkpoint.cursors[0]
     }
@@ -2959,14 +2960,14 @@ fn v2_checkpoint_rejects_changed_scenario_and_invalid_bindings() {
         response: "one".to_owned(),
     });
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let checkpoint_path = tempdir.path().join("cursor.json");
+    let checkpoint_path = tempdir.path().join("cursor.cbor");
     let changed = v2_action(ScenarioActionV2::Text {
         user_text: "different".to_owned(),
         response: "different".to_owned(),
     });
     std::fs::write(
         &checkpoint_path,
-        serde_json::to_vec(&CursorCheckpoint {
+        tau_proto::encode_message_to_vec(&CursorCheckpoint {
             scenario: changed,
             cursors: vec![0],
             agent_lanes: Vec::new(),
@@ -2983,7 +2984,7 @@ fn v2_checkpoint_rejects_changed_scenario_and_invalid_bindings() {
 
     std::fs::write(
         &checkpoint_path,
-        serde_json::to_vec(&CursorCheckpoint {
+        tau_proto::encode_message_to_vec(&CursorCheckpoint {
             scenario: scenario.clone(),
             cursors: vec![0],
             agent_lanes: vec![AgentLaneCheckpoint {
@@ -3015,7 +3016,7 @@ fn v2_checkpoint_rejects_changed_scenario_and_invalid_bindings() {
     for cursors in [Vec::new(), vec![2]] {
         std::fs::write(
             &checkpoint_path,
-            serde_json::to_vec(&CursorCheckpoint {
+            tau_proto::encode_message_to_vec(&CursorCheckpoint {
                 scenario: scenario.clone(),
                 cursors,
                 agent_lanes: Vec::new(),
@@ -3034,7 +3035,7 @@ fn v2_checkpoint_rejects_changed_scenario_and_invalid_bindings() {
     let duplicate_agent = tau_proto::AgentId::parse("agent").expect("valid agent id");
     std::fs::write(
         &checkpoint_path,
-        serde_json::to_vec(&CursorCheckpoint {
+        tau_proto::encode_message_to_vec(&CursorCheckpoint {
             scenario: scenario.clone(),
             cursors: vec![0],
             agent_lanes: vec![
@@ -3065,7 +3066,7 @@ fn v2_checkpoint_rejects_changed_scenario_and_invalid_bindings() {
 fn v2_checkpoint_bounds_and_correlates_child_bindings() {
     let scenario = agent_start_scenario();
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let checkpoint_path = tempdir.path().join("cursor.json");
+    let checkpoint_path = tempdir.path().join("cursor.cbor");
     let parent = tau_proto::AgentId::parse("parent").expect("parent id");
     let child = tau_proto::AgentId::parse("child").expect("child id");
     let base = || CursorCheckpoint {
@@ -3084,7 +3085,7 @@ fn v2_checkpoint_bounds_and_correlates_child_bindings() {
     let write = |checkpoint: &CursorCheckpoint| {
         std::fs::write(
             &checkpoint_path,
-            serde_json::to_vec(checkpoint).expect("checkpoint serializes"),
+            tau_proto::encode_message_to_vec(checkpoint).expect("checkpoint serializes"),
         )
         .expect("write checkpoint");
     };
@@ -3165,7 +3166,7 @@ fn v2_checkpoint_bounds_and_correlates_child_bindings() {
 fn v2_checkpoint_restores_two_ordered_children_for_one_parent() {
     let scenario = two_agent_start_scenario();
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    let checkpoint_path = tempdir.path().join("cursor.json");
+    let checkpoint_path = tempdir.path().join("cursor.cbor");
     let parent = tau_proto::AgentId::parse("parent").expect("parent id");
     let first = tau_proto::AgentId::parse("first-child").expect("first child id");
     let second = tau_proto::AgentId::parse("second-child").expect("second child id");
@@ -3192,7 +3193,7 @@ fn v2_checkpoint_restores_two_ordered_children_for_one_parent() {
     let write = |checkpoint: &CursorCheckpoint| {
         std::fs::write(
             &checkpoint_path,
-            serde_json::to_vec(checkpoint).expect("checkpoint serializes"),
+            tau_proto::encode_message_to_vec(checkpoint).expect("checkpoint serializes"),
         )
         .expect("write checkpoint");
     };

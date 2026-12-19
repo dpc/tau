@@ -153,7 +153,7 @@ provider tokenization, upstream receipt, eligibility, or cache residency. A
 chained suffix without all required captured objects remains unavailable rather
 than being reconstructed as a full prefix.
 
-`--index PATH` replaces one disposable JSON index through an owner-private sibling
+`--index PATH` replaces one disposable CBOR index through an owner-private sibling
 temporary file and rename, without fsync. The index retains the same random keyed
 BLAKE3 key on later invocations at that exact path plus fixed-size structural
 evidence; it contains no request bodies or raw provider/cache identifiers. It is
@@ -161,7 +161,7 @@ still private linkable workload data. Existing indexes must be regular,
 owner-private, matching-build files and fit one quarter of the configured memory
 budget. Invalid, shared, symlinked, oversized, or revision-skewed indexes fail
 closed. Tau does not discover, retain, or delete these explicit exports; delete
-them manually.
+them manually. To rebuild an old JSON index, remove it or choose a fresh path.
 
 Shared `--since` and `--until` bounds require absolute RFC3339 timestamps and
 are inclusive. `--model`, `--operation`, and `--attempt` select only directly

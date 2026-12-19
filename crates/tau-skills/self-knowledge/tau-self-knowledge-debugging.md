@@ -30,7 +30,7 @@ Tau follows XDG directories. Linux defaults:
   - `lock`: flock while loaded for writing.
 - Runtime: `${XDG_RUNTIME_DIR}/tau/harnesses/` or `/tmp/tau-$USER/harnesses/`
   - `sockets/<session-key>.sock`: one immutable session's socket.
-  - `claims/<session-key>.lock`: lifetime flock. Its JSON and PID are diagnostic;
+  - `claims/<session-key>.lock`: lifetime flock. Its CBOR record is diagnostic;
     the full BLAKE3 session key determines routing.
 
 ## Runtime discovery from supervised components

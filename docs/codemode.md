@@ -494,8 +494,7 @@ replaces the body with an omission notice and returns the receipt, including
 `partial_changes`, if it fits. If a projected terminal result exceeds its
 applicable limit, the harness returns an error rather than a partial value.
 
-The worker accepts event replies up to 6,656 KiB, allowing for JSON escaping
-and reply fields. Control replies have a separate 200 KiB cap. These transport
+The worker accepts CBOR event replies up to 6,656 KiB. Control replies have a separate 200 KiB cap. These transport
 limits are separate from the selected-value and queue budgets.
 
 The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator

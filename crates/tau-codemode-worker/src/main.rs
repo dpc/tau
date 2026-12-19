@@ -1,7 +1,7 @@
 //! One ephemeral Monty REPL per process. Only the parent speaks on stdio;
 //! Python output goes into the response, never into the framing stream.
 //! Each feed is UTF-8 source prefixed by a big-endian u32 byte count. Its
-//! outcome is length-prefixed JSON, as are any host exchanges while it runs.
+//! outcome is length-prefixed CBOR, as are any host exchanges while it runs.
 //! An ordinary exception retains the mutated
 //! REPL. Child exit retires it; a supervisor must reap the child, discard any
 //! incomplete frame, and never replay a snippet to reconstruct its globals.
@@ -160,13 +160,18 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
             host_bridge::Delivery::Conversation(text) if result.is_ok() => (None, Some(text)),
             _ => (None, None),
         };
-        let frame = serde_json::to_vec(&Outcome {
-            implicit_wait: false,
-            printed,
-            finish,
-            print_user,
-            result,
-        })?;
+        let mut frame = Vec::new();
+        ciborium::into_writer(
+            &Outcome {
+                implicit_wait: false,
+                printed,
+                finish,
+                print_user,
+                result,
+            },
+            &mut frame,
+        )
+        .map_err(io::Error::other)?;
         budget.pause()?;
         write_frame(&mut output, &frame)?;
     }

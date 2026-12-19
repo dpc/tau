@@ -30,7 +30,7 @@ fn run(snippets: &[&str]) -> Vec<Value> {
     let mut replies = Vec::new();
     while !bytes.is_empty() {
         let size = u32::from_be_bytes(bytes[..4].try_into().expect("frame header")) as usize;
-        replies.push(serde_json::from_slice(&bytes[4..4 + size]).expect("framed outcome"));
+        replies.push(ciborium::from_reader(&bytes[4..4 + size]).expect("framed outcome"));
         bytes = &bytes[4 + size..];
     }
     replies
@@ -383,7 +383,7 @@ keep"#,
         call(&mut worker, "echo", id);
     }
     // Each valid frame fits, but the dense arrays expand in the VM.
-    let dense = json!({"ok":{"result":vec![0; 50_000]}}).to_string();
+    let dense = json!({"ok":{"result":vec![0; 50_000]}});
     for id in 1..=32 {
         let frame = worker.recv();
         if frame.get("host").is_none() {
@@ -397,8 +397,8 @@ keep"#,
             return;
         }
         assert_eq!(frame["host"]["terminals"][0], id);
-        worker.send(&json!({"ok":[id,false]}).to_string());
-        worker.send(&dense);
+        worker.reply(&json!({"ok":[id,false]}));
+        worker.reply(&dense);
     }
     panic!("expected MemoryError");
 }
@@ -542,7 +542,7 @@ cleaned"#,
     );
     // Longer than both Monty's execution limit and the outer watchdog.
     thread::sleep(Duration::from_millis(3200));
-    worker.send(r#"{"interrupt":true}"#);
+    worker.reply(&json!({"interrupt":true}));
     assert_eq!(
         worker.recv(),
         json!({"printed":"before\ncaught\nfinally\n","result":{"Ok":"True"}})
@@ -646,29 +646,27 @@ for step in range(100):
             break;
         }
         assert_eq!(frame, json!({"host":{"op":"pending_calls"}}));
-        worker.send(r#"{"ok":[]}"#);
+        worker.reply(&json!({"ok":[]}));
     }
     worker.send("17");
     assert_eq!(worker.recv()["result"], json!({"Ok":"17"}));
 }
 
 #[test]
-fn escaped_event_fits_at_reply_limit() {
+fn event_fits_at_reply_limit() {
     let mut worker = Session::start();
-    let mut reply = json!({"ok":{"result":"\u{1}".repeat(1024 * 1024)}}).to_string();
-    let padding = 6656 * 1024 - reply.len();
-    reply.insert_str(reply.len() - 3, &"a".repeat(padding));
+    let event = |size| common::encode(&json!({"ok":{"result":"a".repeat(size)}}));
+    let size = 6656 * 1024 - (event(65536).len() - 65536);
+    let reply = event(size);
+    assert_eq!(reply.len(), 6656 * 1024);
     worker.send("len(await tools.echo())");
     call(&mut worker, "echo", 1);
     worker.exchange(
         json!({"op":"resolve","terminals":[1],"updates":[]}),
         json!({"ok":[1,false]}),
     );
-    worker.send(&reply);
-    assert_eq!(
-        worker.recv()["result"],
-        json!({"Ok":(1024*1024+padding).to_string()})
-    );
+    worker.frame(&reply);
+    assert_eq!(worker.recv()["result"], json!({"Ok":size.to_string()}));
 }
 
 #[test]
@@ -701,6 +699,46 @@ fn progress_charges_dense_values_and_drains_large_frames_under_pressure() {
     worker.send("a = None\nlen((await next_update(1))['update'])");
     resolve(&mut worker, &[], &[1], 1, true, large);
     assert_eq!(worker.recv()["result"], json!({"Ok":"1048576"}));
+}
+
+#[test]
+fn event_preserves_integer_bounds_and_unicode() {
+    let mut worker = Session::start();
+    worker.send("a, b, text = await tools.echo()\n(a, b, len(text))");
+    call(&mut worker, "echo", 1);
+    resolve(
+        &mut worker,
+        &[1],
+        &[],
+        1,
+        false,
+        json!({"result":[i64::MIN, u64::MAX, "🌱\n\u{0}"]}),
+    );
+    assert_eq!(
+        worker.recv()["result"],
+        json!({"Ok":"(-9223372036854775808, 18446744073709551615, 3)"})
+    );
+}
+
+#[test]
+fn malformed_event_retires_worker() {
+    let event = common::encode(&json!({"ok":{"update":42}}));
+    let deep = (0..130).fold(json!(null), |inner, _| json!([inner]));
+    for invalid in [
+        [&event[..], &[0xf6]].concat(),
+        event[..event.len() - 1].to_vec(),
+        common::encode(&json!({"ok":deep})),
+        br#"{"ok":null}"#.to_vec(),
+    ] {
+        let mut worker = Session::start();
+        worker.send("await next_update(1)");
+        worker.exchange(
+            json!({"op":"resolve","terminals":[],"updates":[1]}),
+            json!({"ok":[1,true]}),
+        );
+        worker.frame(&invalid);
+        assert!(!worker.child.wait().expect("worker exited").success());
+    }
 }
 
 #[test]
@@ -794,13 +832,13 @@ fn invalid_or_duplicate_finish_disarms_even_when_caught() {
 }
 
 #[test]
-fn finish_and_display_fit_host_frame_at_maximum_json_expansion() {
+fn finish_and_display_fit_host_frame_with_control_characters() {
     let mut worker = Session::start();
     worker.send("finish('\\x00' * 16384)\n'\\x00' * 16384");
     let reply = worker.recv();
     assert_eq!(reply["finish"], "\0".repeat(16384));
     assert_eq!(reply["result"]["Ok"], "\0".repeat(16384));
-    assert!(serde_json::to_vec(&reply).expect("JSON outcome").len() <= 200 * 1024);
+    assert!(common::encode(&reply).len() <= 200 * 1024);
 }
 
 #[test]

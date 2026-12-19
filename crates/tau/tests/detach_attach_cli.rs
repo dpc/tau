@@ -132,7 +132,8 @@ impl TestEnvironment {
                         path.extension()
                             .is_some_and(|extension| extension == "lock")
                             && std::fs::read(path).ok().is_some_and(|bytes| {
-                                serde_json::from_slice::<serde_json::Value>(&bytes).is_ok()
+                                tau_proto::decode_message_from_slice::<serde_json::Value>(&bytes)
+                                    .is_ok()
                             })
                     })
             });
@@ -2246,7 +2247,7 @@ fn owned_cli_detaches_and_repeatedly_reattaches_to_same_daemon() {
     let metadata = environment.wait_for_metadata();
     environment.wait_for_ready_uis(1);
     let metadata_value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&metadata).expect("read metadata"))
+        tau_proto::decode_message_from_slice(&std::fs::read(&metadata).expect("read metadata"))
             .expect("parse metadata");
     let session_id = metadata_value["session_id"]
         .as_str()
@@ -2261,7 +2262,7 @@ fn owned_cli_detaches_and_repeatedly_reattaches_to_same_daemon() {
     let observed_session_id = session_id.clone();
     let metadata_reader = std::thread::spawn(move || {
         let initial = std::fs::read(&observed_metadata).expect("initial live daemon metadata");
-        serde_json::from_slice::<serde_json::Value>(&initial)
+        tau_proto::decode_message_from_slice::<serde_json::Value>(&initial)
             .expect("initial live daemon metadata is complete");
         reader_ready_tx
             .send(())
@@ -2269,8 +2270,8 @@ fn owned_cli_detaches_and_repeatedly_reattaches_to_same_daemon() {
         while stop_reader_rx.try_recv().is_err() {
             let encoded =
                 std::fs::read(&observed_metadata).expect("live daemon metadata remains readable");
-            let value: serde_json::Value =
-                serde_json::from_slice(&encoded).expect("live daemon metadata remains complete");
+            let value: serde_json::Value = tau_proto::decode_message_from_slice(&encoded)
+                .expect("live daemon metadata remains complete");
             assert_eq!(value["session_id"], observed_session_id);
             std::thread::yield_now();
         }
@@ -2343,7 +2344,7 @@ fn session_discovery_crosses_pid_and_proc_namespaces() {
     let claim = environment.wait_for_metadata();
     environment.wait_for_ready_uis(1);
     let claim_value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&claim).expect("read runtime claim"))
+        tau_proto::decode_message_from_slice(&std::fs::read(&claim).expect("read runtime claim"))
             .expect("parse runtime claim");
     let session_id = claim_value["session_id"]
         .as_str()
@@ -2414,7 +2415,8 @@ fn owned_cli_eof_stops_daemon_and_removes_discovery_pair() {
     let mut owner = PtyChild::spawn(environment.command());
     let claim = environment.wait_for_metadata();
     let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&claim).expect("claim")).expect("claim JSON");
+        tau_proto::decode_message_from_slice(&std::fs::read(&claim).expect("claim"))
+            .expect("claim CBOR");
     let session_id = value["session_id"].as_str().expect("session");
     environment.wait_for_ready_uis(1);
     let socket = environment.socket_for_claim(&claim);
@@ -2438,7 +2440,8 @@ fn owned_cli_quit_and_q_stop_the_session() {
         let mut owner = PtyChild::spawn(environment.command());
         let claim = environment.wait_for_metadata();
         let value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&claim).expect("claim")).expect("claim JSON");
+            tau_proto::decode_message_from_slice(&std::fs::read(&claim).expect("claim"))
+                .expect("claim CBOR");
         let session_id = value["session_id"].as_str().expect("session");
         let socket = environment.socket_for_claim(&claim);
         environment.wait_for_ready_uis(1);
@@ -2458,7 +2461,8 @@ fn creator_quit_survives_until_last_attached_ui_quits() {
     let claim = environment.wait_for_metadata();
     let socket = environment.socket_for_claim(&claim);
     let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&claim).expect("claim")).expect("claim JSON");
+        tau_proto::decode_message_from_slice(&std::fs::read(&claim).expect("claim"))
+            .expect("claim CBOR");
     let session_id = value["session_id"].as_str().expect("session");
     environment.wait_for_ready_uis(1);
     let mut command = environment.command();

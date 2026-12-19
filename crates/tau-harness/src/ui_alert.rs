@@ -79,9 +79,9 @@ impl UiAlertListener {
 
     /// Read one available alert without waiting on the renderer thread.
     pub fn try_recv(&self) -> Option<UiAlert> {
-        let mut buf = [0; 4096];
+        let mut buf = [0; 4097];
         let len = self.socket.recv(&mut buf).ok()?;
-        serde_json::from_slice(buf.get(..len)?).ok()
+        tau_proto::decode_message_from_slice(buf[..4096].get(..len)?).ok()
     }
 }
 
@@ -157,7 +157,7 @@ fn broadcast(directory: &Path, socket: &UnixDatagram, alert: &UiAlert) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
-    let Ok(payload) = serde_json::to_vec(alert) else {
+    let Ok(payload) = tau_proto::encode_message_to_vec(alert) else {
         return;
     };
     for entry in entries.flatten() {

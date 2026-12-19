@@ -23,8 +23,8 @@ pub(super) fn resolve(
         got.sort();
         assert_eq!(got, expected, "{frame}");
     }
-    s.send(&json!({"ok":[handle,update]}).to_string());
-    s.send(&json!({"ok":event}).to_string());
+    s.reply(&json!({"ok":[handle,update]}));
+    s.reply(&json!({"ok":event}));
 }
 
 #[test]
@@ -224,8 +224,8 @@ fn full_interest_boundary_and_cancel_slot() {
                 .len(),
             n
         );
-        s.send(&json!({"ok":[n,true]}).to_string());
-        s.send("{\"ok\":null}");
+        s.reply(&json!({"ok":[n,true]}));
+        s.reply(&json!({"ok":null}));
         n -= 1;
     }
 }
@@ -239,8 +239,8 @@ fn oversubscribed_interest_never_overflows_a_frame() {
         .as_array()
         .expect("resolver window");
     assert_eq!(updates.len(), 4096);
-    s.send(&json!({"ok":[updates[0],true]}).to_string());
-    s.send(&json!({"ok":{"invalid":"unknown handle"}}).to_string());
+    s.reply(&json!({"ok":[updates[0],true]}));
+    s.reply(&json!({"ok":{"invalid":"unknown handle"}}));
     assert!(
         s.recv()["result"]["Err"]
             .as_str()
@@ -304,7 +304,7 @@ finally:
             if media { "print_image" } else { "resolve" },
             "{req}"
         );
-        s.send(r#"{"interrupt":true}"#);
+        s.reply(&json!({"interrupt":true}));
         let out = s.recv();
         assert!(
             out["result"]["Err"]

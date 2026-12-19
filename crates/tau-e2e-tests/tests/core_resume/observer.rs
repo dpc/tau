@@ -466,7 +466,8 @@ pub(super) fn discover_daemon(
                 let Ok(bytes) = std::fs::read(&path) else {
                     continue;
                 };
-                let Ok(metadata) = serde_json::from_slice::<RuntimeMetadata>(&bytes) else {
+                let Ok(metadata) = tau_proto::decode_message_from_slice::<RuntimeMetadata>(&bytes)
+                else {
                     continue;
                 };
                 if expected_session.is_none_or(|expected| expected == &metadata.session_id) {

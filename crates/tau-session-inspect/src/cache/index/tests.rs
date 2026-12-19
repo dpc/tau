@@ -35,9 +35,14 @@ fn producer_evidence(key: &FingerprintKey) -> (ExactRequest, ExactResponse) {
 /// Rewrites one committed index value without changing its private mode.
 fn mutate_committed_index(path: &Path, mutate: impl FnOnce(&mut Value)) {
     let mut value: Value =
-        serde_json::from_slice(&std::fs::read(path).expect("read index")).expect("parse index");
+        tau_proto::decode_message_from_slice(&std::fs::read(path).expect("read index"))
+            .expect("parse index");
     mutate(&mut value);
-    std::fs::write(path, serde_json::to_vec(&value).expect("encode index")).expect("rewrite index");
+    std::fs::write(
+        path,
+        tau_proto::encode_message_to_vec(&value).expect("encode index"),
+    )
+    .expect("rewrite index");
 }
 
 /// A committed index is mode-private, reopens with the same key, and marks
@@ -194,4 +199,31 @@ fn index_rejects_shared_permissions_and_symlinks() {
             .expect("reject symlink"),
         "cache_index_unreadable"
     );
+}
+
+/// An explicit index must be discarded by the operator, never silently
+/// replaced when its framing, field identity or format is invalid.
+#[test]
+fn index_rejects_duplicate_fields_trailing_data_and_json() {
+    let root = tempfile::tempdir().expect("directory");
+    let path = root.path().join("cache.index");
+    let state = IndexState::open(&path, "build", 1024 * 1024).expect("new index");
+    state.commit("build", &[], &[]).expect("commit");
+    let bytes = std::fs::read(&path).expect("read");
+    let index: IndexFile = tau_proto::decode_message_from_slice(&bytes).expect("decode");
+    let mut duplicate = bytes.clone();
+    duplicate[0] += 1;
+    duplicate.extend_from_slice(b"\x6eschema_version\x00");
+    for bad in [
+        duplicate,
+        [&bytes[..], &[0xf6]].concat(),
+        serde_json::to_vec(&index).expect("old format"),
+    ] {
+        std::fs::write(&path, &bad).expect("replace");
+        assert!(matches!(
+            IndexState::open(&path, "build", 1024 * 1024),
+            Err("cache_index_malformed")
+        ));
+        assert_eq!(std::fs::read(&path).expect("read"), bad);
+    }
 }

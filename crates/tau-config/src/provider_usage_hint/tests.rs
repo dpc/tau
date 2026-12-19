@@ -105,10 +105,19 @@ fn sidecar_roundtrip_and_corruption_are_best_effort() {
         }
     }
     let path = hint_path(temp.path(), &provider("a"));
+    let mut trailing = std::fs::read(&path).expect("saved sidecar");
+    trailing.push(0xf6);
     for content in [
-        b"{".as_slice(),
-        br#"{"version":99,"provider":"a","windows":[]}"#,
-        br#"{"version":1,"provider":"b","windows":[]}"#,
+        trailing,
+        vec![0xa1],
+        tau_proto::encode_message_to_vec(
+            &serde_json::json!({"version":99,"provider":"a","windows":[]}),
+        )
+        .expect("version"),
+        tau_proto::encode_message_to_vec(
+            &serde_json::json!({"version":1,"provider":"b","windows":[]}),
+        )
+        .expect("other provider"),
     ] {
         std::fs::write(&path, content).expect("corrupt sidecar");
         assert!(ProviderUsageHint::read(temp.path(), &provider("a")).is_none());

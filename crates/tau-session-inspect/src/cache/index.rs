@@ -29,6 +29,7 @@ pub(super) struct IndexState {
 
 /// Closed disposable on-disk representation.
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct IndexFile {
     /// Closed index schema.
     schema: String,
@@ -84,11 +85,8 @@ impl IndexState {
         if bytes.len() as u64 > limit {
             return Err("cache_index_memory_limit");
         }
-        let value = serde_json::from_slice::<super::strict_json::StrictJson>(&bytes)
-            .map_err(|_| "cache_index_malformed")?
-            .0;
         let mut index: IndexFile =
-            serde_json::from_value(value).map_err(|_| "cache_index_malformed")?;
+            tau_proto::decode_message_from_slice(&bytes).map_err(|_| "cache_index_malformed")?;
         if index.schema != "tau.cache_diagnostic.index"
             || index.schema_version != 0
             || index.producer_build != producer_build
@@ -141,8 +139,8 @@ impl IndexState {
             .tempfile_in(parent)
             .map_err(|_| "cache_index_temp_create_failed")?;
         let mut bounded = BoundedWriter::new(temp.as_file_mut(), self.limit);
-        serde_json::to_writer(&mut bounded, &index).map_err(|error| {
-            if error.io_error_kind() == Some(ErrorKind::WriteZero) {
+        tau_proto::encode_message(&mut bounded, &index).map_err(|error| {
+            if matches!(error, ciborium::ser::Error::Io(e) if e.kind() == ErrorKind::WriteZero) {
                 "cache_index_memory_limit"
             } else {
                 "cache_index_write_failed"

@@ -9,6 +9,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -183,7 +184,7 @@ impl OpenRouterProfile {
 }
 
 fn cache_file_path() -> Option<PathBuf> {
-    tau_config::paths::cache_dir(dirs::data_local_dir).map(|dir| dir.join("openrouter_models.json"))
+    tau_config::paths::cache_dir(dirs::data_local_dir).map(|dir| dir.join("openrouter_models.cbor"))
 }
 
 /// Fetch available models from OpenRouter API and cache successful results.
@@ -394,14 +395,17 @@ fn cache_openrouter_models(models: &[ChatCompletionsModel], path: Option<&Path>)
         version: OPENROUTER_MODELS_CACHE_VERSION,
         models: models.to_vec(),
     };
-    if let Ok(bytes) = serde_json::to_vec(&cached) {
+    if let Ok(bytes) = tau_proto::encode_message_to_vec(&cached) {
         let _ = tau_config::atomic::atomic_write_following_symlink(path, &bytes, None);
     }
 }
 
 fn cached_openrouter_models(path: Option<&Path>) -> Option<Vec<ChatCompletionsModel>> {
-    let file = fs::File::open(path?).ok()?;
-    let cached: CachedOpenRouterModels = serde_json::from_reader(file).ok()?;
+    let mut file = BufReader::new(fs::File::open(path?).ok()?);
+    let cached: CachedOpenRouterModels = tau_proto::decode_message(&mut file).ok()?;
+    if !file.fill_buf().ok()?.is_empty() {
+        return None;
+    }
     if cached.version != OPENROUTER_MODELS_CACHE_VERSION || cached.models.is_empty() {
         return None;
     }

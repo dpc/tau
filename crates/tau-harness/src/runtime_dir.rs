@@ -408,7 +408,7 @@ impl SessionClaim {
     /// Publishes bounded diagnostics after the exact responder is ready.
     pub fn publish(&mut self, peer_entrypoint: bool) -> io::Result<()> {
         self.record.peer_entrypoint = peer_entrypoint;
-        let bytes = serde_json::to_vec(&self.record).map_err(io::Error::other)?;
+        let bytes = tau_proto::encode_message_to_vec(&self.record).map_err(io::Error::other)?;
         if bytes.len() as u64 > MAX_CLAIM_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -812,10 +812,10 @@ enum ClaimReadFailure {
     TooLarge,
     /// The decoded schema version is not supported.
     UnsupportedVersion,
-    /// JSON grammar was invalid.
-    JsonSyntax,
-    /// JSON input ended before a complete value was decoded.
-    JsonIncomplete,
+    /// CBOR grammar was invalid.
+    CborSyntax,
+    /// CBOR input ended before a complete value was decoded.
+    CborIncomplete,
     /// Typed deserialization rejected the record.
     ///
     /// Missing fields, wrong types, duplicate fields, and invalid identities
@@ -828,7 +828,7 @@ impl ClaimReadFailure {
     fn is_decode(self) -> bool {
         matches!(
             self,
-            Self::JsonSyntax | Self::JsonIncomplete | Self::TypedData
+            Self::CborSyntax | Self::CborIncomplete | Self::TypedData
         )
     }
 }
@@ -841,15 +841,15 @@ impl std::fmt::Display for ClaimReadFailure {
             Self::Read(kind) => write!(formatter, "read I/O: {kind}"),
             Self::TooLarge => formatter.write_str("record too large"),
             Self::UnsupportedVersion => formatter.write_str("unsupported schema version"),
-            Self::JsonSyntax => formatter.write_str("JSON syntax"),
-            Self::JsonIncomplete => formatter.write_str("incomplete JSON input"),
+            Self::CborSyntax => formatter.write_str("CBOR syntax"),
+            Self::CborIncomplete => formatter.write_str("incomplete CBOR input"),
             Self::TypedData => formatter.write_str("typed schema/data rejection"),
         }
     }
 }
 
 fn read_claim(file: &mut File) -> Result<ClaimRecord, ClaimReadFailure> {
-    use serde_json::error::Category;
+    use ciborium::de::Error;
 
     if file
         .metadata()
@@ -869,13 +869,14 @@ fn read_claim(file: &mut File) -> Result<ClaimRecord, ClaimReadFailure> {
         return Err(ClaimReadFailure::TooLarge);
     }
     let record: ClaimRecord =
-        serde_json::from_slice(&bytes).map_err(|error| match error.classify() {
-            Category::Syntax => ClaimReadFailure::JsonSyntax,
-            Category::Eof => ClaimReadFailure::JsonIncomplete,
-            Category::Data => ClaimReadFailure::TypedData,
-            Category::Io => {
-                ClaimReadFailure::Read(error.io_error_kind().unwrap_or(io::ErrorKind::Other))
-            }
+        tau_proto::decode_message_from_slice(&bytes).map_err(|error| match error {
+            Error::Io(error) => match error.kind() {
+                io::ErrorKind::UnexpectedEof => ClaimReadFailure::CborIncomplete,
+                io::ErrorKind::InvalidData => ClaimReadFailure::CborSyntax,
+                kind => ClaimReadFailure::Read(kind),
+            },
+            Error::Syntax(_) | Error::RecursionLimitExceeded => ClaimReadFailure::CborSyntax,
+            Error::Semantic(..) => ClaimReadFailure::TypedData,
         })?;
     if record.version != CLAIM_VERSION {
         return Err(ClaimReadFailure::UnsupportedVersion);

@@ -375,7 +375,7 @@ impl TauExtension for FakeProvider {
                     .map_err(|error| ClientError::handler(format!("open trace: {error}")))?;
                 writeln!(trace, "scenario={scenario_name} configured")
                     .map_err(|error| ClientError::handler(format!("write trace: {error}")))?;
-                let checkpoint = cx.state_dir().map(|dir| dir.join("scenario-cursor.json"));
+                let checkpoint = cx.state_dir().map(|dir| dir.join("scenario-cursor.cbor"));
                 let restored = cx.config.scenario.restore_state(checkpoint.as_deref())?;
                 let supports_standalone_compaction =
                     cx.config.scenario.enables_standalone_compaction();
@@ -3737,7 +3737,7 @@ finish('"' + result + '"')"#;
         };
         tau_util_fs_err::write(
             &tmp,
-            serde_json::to_vec(&checkpoint)
+            tau_proto::encode_message_to_vec(&checkpoint)
                 .map_err(|error| ClientError::handler(error.to_string()))?,
         )
         .map_err(|error| ClientError::handler(error.to_string()))?;
@@ -5171,7 +5171,7 @@ impl ScenarioConfig {
                         "cursor checkpoint exceeds 65536 bytes",
                     ));
                 }
-                let checkpoint: CursorCheckpoint = serde_json::from_slice(&bytes)
+                let checkpoint: CursorCheckpoint = tau_proto::decode_message_from_slice(&bytes)
                     .map_err(|error| ClientError::handler(format!("decode cursor: {error}")))?;
                 if checkpoint.scenario != *scenario
                     || checkpoint.cursors.len() != scenario.lanes.len()

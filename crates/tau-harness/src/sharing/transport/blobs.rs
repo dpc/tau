@@ -1,5 +1,5 @@
 //! BlobGet: same fixed header as Locate, fresh request proof. Success is
-//! HAVE, u16 BE identity JSON length, identity, u64 BE size, payload, FIN.
+//! HAVE, u16 BE identity CBOR length, identity, u64 BE size, payload, FIN.
 use std::path::PathBuf;
 
 use iroh::endpoint::SendStream;
@@ -94,7 +94,8 @@ impl Catalog {
         };
         let mut header = vec![HAVE];
         if snapshot {
-            let identity = serde_json::to_vec(&descriptor.identity).map_err(|_| ())?;
+            let identity =
+                tau_proto::encode_message_to_vec(&descriptor.identity).map_err(|_| ())?;
             if identity.len() > IDENTITY_LIMIT {
                 return Err(());
             }
@@ -135,9 +136,9 @@ impl Catalog {
         if prelude[0] != HAVE || IDENTITY_LIMIT < len {
             return Err(());
         }
-        let mut json = vec![0; len];
-        rx.read_exact(&mut json).await.map_err(|_| ())?;
-        let identity = serde_json::from_slice(&json).map_err(|_| ())?;
+        let mut identity_bytes = vec![0; len];
+        rx.read_exact(&mut identity_bytes).await.map_err(|_| ())?;
+        let identity = tau_proto::decode_message_from_slice(&identity_bytes).map_err(|_| ())?;
         let mut size = [0; 8];
         rx.read_exact(&mut size).await.map_err(|_| ())?;
         let size = BlobSize::new(u64::from_be_bytes(size)).map_err(|_| ())?;

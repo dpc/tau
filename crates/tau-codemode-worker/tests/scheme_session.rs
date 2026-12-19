@@ -115,7 +115,7 @@ fn wait_pauses_watchdog_interrupts_and_recovers_from_dense_events() {
     w.explicit("(try (wait 1 2 3) (lambda (e) e))");
     assert_eq!(w.recv()["host"]["handle"], 1);
     thread::sleep(Duration::from_millis(3150));
-    w.send(r#"{"ok":{"result":42}}"#);
+    w.reply(&json!({"ok":{"result":42}}));
     w.exchange(json!({"op":"wait","handle":2}), json!({"interrupt":true}));
     assert_eq!(w.recv()["result"]["Ok"], "KeyboardInterrupt");
     w.explicit("(try (wait 3 4) (lambda (e) e))");

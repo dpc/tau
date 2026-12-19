@@ -56,7 +56,7 @@ or `--profile` to use discovery instead of the file named by
 - Runtime: `${XDG_RUNTIME_DIR}/tau/harnesses/` or `/tmp/tau-<uid>/harnesses/`.
 
   - `sockets/<session-key>.sock` — deterministic socket for one immutable session.
-  - `claims/<session-key>.lock` — lifetime claim for that session; diagnostic JSON
+  - `claims/<session-key>.lock` — lifetime claim for that session; diagnostic CBOR
     inside the lock is not routing authority.
 
 Extension stderr under `sessions/<session_id>/logs/` follows whole-session

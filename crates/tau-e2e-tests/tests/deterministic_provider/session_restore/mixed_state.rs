@@ -913,12 +913,12 @@ fn assert_fake_checkpoint(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = fixture
         .harness_state_dir()
-        .join("ext/e2e-fake-provider/scenario-cursor.json");
+        .join("ext/e2e-fake-provider/scenario-cursor.cbor");
     let bytes = std::fs::read(path)?;
     if bytes.len() > MAX_CHECKPOINT_BYTES {
         return Err(format!("S7 fake checkpoint exceeded {MAX_CHECKPOINT_BYTES} bytes").into());
     }
-    let checkpoint: CursorCheckpoint = serde_json::from_slice(&bytes)?;
+    let checkpoint: CursorCheckpoint = tau_proto::decode_message_from_slice(&bytes)?;
     if checkpoint.scenario != *scenario || checkpoint.cursors != expected_cursors {
         return Err(format!(
             "S7 fake checkpoint scenario/cursors changed: {:?}",

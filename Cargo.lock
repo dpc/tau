@@ -1295,6 +1295,8 @@ dependencies = [
 name = "dpc-tau-codemode-worker"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
+ "ciborium-ll",
  "dpc-tau-scheme",
  "monty",
  "monty-alloc",

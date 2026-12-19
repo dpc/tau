@@ -58,7 +58,7 @@ fn hard_limits_retire_only_the_worker() {
             .expect("stdout")
             .read_to_end(&mut out)
             .expect("read reply");
-        // libtest emits a banner. A framed JSON reply would contain a NUL
+        // libtest emits a banner. A framed CBOR reply would contain a NUL
         // header byte.
         assert!(!out.contains(&0), "{mode} published a frame");
     }

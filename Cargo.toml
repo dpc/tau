@@ -117,6 +117,7 @@ blake3 = { version = "1", default-features = false, features = ["std"] }
 bon = { version = "3", default-features = false }
 built = { version = "0.8", default-features = false, features = ["chrono"] }
 ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
+ciborium-ll = "0.2.2"
 clap = { version = "4", default-features = false, features = [
   "color",
   "derive",

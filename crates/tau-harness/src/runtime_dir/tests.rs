@@ -346,12 +346,15 @@ fn contended_claim_scan_rejects_permanently_malformed_record() {
     let _override = override_runtime_dir(root.path());
     let id = session("session-malformed");
     let mut claim = claim_session(root.path(), &id).expect("claim session");
-    claim.file.write_all(b"{").expect("write malformed record");
+    claim
+        .file
+        .write_all(b"\xa1")
+        .expect("write malformed record");
     claim.file.flush().expect("flush malformed record");
 
     assert_eq!(
         list_running_claim_records().expect_err("malformed claim must fail"),
-        ClaimScanFailure::DecodeAfterPublicationGrace(ClaimReadFailure::JsonIncomplete)
+        ClaimScanFailure::DecodeAfterPublicationGrace(ClaimReadFailure::CborIncomplete)
     );
 }
 
@@ -1737,9 +1740,14 @@ fn claim_record_byte_limit_is_inclusive_and_bounded() {
     let _override = override_runtime_dir(root.path());
     let id = session("claim-byte-boundary");
     let mut claim = claim_session(root.path(), &id).expect("claim session");
-    let base = serde_json::to_vec(&claim.record).expect("encode claim");
-    let mut exact = base;
-    exact.resize(MAX_CLAIM_BYTES as usize, b' ');
+    let mut record = claim.record.clone();
+    record.project_root = "a".repeat(256).into();
+    let overhead = tau_proto::encode_message_to_vec(&record)
+        .expect("encode claim")
+        .len()
+        - 256;
+    record.project_root = "a".repeat(MAX_CLAIM_BYTES as usize - overhead).into();
+    let mut exact = tau_proto::encode_message_to_vec(&record).expect("encode exact claim");
     claim.file.set_len(0).expect("truncate claim");
     claim.file.write_all(&exact).expect("write exact claim");
     claim.file.flush().expect("flush exact claim");
@@ -1795,28 +1803,22 @@ fn strict_claim_listing_reports_safe_read_and_decode_causes() {
     let mut version = base.clone();
     version["version"] = serde_json::json!(CLAIM_VERSION + 1);
     let cases = [
+        (vec![0x1c], ClaimReadFailure::CborSyntax),
+        (vec![0xa1], ClaimReadFailure::CborIncomplete),
         (
-            b"{\"private-value-sentinel\":]".to_vec(),
-            ClaimReadFailure::JsonSyntax,
-        ),
-        (
-            b"{\"private-value-sentinel\":".to_vec(),
-            ClaimReadFailure::JsonIncomplete,
-        ),
-        (
-            serde_json::to_vec(&wrong_type).expect("wrong type"),
+            tau_proto::encode_message_to_vec(&wrong_type).expect("wrong type"),
             ClaimReadFailure::TypedData,
         ),
         (
-            serde_json::to_vec(&missing).expect("missing field"),
+            tau_proto::encode_message_to_vec(&missing).expect("missing field"),
             ClaimReadFailure::TypedData,
         ),
         (
-            serde_json::to_vec(&invalid_identity).expect("invalid identity"),
+            tau_proto::encode_message_to_vec(&invalid_identity).expect("invalid identity"),
             ClaimReadFailure::TypedData,
         ),
         (
-            serde_json::to_vec(&version).expect("version"),
+            tau_proto::encode_message_to_vec(&version).expect("version"),
             ClaimReadFailure::UnsupportedVersion,
         ),
         (
@@ -1913,13 +1915,23 @@ fn claim_read_classification_preserves_field_acceptance() {
     let mut claim = claim_session(root.path(), &session("field-acceptance")).expect("claim");
     let mut extended = serde_json::to_value(&claim.record).expect("record value");
     extended["unknown"] = serde_json::json!({"private-value-sentinel": true});
-    let extended = serde_json::to_vec(&extended).expect("extended record");
+    let extended = tau_proto::encode_message_to_vec(&extended).expect("extended record");
     claim.file.write_all(&extended).expect("write extended");
     assert_eq!(read_claim(&mut claim.file), Ok(claim.record.clone()));
 
-    let mut duplicate = serde_json::to_vec(&claim.record).expect("record");
-    duplicate.pop();
-    duplicate.extend_from_slice(b",\"peer_entrypoint\":false}");
+    for invalid in [
+        serde_json::to_vec(&claim.record).expect("old claim"),
+        [&extended[..], &[0xf6]].concat(),
+    ] {
+        claim.file.set_len(0).expect("truncate");
+        claim.file.rewind().expect("rewind");
+        claim.file.write_all(&invalid).expect("write invalid");
+        assert!(read_claim(&mut claim.file).is_err());
+    }
+
+    let mut duplicate = tau_proto::encode_message_to_vec(&claim.record).expect("record");
+    duplicate[0] += 1; // One more map entry.
+    duplicate.extend_from_slice(b"\x6fpeer_entrypoint\xf4");
     claim.file.set_len(0).expect("truncate");
     claim.file.rewind().expect("rewind");
     claim.file.write_all(&duplicate).expect("write duplicate");

@@ -87,7 +87,6 @@ impl Process {
             let mut header = [0; 4];
             self.stream.read_exact(&mut header)?;
             let size = u32::from_be_bytes(header) as usize;
-            // Display and one user string are each 16 KiB, at most 6x escaped.
             if size > 200 * 1024 {
                 return Err(io::Error::other("oversized exec response"));
             }
@@ -99,7 +98,13 @@ impl Process {
                 Callback { host: super::bridge::Request },
                 Done(Outcome),
             }
-            match serde_json::from_slice(&bytes)? {
+            let mut input = bytes.as_slice();
+            let frame = ciborium::de::from_reader_with_recursion_limit(&mut input, 128)
+                .map_err(io::Error::other)?;
+            if !input.is_empty() {
+                return Err(io::Error::other("trailing exec response"));
+            }
+            match frame {
                 Frame::Done(done) => {
                     if (done.finish.is_some() && done.print_user.is_some())
                         || ((done.finish.is_some() || done.print_user.is_some())
@@ -131,21 +136,21 @@ impl Process {
                             .filter(|v| v.len() == 3)
                             .ok_or_else(|| io::Error::other("invalid resolution"))?;
                         let event = fields.pop().expect("resolution body");
-                        let header = serde_json::to_vec(&value)?;
+                        let header =
+                            tau_proto::encode_message_to_vec(&value).map_err(io::Error::other)?;
                         self.stream
                             .write_all(&(header.len() as u32).to_be_bytes())?;
                         self.stream.write_all(&header)?;
                         value = serde_json::json!({"ok":event});
                     }
-                    // Match the worker's host_bridge limits. Only event
-                    // payloads need room for a MiB of text with sixfold JSON
-                    // escaping.
+                    // Match the worker's separate event and control bounds.
                     let limit = if events && value.get("ok").is_some() {
                         6656 * 1024
                     } else {
                         200 * 1024
                     };
-                    let reply = serde_json::to_vec(&value)?;
+                    let reply =
+                        tau_proto::encode_message_to_vec(&value).map_err(io::Error::other)?;
                     if reply.len() > limit {
                         return Err(io::Error::other("oversized exec callback reply"));
                     }

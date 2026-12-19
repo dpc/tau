@@ -1658,12 +1658,12 @@ fn fake_provider_cursor(
 ) -> Result<FakeCursorCheckpoint, Box<dyn std::error::Error>> {
     let path = fixture
         .harness_state_dir()
-        .join("ext/e2e-fake-provider/scenario-cursor.json");
+        .join("ext/e2e-fake-provider/scenario-cursor.cbor");
     let metadata = std::fs::metadata(&path)?;
     if metadata.len() > MAX_FAKE_CURSOR_CHECKPOINT_BYTES {
         return Err("fake-provider cursor checkpoint exceeds its bounded schema".into());
     }
-    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    Ok(tau_proto::decode_message_from_slice(&std::fs::read(path)?)?)
 }
 
 fn initial_live_watch_subscription_id(

@@ -2,6 +2,12 @@ use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
+pub(super) fn encode(value: &Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(value, &mut bytes).expect("encode reply");
+    bytes
+}
+
 /// Drives a production child one frame at a time.
 pub(super) struct Session {
     /// Worker to reap even if an assertion fails.
@@ -28,11 +34,19 @@ impl Session {
         }
     }
 
-    pub(super) fn send(&mut self, frame: &str) {
+    pub(super) fn send(&mut self, source: &str) {
+        self.frame(source.as_bytes());
+    }
+
+    pub(super) fn reply(&mut self, value: &Value) {
+        self.frame(&encode(value));
+    }
+
+    pub(super) fn frame(&mut self, frame: &[u8]) {
         self.input
             .write_all(&(frame.len() as u32).to_be_bytes())
             .expect("frame header");
-        self.input.write_all(frame.as_bytes()).expect("frame body");
+        self.input.write_all(frame).expect("frame body");
     }
 
     pub(super) fn recv(&mut self) -> Value {
@@ -40,12 +54,12 @@ impl Session {
         self.output.read_exact(&mut header).expect("frame header");
         let mut body = vec![0; u32::from_be_bytes(header) as usize];
         self.output.read_exact(&mut body).expect("frame body");
-        serde_json::from_slice(&body).expect("JSON frame")
+        ciborium::from_reader(body.as_slice()).expect("CBOR frame")
     }
 
     pub(super) fn exchange(&mut self, expected: Value, reply: Value) {
         assert_eq!(self.recv(), json!({"host": expected}));
-        self.send(&reply.to_string());
+        self.reply(&reply);
     }
 }
 

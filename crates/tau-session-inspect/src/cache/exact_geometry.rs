@@ -29,6 +29,7 @@ impl FingerprintKey {
 /// Fixed-size private request evidence; no captured body or provider identifier
 /// remains.
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ExactRequest {
     /// Typed durable session attribution.
     pub(super) session: String,
@@ -92,6 +93,7 @@ pub(super) struct ExactRequest {
 /// Fixed-size successful-response identity used only to qualify explicit
 /// chains.
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ExactResponse {
     /// Keyed provider-instance identity.
     pub(super) instance: String,

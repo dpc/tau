@@ -1,7 +1,7 @@
 //! Advisory startup hints, deliberately separate from live quota authority.
 
 use std::fs::{DirBuilder, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -76,7 +76,7 @@ impl ProviderUsageHint {
         if bytes.len() as u64 > MAX_BYTES {
             return None;
         }
-        let hint: Self = serde_json::from_slice(&bytes).ok()?;
+        let hint: Self = tau_proto::decode_message_from_slice(&bytes).ok()?;
         (hint.version == 1 && hint.provider == *provider).then_some(hint)
     }
 
@@ -106,7 +106,7 @@ impl ProviderUsageHint {
         };
         crate::atomic::atomic_write_following_symlink(
             &path,
-            &serde_json::to_vec(self)?,
+            &tau_proto::encode_message_to_vec(self).map_err(io::Error::other)?,
             permissions,
         )
     }
@@ -174,7 +174,7 @@ fn hint_path(state_dir: &Path, provider: &ProviderName) -> PathBuf {
     }
     state_dir
         .join("provider-usage")
-        .join(format!("{name}.json"))
+        .join(format!("{name}.cbor"))
 }
 
 #[cfg(test)]
