@@ -109,7 +109,61 @@ fn navigation_reconciles_usage_from_selected_branch_response() {
     h.shutdown().expect("shutdown");
 }
 
-/// Prompt-anchor reconstruction consumes exact persisted sequences, including
+/// A deferred steer gains its number only after the response gives it a
+/// parent. Listing and rewind must agree on that newly materialized node.
+#[test]
+fn ui_tree_deferred_steer_rewinds_to_response() {
+    let td = TempDir::new().expect("root");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("first".into()))
+        .expect("dispatch");
+    let created = read_nth_prompt_created(&h, 0);
+    let id = created.agent_id;
+    h.publish_prompts_as_steered(
+        &cid,
+        vec![PendingPrompt::user("deferred steer".into())],
+        None,
+    );
+    assert!(!request_test_tree(&mut h, &id).contains("deferred steer"));
+    h.handle_provider_response_finished(provider_text_response(
+        &created.agent_prompt_id,
+        id.clone(),
+        "answer",
+    ))
+    .expect("complete turn");
+    let tree = default_agent_tree(&h);
+    let answer = tree
+        .nodes()
+        .iter()
+        .find(|node| matches!(node.entry, AgentEntry::AssistantResponse { .. }))
+        .expect("response")
+        .id;
+    let listing = request_test_tree(&mut h, &id);
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.trim_start().starts_with("2 ") && line.contains("deferred steer")),
+        "{listing}"
+    );
+    let ui = crate::test_connection_id("steer-ui");
+    connect_test_client(&mut h, "steer-ui", tau_proto::ClientKind::Ui);
+    h.handle_ui_navigate_tree(
+        &ui,
+        tau_proto::UiNavigateTree {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(id.clone()),
+            target: tau_proto::UiTreeNavigationTarget::PromptAnchor(2),
+        },
+    )
+    .expect("rewind");
+    assert_eq!(
+        before_discovery_head(&h, &id, h.selected_head_for_agent(&cid).expect("head")),
+        tau_proto::AgentHead::Node(answer)
+    );
+}
+
+/// Prompt-anchor indexing respects exact persisted sequences, including
 /// raw message facts, and rewinds to the prompt node's exact durable parent.
 #[test]
 fn ui_tree_prompt_anchor_preserves_raw_message_fact_parent_sequence() {
@@ -183,7 +237,6 @@ fn ui_tree_prompt_anchor_preserves_raw_message_fact_parent_sequence() {
         },
     )
     .expect("navigate to first prompt anchor");
-    drive_harness_until_history_complete(&mut h);
     assert_eq!(
         h.agent_runtime.agent_registry.agents[&cid].identity.head,
         Some(message_fact_node),
@@ -753,7 +806,6 @@ fn ui_tree_prompt_anchor_rewinds_before_later_prompt() {
         },
     )
     .expect("navigate before second prompt");
-    drive_harness_until_history_complete(&mut h);
     assert_eq!(
         before_discovery_head(
             &h,

@@ -6339,7 +6339,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
                 output_items: response.output_items.clone().into(),
                 usage: None,
             },
-            false,
+            PromptProvenance::default(),
         );
         tree.indexes
             .assistant_response_nodes_by_event_seq
@@ -6454,7 +6454,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
             },
             usage: None,
         },
-        false,
+        PromptProvenance::default(),
     );
     reused_tree
         .indexes
@@ -6473,7 +6473,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
             },
             usage: None,
         },
-        false,
+        PromptProvenance::default(),
     );
     reused_tree
         .indexes

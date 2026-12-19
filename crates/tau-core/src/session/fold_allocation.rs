@@ -90,7 +90,7 @@ impl AgentTree {
             charge = charge.saturating_add(message_projection_charge(event));
             charge = charge.saturating_add(self.context_allocation_charge(
                 self.head,
-                false,
+                PromptProvenance::default(),
                 &mut additions,
             ));
             return charge.saturating_add(self.node_allocation_charge(additions));
@@ -165,7 +165,11 @@ impl AgentTree {
                     (tau_proto::MAX_TOOL_OUTPUT_UPDATES as usize + 1)
                         .saturating_mul(size_of::<PersistedAgentEventSeq>() * 2),
                 )
-                .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
+                .saturating_add(self.context_allocation_charge(
+                    parent,
+                    PromptProvenance::default(),
+                    &mut additions,
+                ));
             if matches!(
                 event,
                 Event::ProviderToolResult(result)
@@ -228,7 +232,11 @@ impl AgentTree {
                     .saturating_add(map_growth(&self.indexes.passive_context_operations, 1))
                     .saturating_add(owned_value(appended))
                     .saturating_add(prompt_parts_charge(&appended.text, 0))
-                    .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
+                    .saturating_add(self.context_allocation_charge(
+                        parent,
+                        PromptProvenance::default(),
+                        &mut additions,
+                    ));
             }
             Event::AgentPromptSubmitted(prompt) => {
                 charge = charge
@@ -239,8 +247,7 @@ impl AgentTree {
                     ))
                     .saturating_add(self.context_allocation_charge(
                         parent,
-                        prompt.internal_kind
-                            == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion),
+                        PromptProvenance::from_event(&self.agent_id, event),
                         &mut additions,
                     ));
             }
@@ -253,8 +260,7 @@ impl AgentTree {
                     ))
                     .saturating_add(self.context_allocation_charge(
                         parent,
-                        steered.internal_kind
-                            == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion),
+                        PromptProvenance::from_event(&self.agent_id, event),
                         &mut additions,
                     ));
                 // A deferred input has no node and creates no delivery yet;
@@ -280,12 +286,20 @@ impl AgentTree {
                 charge = charge
                     .saturating_add(owned_value(injected))
                     .saturating_add(prompt_parts_charge(&injected.text, 0))
-                    .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
+                    .saturating_add(self.context_allocation_charge(
+                        parent,
+                        PromptProvenance::default(),
+                        &mut additions,
+                    ));
             }
             Event::AgentMessageSent(message) => {
-                charge = charge
-                    .saturating_add(owned_value(message))
-                    .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
+                charge = charge.saturating_add(owned_value(message)).saturating_add(
+                    self.context_allocation_charge(
+                        parent,
+                        PromptProvenance::default(),
+                        &mut additions,
+                    ),
+                );
             }
             Event::AgentMessageReceived(message) => {
                 if let Some(tau_proto::PeerMessageReview::Notice { source, .. }) =
@@ -295,9 +309,13 @@ impl AgentTree {
                         .saturating_add(set_growth(&self.indexes.peer_review_notices, 1))
                         .saturating_add(owned_value(source));
                 }
-                charge = charge
-                    .saturating_add(owned_value(message))
-                    .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
+                charge = charge.saturating_add(owned_value(message)).saturating_add(
+                    self.context_allocation_charge(
+                        parent,
+                        PromptProvenance::default(),
+                        &mut additions,
+                    ),
+                );
                 if let Some(tau_proto::PeerMessageReview::Released { source }) =
                     &message.peer_review
                 {
@@ -571,6 +589,7 @@ impl AgentTree {
                 &self.indexes.assistant_response_nodes_by_observation,
                 additions.responses,
             ))
+            .saturating_add(vec_growth(&self.indexes.prompt_anchors, additions.anchors))
             .saturating_add(set_growth(
                 &self.indexes.background_completion_prompt_nodes,
                 additions.background,
@@ -582,7 +601,7 @@ impl AgentTree {
     fn context_allocation_charge(
         &self,
         parent: Option<NodeId>,
-        background: bool,
+        provenance: PromptProvenance,
         additions: &mut NodeAdditions,
     ) -> usize {
         if self.open_tool_round_applies_to(parent) {
@@ -610,7 +629,7 @@ impl AgentTree {
         }
         additions.nodes = additions.nodes.saturating_add(1);
         additions.context = additions.context.saturating_add(1);
-        additions.background = additions.background.saturating_add(usize::from(background));
+        additions.add_prompt(provenance);
         0
     }
 
@@ -668,12 +687,9 @@ impl AgentTree {
         additions.context = additions
             .context
             .saturating_add(self.pending_context_inputs.len());
-        additions.background = additions.background.saturating_add(
-            self.pending_context_inputs
-                .iter()
-                .filter(|input| input.background_completion_prompt)
-                .count(),
-        );
+        for input in &self.pending_context_inputs {
+            additions.add_prompt(input.provenance);
+        }
         charge
     }
 }
@@ -693,18 +709,25 @@ struct NodeAdditions {
     boundaries: usize,
     /// Input nodes with background-completion provenance.
     background: usize,
+    /// Visible prompt nodes.
+    anchors: usize,
 }
 
 impl NodeAdditions {
+    fn add_prompt(&mut self, provenance: PromptProvenance) {
+        self.background = self
+            .background
+            .saturating_add(usize::from(provenance.background));
+        self.anchors = self.anchors.saturating_add(usize::from(provenance.anchor));
+    }
+
     /// Counts moved inference inputs; their old boxed payloads are not cloned.
     fn add_inference_inputs(&mut self, tree: &AgentTree, owner: &tau_proto::AgentPromptId) {
         for input in &tree.pending_inference_inputs {
             if &input.owner_prompt_id == owner {
                 self.nodes = self.nodes.saturating_add(1);
                 self.context = self.context.saturating_add(1);
-                self.background = self
-                    .background
-                    .saturating_add(usize::from(input.background_completion_prompt));
+                self.add_prompt(input.provenance);
             }
         }
     }

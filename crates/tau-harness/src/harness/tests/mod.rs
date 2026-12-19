@@ -2810,8 +2810,7 @@ fn drive_harness_until_call_completes(h: &mut Harness, target_call_id: &str) {
     }
 }
 
-/// Observes tree formatting through the real socket-authorized asynchronous
-/// request surface, rather than calling its resident-only implementation.
+/// Observes tree formatting through the socket-authorized request surface.
 fn request_test_tree(h: &mut Harness, agent: &tau_proto::AgentId) -> String {
     let name = format!("tree-oracle-{}", h.runtime_io.bus.connections().len());
     let sink = connect_test_client_with_origin(
@@ -2827,7 +2826,6 @@ fn request_test_tree(h: &mut Harness, agent: &tau_proto::AgentId) -> String {
             target_agent_id: Some(agent.clone()),
         },
     );
-    drive_harness_until_history_complete(h);
     sink.lock()
         .expect("tree response")
         .iter()

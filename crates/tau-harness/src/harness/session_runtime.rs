@@ -100,69 +100,6 @@ pub(super) fn extension_disconnected_background_tool_call_error_message(
     )
 }
 
-/// One user-facing `:tree` prompt rewind anchor derived from durable prompt
-/// provenance and resolved through the folded agent tree.
-pub(super) struct PromptAnchorTarget<'a> {
-    /// One-based prompt anchor shown to the user.
-    pub(super) anchor: u64,
-    /// Branch head selected when rewinding before this prompt.
-    pub(super) head: AgentHead,
-    /// Prompt node whose preview explains the anchor.
-    pub(super) prompt_node: &'a tau_core::AgentNode,
-}
-
-/// Builds one-based prompt anchors from visible prompt-provenance events.
-pub(super) fn prompt_anchor_targets<'a>(
-    tree: &'a tau_core::AgentTree,
-    agent_id: &tau_proto::AgentId,
-    events: &[tau_core::PersistedAgentEvent],
-) -> Vec<PromptAnchorTarget<'a>> {
-    let mut replay = tau_core::AgentTree::from_events(agent_id.clone(), &[]);
-    let mut anchors = Vec::new();
-    for record in events {
-        let is_anchor_event = is_prompt_anchor_event(agent_id, &record.event);
-        let folded_node_id = replay
-            .apply_persisted_record(record)
-            .expect("loaded agent records already passed canonical replay validation");
-        if !is_anchor_event {
-            continue;
-        }
-        if let Some(prompt_node) = folded_node_id.and_then(|node_id| tree.node(node_id)) {
-            anchors.push(PromptAnchorTarget {
-                anchor: anchors.len() as u64 + 1,
-                head: prompt_node
-                    .parent_id
-                    .map(AgentHead::Node)
-                    .unwrap_or(AgentHead::Root),
-                prompt_node,
-            });
-        }
-    }
-    anchors
-}
-
-/// Returns whether a durable event should receive a default `:tree` prompt
-/// anchor.
-///
-/// Default anchors are intentionally provenance-based: visible prompts
-/// submitted by the user, plus visible queued user prompts steered into an
-/// in-flight turn. Synthetic injections, internal control prompts, compaction
-/// triggers, and assistant/tool/message nodes remain reachable only through
-/// explicit raw-node debug navigation.
-pub(super) fn is_prompt_anchor_event(agent_id: &tau_proto::AgentId, event: &Event) -> bool {
-    match event {
-        Event::AgentPromptSubmitted(prompt) => {
-            &prompt.agent_id == agent_id
-                && prompt.originator.is_user()
-                && !prompt.message_class.is_internal()
-        }
-        Event::AgentPromptSteered(steered) => {
-            &steered.agent_id == agent_id && !steered.message_class.is_internal()
-        }
-        _ => false,
-    }
-}
-
 /// Formats a branch head for concise user-facing navigation notices.
 pub(super) fn format_agent_head(head: AgentHead) -> String {
     match head {
@@ -613,13 +550,6 @@ impl Harness {
         let agent_id = self
             .target_agent_id_for_agent(&cid)
             .expect("agent has durable id");
-        let parsed_agent_id = agent_id.clone();
-        let events = match self.session_runtime.agent_store.agent_events(&agent_id) {
-            Ok(events) => events,
-            Err(error) => {
-                return format!("tree request ignored: failed to load agent log: {error}");
-            }
-        };
         let lines: Vec<String> = match self.session_runtime.agent_store.agent(&agent_id) {
             Some(tree) if !tree.nodes().is_empty() => {
                 let selected_head = self
@@ -634,27 +564,18 @@ impl Harness {
                     "  {:>3} {} before first prompt (root)",
                     0, root_marker
                 ));
-                lines.extend(
-                    prompt_anchor_targets(tree, &parsed_agent_id, &events)
-                        .into_iter()
-                        .map(
-                            |PromptAnchorTarget {
-                                 anchor,
-                                 head,
-                                 prompt_node,
-                             }| {
-                                let marker = if !matches!(head, AgentHead::Root)
-                                    && head.as_option() == selected_head
-                                {
-                                    '*'
-                                } else {
-                                    ' '
-                                };
-                                let preview = render_entry_preview(&prompt_node.entry);
-                                format!("  {anchor:>3} {marker} before prompt  {preview}")
-                            },
-                        ),
-                );
+                for (index, &id) in tree.prompt_anchors().iter().enumerate() {
+                    let prompt = tree.node(id).expect("indexed prompt exists");
+                    let anchor = index + 1;
+                    let marker = if prompt.parent_id.is_some() && prompt.parent_id == selected_head
+                    {
+                        '*'
+                    } else {
+                        ' '
+                    };
+                    let preview = render_entry_preview(&prompt.entry);
+                    lines.push(format!("  {anchor:>3} {marker} before prompt  {preview}"));
+                }
                 lines
             }
             _ => {
@@ -691,21 +612,6 @@ impl Harness {
             .target_agent_id_for_agent(&cid)
             .expect("agent has durable id");
         let tree = self.session_runtime.agent_store.agent(agent_id.as_str());
-        let events = match matches!(target, UiTreeNavigationTarget::PromptAnchor(_)).then(|| {
-            self.session_runtime
-                .agent_store
-                .agent_events(agent_id.as_str())
-        }) {
-            Some(Ok(events)) => events,
-            None => Vec::new(),
-            Some(Err(error)) => {
-                self.send_ui_error_response(
-                    client_id,
-                    format!("navigate ignored: failed to load agent log: {error}"),
-                );
-                return None;
-            }
-        };
         let head = match target {
             UiTreeNavigationTarget::Root => AgentHead::Root,
             UiTreeNavigationTarget::PromptAnchor(anchor) => {
@@ -716,9 +622,11 @@ impl Harness {
                     );
                     return None;
                 };
-                let Some(target) = prompt_anchor_targets(tree, &agent_id, &events)
-                    .into_iter()
-                    .find(|candidate| candidate.anchor == anchor)
+                let Some(prompt) = anchor
+                    .checked_sub(1)
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| tree.prompt_anchors().get(index))
+                    .and_then(|&id| tree.node(id))
                 else {
                     self.send_ui_error_response(
                         client_id,
@@ -726,7 +634,7 @@ impl Harness {
                     );
                     return None;
                 };
-                target.head
+                prompt.parent_id.map_or(AgentHead::Root, AgentHead::Node)
             }
             UiTreeNavigationTarget::Node(node_id) => {
                 let valid = tree.and_then(|t| t.node(node_id)).is_some();

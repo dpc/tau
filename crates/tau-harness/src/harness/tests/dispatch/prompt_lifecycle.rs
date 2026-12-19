@@ -1113,8 +1113,6 @@ fn resume_keeps_prompt_appended_after_anchor_rewind_as_head() {
 fn tree_request_result_formats_prompt_anchors_without_raw_nodes() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
-    // The test supplies exact transcript facts; automatic echo replies would
-    // move the selected head while the asynchronous tree request is pending.
     let mut h = quiet_provider_harness(&sp).expect("start");
     connect_test_client(&mut h, "ui", tau_proto::ClientKind::Ui);
     let cid = ensure_test_user_agent(&mut h);
@@ -1139,7 +1137,6 @@ fn tree_request_result_formats_prompt_anchors_without_raw_nodes() {
         },
     )
     .expect("select second prompt anchor");
-    drive_harness_until_history_complete(&mut h);
 
     let result = request_test_tree(&mut h, &agent_id);
     assert_eq!(

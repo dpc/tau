@@ -366,6 +366,8 @@ struct ProviderWindowIndex {
 /// Complete non-persisted query indexes rebuilt by agent-journal replay.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct AgentTreeIndexes {
+    /// Visible prompts across branches, numbered when their node materializes.
+    prompt_anchors: Vec<NodeId>,
     /// Admission clocks by journal occurrence, including inputs whose
     /// transcript placement is deferred. Synthetic and historical unknown
     /// clocks are zero.
@@ -462,6 +464,36 @@ impl ProviderWindowNodeId {
     }
 }
 
+/// Durable prompt facts that cannot be recovered from a UserInput node.
+/// Keep these with the entry until inference and tool placement both finish.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PromptProvenance {
+    /// Source authorizes a background-result envelope.
+    background: bool,
+    /// Visible user submission or visible queued prompt steered into a turn.
+    anchor: bool,
+}
+
+impl PromptProvenance {
+    fn from_event(agent: &AgentId, event: &Event) -> Self {
+        let (kind, anchor) = match event {
+            Event::AgentPromptSubmitted(p) => (
+                p.internal_kind,
+                &p.agent_id == agent && p.originator.is_user() && !p.message_class.is_internal(),
+            ),
+            Event::AgentPromptSteered(p) => (
+                p.internal_kind,
+                &p.agent_id == agent && !p.message_class.is_internal(),
+            ),
+            _ => return Self::default(),
+        };
+        Self {
+            background: kind == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion),
+            anchor,
+        }
+    }
+}
+
 /// One committed context input whose exact marked inference owns placement.
 #[derive(Clone, Debug, PartialEq)]
 struct PendingInferenceInput {
@@ -475,9 +507,8 @@ struct PendingInferenceInput {
     virtual_predecessor_seq: Option<PersistedAgentEventSeq>,
     /// Exact typed entry to materialize once the barrier closes.
     entry: Box<AgentEntry>,
-    /// Whether the committed source event authorizes one background-result
-    /// envelope.
-    background_completion_prompt: bool,
+    /// Source facts for the materialized node.
+    provenance: PromptProvenance,
 }
 
 /// One committed context input waiting behind an open provider tool round.
@@ -487,9 +518,8 @@ struct PendingToolContextInput {
     durable_event_seq: PersistedAgentEventSeq,
     /// Exact typed entry to materialize after the aggregate tool result.
     entry: PendingToolContextEntry,
-    /// Whether the committed source event authorizes one background-result
-    /// envelope.
-    background_completion_prompt: bool,
+    /// Source facts for the materialized node.
+    provenance: PromptProvenance,
 }
 
 /// Deferred source retains its type until native closure chooses its carrier.
@@ -531,7 +561,7 @@ impl From<PendingInferenceInput> for PendingToolContextInput {
         Self {
             durable_event_seq: input.durable_event_seq,
             entry: PendingToolContextEntry::Context(input.entry),
-            background_completion_prompt: input.background_completion_prompt,
+            provenance: input.provenance,
         }
     }
 }
@@ -2991,7 +3021,7 @@ impl AgentTree {
         parent: Option<NodeId>,
         durable_event_seq: PersistedAgentEventSeq,
         entry: AgentEntry,
-        background_completion_prompt: bool,
+        provenance: PromptProvenance,
     ) -> NodeId {
         let node = self.append_node_at(parent, entry);
         self.nodes[node.get() as usize].recorded_at = self.recorded_at_for_event(durable_event_seq);
@@ -3002,7 +3032,10 @@ impl AgentTree {
                 .is_none(),
             "context occurrence materialized more than once"
         );
-        if background_completion_prompt {
+        if provenance.anchor {
+            self.indexes.prompt_anchors.push(node);
+        }
+        if provenance.background {
             assert!(
                 self.indexes.background_completion_prompt_nodes.insert(node),
                 "background completion prompt node indexed more than once"
@@ -3427,6 +3460,11 @@ impl AgentTree {
             )
     }
 
+    /// Visible user prompt nodes across all branches, in materialization order.
+    pub fn prompt_anchors(&self) -> &[NodeId] {
+        &self.indexes.prompt_anchors
+    }
+
     /// Return whether this exact materialized node came from a committed
     /// background-completion prompt event.
     #[must_use]
@@ -3819,7 +3857,7 @@ impl AgentTree {
                         durable_event_seq: record.seq,
                     },
                     record.seq,
-                    false,
+                    PromptProvenance::default(),
                 )
             })
         } else {
@@ -4624,7 +4662,7 @@ impl AgentTree {
                         appended.inference_activation,
                     ),
                     durable_event_seq,
-                    false,
+                    PromptProvenance::default(),
                 )
             }
             Event::AgentPromptSubmitted(prompt) => self.record_context_entry(
@@ -4638,8 +4676,7 @@ impl AgentTree {
                     prompt.inference_activation,
                 ),
                 durable_event_seq,
-                prompt.internal_kind
-                    == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion),
+                PromptProvenance::from_event(&self.agent_id, event),
             ),
             Event::AgentUserMessageInjected(injected) => {
                 if let Some(delivery) = &injected.discovery_context {
@@ -4694,7 +4731,7 @@ impl AgentTree {
                         },
                     ),
                     durable_event_seq,
-                    false,
+                    PromptProvenance::default(),
                 )
             }
             Event::AgentPromptSteered(steered) => self.record_context_entry(
@@ -4708,8 +4745,7 @@ impl AgentTree {
                     steered.inference_activation,
                 ),
                 durable_event_seq,
-                steered.internal_kind
-                    == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion),
+                PromptProvenance::from_event(&self.agent_id, event),
             ),
             Event::AgentCompactionTriggered(triggered) => Some(self.append_node_at(
                 parent,
@@ -4735,7 +4771,12 @@ impl AgentTree {
             Event::AgentMessageSent(message) => self
                 .agent_message_entry_from_sent(message, durable_event_seq)
                 .and_then(|entry| {
-                    self.record_context_entry(parent, entry, durable_event_seq, false)
+                    self.record_context_entry(
+                        parent,
+                        entry,
+                        durable_event_seq,
+                        PromptProvenance::default(),
+                    )
                 }),
             Event::AgentMessageReceived(message) => {
                 let entry = self.agent_message_entry_from_received(message, durable_event_seq)?;
@@ -4756,7 +4797,12 @@ impl AgentTree {
                 {
                     self.indexes.peer_review_notices.insert(source.clone());
                 }
-                self.record_context_entry(parent, entry, durable_event_seq, false)
+                self.record_context_entry(
+                    parent,
+                    entry,
+                    durable_event_seq,
+                    PromptProvenance::default(),
+                )
             }
             Event::AgentExecFinal(answer) => {
                 Some(self.apply_exec_final(parent, durable_event_seq, answer))
@@ -4788,7 +4834,7 @@ impl AgentTree {
                     self.pending_context_inputs.push(PendingToolContextInput {
                         durable_event_seq,
                         entry: PendingToolContextEntry::Output(Box::new(update.clone())),
-                        background_completion_prompt: false,
+                        provenance: PromptProvenance::default(),
                     });
                     return None;
                 }
@@ -4806,7 +4852,7 @@ impl AgentTree {
                         true,
                     ),
                     durable_event_seq,
-                    false,
+                    PromptProvenance::default(),
                 )
             }
             Event::ToolBackgroundResult(result) => self.record_tool_output_final(
@@ -5088,7 +5134,7 @@ impl AgentTree {
                 inference_activation: false,
             },
             durable_event_seq,
-            false,
+            PromptProvenance::default(),
         )
     }
 
@@ -5135,13 +5181,13 @@ impl AgentTree {
         parent: Option<NodeId>,
         entry: AgentEntry,
         durable_event_seq: PersistedAgentEventSeq,
-        background_completion_prompt: bool,
+        provenance: PromptProvenance,
     ) -> Option<NodeId> {
         if self.open_tool_round_applies_to(parent) {
             self.pending_context_inputs.push(PendingToolContextInput {
                 durable_event_seq,
                 entry: PendingToolContextEntry::Context(Box::new(entry)),
-                background_completion_prompt,
+                provenance,
             });
             return None;
         }
@@ -5160,16 +5206,11 @@ impl AgentTree {
                 accepted_real_parent: parent,
                 virtual_predecessor_seq,
                 entry: Box::new(entry),
-                background_completion_prompt,
+                provenance,
             });
             return None;
         }
-        Some(self.append_context_node_at(
-            parent,
-            durable_event_seq,
-            entry,
-            background_completion_prompt,
-        ))
+        Some(self.append_context_node_at(parent, durable_event_seq, entry, provenance))
     }
 
     /// Return the unique unresolved V1 ordinary inference applicable to
@@ -5284,7 +5325,7 @@ impl AgentTree {
                 Some(head),
                 input.durable_event_seq,
                 *input.entry,
-                input.background_completion_prompt,
+                input.provenance,
             );
         }
         head
@@ -5309,7 +5350,7 @@ impl AgentTree {
                 parent,
                 input.durable_event_seq,
                 *input.entry,
-                input.background_completion_prompt,
+                input.provenance,
             );
             materialized.insert(input.durable_event_seq, node);
             if advances_selected {
@@ -8750,7 +8791,7 @@ impl AgentTree {
                 input
                     .entry
                     .into_entry(self.recorded_at_for_event(input.durable_event_seq)),
-                input.background_completion_prompt,
+                input.provenance,
             );
         }
         if !round_is_selected {

@@ -36,7 +36,6 @@ use tau_proto::{
 };
 
 use super::agent_runtime_state_for_turn;
-use super::history_runtime::HistoryOperation;
 use crate::extension::ExtensionState;
 use crate::harness::{Harness, selector_matches_event};
 use crate::model::{
@@ -115,13 +114,11 @@ impl Harness {
                     }
                 }
             };
-            if self.defer_history_operation(
+            if self.defer_history_subscription(
                 connection_id,
                 agents,
-                HistoryOperation::Subscribe {
-                    historical: historical_selectors.clone(),
-                    live: live_selectors.clone(),
-                },
+                historical_selectors.clone(),
+                live_selectors.clone(),
             ) {
                 return Ok(());
             }

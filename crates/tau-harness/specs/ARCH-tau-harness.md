@@ -111,8 +111,10 @@ Cold accepted-record caches use one off-loop history reader. Its eight permits
 cover queued work, active reads, and unconsumed completions. A pending Subscribe
 does not replace selectors or begin catch-up until its captured written prefixes
 have been validated and merged with the current accepted suffix in one runtime
-turn; existing live selectors remain active while it waits. Tree and prompt-anchor
-navigation requests use the same handoff. Retained request suffixes share a
+turn; existing live selectors remain active while it waits. Tree rendering and
+navigation use the resident tree’s prompt index even after the cache evicts
+written history records. A rewind therefore enters publication before later
+input from the same UI. Retained request suffixes share a
 64 MiB encoded-byte and 4096-record budget, counting duplicate request pins;
 whole cold journals are outside this suffix budget. Overload and cancellation
 release logical pins immediately, but canceled physical work retains its permit

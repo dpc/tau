@@ -88,10 +88,6 @@ pub(super) enum HistoryOperation {
         /// Future live-delivery selectors, installed only at handoff.
         live: Vec<tau_proto::EventSelector>,
     },
-    /// Render prompt anchors against current accepted history and current head.
-    Tree(tau_proto::UiTreeRequest),
-    /// Revalidate a prompt-anchor navigation target at handoff.
-    Navigate(tau_proto::UiNavigateTree),
 }
 
 impl Drop for HistoryRuntime {
@@ -198,11 +194,12 @@ impl Harness {
 
     /// Starts prefetch only when a requested prepared cache is cold. A true
     /// result means the operation was deferred or explicitly rejected.
-    pub(super) fn defer_history_operation(
+    pub(super) fn defer_history_subscription(
         &mut self,
         connection: &tau_proto::ConnectionId,
         agents: Vec<tau_proto::AgentId>,
-        operation: HistoryOperation,
+        historical: Vec<tau_proto::EventSelector>,
+        live: Vec<tau_proto::EventSelector>,
     ) -> bool {
         if !self
             .runtime_io
@@ -222,16 +219,16 @@ impl Harness {
             .any(|pending| pending.connection.as_ref() == Some(connection))
         {
             let message = "history request already pending; retry after completion";
-            if matches!(operation, HistoryOperation::Subscribe { .. }) {
-                // No second uncorrelated ReplayComplete while the original
-                // operation still owns its eventual completion.
-                self.send_replay_error(connection, message);
-            } else {
-                self.fail_history_operation(Some(connection), operation, message);
-            }
+            // No second uncorrelated ReplayComplete while the original
+            // subscription still owns its eventual completion.
+            self.send_replay_error(connection, message);
             return true;
         }
-        self.defer_owned_history_operation(Some(connection), agents, operation)
+        self.defer_owned_history_operation(
+            Some(connection),
+            agents,
+            HistoryOperation::Subscribe { historical, live },
+        )
     }
 
     /// Shares reader admission and suffix accounting with lifecycle-owned
@@ -578,24 +575,6 @@ impl Harness {
                 }
                 let _ = self.complete_subscription_resident(connection, historical, live);
             }
-            HistoryOperation::Tree(request) => self.handle_ui_tree_request(
-                pending.connection.as_ref().expect("Tree has a connection"),
-                request,
-            ),
-            HistoryOperation::Navigate(request) => {
-                if let Err(error) = self.handle_ui_navigate_tree(
-                    pending
-                        .connection
-                        .as_ref()
-                        .expect("Navigate has a connection"),
-                    request,
-                ) {
-                    self.runtime_io
-                        .publication
-                        .pending_error
-                        .get_or_insert(error);
-                }
-            }
         }
     }
 
@@ -650,10 +629,6 @@ impl Harness {
                 self.send_replay_error(connection, message);
                 self.emit_session_replay_complete(connection, Some(message.to_owned()));
                 self.fail_late_extension_subscription(connection, message);
-            }
-            HistoryOperation::Tree(_) | HistoryOperation::Navigate(_) => {
-                let connection = connection.expect("UI request has a connection");
-                self.send_ui_error_response(connection, message);
             }
         }
     }

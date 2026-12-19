@@ -807,6 +807,118 @@ fn responses(frames: &Arc<Mutex<Vec<RoutedFrame>>>) -> Vec<(tau_proto::NoticeLev
         .collect::<Vec<_>>()
 }
 
+/// A replacement sent before any notice or reader completion must branch
+/// from the rewind, including when publication parks the move itself.
+#[test]
+fn cold_history_prompt_rewind_precedes_replacement_even_when_parked() {
+    use tau_proto::AgentHead;
+    for parked in [false, true] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let requester = connect_test_client_with_origin(
+            &mut h,
+            "interaction-ui",
+            tau_proto::ClientKind::Ui,
+            ConnectionOrigin::Socket,
+        );
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        for (index, text) in ["first", "second"].into_iter().enumerate() {
+            submit(&mut h, &id, text);
+            let prompt = read_nth_prompt_created(&h, index);
+            h.handle_provider_response_finished(provider_text_response(
+                &prompt.agent_prompt_id,
+                id.clone(),
+                "answer",
+            ))
+            .expect("complete turn");
+        }
+        let second = h.selected_head_for_agent(&cid).expect("current head");
+        let tree = default_agent_tree(&h);
+        let first = tree
+            .node(tree.prompt_anchors()[1])
+            .expect("second prompt")
+            .parent_id
+            .expect("second prompt parent");
+        crate::harness::tests::history_reader::cold_user_agent(&mut h);
+        responses(&requester);
+        if parked {
+            connect_test_tool(&mut h, "ui-interaction-gate");
+            h.handle_extension_event(
+                "ui-interaction-gate",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_HEAD_MOVED)],
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("intercept navigation");
+        }
+        h.handle_ui_navigate_tree(
+            &crate::test_connection_id("interaction-ui"),
+            tau_proto::UiNavigateTree {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(id.clone()),
+                target: tau_proto::UiTreeNavigationTarget::PromptAnchor(2),
+            },
+        )
+        .expect("rewind");
+        submit(&mut h, &id, "replacement");
+        assert!(!h.session_runtime.history.has_pending());
+        if parked {
+            assert!(h.runtime_io.publication.pending_intercept.is_some());
+            assert_eq!(default_agent_tree(&h).head(), second.as_option());
+            assert!(responses(&requester).is_empty());
+            release_interaction(&mut h);
+        }
+        assert_eq!(
+            responses(&requester),
+            [(
+                tau_proto::NoticeLevel::Info,
+                format!("navigated to node {first}")
+            )]
+        );
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(&id)
+            .expect("journal");
+        let facts = records
+            .iter()
+            .skip_while(|r| !matches!(r.event, Event::AgentHeadMoved(_)))
+            .filter_map(|r| match &r.event {
+                Event::AgentHeadMoved(m) if m.head == AgentHead::Node(first) => Some("rewind"),
+                Event::AgentUserInteractionRecorded(_) => Some("interaction"),
+                Event::AgentPromptSubmitted(p) if p.text == "replacement" => Some("replacement"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            facts,
+            ["rewind", "interaction", "replacement"],
+            "parked={parked}, events: {:?}",
+            records.iter().map(|r| r.event.name()).collect::<Vec<_>>()
+        );
+        let cold = tau_core::AgentTree::try_from_events(id.clone(), &records).expect("replay");
+        let live = default_agent_tree(&h);
+        assert_eq!(live.prompt_anchors(), cold.prompt_anchors());
+        let [_, _, replacement] = *cold.prompt_anchors() else {
+            panic!("replacement prompt")
+        };
+        for tree in [live, &cold] {
+            let parent = tree
+                .node(replacement)
+                .expect("replacement")
+                .parent_id
+                .expect("branch parent");
+            assert_eq!(
+                before_discovery_head(&h, &id, AgentHead::Node(parent)),
+                AgentHead::Node(first)
+            );
+            assert_eq!(tree.head(), Some(replacement));
+        }
+    }
+}
+
 /// Only the initiating UI sees the outcome, and it describes the committed
 /// head rather than the requested one when an interceptor changes it.
 #[test]

@@ -133,7 +133,7 @@ fn cold_agent(h: &mut Harness) -> tau_proto::AgentId {
 
 /// Keeps one real user runtime available for queued-dispatch oracles while its
 /// written replay prefix is cold.
-fn cold_user_agent(h: &mut Harness) -> tau_proto::AgentId {
+pub(super) fn cold_user_agent(h: &mut Harness) -> tau_proto::AgentId {
     let cid = ensure_test_user_agent(h);
     let agent = durable_agent_id_for_conversation(h, &cid);
     assert_eq!(
@@ -148,6 +148,11 @@ fn cold_user_agent(h: &mut Harness) -> tau_proto::AgentId {
         .agent_store
         .evict_agent_history(&agent, None)
         .expect("evict");
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent_history_is_evicted(&agent)
+    );
     agent
 }
 
@@ -1116,94 +1121,117 @@ fn cold_history_missing_protected_suffix_is_fatal() {
     cut.finish(&mut h);
 }
 
-/// Prompt-anchor navigation remains inert while cold history is read, then
-/// revalidates and publishes its ordinary durable head move.
+/// Even a Subscribe holding this UI's only history slot must not affect tree
+/// previews, invalid-target errors or the publication order of back-to-back
+/// moves.
 #[test]
-fn cold_history_prompt_navigation_waits_for_handoff() {
+fn cold_history_tree_commands_bypass_pending_subscription() {
+    use tau_proto::{AgentHead, UiTreeNavigationTarget as Target};
     let td = TempDir::new().expect("root");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     append_user_message_via_event(&mut h, "s1", "first prompt");
+    append_user_message_via_event(&mut h, "s1", "second prompt");
+    let agent = cold_user_agent(&mut h);
     let cid = ensure_test_user_agent(&mut h);
-    let agent = durable_agent_id_for_conversation(&h, &cid);
-    let before = h.agent_runtime.agent_registry.agents[&cid].identity.head;
-    assert!(before.is_some());
-    assert_eq!(
-        h.session_runtime
-            .persistence_owner
-            .as_ref()
-            .expect("owner")
-            .wait_for_latest_durability_for_test(Duration::from_secs(2)),
-        tau_core::DurabilityBarrierOutcome::Durable
-    );
-    h.session_runtime
-        .agent_store
-        .evict_agent_history(&agent, None)
-        .expect("evict");
-    connect_test_client(&mut h, "history-ui", tau_proto::ClientKind::Ui);
-    let cut = ReadCut::install(&mut h);
-    h.handle_ui_navigate_tree(
-        &crate::test_connection_id("history-ui"),
-        tau_proto::UiNavigateTree {
-            session_id: "s1".parse().expect("session"),
-            target_agent_id: Some(agent),
-            target: tau_proto::UiTreeNavigationTarget::PromptAnchor(1),
-        },
-    )
-    .expect("defer navigation");
-    cut.wait();
-    assert_eq!(
-        h.agent_runtime.agent_registry.agents[&cid].identity.head,
-        before
-    );
-    cut.finish(&mut h);
-    assert_eq!(
-        h.agent_runtime.agent_registry.agents[&cid].identity.head,
-        None
-    );
-    assert!(h.runtime_io.publication.pending_error.is_none());
-}
-
-/// Tree rendering keeps its response pending until complete history is present.
-#[test]
-fn cold_history_tree_request_waits_for_handoff() {
-    let td = TempDir::new().expect("root");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    append_user_message_via_event(&mut h, "s1", "first prompt");
-    let cid = ensure_test_user_agent(&mut h);
-    let agent = durable_agent_id_for_conversation(&h, &cid);
-    assert_eq!(
-        h.session_runtime
-            .persistence_owner
-            .as_ref()
-            .expect("owner")
-            .wait_for_latest_durability_for_test(Duration::from_secs(2)),
-        tau_core::DurabilityBarrierOutcome::Durable
-    );
-    h.session_runtime
-        .agent_store
-        .evict_agent_history(&agent, None)
-        .expect("evict");
+    let [first, second] = *default_agent_tree(&h).prompt_anchors() else {
+        panic!("two prompts")
+    };
     let sink = connect_test_client_with_origin(
         &mut h,
         "history-ui",
         tau_proto::ClientKind::Ui,
         ConnectionOrigin::Socket,
     );
+    let ui = crate::test_connection_id("history-ui");
     let cut = ReadCut::install(&mut h);
+    h.complete_subscription(&ui, selectors(), selectors())
+        .expect("subscribe");
+    cut.wait();
+    let session_id = h.session_runtime.current_session_id.clone();
+    let navigate = |h: &mut Harness, target| {
+        h.handle_ui_navigate_tree(
+            &ui,
+            tau_proto::UiNavigateTree {
+                session_id: session_id.clone(),
+                target_agent_id: Some(agent.clone()),
+                target,
+            },
+        )
+        .expect("navigate");
+    };
+    for anchor in [0, u64::MAX] {
+        navigate(&mut h, Target::PromptAnchor(anchor));
+    }
+    navigate(&mut h, Target::PromptAnchor(2));
     h.handle_ui_tree_request(
-        &crate::test_connection_id("history-ui"),
+        &ui,
         tau_proto::UiTreeRequest {
-            session_id: "s1".parse().expect("session"),
-            target_agent_id: Some(agent),
+            session_id: session_id.clone(),
+            target_agent_id: Some(agent.clone()),
         },
     );
-    cut.wait();
-    assert!(sink.lock().expect("sink").is_empty());
+    navigate(&mut h, Target::Root);
+    navigate(&mut h, Target::PromptAnchor(2));
+    navigate(&mut h, Target::Node(second));
+    let notices: Vec<_> = sink
+        .lock()
+        .expect("sink")
+        .iter()
+        .filter_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::HarnessNotice(n)) => Some(n.message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 7, "{notices:?}");
+    assert!(notices[..2].iter().all(|n| n.contains("no prompt anchor")));
+    assert_eq!(notices[2], format!("navigated to node {first}"));
+    assert!(
+        notices[3].contains("first prompt")
+            && notices[3].contains("2   before prompt")
+            && notices[3].contains("second prompt"),
+        "{notices:?}"
+    );
+    assert_eq!(notices[4], "navigated to root");
+    assert_eq!(notices[5], notices[2]);
+    assert_eq!(notices[6], format!("navigated to node {second}"));
+    assert!(replay_boundaries(&sink).is_empty());
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent_history_is_evicted(&agent)
+    );
+    let selected = h.selected_head_for_agent(&cid).expect("head");
+    assert_eq!(
+        before_discovery_head(&h, &agent, selected),
+        AgentHead::Node(second)
+    );
     cut.finish(&mut h);
-    assert!(sink.lock().expect("sink").iter().any(|routed| {
-        matches!(peel_inner_event(&routed.frame), Some(Event::HarnessNotice(notice))
-            if notice.message.contains("first prompt"))
-    }));
+    assert_eq!(replay_boundaries(&sink).len(), 1);
+    assert!(!h.session_runtime.history.has_pending());
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(&agent)
+        .expect("journal");
+    let moves = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::AgentHeadMoved(m) => Some(m.head),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        moves,
+        [
+            AgentHead::Node(first),
+            AgentHead::Root,
+            AgentHead::Node(first),
+            AgentHead::Node(second)
+        ]
+    );
+    let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("cold replay");
+    assert_eq!(cold.head(), selected.as_option());
+    assert_eq!(cold.prompt_anchors(), &[first, second]);
     assert!(h.runtime_io.publication.pending_error.is_none());
 }
 
@@ -1284,67 +1312,6 @@ fn cold_history_classifies_authority_failures_without_masking_integrity_errors()
             )));
         }
     }
-}
-
-/// Duplicate UI operations use their own error protocol, without stealing or
-/// completing the original subscription's continuation.
-#[test]
-fn cold_history_duplicate_ui_operations_preserve_original_subscription() {
-    use crate::harness::history_runtime::HistoryOperation;
-    let td = TempDir::new().expect("root");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    let agent = cold_agent(&mut h);
-    let connection = crate::test_connection_id("history-ui");
-    let sink = connect_test_client(&mut h, "history-ui", tau_proto::ClientKind::Ui);
-    let cut = ReadCut::install(&mut h);
-    h.complete_subscription(&connection, selectors(), selectors())
-        .expect("defer");
-    cut.wait();
-    for operation in [
-        HistoryOperation::Tree(tau_proto::UiTreeRequest {
-            session_id: "s1".parse().expect("session"),
-            target_agent_id: Some(agent.clone()),
-        }),
-        HistoryOperation::Navigate(tau_proto::UiNavigateTree {
-            session_id: "s1".parse().expect("session"),
-            target_agent_id: Some(agent.clone()),
-            target: tau_proto::UiTreeNavigationTarget::PromptAnchor(1),
-        }),
-    ] {
-        assert!(h.defer_history_operation(&connection, vec![agent.clone()], operation));
-    }
-    {
-        let frames = sink.lock().expect("sink");
-        let notices = frames
-            .iter()
-            .filter_map(|frame| match peel_inner_event(&frame.frame) {
-                Some(Event::HarnessNotice(notice)) => Some(notice),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(notices.len(), 2);
-        assert!(notices.iter().all(|notice| notice.kind
-            == tau_proto::notice_kind::UI_COMMAND_ERROR
-            && notice.message.contains("history request already pending")));
-        assert!(frames.iter().all(|frame| !matches!(
-            peel_inner_event(&frame.frame),
-            Some(Event::SessionReplayComplete(_))
-        )));
-    }
-    cut.finish(&mut h);
-    assert!(!metadata_deliveries(&sink).is_empty());
-    assert_eq!(
-        sink.lock()
-            .expect("sink")
-            .iter()
-            .filter(|frame| matches!(
-                peel_inner_event(&frame.frame),
-                Some(Event::SessionReplayComplete(_))
-            ))
-            .count(),
-        1
-    );
-    assert!(h.runtime_io.publication.pending_error.is_none());
 }
 
 /// A resident agent entering the canonical roster during the read participates

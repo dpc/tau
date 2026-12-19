@@ -282,6 +282,84 @@ fn deferred_terminal(trace: &AllocationTrace) -> PersistedAgentEvent {
     )
 }
 
+/// A queued steer cannot claim a number before its node exists or renumber
+/// an already visible sibling. Charge index growth on the materializing fold.
+#[test]
+fn prompt_anchors_follow_materialization_across_inference_and_tool_placement() {
+    let steer = |class| {
+        Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
+            delayed: false,
+            self_compaction_terminal: None,
+            agent_id: agent_id(),
+            text: "queued".to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: class,
+            internal_kind: None,
+            inference_activation: true,
+            submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+            ctx_id: None,
+        })
+    };
+    for via_tool in [false, true] {
+        let mut charges = Vec::new();
+        for visible in [false, true] {
+            let mut trace = deferred_allocation_trace(0, 0);
+            let class = if visible {
+                tau_proto::PromptMessageClass::User
+            } else {
+                tau_proto::PromptMessageClass::Internal
+            };
+            let parent = AgentEventParent::Under(NodeId::new(0));
+            let mut queued_seqs = Vec::new();
+            for _ in 0..8 {
+                let queued = trace.candidate(steer(class), parent);
+                queued_seqs.push(queued.seq);
+                assert!(trace.append(queued).is_none());
+            }
+            assert!(trace.tree.prompt_anchors().is_empty());
+            let sibling = trace.candidate(
+                steer(tau_proto::PromptMessageClass::User),
+                AgentEventParent::Root,
+            );
+            let first = trace.append(sibling).expect("immediate sibling");
+            let terminal = if via_tool {
+                let response = tool_calling_response(
+                    &agent_id(),
+                    "ap-allocation-deferred",
+                    vec![ToolCallId::from("anchor-tool")],
+                );
+                let call = trace.candidate(Event::ProviderResponseFinished(response), parent);
+                let round = trace.append(call).expect("tool response");
+                trace.candidate(
+                    allocation_tool_result("anchor-tool", tau_proto::CborValue::Null),
+                    AgentEventParent::Under(round),
+                )
+            } else {
+                deferred_terminal(&trace)
+            };
+            assert_eq!(trace.tree.prompt_anchors(), &[first]);
+            trace.assert_cold_equivalent();
+            charges.push(trace.tree.fold_allocation_charge(&terminal));
+            trace.append(terminal);
+            let mut expected = vec![first];
+            if visible {
+                for seq in queued_seqs {
+                    expected.push(
+                        trace
+                            .tree
+                            .node_for_durable_event_seq(seq)
+                            .expect("queued steer"),
+                    );
+                }
+            }
+            assert_eq!(trace.tree.prompt_anchors(), expected);
+            trace.assert_cold_equivalent();
+        }
+        assert!(charges[1] >= charges[0] + 8 * size_of::<NodeId>());
+    }
+}
+
 /// A tiny terminal can materialize many queued entries. Admission must charge
 /// their partition/sort/index work without charging another copy of moved text.
 #[test]

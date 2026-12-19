@@ -396,6 +396,9 @@ folded `UserInput` node shape: visible user-originated `agent.prompt_submitted`
 facts and visible queued-user `agent.prompt_steered` facts are anchors, while
 injected user messages, internal prompts, compaction triggers, assistant/tool
 nodes, and agent-message projections are not.
+The tree numbers prompts across all branches as their nodes materialize.
+A deferred steer gets the next number when its node appears, leaving existing
+anchor numbers unchanged.
 Anchor previews use the raw canonical accepted prompt text, never the
 provider-only `<user>` projection described by
 [SPEC-interactive-user-prompt-envelope](../../../specs/SPEC-interactive-user-prompt-envelope.md).
