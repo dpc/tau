@@ -1,5 +1,7 @@
 //! End-to-end runtime-loop checks of the opt-in inactivity policy.
 
+use tau_proto::{ActivityLeaseAction, ActivityLeaseOutcome, CustomEvent, ExtActivityLeaseRequest};
+
 use super::super::RuntimeEventWait;
 use super::lifecycle::connect_socket_ui;
 use super::*;
@@ -74,6 +76,162 @@ fn extension_activity_lease_defers_only_idle_shutdown() {
             .expect("idle again")
             >= before + Duration::from_secs(1)
     );
+    harness.shutdown().expect("shutdown");
+}
+
+/// Acquisition and settlement in one deferred-publication drain still earn a
+/// fresh idle window. Requests that never establish a hold leave it unchanged.
+#[test]
+fn batched_activity_lease_settlement_starts_new_idle_window() {
+    let td = TempDir::new().expect("tempdir");
+    let mut harness = echo_harness(td.path().join("state")).expect("start");
+    let owner = crate::test_connection_id("worker");
+    connect_ready_configured_extension(
+        &mut harness,
+        "worker",
+        "worker",
+        tau_proto::ClientKind::Tool,
+    );
+    let interceptor = crate::test_connection_id("interceptor");
+    connect_test_tool(&mut harness, "interceptor");
+    let event_name: tau_proto::EventName = "worker.parked".parse().expect("custom event name");
+    harness
+        .handle_extension_message(
+            &interceptor,
+            HarnessInputMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(event_name.clone())],
+                priority: InterceptionPriority::new(0),
+            }),
+        )
+        .expect("intercept custom event");
+    let session_id = harness.session_runtime.current_session_id.clone();
+    let parked = Event::ExtensionEvent(
+        CustomEvent::try_new(event_name, Some(session_id.clone()), CborValue::Null)
+            .expect("custom event"),
+    );
+    harness
+        .handle_extension_event_inner(&owner, parked.clone())
+        .expect("park publication");
+
+    let idle_limit = Duration::from_secs(1);
+    harness
+        .config
+        .accepted_harness_settings
+        .session_idle_shutdown = Some("1s".parse().expect("duration"));
+    let expire_idle_window = |harness: &mut Harness| {
+        harness.runtime_io.idle_session = IdleSession::new(Some(idle_limit));
+        harness
+            .runtime_io
+            .idle_session
+            .checkpoint(Instant::now() - idle_limit * 2, false, true);
+        harness.runtime_io.idle_session.deadline()
+    };
+    let original_deadline = expire_idle_window(&mut harness);
+    let request = |operation_id: &str, action| {
+        Event::ExtActivityLeaseRequest(ExtActivityLeaseRequest {
+            session_id: session_id.clone(),
+            operation_id: operation_id.to_owned(),
+            action,
+        })
+    };
+    for action in [ActivityLeaseAction::Acquire, ActivityLeaseAction::Release] {
+        harness
+            .handle_extension_event_inner(&owner, request("job", action))
+            .expect("queue lease request");
+    }
+    let events = event_log_events(&harness);
+    assert!(!events.contains(&parked));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::ExtActivityLeaseResult(_)))
+    );
+    assert!(harness.extensions.activity_leases.is_empty());
+    assert_eq!(
+        harness.runtime_io.idle_session.deadline(),
+        original_deadline
+    );
+
+    harness
+        .runtime_io
+        .tx
+        .send(HarnessEvent::from_connection_for_test(
+            interceptor,
+            HarnessInputMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            }),
+        ))
+        .expect("resume publication");
+    let run_queued_events = |harness: &mut Harness| {
+        harness
+            .runtime_io
+            .tx
+            .send(HarnessEvent::Command(HarnessCommand::Shutdown(
+                ShutdownCause::ExternalSignal,
+            )))
+            .expect("bound runtime loop");
+        harness.run_event_loop(None).expect("process queued events");
+    };
+    let before = Instant::now();
+    run_queued_events(&mut harness);
+    let outcomes: Vec<_> = event_log_events(&harness)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ExtActivityLeaseResult(result) if result.operation_id == "job" => {
+                Some((result.action, result.outcome))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (ActivityLeaseAction::Acquire, ActivityLeaseOutcome::Acquired),
+            (ActivityLeaseAction::Release, ActivityLeaseOutcome::Released),
+        ]
+    );
+    assert!(!harness.extensions.activity_leases[&owner].is_busy());
+    assert!(
+        harness
+            .runtime_io
+            .idle_session
+            .deadline()
+            .expect("fresh idle window")
+            >= before + idle_limit
+    );
+
+    let expired_deadline = expire_idle_window(&mut harness);
+    for (operation_id, action) in [
+        ("unknown", ActivityLeaseAction::Release),
+        ("job", ActivityLeaseAction::Acquire),
+    ] {
+        harness
+            .runtime_io
+            .tx
+            .send(HarnessEvent::from_connection_for_test(
+                owner.clone(),
+                HarnessInputMessage::emit(request(operation_id, action)),
+            ))
+            .expect("queue request that establishes no hold");
+        run_queued_events(&mut harness);
+        assert_eq!(harness.runtime_io.idle_session.deadline(), expired_deadline);
+    }
+    let outcomes: Vec<_> = event_log_events(&harness)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ExtActivityLeaseResult(result) => Some(result.outcome),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        outcomes.as_slice(),
+        [
+            ActivityLeaseOutcome::Acquired,
+            ActivityLeaseOutcome::Released,
+            ActivityLeaseOutcome::Released,
+            ActivityLeaseOutcome::Rejected { .. },
+        ]
+    ));
     harness.shutdown().expect("shutdown");
 }
 

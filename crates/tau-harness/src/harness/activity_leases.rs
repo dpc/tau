@@ -96,6 +96,11 @@ impl Harness {
                 .or_default()
                 .apply(request)
         };
+        if matches!(outcome, ActivityLeaseOutcome::Acquired) {
+            // A deferred release can settle this hold before the runtime loop
+            // checkpoints again. Observe the busy state while it is visible.
+            self.checkpoint_idle_session(Instant::now(), false);
+        }
         self.publish_event(
             Some(super::harness_connection_id()),
             Event::ExtActivityLeaseResult(ExtActivityLeaseResult {
