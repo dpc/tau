@@ -213,15 +213,15 @@ impl HostedClient for HttpHostedClient {
             .unwrap_or_else(|error| error.into_inner());
         current.you_endpoint = config.you_endpoint;
         current.you_api_key = config.you_api_key;
-        if let Some(endpoint) = config.brave_endpoint {
-            current.brave_endpoint = endpoint;
-        }
-        if let Some(endpoint) = config.tavily_endpoint {
-            current.tavily_endpoint = endpoint;
-        }
-        if let Some(endpoint) = config.firecrawl_endpoint {
-            current.firecrawl_endpoint = endpoint;
-        }
+        current.brave_endpoint = config
+            .brave_endpoint
+            .unwrap_or_else(|| DEFAULT_BRAVE_ENDPOINT.to_owned());
+        current.tavily_endpoint = config
+            .tavily_endpoint
+            .unwrap_or_else(|| DEFAULT_TAVILY_ENDPOINT.to_owned());
+        current.firecrawl_endpoint = config
+            .firecrawl_endpoint
+            .unwrap_or_else(|| DEFAULT_FIRECRAWL_ENDPOINT.to_owned());
         current.brave_api_key = config.brave_api_key;
         current.tavily_api_key = config.tavily_api_key;
         current.firecrawl_api_key = config.firecrawl_api_key;
@@ -257,6 +257,7 @@ fn call_you(
             "clientInfo": {"name": "tau-ext-websearch", "version": env!("CARGO_PKG_VERSION")},
         },
     });
+    check_cancelled(cancelled)?;
     let (payload, session_id) = post_you_mcp(
         endpoint,
         api_key,
@@ -759,3 +760,6 @@ pub(super) fn brave_search_language(language: &str) -> Option<String> {
     )
     .then(|| language.to_owned())
 }
+
+#[cfg(test)]
+mod tests;

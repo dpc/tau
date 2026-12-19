@@ -157,10 +157,9 @@ fn fetch_domain_policy_matches_only_exact_or_subdomain_hosts() {
 /// fails before contacting even an otherwise successful adapter.
 #[test]
 fn restricted_default_search_pool_fails_without_network_attempt() {
-    let (mut reader, mut writer) = spawn_extension(
-        StubSearcher::ok("must not escape"),
-        StubParallelClient::ok("must not escape"),
-    );
+    let exa = StubSearcher::ok("allowed");
+    let parallel = StubParallelClient::ok("unused");
+    let (mut reader, mut writer) = spawn_extension(exa.clone(), parallel.clone());
     drain_startup(&mut reader);
     let Event::ToolStarted(mut started) = hybrid_search_started("restricted-search", "query")
     else {
@@ -178,6 +177,16 @@ fn restricted_default_search_pool_fails_without_network_attempt() {
         error_body(&error),
         "no configured web search provider can enforce allowed domains"
     );
+    writer
+        .write_event(&hybrid_search_started("unrestricted", "allowed"))
+        .expect("write");
+    writer.flush().expect("flush");
+    let Event::ToolResultReported(result) = read_terminal_including_progress(&mut reader) else {
+        panic!("expected unrestricted success");
+    };
+    assert_eq!(result.display.expect("display").info_chips, ["✓ Exa*"]);
+    assert_eq!(exa.calls.lock().expect("calls").len(), 1);
+    assert!(parallel.calls.lock().expect("calls").is_empty());
 }
 static SATURATION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -423,6 +432,11 @@ impl BlockingSearcher {
 }
 
 impl Searcher for BlockingSearcher {
+    fn fetch(&self, url: &str) -> Result<String, String> {
+        self.search(url, 1)?;
+        Err("late fetch failure".to_owned())
+    }
+
     fn search(&self, _query: &str, _num_results: u32) -> Result<String, String> {
         let (started_lock, started_cond) = &self.started;
         *started_lock.lock().expect("lock") += 1;
@@ -2184,6 +2198,127 @@ fn hybrid_cancellation_stops_after_current_attempt() {
     );
 }
 
+fn direct_exa_starts() -> [Event; 2] {
+    let Event::ToolStarted(mut fetch) =
+        hybrid_fetch_started("direct-fetch", "https://example.com/path")
+    else {
+        unreachable!()
+    };
+    fetch.tool_name = ToolName::new(EXA_FETCH_TOOL_NAME);
+    [
+        exa_started("direct-search", "rust"),
+        Event::ToolStarted(fetch),
+    ]
+}
+
+/// Cancellation committed before a late success or failure wins for both direct
+/// tools.
+#[test]
+fn direct_exa_cancel_discards_late_completion() {
+    for start in direct_exa_starts() {
+        let Event::ToolStarted(invoke) = &start else {
+            unreachable!()
+        };
+        let searcher = BlockingSearcher::new();
+        let (mut reader, mut writer) =
+            spawn_extension(searcher.clone(), StubParallelClient::ok("unused"));
+        drain_startup(&mut reader);
+        writer.write_event(&start).expect("start");
+        writer.flush().expect("flush");
+        searcher.wait_for_started(1);
+        writer
+            .write_event(&Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
+                target_call_id: invoke.call_id.clone(),
+            }))
+            .expect("cancel");
+        // A serial validation terminal proves the cancellation was processed.
+        let Event::ToolStarted(mut barrier) = hybrid_search_started("barrier", "unused") else {
+            unreachable!()
+        };
+        barrier.arguments = CborValue::Map(Vec::new());
+        writer
+            .write_event(&Event::ToolStarted(barrier))
+            .expect("barrier");
+        writer.flush().expect("flush");
+        let terminal = read_terminal_including_progress(&mut reader);
+        searcher.release();
+        assert!(
+            matches!(terminal, Event::ToolErrorReported(error) if error.call_id.as_str() == "barrier")
+        );
+        let Event::ToolCancelledReported(cancelled) = read_terminal_including_progress(&mut reader)
+        else {
+            panic!("expected cancellation")
+        };
+        assert_eq!(cancelled.call_id, invoke.call_id);
+        assert_eq!(cancelled.display.expect("display").status_text, "cancelled");
+    }
+}
+
+#[test]
+fn direct_exa_skips_cancelled_or_expired_requests() {
+    struct UnexpectedRequest;
+    impl Searcher for UnexpectedRequest {
+        fn search(&self, _: &str, _: u32) -> Result<String, String> {
+            panic!("unexpected search")
+        }
+        fn fetch(&self, _: &str) -> Result<String, String> {
+            panic!("unexpected fetch")
+        }
+    }
+    for (cancelled, budget, expected) in [
+        (true, REQUEST_TIMEOUT, "exa MCP request cancelled"),
+        (false, Duration::ZERO, "exa MCP request timed out"),
+    ] {
+        for start in direct_exa_starts() {
+            let Event::ToolStarted(invoke) = start else {
+                unreachable!()
+            };
+            let name = invoke.tool_name.clone();
+            let event = dispatch_tool_invoke(
+                invoke,
+                &name,
+                &UnexpectedRequest,
+                StubParallelClient::ok("unused").as_ref(),
+                String::new(),
+                &AtomicBool::new(cancelled),
+                Instant::now() + budget,
+            );
+            let Event::ToolError(error) = event else {
+                panic!("expected local rejection")
+            };
+            assert_eq!(error_body(&error), expected);
+        }
+    }
+}
+
+#[test]
+fn reconfigure_replaces_endpoint_override_with_default_for_new_key() {
+    let exa = HttpExaSearcher::default();
+    let parallel = HttpParallelClient::default();
+    let endpoint = "https://override.test/mcp";
+    for (url, key) in [(Some(endpoint), "old"), (None, "new")] {
+        let secret = Some(tau_proto::SecretValue::new(key));
+        exa.configure(
+            url.map(str::to_owned),
+            secret.clone(),
+            ProviderOptions::default(),
+        );
+        parallel.configure(
+            url.map(str::to_owned),
+            secret.clone(),
+            ProviderOptions::default(),
+        );
+        for (config, default_url) in [
+            (&exa.config, DEFAULT_EXA_ENDPOINT),
+            (&parallel.config, DEFAULT_PARALLEL_ENDPOINT),
+        ] {
+            let config = config.lock().expect("config");
+            assert_eq!(config.endpoint, url.unwrap_or(default_url));
+            assert!(config.api_key == secret);
+        }
+    }
+}
+
 /// Ensures explicit Parallel tools register their cancellation flag and route
 /// the request through the cancellation-aware attempt API.
 #[test]
@@ -2296,6 +2431,8 @@ fn exa_fetch_adapter_uses_singular_url_and_fetch_provenance() {
         },
         &fetcher,
         "fetch: example.test".to_owned(),
+        &AtomicBool::new(false),
+        Instant::now() + REQUEST_TIMEOUT,
     );
     let Event::ToolResult(result) = event else {
         panic!("expected result");
@@ -2812,6 +2949,8 @@ fn tool_result_preserves_prompt_originator() {
         },
         searcher.as_ref(),
         String::new(),
+        &AtomicBool::new(false),
+        Instant::now() + REQUEST_TIMEOUT,
     );
 
     let Event::ToolResult(result) = event else {
@@ -2904,7 +3043,36 @@ fn returns_busy_error_when_in_flight_limit_is_full() {
 #[test]
 fn disconnect_exits_promptly_while_searches_are_in_flight() {
     let searcher = BlockingSearcher::new();
-    let parallel = StubParallelClient::ok("unused");
+    struct HeldParallel {
+        gate: Arc<BlockingSearcher>,
+        observed: mpsc::Sender<bool>,
+    }
+
+    impl ParallelClient for HeldParallel {
+        fn call(&self, _: &str, _: serde_json::Value) -> Result<String, String> {
+            panic!("expected cancellation-aware dispatch")
+        }
+
+        fn call_attempt(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+            _: Duration,
+            cancelled: &AtomicBool,
+        ) -> Result<String, String> {
+            self.gate.search("held", 1)?;
+            self.observed
+                .send(cancelled.load(Ordering::Acquire))
+                .expect("report cancellation");
+            Err("late failure".to_owned())
+        }
+    }
+
+    let (observed, flags) = mpsc::channel();
+    let parallel = Arc::new(HeldParallel {
+        gate: searcher.clone(),
+        observed,
+    });
     let (ext_stream, harness_stream) = UnixStream::pair().expect("pair");
     let reader_stream = ext_stream.try_clone().expect("clone");
     let (done_tx, done_rx) = mpsc::channel();
@@ -2918,12 +3086,17 @@ fn disconnect_exits_promptly_while_searches_are_in_flight() {
     ));
     let mut writer = EventWriter::new(BufWriter::new(harness_stream));
     writer
-        .write_message(&configure_message(serde_json::json!({})))
+        .write_message(&configure_message(
+            serde_json::json!({"search_providers": ["parallel", "exa"]}),
+        ))
         .expect("write initial configure");
     writer.flush().expect("flush initial configure");
     drain_startup(&mut reader);
 
-    for idx in 0..MAX_IN_FLIGHT {
+    writer
+        .write_event(&hybrid_search_started("composite", "blocked"))
+        .expect("composite");
+    for idx in 1..MAX_IN_FLIGHT {
         writer
             .write_event(&exa_started(&format!("call-{idx}"), "blocked"))
             .expect("write");
@@ -2943,6 +3116,18 @@ fn disconnect_exits_promptly_while_searches_are_in_flight() {
         .expect("extension should exit promptly after disconnect");
     assert!(exited);
     searcher.release();
+    assert!(
+        flags
+            .recv_timeout(Duration::from_secs(1))
+            .expect("observed cancellation")
+    );
+    // The last Parallel reference drops after worker dispatch, including any
+    // failover.
+    assert_eq!(
+        flags.recv_timeout(Duration::from_secs(1)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(*searcher.started.0.lock().expect("calls"), MAX_IN_FLIGHT);
 }
 
 /// Proves result and error workers survive exhaustion of the real detached FIFO
@@ -3802,6 +3987,8 @@ fn post_escape_oversize_result_is_rejected_without_truncation() {
         },
         searcher.as_ref(),
         String::new(),
+        &AtomicBool::new(false),
+        Instant::now() + REQUEST_TIMEOUT,
     );
     let Event::ToolError(error) = event else {
         panic!("expected ToolError, got {event:?}");
@@ -4338,9 +4525,9 @@ fn exa_fetch_maps_content_budget() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let endpoint = format!("http://{}", listener.local_addr().expect("addr"));
     let server = thread::spawn(move || serve_mcp_success(listener, "page"));
-    let client = HttpExaSearcher::new(endpoint);
+    let client = HttpExaSearcher::new(endpoint.clone());
     client.configure(
-        None,
+        Some(endpoint),
         None,
         ProviderOptions {
             fetch_max_content_chars: Some(12_345),
@@ -4518,9 +4705,9 @@ fn parallel_client_sends_configured_bearer_token() {
     let endpoint = format!("http://{}", listener.local_addr().expect("addr"));
     let server = thread::spawn(move || serve_parallel_success(listener, "ok"));
 
-    let client = HttpParallelClient::new(endpoint);
+    let client = HttpParallelClient::new(endpoint.clone());
     client.configure(
-        None,
+        Some(endpoint),
         Some(tau_proto::SecretValue::new("parallel-fixture-secret")),
         ProviderOptions::default(),
     );
@@ -4596,9 +4783,9 @@ fn parallel_authenticated_search_maps_preferences() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let endpoint = format!("http://{}", listener.local_addr().expect("addr"));
     let server = thread::spawn(move || serve_parallel_success(listener, "ok"));
-    let client = HttpParallelClient::new(endpoint);
+    let client = HttpParallelClient::new(endpoint.clone());
     client.configure(
-        None,
+        Some(endpoint),
         Some(tau_proto::SecretValue::new("parallel-fixture-secret")),
         ProviderOptions {
             search_exclude_domains: vec!["ads.example".to_owned()].into_boxed_slice(),
@@ -4644,9 +4831,9 @@ fn parallel_anonymous_search_omits_config_header() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let endpoint = format!("http://{}", listener.local_addr().expect("addr"));
     let server = thread::spawn(move || serve_parallel_success(listener, "ok"));
-    let client = HttpParallelClient::new(endpoint);
+    let client = HttpParallelClient::new(endpoint.clone());
     client.configure(
-        None,
+        Some(endpoint),
         None,
         ProviderOptions {
             search_depth: Some(options::SearchDepth::Deep),

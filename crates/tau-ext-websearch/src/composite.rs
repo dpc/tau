@@ -79,7 +79,7 @@ impl ProviderPool {
     }
 
     /// Reserve eligible providers from the full circular pool, then apply the
-    /// per-call attempt cap. The cursor advances once even when none qualify.
+    /// per-call attempt cap. Selection has already verified eligibility.
     pub(super) fn reserve_where(
         &mut self,
         eligible: impl Fn(WebAdapter) -> bool,
@@ -103,7 +103,8 @@ impl ProviderPool {
         self.providers.iter().copied()
     }
 
-    /// Validate a pin without spending capacity or touching the cursor.
+    /// Validate eligibility and any pin without spending capacity or touching
+    /// the cursor.
     pub(super) fn select(
         &self,
         arguments: &tau_proto::CborValue,
@@ -118,6 +119,11 @@ impl ProviderPool {
             .filter(|(key, _)| key.as_text() == Some("provider"))
             .map(|(_, value)| value);
         let Some(value) = values.next() else {
+            if !self.iter().any(eligible) {
+                return Err(
+                    "no configured web search provider can enforce allowed domains".to_owned(),
+                );
+            }
             return Ok(None);
         };
         if values.next().is_some() {
@@ -429,11 +435,11 @@ impl CompositeCall<'_> {
             let Some(remaining) = self.deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
-            if remaining.is_zero() {
-                break;
-            }
             let attempts_left = self.providers.len() - index;
             let attempt_timeout = attempt_budget(remaining, attempts_left);
+            if attempt_timeout.is_zero() {
+                break;
+            }
             if let Some(handle) = self.handle {
                 report_attempt_progress(
                     handle,
@@ -461,6 +467,9 @@ impl CompositeCall<'_> {
                     url: parsed_url.as_deref().expect("validated fetch URL"),
                 },
             };
+            if self.cancelled.load(Ordering::Acquire) {
+                return cancelled_event(self.invoke, self.display_args, attempts);
+            }
             let execution = self.dispatcher.call(
                 provider,
                 HostedAttempt {

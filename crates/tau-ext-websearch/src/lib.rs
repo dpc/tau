@@ -673,6 +673,17 @@ where
     let waker = runtime.waker();
     runtime.state_mut().waker = Some(waker);
     let loop_result = run_websearch_loop(&mut runtime);
+    // Detached workers may finish in-flight I/O, but must not issue later
+    // requests.
+    for cancelled in runtime
+        .state()
+        .cancellations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+    {
+        cancelled.store(true, Ordering::Release);
+    }
     match loop_result {
         Ok(WebsearchLoopExit::Disconnect) => {
             let _ = runtime.finish_detached();
@@ -1250,33 +1261,12 @@ fn handle_tool_invocation(cx: tau_client::ToolContext<'_, WebsearchState>) -> Cl
             Some(provider) => Box::from([provider]) as Box<[_]>,
             None => pool.reserve_where(eligible),
         });
-        if composite_providers
-            .as_ref()
-            .is_some_and(|providers| providers.is_empty())
-        {
-            cx.handle().report_tool_terminal(
-                tau_client::ToolTerminalOutcome::try_from(tool_error(
-                    invoke,
-                    "no configured web search provider can enforce allowed domains".to_owned(),
-                    display_args,
-                ))
-                .map_err(|_| ClientError::handler("domain policy returned a non-terminal event"))?,
-            )?;
-            return Ok(());
-        }
         let cancelled = Arc::new(AtomicBool::new(false));
-        let cancellable = composite_providers.is_some()
-            || matches!(
-                local_tool_name.as_str(),
-                PARALLEL_SEARCH_TOOL_NAME | PARALLEL_FETCH_TOOL_NAME
-            );
-        if cancellable {
-            cx.state
-                .cancellations
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(invoke.call_id.clone(), Arc::clone(&cancelled));
-        }
+        cx.state
+            .cancellations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(invoke.call_id.clone(), Arc::clone(&cancelled));
         if let Some(display) = initial_display(&local_tool_name, display_args.clone()) {
             let _ = handle.report_tool_progress_detached(ToolProgress {
                 call_id: invoke.call_id.clone(),
@@ -1400,8 +1390,10 @@ fn dispatch_tool_invoke(
     deadline: Instant,
 ) -> Event {
     match local_tool_name.as_str() {
-        EXA_TOOL_NAME => dispatch_exa(invoke, searcher, display_args),
-        EXA_FETCH_TOOL_NAME => dispatch_exa_fetch(invoke, searcher, display_args),
+        EXA_TOOL_NAME => dispatch_exa(invoke, searcher, display_args, cancelled, deadline),
+        EXA_FETCH_TOOL_NAME => {
+            dispatch_exa_fetch(invoke, searcher, display_args, cancelled, deadline)
+        }
         PARALLEL_SEARCH_TOOL_NAME => dispatch_parallel(
             invoke,
             parallel_client,
@@ -1529,7 +1521,23 @@ fn cbor_field<'a>(arguments: &'a CborValue, key: &str) -> Option<&'a CborValue> 
         })
 }
 
-fn dispatch_exa_fetch(invoke: ToolStarted, searcher: &dyn Searcher, display_args: String) -> Event {
+fn remaining_exa(cancelled: &AtomicBool, deadline: Instant) -> Result<Duration, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("exa MCP request cancelled".to_owned());
+    }
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| "exa MCP request timed out".to_owned())
+}
+
+fn dispatch_exa_fetch(
+    invoke: ToolStarted,
+    searcher: &dyn Searcher,
+    display_args: String,
+    cancelled: &AtomicBool,
+    deadline: Instant,
+) -> Event {
     if let Err(message) = validate_parallel_args(&invoke.arguments, "url") {
         return tool_error(invoke, message, display_args);
     }
@@ -1540,7 +1548,9 @@ fn dispatch_exa_fetch(invoke: ToolStarted, searcher: &dyn Searcher, display_args
             display_args,
         );
     };
-    match searcher.fetch(&url) {
+    match remaining_exa(cancelled, deadline)
+        .and_then(|timeout| searcher.fetch_with_timeout(&url, timeout))
+    {
         Ok(text) => {
             let projected = match project_web_content(WebAdapter::Exa, WebOperation::Fetch, &text) {
                 Ok(projected) => projected,
@@ -1563,9 +1573,17 @@ fn dispatch_exa_fetch(invoke: ToolStarted, searcher: &dyn Searcher, display_args
     }
 }
 
-fn dispatch_exa(invoke: ToolStarted, searcher: &dyn Searcher, display_args: String) -> Event {
+fn dispatch_exa(
+    invoke: ToolStarted,
+    searcher: &dyn Searcher,
+    display_args: String,
+    cancelled: &AtomicBool,
+    deadline: Instant,
+) -> Event {
     match parse_exa_args(&invoke.arguments) {
-        Ok((query, num_results)) => match searcher.search(&query, num_results) {
+        Ok((query, num_results)) => match remaining_exa(cancelled, deadline)
+            .and_then(|timeout| searcher.search_with_timeout(&query, num_results, timeout))
+        {
             Ok(text) => {
                 tracing::debug!(target: LOG_TARGET, query = %query, num_results, response_len = text.len(), "exa search returned");
                 let projected =
@@ -2085,9 +2103,7 @@ impl Searcher for HttpExaSearcher {
             .config
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(endpoint) = endpoint {
-            config.endpoint = endpoint;
-        }
+        config.endpoint = endpoint.unwrap_or_else(|| DEFAULT_EXA_ENDPOINT.to_owned());
         config.api_key = api_key;
         config.options = options;
     }
@@ -2285,9 +2301,7 @@ impl ParallelClient for HttpParallelClient {
             .config
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(endpoint) = endpoint {
-            config.endpoint = endpoint;
-        }
+        config.endpoint = endpoint.unwrap_or_else(|| DEFAULT_PARALLEL_ENDPOINT.to_owned());
         config.api_key = api_key;
         config.options = options;
     }
